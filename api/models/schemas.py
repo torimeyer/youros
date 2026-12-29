@@ -344,6 +344,11 @@ class AgentSpawn(BaseModel):
     # `ostk run` so no process is actually spawned. Safe for integration
     # tests and smoke checks.
     dry_run: bool = False
+    # What a picked agent may use. Set by the server from the template.
+    access: str = ""
+    # What yourOS looked up for it. Never saved with the agent's request, so a
+    # retry cannot hand old email to an agent that may do more.
+    looked_up: str = ""
     # Genuine read-only mode (for example, planning agents that inspect code
     # without editing files). When True, Review Gate keeps isolation="none"
     # and the spawned subagent runs with read-only tool permissions.

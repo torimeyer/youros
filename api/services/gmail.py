@@ -496,6 +496,38 @@ async def get_thread(thread_id: str) -> dict:
     return await run_network(lambda: _fetch_thread_sync(thread_id))
 
 
+def _recent_sent_sync(days: int, limit: int) -> list[dict]:
+    """The person's last message in each recent conversation, and whether anyone answered it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    thread_ids = list(dict.fromkeys(
+        m["thread_id"] for m in _search_messages_sync(f"in:sent newer_than:{days}d", max_results=limit * 2) if m["thread_id"]
+    ))[:limit]
+
+    def _read(thread_id: str) -> dict | None:
+        try:
+            messages = _fetch_thread_sync(thread_id).get("messages") or []
+            mine = next((m for m in reversed(messages) if "SENT" in (m.get("labelIds") or [])), None)
+            if mine is None:
+                return None
+            full = _fetch_message_full_sync(mine["id"])
+            to = next((h["value"] for h in full["payload"]["headers"] if h["name"].lower() == "to"), "")
+            return {
+                **_parse_message(full), "to": to, "body": _extract_body_text(full),
+                "answered": messages[-1]["id"] != mine["id"],
+            }
+        except Exception:
+            return None  # one unreadable conversation must not hide the others
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [m for m in pool.map(_read, thread_ids) if m]
+
+
+async def get_recent_sent(days: int = 21, limit: int = 20) -> list[dict]:
+    """Recent conversations the person wrote in, newest first."""
+    return await run_network(lambda: _recent_sent_sync(days, limit))
+
+
 def _mark_read_sync(message_id: str) -> None:
     """Synchronous call to remove UNREAD label from a message."""
     service = _build_gmail_service()

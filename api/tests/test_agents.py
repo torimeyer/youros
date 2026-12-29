@@ -14422,7 +14422,7 @@ async def test_ostk_run_default_no_env_override(monkeypatch):
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             resp = await client.post(
                 "/api/agents/spawn",
-                json={"name": "test-ac3-default", "prompt": "hello"},
+                json={"name": "test-ac3-default", "prompt": ""},
             )
 
     assert run_agentfile_called["n"] == 1, (
@@ -14469,7 +14469,7 @@ async def test_ostk_run_fallback_loud_on_error(monkeypatch, caplog):
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             await client.post(
                 "/api/agents/spawn",
-                json={"name": "test-ac3-fallback", "prompt": "hello"},
+                json={"name": "test-ac3-fallback", "prompt": ""},
             )
 
     assert agents_mod._ostk_run_fallback_count["count"] > original_count, (

@@ -3,7 +3,10 @@ import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import ChatList, { formatDisplayTitle } from './ChatList'
 import type { ChatSessionItem } from './ChatSessionsBar'
+import { api } from '../lib/api'
 import type { LiveChat } from '../lib/liveChats'
+
+vi.mock('../lib/api', () => ({ api: { get: vi.fn().mockResolvedValue({ hits: [] }) } }))
 
 const NOW = new Date('2026-12-28T15:00:00Z')
 
@@ -435,5 +438,21 @@ describe('ChatList filters', () => {
     renderList({ onCollapse })
     fireEvent.click(screen.getByRole('button', { name: 'Hide chats' }))
     expect(onCollapse).toHaveBeenCalledOnce()
+  })
+})
+
+describe('ChatList search inside chats', () => {
+  it('finds what was said in a chat, not only its title', async () => {
+    vi.mocked(api.get).mockResolvedValue({ hits: [{ session_id: 's 1', title: 'Old planning chat', snippet: 'we picked the blue kite', date: '' }] })
+    renderList()
+    fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: 'ki' } })
+    fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: 'blue kite' } })
+    const found = await screen.findByTestId('chat-words-found')
+    expect(within(found).getByRole('link')).toHaveAttribute('href', '/transcripts?session=s%201')
+    expect(found).toHaveTextContent('we picked the blue kite')
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledWith('/search/recall?limit=20&q=blue%20kite')
+    fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: '' } })
+    expect(screen.queryByTestId('chat-words-found')).not.toBeInTheDocument()
   })
 })

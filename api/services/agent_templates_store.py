@@ -64,6 +64,14 @@ _SANDBOX_DEFAULTS: dict[str, str] = {
 # Read-only tool defaults for newly seeded templates.
 _DEFAULT_TOOLS = ["shell", "file:read"]
 _DEFAULT_TOKEN_LIMIT = 100000
+# What each ``access`` level in agent_lineup.py says it may use.
+_ACCESS_TOOLS = {
+    "none": [],
+    "search": ["web"],
+    "web": ["web"],
+    "read": ["shell", "file:read", "web"],
+    "full": ["shell", "file:read", "file:write", "web"],
+}
 
 
 def _name_to_stem(name: str) -> str:
@@ -104,13 +112,17 @@ def _make_agentfile_text(template: dict) -> str:
 
     source = template.get("source", "marketplace")
     sandbox = _SANDBOX_DEFAULTS.get(source, "read")
+    if template.get("access") == "full":
+        sandbox = "write"
 
     cfg = AgentfileConfig()
-    cfg.name = template.get("name", "")
+    # Hand-picked agents live beside the ones yourOS runs itself, which are
+    # named after their file.
+    cfg.name = _name_to_stem(template["name"]) if template.get("listed") else template.get("name", "")
     cfg.description = template.get("description", "")
     cfg.model = "auto"
     cfg.prompt = template.get("prompt_template", "")
-    cfg.tools = list(_DEFAULT_TOOLS)
+    cfg.tools = list(_ACCESS_TOOLS.get(template.get("access", ""), _DEFAULT_TOOLS))
     cfg.limits = LimitPolicy(tokens=_DEFAULT_TOKEN_LIMIT, test_coverage=0)
     cfg.token_limit = _DEFAULT_TOKEN_LIMIT
     # Propagate quick_mode from the store template so the regenerated
@@ -1530,6 +1542,15 @@ BUILTIN_AGENT_TEMPLATES: list[dict] = [
 
 
 # Build a fast lookup: builtin-id -> template dict
+# The agents people can pick come first and win over an older one with the same
+# id. The rest are recipes yourOS and chat still use, and are not listed.
+from services.agent_lineup import LINEUP, LINEUP_IDS  # noqa: E402
+
+BUILTIN_AGENT_TEMPLATES[:] = [
+    *LINEUP,
+    *({**t, "listed": False} for t in BUILTIN_AGENT_TEMPLATES if t["id"] not in LINEUP_IDS),
+]
+
 _BUILTIN_BY_ID: dict[str, dict] = {t["id"]: t for t in BUILTIN_AGENT_TEMPLATES}
 
 # Seed marketplace agentfiles on module import (idempotent: skips existing files).

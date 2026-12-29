@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import TemplateCard from './TemplateCard'
 import type { TemplateCapabilities } from './TemplateCard'
-import { AGENT_MARKETPLACE } from '../data/agentMarketplace'
 
 describe('TemplateCard', () => {
   it('renders name, description, and icon in installed context', () => {
@@ -368,23 +367,6 @@ describe('TemplateCard source badge correctness', () => {
     const card = screen.getByTestId('tc-custom-badge')
     expect(screen.getByText('yours')).toBeInTheDocument()
     expect(card.textContent).not.toContain('marketplace')
-  })
-})
-
-describe('Template name uniqueness', () => {
-  it('no two marketplace templates share a normalized name', () => {
-    const seen = new Set<string>()
-    const dupes: string[] = []
-    for (const cat of AGENT_MARKETPLACE) {
-      for (const tpl of cat.templates) {
-        const key = tpl.name.toLowerCase().trim()
-        if (seen.has(key)) {
-          dupes.push(tpl.name)
-        }
-        seen.add(key)
-      }
-    }
-    expect(dupes).toEqual([])
   })
 })
 

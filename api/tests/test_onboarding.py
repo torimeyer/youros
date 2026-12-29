@@ -48,8 +48,7 @@ async def test_intent_writing_returns_writing_starter_pack(client):
     pack = resp.json()["starter_pack"]
     assert len(pack) > 0
     ids = [item["id"] for item in pack]
-    assert "builtin-writer-blog-post" in ids
-    assert "builtin-writer-proofreader" in ids
+    assert "builtin-deep-research" in ids
     # Default-selected items are correctly flagged
     defaults = [item for item in pack if item["default_selected"]]
     assert len(defaults) > 0
@@ -67,13 +66,10 @@ async def test_intent_coding_returns_coding_starter_pack(client):
     assert resp.status_code == 200
     pack = resp.json()["starter_pack"]
     ids = [item["id"] for item in pack]
-    assert "builtin-builder" in ids
-    assert "builtin-diagnose" in ids
-    assert "builtin-eng-write-tests" in ids
-    # Builder and Diagnose should be default-selected
+    assert "builtin-fix-a-bug" in ids
+    assert "builtin-check-my-changes" in ids
     by_id = {item["id"]: item for item in pack}
-    assert by_id["builtin-builder"]["default_selected"] is True
-    assert by_id["builtin-diagnose"]["default_selected"] is True
+    assert by_id["builtin-fix-a-bug"]["default_selected"] is True
 
 
 @pytest.mark.asyncio
@@ -87,7 +83,7 @@ async def test_intent_work_role_includes_role_in_request(client):
     pack = resp.json()["starter_pack"]
     assert len(pack) > 0
     ids = [item["id"] for item in pack]
-    assert "builtin-pm-prd" in ids
+    assert "builtin-meeting-prep" in ids
 
 
 @pytest.mark.asyncio
@@ -98,13 +94,10 @@ async def test_intent_sales_returns_sales_starter_pack(client):
     pack = resp.json()["starter_pack"]
     assert len(pack) > 0
     ids = [item["id"] for item in pack]
-    assert "builtin-sales-prospect-research" in ids
-    assert "builtin-sales-cold-outreach" in ids
-    assert "builtin-sales-call-prep" in ids
+    assert "builtin-follow-up-for-me" in ids
     by_id = {item["id"]: item for item in pack}
-    assert by_id["builtin-sales-prospect-research"]["default_selected"] is True
-    assert by_id["builtin-sales-cold-outreach"]["default_selected"] is True
-    assert "builtin-pm-prd" not in ids, "Sales intent must not include PM templates"
+    assert by_id["builtin-follow-up-for-me"]["default_selected"] is True
+    assert "builtin-fix-a-bug" not in ids
 
 
 @pytest.mark.asyncio
@@ -115,13 +108,10 @@ async def test_intent_general_returns_universal_starter_pack(client):
     pack = resp.json()["starter_pack"]
     assert len(pack) > 0
     ids = [item["id"] for item in pack]
-    assert "builtin-builder" in ids
-    assert "builtin-research" in ids
-    assert "builtin-brainstorm" in ids
-    assert "builtin-explain-plain" in ids
+    assert "builtin-plan-my-day" in ids
     by_id = {item["id"]: item for item in pack}
-    assert by_id["builtin-builder"]["default_selected"] is True
-    assert "builtin-pm-prd" not in ids, "General intent must not include PM templates"
+    assert by_id["builtin-plan-my-day"]["default_selected"] is True
+    assert "builtin-fix-a-bug" not in ids
 
 
 @pytest.mark.asyncio
@@ -132,55 +122,55 @@ async def test_intent_invalid_returns_422(client):
 
 
 @pytest.mark.asyncio
-async def test_intent_marketing_returns_campaign_brief(client):
+async def test_intent_marketing_returns_marketing_agents(client):
     """Marketing intent returns Campaign Brief as the primary agent."""
     resp = await client.post("/api/onboarding/intent", json={"intent": "marketing"})
     assert resp.status_code == 200
     pack = resp.json()["starter_pack"]
     assert len(pack) > 0
     ids = [item["id"] for item in pack]
-    assert "builtin-marketing-campaign-brief" in ids
+    assert "builtin-competitor-watch" in ids
     by_id = {item["id"]: item for item in pack}
-    assert by_id["builtin-marketing-campaign-brief"]["default_selected"] is True
+    assert by_id["builtin-competitor-watch"]["default_selected"] is True
 
 
 @pytest.mark.asyncio
-async def test_intent_founder_returns_investor_update(client):
+async def test_intent_founder_returns_founder_agents(client):
     """Founder intent returns Investor Update as the primary agent."""
     resp = await client.post("/api/onboarding/intent", json={"intent": "founder"})
     assert resp.status_code == 200
     pack = resp.json()["starter_pack"]
     assert len(pack) > 0
     ids = [item["id"] for item in pack]
-    assert "builtin-founder-investor-update" in ids
+    assert "builtin-follow-up-for-me" in ids
     by_id = {item["id"]: item for item in pack}
-    assert by_id["builtin-founder-investor-update"]["default_selected"] is True
+    assert by_id["builtin-follow-up-for-me"]["default_selected"] is True
 
 
 @pytest.mark.asyncio
-async def test_intent_support_returns_customer_reply(client):
+async def test_intent_support_returns_support_agents(client):
     """Support intent returns Customer Reply as the primary agent."""
     resp = await client.post("/api/onboarding/intent", json={"intent": "support"})
     assert resp.status_code == 200
     pack = resp.json()["starter_pack"]
     assert len(pack) > 0
     ids = [item["id"] for item in pack]
-    assert "builtin-support-customer-reply" in ids
+    assert "builtin-inbox-catch-up" in ids
     by_id = {item["id"]: item for item in pack}
-    assert by_id["builtin-support-customer-reply"]["default_selected"] is True
+    assert by_id["builtin-inbox-catch-up"]["default_selected"] is True
 
 
 @pytest.mark.asyncio
-async def test_intent_designer_returns_design_critique(client):
+async def test_intent_designer_returns_designer_agents(client):
     """Designer intent returns Design Critique as the primary agent."""
     resp = await client.post("/api/onboarding/intent", json={"intent": "designer"})
     assert resp.status_code == 200
     pack = resp.json()["starter_pack"]
     assert len(pack) > 0
     ids = [item["id"] for item in pack]
-    assert "builtin-designer-design-critique" in ids
+    assert "builtin-deep-research" in ids
     by_id = {item["id"]: item for item in pack}
-    assert by_id["builtin-designer-design-critique"]["default_selected"] is True
+    assert by_id["builtin-deep-research"]["default_selected"] is True
 
 
 @pytest.mark.asyncio
@@ -205,7 +195,7 @@ async def test_intent_no_ai_client_returns_static_pack(client, monkeypatch):
     resp = await client.post("/api/onboarding/intent", json={"intent": "coding"})
     assert resp.status_code == 200
     ids = [item["id"] for item in resp.json()["starter_pack"]]
-    assert "builtin-builder" in ids
+    assert "builtin-fix-a-bug" in ids
 
 
 @pytest.mark.asyncio
@@ -218,7 +208,7 @@ async def test_intent_llm_exception_returns_static_pack(client, monkeypatch):
     resp = await client.post("/api/onboarding/intent", json={"intent": "coding"})
     assert resp.status_code == 200
     ids = [item["id"] for item in resp.json()["starter_pack"]]
-    assert "builtin-builder" in ids
+    assert "builtin-fix-a-bug" in ids
 
 
 @pytest.mark.asyncio
@@ -250,7 +240,7 @@ async def test_intent_does_not_call_ai_client(client):
     assert resp.status_code == 200
     mock_client.messages.create.assert_not_awaited()
     ids = [item["id"] for item in resp.json()["starter_pack"]]
-    assert "builtin-builder" in ids
+    assert "builtin-fix-a-bug" in ids
     assert len(ids) > 1  # full deterministic coding pack, not a single LLM-selected item
 
 
@@ -513,4 +503,11 @@ async def test_intent_falls_back_to_static_pack_on_llm_timeout(client):
         resp = await client.post("/api/onboarding/intent", json={"intent": "coding"})
     assert resp.status_code == 200
     ids = [item["id"] for item in resp.json()["starter_pack"]]
-    assert "builtin-builder" in ids
+    assert "builtin-fix-a-bug" in ids
+
+
+def test_setup_only_offers_agents_that_can_be_picked():
+    from routers.onboarding import _INTENT_PACKS
+    from services.agent_lineup import LINEUP_IDS
+
+    assert {item["id"] for pack in _INTENT_PACKS.values() for item in pack} <= LINEUP_IDS

@@ -1,0 +1,8 @@
+NAME meeting-prep
+DESC "Finds your next meeting, looks up the people and company, and writes a one-page brief."
+FROM auto
+PROMPT "Prepare the person for a meeting. If they named one, use that. Otherwise use the next meeting with other people in the calendar you were given, and say which one you picked. Search the web for the company and the people. Then write one page: what the meeting is for, who will be there with one useful line each, recent news worth knowing with links, three questions to ask, and what a good outcome looks like. Mark anything you could not confirm as not confirmed. Leave out private details about people. Write in plain language for someone who is not an engineer. Never invent a fact, name, time or price. If something you need is missing or not connected, say so in one line, say how to connect it if you were told, and do the rest without it. Never ask the person to paste it in."
+TOOL web
+LIMIT tokens 100000
+LIMIT test_coverage 0
+ISOLATION nono

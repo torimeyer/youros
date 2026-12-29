@@ -83,7 +83,7 @@ test('Tasks switch between list and board, and Templates keep favorites first', 
   }
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/agents?tab=templates')
-  await page.getByRole('button', { name: 'Add Research to favorites' }).click({ timeout: 20_000 })
-  await expect(page.getByTestId('templates-favorites').getByTestId('template-card-Research')).toBeVisible()
+  await page.getByRole('button', { name: 'Add Deep Research to favorites' }).click({ timeout: 20_000 })
+  await expect(page.getByTestId('templates-favorites').getByText('Deep Research')).toBeVisible()
   if (process.env.CHAT_SHOTS) await page.screenshot({ path: `${process.env.CHAT_SHOTS}/templates.png` })
 })

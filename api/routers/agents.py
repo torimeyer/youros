@@ -2472,6 +2472,8 @@ async def _schedule_ghost_retry(name: str) -> None:
         needle_id=meta.get("needle_id"),
         isolation=meta.get("isolation") or "none",
         locks=meta.get("locks"),
+        template=meta.get("template"),
+        read_only=bool(meta.get("read_only")),
         token_limit=meta.get("token_limit"),
         source=meta.get("source") or "claude-code",
     )
@@ -5930,11 +5932,16 @@ MODEL_MAP = {
 }
 
 
+# Access levels that cannot run commands (see services/agent_lineup.py).
+_NO_COMMANDS = ("none", "search", "web")
+
+
 def _build_claude_print_spawn_cmd(
     model: str,
     perm_mode: str,
     *,
     read_only: bool = False,
+    access: str = "",
 ) -> list[str]:
     """Build the headless Claude Code 2.1.323 worker argv for ``--print`` spawns.
 
@@ -5950,6 +5957,10 @@ def _build_claude_print_spawn_cmd(
       - When ``read_only`` is True, forces ``--permission-mode plan`` and
         ``--disallowedTools Edit,Write,NotebookEdit`` so the subagent cannot
         edit workspace files.
+      - ``access`` limits a picked agent (see services/agent_lineup.py):
+        "none" gets no tools at all, "search" only searches the web, "web" also
+        reads pages,
+        "read" keeps everything except the editing tools.
     """
     effective_perm_mode = "plan" if read_only else perm_mode
     cmd = [
@@ -5959,7 +5970,12 @@ def _build_claude_print_spawn_cmd(
         "--permission-mode", effective_perm_mode,
         "--forward-subagent-text",
     ]
-    if read_only:
+    if access == "none":
+        cmd.extend(["--tools", "", "--strict-mcp-config", "--no-session-persistence"])
+    elif access in ("search", "web"):
+        web = "WebSearch" if access == "search" else "WebSearch,WebFetch"
+        cmd.extend(["--tools", web, "--allowedTools", web, "--strict-mcp-config", "--no-session-persistence"])
+    elif read_only or access == "read":
         cmd.extend(["--disallowedTools", "Edit,Write,NotebookEdit"])
 
     model_lower = (model or "").strip().lower()
@@ -5967,6 +5983,45 @@ def _build_claude_print_spawn_cmd(
         cmd.extend(["--fallback-model", "sonnet"])
 
     return cmd
+
+
+async def _prepare_picked_agent(body: "AgentSpawn") -> None:
+    """Give an agent from the Templates tab what it needs, and only that.
+
+    Emails and invites are written by other people. They only go to an agent
+    whose tools can really be limited, which today means Claude.
+    """
+    from services import agent_context
+    from services.agent_templates_store import agent_templates_store
+    from services.claude_code_provider import ClaudeCodeRuntimeProvider
+    from services.runtime_provider import default_provider
+
+    body.access = body.looked_up = ""  # decided here, never by the caller
+    template = agent_templates_store.get_by_name_or_alias(body.template) if body.template else None
+    if not template or not template.get("listed"):
+        return
+    body.access = template["access"]
+    body.isolation = body.isolation or "none"
+    needs = list(template["needs"])
+    on_claude = isinstance(default_provider(), ClaudeCodeRuntimeProvider)
+    if not on_claude:
+        if {"email", "sent"} & set(needs):
+            raise HTTPException(501, f"{template['name']} reads your email, so for now it only runs on Claude. "
+                                     "You can switch in Settings, under AI models.")
+        needs = [n for n in needs if n != "calendar"]
+    if not needs:
+        return
+    if template.get("requires_gmail"):
+        # Mail is the whole job here, so say it before starting, not after.
+        from services.google_auth import is_authenticated
+        if not is_authenticated():
+            raise HTTPException(409, f"{template['name']} needs your Gmail. Connect it in Settings, under Connected apps, "
+                                     "then try again.")
+    looked_up = await agent_context.gather(needs)
+    if on_claude:
+        body.looked_up = looked_up
+    else:
+        body.prompt = f"{body.prompt}\n\n{looked_up}"
 
 
 def _spawn_quick_mode(body: "AgentSpawn") -> bool:
@@ -6525,9 +6580,8 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
     # These gaps are acceptable for read-only/research pilots (no file writes, no
     # commits). Full adoption for code-edit agents requires extending run_agentfile
     # or cherry-picking the isolation env-injection. See plan Tier 2.2.
-    # AC3: ostk-run is the default spawn path for all agent types.
     # YOUROS_SPAWN_FORCE_CUSTOM=1 is the kill-switch: forces the custom path, skips ostk-run entirely.
-    # YOUROS_SPAWN_USE_OSTK_RUN is preserved for backward compat (now a no-op since default is on).
+    # YOUROS_SPAWN_USE_OSTK_RUN=1 sends every spawn there, typed words or not.
     _force_custom = os.environ.get("YOUROS_SPAWN_FORCE_CUSTOM", "").strip() in ("1", "true", "yes")
     _env_use_ostk_run = os.environ.get("YOUROS_SPAWN_USE_OSTK_RUN", "").strip() in ("1", "true", "yes")
     _req_use_ostk_run = getattr(body, "use_ostk_run", False)
@@ -6541,8 +6595,13 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
     # comprehensive/saa spawns always take the bespoke path.
     # A per-request use_ostk_run=True still forces ostk-run (explicit opt-in wins).
     _is_comprehensive_template = str(body.template or "").lower() in ("comprehensive", "saa")
+    # ``ostk agentfile run`` takes no message, so whatever the person typed
+    # would never reach the agent. It is only the default for a spawn that
+    # says nothing beyond the agentfile itself.
     _use_ostk_run = not _force_custom and (
-        _req_use_ostk_run or not _is_comprehensive_template
+        _req_use_ostk_run
+        or (_env_use_ostk_run and not _is_comprehensive_template)
+        or not (_is_comprehensive_template or (body.prompt or "").strip())
     )
     if _use_ostk_run:
         # _ostk_fallback_ok: False when the caller explicitly requested ostk-run (per-request opt-in).
@@ -6711,6 +6770,11 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
                         cwd=_ostk_cwd,
                         env=_ostk_env,
                     )
+                    if (_ostk_result or {}).get("exit_code") not in (0, None):
+                        # It never started, so it must not be shown as running.
+                        raise RuntimeError(
+                            (_ostk_result.get("stderr") or "it stopped right away")[-300:]
+                        )
                     _ostk_ran = True
                 except HTTPException:
                     # Worktree provisioning failed. The bespoke path would
@@ -6842,6 +6906,7 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
             detail=legacy_result,
         )
 
+    await _prepare_picked_agent(body)
     req = SpawnRequest(
         name=body.name,
         prompt=body.prompt,
@@ -7109,6 +7174,8 @@ def _compose_spawn_meta(
     # Roadmap output capture) can detect which marketplace template
     # produced the final answer. Stored raw; downstream comparisons
     # lowercase and strip before matching.
+    if body.read_only:
+        spawn_meta["read_only"] = True
     if body.template:
         spawn_meta["template"] = body.template
         # Resolve the template's ``produces_doc`` flag at spawn time and
@@ -7493,8 +7560,11 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     transcript_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Prepend past memory context so the agent picks up where it left off.
-    memory_ctx = agent_memory_svc.get_context(body.name)
+    # An agent with fresh information must not mix in what it was told last time.
+    memory_ctx = "" if body.access in _NO_COMMANDS else agent_memory_svc.get_context(body.name)
     prompt_with_memory = (memory_ctx + body.prompt) if memory_ctx and body.prompt else body.prompt
+    if body.looked_up:
+        prompt_with_memory = f"{prompt_with_memory}\n\n{body.looked_up}"
 
     # Prepend shared workspace summary so agents can see findings from peers.
     try:
@@ -7531,6 +7601,9 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         mailbox_block += "\n\n" + agent_instruction(plan_key)
     except OSError:
         logger.warning("Could not prepare agent checklist", exc_info=True)
+    if body.access in _NO_COMMANDS:
+        # It has no way to run the check-in commands, so do not ask it to.
+        mailbox_block = "Your final message is what the person reads. Put the whole result in it."
     if _demo_mode_active():
         from services.settings_store import is_review_gate_enabled as _is_rg_demo
         if not _is_rg_demo():
@@ -7688,6 +7761,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         model=model,
         perm_mode=_perm_mode,
         read_only=bool(body.read_only),
+        access=body.access,
     )
 
     try:
@@ -7716,7 +7790,16 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         # repeated spawns do not silently fall back to the parent checkout.
         # On fork failure, fall back to the main worktree — never fail the
         # spawn for a tooling hiccup.
-        _spawn_cwd = str(PROJECT_ROOT)
+        # The installed app's own folder is never the person's project.
+        from services.tool_executor import _project_folder
+        _spawn_cwd = str(_project_folder(PROJECT_ROOT))
+        if body.access in _NO_COMMANDS:
+            # Claude describes the folder it starts in, and a day plan should
+            # not be about unsaved code. An empty folder keeps it on the job.
+            from services.youros_paths import youros_home
+            _desk = youros_home() / "agent-desk"
+            _desk.mkdir(parents=True, exist_ok=True)
+            _spawn_cwd = str(_desk)
         _worktree_path: Optional[str] = None
         _worktree_branch: Optional[str] = None
         if body.isolation == "worktree":
@@ -10448,6 +10531,12 @@ async def recover_agent(name: str):
         model=model_short,
         budget=recovery_budget,
         token_limit=meta.get("token_limit"),
+        # The same agent, with the same limits. Without its template, one that
+        # read your email would come back able to run commands.
+        template=meta.get("template"),
+        isolation=meta.get("isolation"),
+        locks=meta.get("locks"),
+        read_only=bool(meta.get("read_only")),
     )
     try:
         result = await spawn_agent(spawn_body)

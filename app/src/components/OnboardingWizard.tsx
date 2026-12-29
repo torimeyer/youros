@@ -725,6 +725,12 @@ export function CustomizeStep({
     }
   }, [selectedPersonaId, retryCount])
 
+  // What is checked here is starred on the Templates tab.
+  useEffect(() => {
+    if (starterPack.length === 0) return
+    useAppStore.getState().setFavoriteAgentTemplates(starterPack.filter((i) => checked.has(i.id)).map((i) => i.name))
+  }, [starterPack, checked])
+
   const toggleItem = (id: string) => {
     setChecked((prev) => {
       const next = new Set(prev)

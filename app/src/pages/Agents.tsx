@@ -18,13 +18,12 @@ import { useGrantsStore } from "../stores/grantsStore";
 import { useLocksStore, type LockSnapshot } from "../stores/locksStore";
 import { useNotificationStore } from "../stores/notifications";
 import { useAppStore, type CustomAgentTemplate } from "../stores/app";
-import { AGENT_MARKETPLACE } from "../data/agentMarketplace";
-import { isPickableTemplate } from "../lib/agentTemplates";
+import { AGENT_GROUPS, AGENT_LINEUP } from "../data/agentLineup";
 import { TimePill } from "../lib/timePill";
 import { type AgentInfo, agentTitleParts, isAgentActive, isUserSpawnedAgent, computeAgentGhostState, isTerminalAgentStatus, formatAgentErrorSummary } from "../lib/agentUtils";
 import { renderMarkdown } from "../lib/markdown";
 import { hasSpeakerPrefixes, parseTranscript } from "../lib/transcript";
-import { Button, EmptyState, Card, PageHeader, PageExplainer, FilterTabs, LoadingState } from "../components/ui";
+import { Button, EmptyState, Card, PageHeader, PageExplainer, FilterTabs, LoadingState, ErrorBanner } from "../components/ui";
 import AgentInsights from "../components/AgentInsights";
 import AgentTemplateFileUpload from "../components/AgentTemplateFileUpload";
 import { RoadmapCards } from "../components/RoadmapCards";
@@ -930,7 +929,7 @@ const AGENTS_CACHE_KEY = "myos.agentsCache.v1";
 // state from localStorage lets the cards appear instantly, then the
 // background fetch reconciles any drift.
 const TEMPLATES_CACHE_KEY = "myos.templatesCache.v1";
-const PM_TEMPLATES_CACHE_KEY = "myos.pmTemplatesCache.v1";
+const PM_TEMPLATES_CACHE_KEY = "myos.pmTemplatesCache.v2";
 const USER_TEMPLATES_CACHE_KEY = "myos.userTemplatesCache.v1";
 
 // Persistence key for the Recent tab's "show cancelled" toggle. Default
@@ -1082,81 +1081,12 @@ function writeTemplatesCache<T>(key: string, list: T[]): void {
   }
 }
 
-// Hardcoded seed for the persona-templates list. Used on the very first
-// cold visit when localStorage has no cache yet. Without this, cards like
-// ``Roadmap`` would not appear until the /settings + /persona-templates
-// fetch chain resolved (about 1s on a slow connection). The seed mirrors
-// the PM persona built-ins shipped in
-// ``api/services/agent_templates_store.py`` so the user sees real cards
-// instantly. The background fetch reconciles any drift on the same paint.
-const DEFAULT_PERSONA_TEMPLATES_SEED: PMAgentTemplateSeed[] = [
-  {
-    id: "builtin-pm-competitive-scan",
-    name: "Competitive Scan",
-    description: "Research what competitors are shipping in a product area.",
-    icon: "monitor_heart",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 3.0,
-    builtin: true,
-    source: "marketplace",
-  },
-  {
-    id: "builtin-pm-prd",
-    name: "PRD",
-    description: "Turn a rough idea into a product requirements doc.",
-    icon: "article",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 3.0,
-    builtin: true,
-    source: "marketplace",
-  },
-  {
-    id: "builtin-pm-customer-interviews",
-    name: "Customer Interview Notes",
-    description: "Turn raw interview notes into themes and insights.",
-    icon: "record_voice_over",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 2.0,
-    builtin: true,
-    source: "marketplace",
-  },
-  {
-    id: "builtin-pm-launch-checklist",
-    name: "Launch Checklist",
-    description: "Generate a launch checklist for a new feature.",
-    icon: "checklist",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 2.0,
-    builtin: true,
-    source: "marketplace",
-  },
-  {
-    id: "builtin-pm-roadmap",
-    name: "Roadmap",
-    description: "Draft a multi-year quarterly roadmap from a set of initiatives.",
-    icon: "timeline",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 3.0,
-    builtin: true,
-    source: "marketplace",
-  },
-  {
-    id: "builtin-pm-stakeholder-update",
-    name: "Stakeholder Update",
-    description: "Write a weekly update for your leadership team.",
-    icon: "campaign",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 2.0,
-    builtin: true,
-    source: "marketplace",
-  },
-];
+/** The agents yourOS comes with, without their questions, for before the computer answers. */
+function lineupTemplates(): PMAgentTemplate[] {
+  return AGENT_LINEUP.map((agent) => ({
+    ...agent, prompt_template: "", model: "sonnet", budget: 2, builtin: true, source: "builtin",
+  }));
+}
 
 // Read the persona-templates cache, falling back to the hardcoded PM seed
 // so the very first cold visit never paints an empty Templates tab. The
@@ -1165,19 +1095,7 @@ const DEFAULT_PERSONA_TEMPLATES_SEED: PMAgentTemplateSeed[] = [
 function readPersonaTemplatesCacheOrSeed<T>(key: string): T[] {
   const cached = readTemplatesCache<T>(key);
   if (cached.length > 0) return cached;
-  return (DEFAULT_PERSONA_TEMPLATES_SEED as unknown) as T[];
-}
-
-interface PMAgentTemplateSeed {
-  id: string;
-  name: string;
-  description: string;
-  icon: string;
-  prompt_template: string;
-  model: string;
-  budget: number;
-  builtin: boolean;
-  source: "marketplace" | "builtin" | "custom";
+  return lineupTemplates() as unknown as T[];
 }
 
 function formatBytes(bytes: number): string {
@@ -1710,6 +1628,9 @@ interface PMAgentTemplate {
   model: string;
   budget: number;
   builtin: boolean;
+  /** False for recipes yourOS and chat use by themselves. */
+  listed?: boolean;
+  group?: string;
   source?: 'builtin' | 'marketplace' | 'custom' | string;
   user_inputs?: UserInput[];
   attached_files?: string[];
@@ -2259,7 +2180,7 @@ function resolveAgentsTabFromParam(
 type TemplateListItem = Pick<
   TemplateCardProps,
   "name" | "description" | "icon" | "aliases" | "source" | "capabilities" | "parseError" | "testId" | "onDelete"
-> & { onUse: () => void };
+> & { onUse: () => void; group: string };
 
 export default function Agents() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -2340,7 +2261,7 @@ export default function Agents() {
   );
   // persona-aware: persona built-ins come from /agents/persona-templates,
   // user custom templates come from /agents/user-templates (persona-agnostic).
-  const [currentPersona, setCurrentPersona] = useState<string>("");
+  const [, setCurrentPersona] = useState<string>("");
   const [userTemplates, setUserTemplates] = useState<PMAgentTemplate[]>(
     () => readTemplatesCache<PMAgentTemplate>(USER_TEMPLATES_CACHE_KEY),
   );
@@ -2725,10 +2646,6 @@ export default function Agents() {
   const [editorUserInputs, setEditorUserInputs] = useState<UserInput[] | undefined>(undefined);
   const [editorDeclaredMcps, setEditorDeclaredMcps] = useState<string[] | undefined>(undefined);
   const [editorDeclaredSkills, setEditorDeclaredSkills] = useState<string[] | undefined>(undefined);
-  // Full marketplace catalog: all builtin marketplace templates with user_inputs.
-  // Used to look up user_inputs when spawning a marketplace-installed template
-  // that is not in the current persona's pmTemplates list.
-  const [marketplaceCatalog, setMarketplaceCatalog] = useState<PMAgentTemplate[]>([]);
 
   // MCP servers for the Templates tab
   const [mcpServers, setMcpServers] = useState<MCPServer[]>([]);
@@ -2803,49 +2720,11 @@ export default function Agents() {
     [customTemplates, setCustomTemplates],
   );
 
-  // Icon map for agentfile-backed templates. Keys are lowercase stems
-  // (from the .agent filename) AND Title Case display names.
-  const templateIcons: Record<string, string> = {
-    // Agentfile stems (lowercase from API)
-    builder: "engineering",
-    diagnose: "bug_report",
-    research: "search",
-    review: "rate_review",
-    test: "science",
-    // Title Case variants
-    Builder: "engineering",
-    Diagnose: "bug_report",
-    Research: "search",
-    Review: "rate_review",
-    Test: "science",
-    // Marketplace templates
-    "Code Review": "code",
-    "Write Tests": "bug_report",
-    Deploy: "rocket_launch",
-    Summarizer: "summarize",
-    "Daily Planner": "today",
-    "Email Drafter": "mail",
-    "Bug Finder": "pest_control",
-    Brainstorm: "psychology",
-    Writer: "edit_note",
-    "Name Generator": "label",
-    PRD: "article",
-  };
 
   // Aliases shown on agentfile cards (from the store's alias lists).
   // Keyed by Title Case template name.
-  const AGENTFILE_ALIASES: Record<string, string[]> = {
-    Builder: ["saa"],
-  };
 
   // Map agentfile template names to their pm-templates store IDs for the alias feature
-  const AGENTFILE_TEMPLATE_IDS: Record<string, string> = {
-    Builder: "builtin-builder",
-    Diagnose: "builtin-diagnose",
-    Research: "builtin-research",
-    Review: "builtin-review",
-    Test: "builtin-test",
-  };
 
   // Convert an agentfile stem name to Title Case.
   // Hyphens in stems become spaces so ``explain-plain`` becomes
@@ -2999,36 +2878,20 @@ export default function Agents() {
     }
   };
 
-  const fetchMarketplaceCatalog = async () => {
-    try {
-      const data = await api.get<PMTemplatesResponse>("/agents/pm-templates/marketplace");
-      setMarketplaceCatalog(data.templates || []);
-    } catch {
-      // keep empty; displayTemplates handler falls back to undefined
-    }
-  };
 
 
-  /** Open a template from the built-in files or the shipped list. */
-  const openDisplayTemplate = (tpl: DisplayTemplate) => {
-    const key = tpl.name.toLowerCase().trim();
-    const known = [...pmTemplates, ...userTemplates, ...marketplaceCatalog].find((m) => m.name.toLowerCase().trim() === key);
-    const rawContent = tpl.isBuiltIn
-      ? (templates.find((t) => toTitleCase(t.name) === tpl.name || t.name === tpl.name)?.content ?? "")
-      : "";
-    const prompt = rawContent.match(/^PROMPT\s+"(.+)"/m)?.[1]
-      ?? (tpl.isBuiltIn ? undefined : known?.prompt_template)
-      ?? tpl.description;
-    setEditorInitial({ name: tpl.name, description: tpl.description, icon: tpl.icon, model: tpl.model, budget: tpl.budget });
+  /** Open a template the person saved in this app. */
+  const openCustomTemplate = (tpl: CustomTemplate) => {
+    setEditorInitial(tpl);
     setEditorIsNew(false);
-    setEditorBuiltInName(tpl.name);
-    setEditorPromptTemplate(prompt || undefined);
-    setEditorTemplateId(tpl.templateId ?? (tpl.isBuiltIn ? undefined : known?.id));
-    setEditorSource(tpl.isBuiltIn ? "builtin" : (tpl.source ?? "custom"));
-    setEditorAliases(tpl.aliases);
-    setEditorUserInputs(known?.user_inputs);
-    setEditorDeclaredMcps(known?.declared_mcps);
-    setEditorDeclaredSkills(known?.declared_skills);
+    setEditorBuiltInName(null);
+    setEditorPromptTemplate(tpl.description || undefined);
+    setEditorTemplateId(undefined);
+    setEditorSource("custom");
+    setEditorAliases([]);
+    setEditorUserInputs(undefined);
+    setEditorDeclaredMcps(undefined);
+    setEditorDeclaredSkills(undefined);
     setEditorOpen(true);
   };
 
@@ -3480,7 +3343,6 @@ export default function Agents() {
     fetchTemplates();
     fetchPersonaTemplates();
     fetchUserTemplates();
-    fetchMarketplaceCatalog();
 
     // Safety-net poll: the WS fast path (useEffect below) handles live
     // updates; this catches dropped connections and backend-initiated
@@ -3760,8 +3622,10 @@ export default function Agents() {
     };
   }, []);
 
+  const [spawnError, setSpawnError] = useState<string | null>(null);
   const handleSpawn = async (name: string, prompt?: string, model?: string, budget?: number, tokenLimit?: number | null, template?: string, isolation?: string) => {
     if (!name.trim()) return;
+    setSpawnError(null);
     const cleanName = name.trim();
     const cleanModel = model || "sonnet";
     // Optimistic insert: the row appears the moment the user clicks,
@@ -3829,9 +3693,11 @@ export default function Agents() {
       setNewAgentName("");
       setEditorOpen(false);
       await fetchAgents();
-    } catch {
-      // Spawn failed: drop the placeholder so the user is not lied to.
+    } catch (err) {
+      // Spawn failed: drop the placeholder and say why, instead of the agent
+      // just vanishing from the list.
       setAllAgents((prev) => prev.filter((a) => a.name !== cleanName));
+      setSpawnError(err instanceof ApiError ? err.message : "The agent could not start. Please try again.");
     }
   };
 
@@ -3914,147 +3780,52 @@ export default function Agents() {
     }
   };
 
-  // Default template icons for API templates that don't match known names
-  const getTemplateIcon = (name: string) => {
-    return templateIcons[name] || "smart_toy";
-  };
 
-  // Built-in templates (from API or defaults)
-  type DisplayTemplate = {
-    icon: string;
-    name: string;
-    description: string;
-    model: string;
-    budget: number;
-    isBuiltIn: boolean;
-    source?: string;
-    aliases: string[];
-    capabilities: TemplateCapabilities | null;
-    parseError: string | null;
-    templateId?: string;
-  };
 
-  const builtInTemplates: DisplayTemplate[] =
-    templates.length > 0
-      ? templates
-          // The server filters alias-only agentfiles (saa.agent,
-          // elit.agent) and fleet-member files already. Keep this guard
-          // so older backends still work: strip alias stems by name and
-          // strip fleet member stems that slip through.
-          .filter((t) => {
-            const stem = t.name.toLowerCase();
-            if (stem === "saa" || stem === "elit") return false;
-            // Fleet member stems look like ``fleet-<parent>-<role>``.
-            // The parent card itself (``fleet-build-website``) is shown
-            // in the Fleets panel, not the templates grid, so drop any
-            // ``fleet-*`` stem here.
-            if (stem.startsWith("fleet-")) return false;
-            return true;
-          })
-          .map((t) => {
-            const titleName = toTitleCase(t.name);
-            // Prefer the server-provided aliases list (folded in from
-            // alias-only .agent files). Fall back to the static map for
-            // backward compatibility.
-            const aliases = (t.aliases && t.aliases.length > 0)
-              ? t.aliases
-              : (AGENTFILE_ALIASES[titleName] ?? []);
-            return {
-              icon: getTemplateIcon(t.name),
-              name: titleName,
-              // Never fall back to the raw agentfile body: it starts with a
-              // "#" comment header and a char-count slice truncates mid-word.
-              // Use the structured DESC field, or a friendly placeholder
-              // when the agentfile does not set one. The card itself uses
-              // CSS line-clamp-2 with a hover tooltip for long descriptions.
-              description: t.description || "No description provided",
-              model: "sonnet",
-              budget: 2.0,
-              isBuiltIn: true,
-              aliases,
-              capabilities: t.capabilities ?? null,
-              parseError: t.parse_error ?? null,
-              templateId: AGENTFILE_TEMPLATE_IDS[titleName] ?? `builtin-${titleName.toLowerCase().replace(/\s+/g, '-')}`,
-            };
-          })
-      : [
-          { icon: "search", name: "Research", description: "Search and summarize information", model: "sonnet", budget: 2.0, isBuiltIn: true, aliases: [], capabilities: null, parseError: null, templateId: "builtin-research" },
-          { icon: "engineering", name: "Builder", description: "Build solutions end to end", model: "sonnet", budget: 3.0, isBuiltIn: true, aliases: ["saa"], capabilities: null, parseError: null, templateId: "builtin-builder" },
-          { icon: "bug_report", name: "Diagnose", description: "Find root causes and fix bugs", model: "sonnet", budget: 2.0, isBuiltIn: true, aliases: [], capabilities: null, parseError: null, templateId: "builtin-diagnose" },
-          { icon: "rate_review", name: "Review", description: "Review code for issues and improvements", model: "sonnet", budget: 2.0, isBuiltIn: true, aliases: [], capabilities: null, parseError: null, templateId: "builtin-review" },
-          { icon: "science", name: "Test", description: "Run tests and report results", model: "sonnet", budget: 2.0, isBuiltIn: true, aliases: [], capabilities: null, parseError: null, templateId: "builtin-test" },
-        ];
-
-  // Merge built-in + custom templates. De-duplicate by normalized name
-  // so a marketplace entry that matches a builtin doesn't appear twice.
-  const builtInNames = new Set(builtInTemplates.map((b) => b.name.toLowerCase().trim()));
-  const displayTemplates: DisplayTemplate[] = [
-    ...builtInTemplates,
-    ...customTemplates
-      .filter((ct) => !builtInNames.has(ct.name.toLowerCase().trim()))
-      .map((ct) => ({
-        ...ct,
-        isBuiltIn: false,
-        source: ct.source ?? "custom",
-        aliases: [],
-        capabilities: null,
-        parseError: null,
-      })),
-  ];
-
-  // One list of every template. The first one with a name wins, so nothing
-  // shows twice.
+  // One list: the person's own templates, then the agents yourOS comes with.
+  // The first one with a name wins, so nothing shows twice.
   const templateKey = (name: string) => name.toLowerCase().trim();
   const allTemplates: TemplateListItem[] = [];
   const addTemplates = (items: TemplateListItem[]) => {
     const seen = new Set(allTemplates.map((t) => templateKey(t.name)));
     for (const item of items) {
       if (seen.has(templateKey(item.name))) continue;
-      if (item.source !== "custom" && !isPickableTemplate(item.name)) continue;
       seen.add(templateKey(item.name));
       allTemplates.push(item);
     }
   };
-  addTemplates(displayTemplates.map((tpl) => ({
+  // Templates the person made come first, so their own version of a name wins.
+  addTemplates(customTemplates.filter((tpl) => tpl.source !== "marketplace").map((tpl) => ({
     name: tpl.name,
     description: tpl.description,
     icon: tpl.icon,
-    aliases: tpl.aliases,
-    source: tpl.isBuiltIn ? "builtin" : (tpl.source ?? "custom"),
-    capabilities: tpl.capabilities ?? null,
-    parseError: tpl.parseError ?? null,
+    source: "custom",
+    group: "yours",
     testId: `template-card-${tpl.name}`,
-    onUse: () => openDisplayTemplate(tpl),
-    onDelete: !tpl.isBuiltIn && tpl.source !== "marketplace" ? () => deleteCustomTemplate(tpl.name) : undefined,
+    onUse: () => openCustomTemplate(tpl),
+    onDelete: () => deleteCustomTemplate(tpl.name),
   })));
   addTemplates(userTemplates.map((tpl) => ({
     name: tpl.name,
     description: tpl.description,
     icon: tpl.icon,
     source: "custom",
+    group: "yours",
     testId: `user-template-card-${tpl.id}`,
     onUse: () => handleUsePmTemplate(tpl),
     onDelete: () => handleDeletePmTemplate(tpl.id),
   })));
-  addTemplates([...pmTemplates, ...marketplaceCatalog].map((tpl) => ({
+  const listed = pmTemplates.filter((tpl) => tpl.listed !== false);
+  addTemplates((listed.length > 0 ? listed : lineupTemplates()).map((tpl) => ({
     name: tpl.name,
     description: tpl.description,
     icon: tpl.icon,
-    source: tpl.source ?? (tpl.builtin ? "builtin" : "marketplace"),
+    source: tpl.source ?? "builtin",
+    group: tpl.group ?? "other",
     testId: `pm-template-card-${tpl.id}`,
     onUse: () => handleUsePmTemplate(tpl),
   })));
-  addTemplates(AGENT_MARKETPLACE.flatMap((cat) => cat.templates).map((tpl) => ({
-    name: tpl.name,
-    description: tpl.description,
-    icon: tpl.icon,
-    source: "marketplace",
-    testId: `template-card-${tpl.name}`,
-    onUse: () => openDisplayTemplate({ ...tpl, isBuiltIn: false, source: "marketplace", aliases: [], capabilities: null, parseError: null }),
-  })));
-  // Templates added from the old catalog start out as favorites.
-  const favoriteNames = savedFavorites
-    ?? customTemplates.filter((t) => t.source === "marketplace").map((t) => t.name);
+  const favoriteNames = savedFavorites ?? [];
   const favoriteKeys = new Set(favoriteNames.map(templateKey));
   const toggleFavorite = (name: string) => {
     const key = templateKey(name);
@@ -4062,11 +3833,15 @@ export default function Agents() {
       ? favoriteNames.filter((n) => templateKey(n) !== key)
       : [...favoriteNames, name]);
   };
-  const byName = [...allTemplates].sort((a, b) => a.name.localeCompare(b.name));
-  const templateGroups = [
-    { id: "favorites", heading: "Favorites", items: byName.filter((t) => favoriteKeys.has(templateKey(t.name))) },
-    { id: "all", heading: "All templates", items: byName.filter((t) => !favoriteKeys.has(templateKey(t.name))) },
-  ].filter((group) => group.items.length > 0);
+    const templateGroups = [
+    { id: "favorites", heading: "Favorites" },
+    { id: "yours", heading: "Yours" },
+    ...AGENT_GROUPS,
+    { id: "other", heading: "More" },
+  ].map((group) => ({
+    ...group,
+    items: allTemplates.filter((t) => (favoriteKeys.has(templateKey(t.name)) ? "favorites" : t.group) === group.id),
+  })).filter((group) => group.items.length > 0);
 
   return (
     <>
@@ -4098,6 +3873,12 @@ export default function Agents() {
               </Button>
             }
           />
+
+          {spawnError && (
+            <div className="mb-4" data-testid="agent-start-error">
+              <ErrorBanner message={spawnError} action={{ label: "Dismiss", onClick: () => setSpawnError(null) }} />
+            </div>
+          )}
 
           <PageExplainer
             testId="agents-page-subtitle"
@@ -5452,11 +5233,6 @@ export default function Agents() {
           </button>
         </div>
         {/* Unified installed templates: agentfile builtins + persona built-ins + user custom */}
-        {!currentPersona && (
-          <p className="text-slate-500 text-xs mb-3" data-testid="persona-hint">
-            Set your role in Settings to see tailored templates.
-          </p>
-        )}
         <div className="mb-8 space-y-6" data-testid="templates-list">
           {templateGroups.map((group) => (
             <section key={group.id} data-testid={`templates-${group.id}`} aria-label={group.heading}>
@@ -5464,7 +5240,7 @@ export default function Agents() {
                 <h3 className="mb-3 text-sm font-medium text-slate-600 dark:text-slate-400">{group.heading}</h3>
               )}
               <div className={templateGridCols}>
-                {group.items.map(({ onUse, ...tpl }) => (
+                {group.items.map(({ onUse, group: _group, ...tpl }) => (
                   <TemplateCard
                     key={tpl.name}
                     {...tpl}

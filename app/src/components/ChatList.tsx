@@ -4,6 +4,7 @@ import Icon from './Icon'
 import { formatRelative } from '../lib/time'
 import { quietLabel, type LiveChat } from '../lib/liveChats'
 import type { ChatSessionItem } from './ChatSessionsBar'
+import { useWordsInChats } from '../hooks/useWordsInChats'
 import { NO_FILTERS, PERIODS, daysNeeded, inPeriod, type ChatApp, type ChatFilters, type ChatPeriod } from '../lib/chatFilters'
 
 export interface ChatListProps {
@@ -269,6 +270,8 @@ export function ChatList({
 }: ChatListProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [filters, setFilters] = useState<ChatFilters>(NO_FILTERS)
+  const wordHits = useWordsInChats(searchQuery)
+  const inRouter = useInRouterContext()
   const [showBackground, setShowBackground] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -994,6 +997,24 @@ export function ChatList({
               </button>
             )}
           </div>
+        )}
+
+        {inRouter && wordHits.length > 0 && (
+          <section data-testid="chat-words-found" aria-label="Said in a chat" className="space-y-0.5">
+            <h3 className="px-2.5 pt-2 pb-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              Said in a chat
+            </h3>
+            {wordHits.map((hit) => (
+              <Link
+                key={hit.session_id}
+                to={`/transcripts?session=${encodeURIComponent(hit.session_id)}`}
+                className="block rounded-lg px-2.5 py-2 hover:bg-slate-200/50 dark:hover:bg-white/[0.04] transition-colors"
+              >
+                <span className="block truncate text-sm text-slate-900 dark:text-white">{formatDisplayTitle(hit.title)}</span>
+                <span className="mt-0.5 block text-xs text-slate-600 dark:text-slate-400 line-clamp-2">{hit.snippet}</span>
+              </Link>
+            ))}
+          </section>
         )}
 
         {backgroundExternal.length > 0 && (

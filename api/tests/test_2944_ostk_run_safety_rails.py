@@ -249,6 +249,7 @@ async def test_ostk_run_worktree_spawn_provisions_and_passes_short_cwd(monkeypat
                     {
                         "name": "t2944-worktree-edit",
                         "template": "diagnose",
+                        "use_ostk_run": True,
                         "prompt": "diagnose and fix the settings bug",
                         "model": "sonnet",
                         "budget": 1.0,
@@ -297,6 +298,7 @@ async def test_ostk_run_nono_directive_skips_worktree(monkeypatch):
                     {
                         "name": "t2944-nono",
                         "template": "daily-planner",
+                        "use_ostk_run": True,
                         "prompt": "build my plan for the day",
                         "model": "sonnet",
                         "budget": 1.0,
@@ -340,6 +342,7 @@ async def test_ostk_run_worktree_without_locks_rejected_400(monkeypatch):
                     {
                         "name": "t2944-locks-missing",
                         "template": "diagnose",
+                        "use_ostk_run": True,
                         "prompt": "diagnose and fix the settings bug",
                         "model": "sonnet",
                         "budget": 1.0,
@@ -380,6 +383,7 @@ async def test_ostk_run_spawn_writes_agent_metadata(monkeypatch):
                     {
                         "name": "t2944-metadata",
                         "template": "diagnose",
+                        "use_ostk_run": True,
                         "prompt": "diagnose and fix the settings bug",
                         "model": "sonnet",
                         "budget": 1.5,
@@ -469,6 +473,7 @@ async def test_ostk_run_spawned_agent_is_recoverable(monkeypatch):
                     {
                         "name": "t2944-recover",
                         "template": "diagnose",
+                        "use_ostk_run": True,
                         "prompt": "diagnose and fix the settings bug",
                         "model": "sonnet",
                         "budget": 1.0,
@@ -481,6 +486,14 @@ async def test_ostk_run_spawned_agent_is_recoverable(monkeypatch):
 
                 # Simulate a crash.
                 agents_mod.agent_metadata["t2944-recover"]["status"] = "failed"
+
+                # The restart carries words, so it takes the path that can deliver them.
+                async def _restart(body, *_args):
+                    assert "diagnose and fix the settings bug" in body.prompt
+                    assert body.template == "diagnose" and body.locks == ["api/routers/settings.py"]
+                    return {"name": body.name, "pid": 1, "status": "running", "result": "ok"}
+
+                monkeypatch.setattr(agents_mod, "_legacy_bespoke_spawn", _restart)
 
                 from main import app
                 from httpx import ASGITransport, AsyncClient
@@ -529,6 +542,7 @@ async def test_verification_three_agent_types_keep_rails(monkeypatch):
                     {
                         "name": "t2944-research",
                         "template": "research",
+                        "use_ostk_run": True,
                         "prompt": "summarize the release notes",
                         "model": "sonnet",
                         "budget": 1.0,
@@ -556,6 +570,7 @@ async def test_verification_three_agent_types_keep_rails(monkeypatch):
                     {
                         "name": "t2944-edit",
                         "template": "builder",
+                        "use_ostk_run": True,
                         "prompt": "build the new settings panel",
                         "model": "sonnet",
                         "budget": 1.0,

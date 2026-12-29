@@ -5,7 +5,7 @@ import { useAppStore } from '../stores/app'
 import { api } from '../lib/api'
 import { reportError } from '../lib/reportError'
 import { formatRelative } from '../lib/time'
-import { AGENT_MARKETPLACE } from '../data/agentMarketplace'
+import { AGENT_LINEUP, type LineupAgent } from '../data/agentLineup'
 import { modKeyPrefix } from '../lib/platform'
 import { isNativeIos } from '../lib/serverOrigin'
 import {
@@ -148,12 +148,6 @@ interface SearchActionItem {
   fn: () => void
 }
 
-interface SearchTemplateItem {
-  name: string
-  description: string
-  icon: string
-}
-
 const NAV_ITEMS: SearchNavItem[] = [
   { id: 'home', label: 'Dashboard', icon: 'dashboard', path: '/' },
   { id: 'tasks', label: 'Tasks', icon: 'checklist', path: '/tasks' },
@@ -194,7 +188,7 @@ type VisibleEntry =
   | { kind: 'recent'; flatIndex: number; item: RecentOpenItem; activate: () => void }
   | { kind: 'nav'; flatIndex: number; item: SearchNavItem; activate: () => void }
   | { kind: 'action'; flatIndex: number; item: SearchActionItem; activate: () => void }
-  | { kind: 'template'; flatIndex: number; item: SearchTemplateItem; activate: () => void }
+  | { kind: 'template'; flatIndex: number; item: LineupAgent; activate: () => void }
   | { kind: 'agent'; flatIndex: number; item: AnyItem; index: number; activate: () => void }
   | { kind: 'task'; flatIndex: number; item: TaskResult; activate: () => void }
   | { kind: 'plan'; flatIndex: number; item: AnyItem; index: number; activate: () => void }
@@ -301,21 +295,9 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
   // Agent templates that match the query (client-side, instant). Dedupe by
   // name because the same template can appear under several personas.
   const filteredTemplates = useMemo(() => {
-    if (!q) return [] as SearchTemplateItem[]
+    if (!q) return [] as LineupAgent[]
     const lower = q.toLowerCase()
-    const seen = new Set<string>()
-    const out: SearchTemplateItem[] = []
-    for (const cat of AGENT_MARKETPLACE) {
-      for (const tpl of cat.templates) {
-        const key = tpl.name.toLowerCase().trim()
-        if (seen.has(key)) continue
-        if (key.includes(lower) || tpl.description.toLowerCase().includes(lower)) {
-          seen.add(key)
-          out.push({ name: tpl.name, description: tpl.description, icon: tpl.icon })
-        }
-      }
-    }
-    return out
+    return AGENT_LINEUP.filter((agent) => `${agent.name} ${agent.description}`.toLowerCase().includes(lower))
   }, [q])
 
   const agentsResults = useMemo(
@@ -413,17 +395,16 @@ export function UniversalSearch({ open, onClose }: UniversalSearchProps) {
 
     if (showAgents && filteredTemplates.length > 0) {
       const entries: VisibleEntry[] = filteredTemplates.map((item) => {
-        const slug = item.name.toLowerCase().replace(/\s+/g, '-')
         const entry: VisibleEntry = {
           kind: 'template',
           flatIndex: flat.length,
           item,
           activate: () =>
             openDestination({
-              id: slug,
+              id: item.id,
               kind: 'template',
               title: item.name,
-              to: '/agents',
+              to: `/agents?tab=templates&template=${item.id}`,
               subtitle: 'Agent template',
             }),
         }
