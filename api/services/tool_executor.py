@@ -30,6 +30,7 @@ from services.youros_paths import youros_home
 WORKSPACE = PROJECT_ROOT
 COMMAND_TIMEOUT = 120  # seconds, for commands nobody had to approve
 APPROVED_COMMAND_TIMEOUT = 45 * 60  # an approved app build can take a while
+_COMMIT_TIMEOUT = 10 * 60  # a project may run its tests before a commit
 _STOP_GRACE = 3  # seconds to tidy up before being stopped for good
 _OUTPUT_HEAD = 6_000
 _OUTPUT_TAIL = 24_000
@@ -2408,35 +2409,59 @@ async def _git_commit(message: str, approval_id: str = "") -> str:
                 "Error: this git commit was not approved in the app, or the approval expired, was already used, "
                 "or was for a different commit message. Call git_commit without approval_id to ask again."
             )
-    return (await _see_through(_commit_everything(message)))[0]
+    return await _commit_everything(message)
+
+
+async def _git(*args: str, timeout: float) -> tuple[int, str, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "git", *args,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        cwd=str(_command_folder()), start_new_session=os.name == "posix",
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        await _stop_command(proc)
+        raise
+    return proc.returncode or 0, out.decode(errors="replace").strip(), err.decode(errors="replace").strip()
 
 
 async def _commit_everything(message: str) -> str:
-    try:
-        # Stage all changes
-        add_proc = await asyncio.create_subprocess_exec(
-            "git", "add", "-A",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=str(_command_folder()),
-        )
-        _, add_err = await asyncio.wait_for(add_proc.communicate(), timeout=10)
-        if add_proc.returncode != 0:
-            return f"Commit failed: {add_err.decode(errors='replace').strip()}"
+    """Commit, and say what git really did.
 
-        # Commit
-        proc = await asyncio.create_subprocess_exec(
-            "git", "commit", "-m", message,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=str(_command_folder()),
-        )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
-        result = stdout.decode(errors="replace").strip()
-        if proc.returncode != 0:
-            err = stderr.decode(errors="replace").strip()
-            return f"Commit failed: {err or (result.splitlines() or [''])[-1]}"
-        return Worked(result)
+    A project's own checks run around a commit and can take minutes. When that
+    is stopped, or takes too long, the commit may or may not exist, so look.
+    """
+    async def head() -> str:
+        code, sha, _ = await _git("rev-parse", "--verify", "-q", "HEAD", timeout=10)
+        return sha if code == 0 else ""
+
+    try:
+        code, _, err = await _git("add", "-A", timeout=COMMAND_TIMEOUT)
+        if code != 0:
+            return f"Commit failed: {err}"
+        before = await head()
+    except asyncio.TimeoutError:
+        return "Commit failed: git took too long to look at the changes. Nothing was committed."
     except Exception as e:
         return f"Git commit failed: {e}"
+    try:
+        code, out, err = await _git("commit", "-m", message, timeout=_COMMIT_TIMEOUT)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as why:
+        try:
+            after = await head()
+        except Exception:
+            return "Could not confirm whether the commit was made. Look at the project's history before trying again."
+        if after != before:
+            return Worked(f"[{after[:8]}] {message}\nThe commit was made. What the project runs after a commit was stopped.")
+        if isinstance(why, asyncio.CancelledError):
+            raise
+        return f"Commit failed: the project's checks ran longer than {_COMMIT_TIMEOUT // 60} minutes. Nothing was committed."
+    except Exception as e:
+        return f"Git commit failed: {e}"
+    if code != 0:
+        return f"Commit failed: {err or (out.splitlines() or [''])[-1]}"
+    return Worked(out)
 
 
 async def _check_agents() -> str:
@@ -2583,12 +2608,13 @@ async def _create_calendar_event(
         return f"Could not create the calendar event: {exc}"
 
 
-async def _see_through(work: Awaitable[Any]) -> tuple[Any, bool]:
+async def _see_through(work: Awaitable[Any]) -> tuple[Any, Optional[Exception], bool]:
     """Finish something that cannot be taken back once it started.
 
     Stop only ends the waiting. The email would still go out, and the person
     would be told it was stopped and send it again. So wait for what really
-    happened. The second value says whether Stop was pressed meanwhile.
+    happened: the result, the error if it failed, and whether Stop was pressed
+    meanwhile. A failure must not hide the Stop, or the next step would start.
     """
     task = asyncio.ensure_future(work)
     stopped = False
@@ -2601,7 +2627,10 @@ async def _see_through(work: Awaitable[Any]) -> tuple[Any, bool]:
             stopped = True
         except Exception:
             break
-    return task.result(), stopped
+    error = task.exception()
+    if error is not None and not isinstance(error, Exception):
+        raise error
+    return (None if error else task.result()), error, stopped
 
 
 def _surely_not_sent(exc: Exception) -> bool:
@@ -2668,11 +2697,10 @@ async def _send_email(to: str, subject: str, body: str, approval_id: str = "") -
                 .execute()
             )
 
-        try:
-            await _see_through(asyncio.get_running_loop().run_in_executor(None, _send_sync))
-        except Exception as exc:
-            if _surely_not_sent(exc):
-                raise
+        _, error, _ = await _see_through(asyncio.get_running_loop().run_in_executor(None, _send_sync))
+        if error is not None:
+            if _surely_not_sent(error):
+                raise error
             return (
                 f"Could not confirm whether the email to {to} was sent. "
                 "Look in your Sent folder before sending it again."
@@ -2772,12 +2800,11 @@ async def _delete_emails(
         failed: list[tuple[str, str]] = []
         for message_id in clean_ids:
             act = gmail_service.permanent_delete_message if permanent else gmail_service.trash_message
-            try:
-                _, stopped = await _see_through(act(message_id))
+            _, error, stopped = await _see_through(act(message_id))
+            if error is None:
                 succeeded.append(message_id)
-            except Exception as exc:
-                failed.append((message_id, str(exc)))
-                stopped = False
+            else:
+                failed.append((message_id, str(error) or type(error).__name__))
             if stopped:
                 done = len(succeeded) + len(failed)
                 failed.extend((left, "you stopped it") for left in clean_ids[done:])

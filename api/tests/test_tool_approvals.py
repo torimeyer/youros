@@ -816,13 +816,17 @@ async def test_an_email_that_may_have_gone_out_says_so(notes, mailbox, error, sa
 
 
 @pytest.mark.asyncio
-async def test_stopping_a_delete_reports_what_was_and_was_not_deleted(notes):
-    started, let_go, gone = asyncio.Event(), asyncio.Event(), []
+@pytest.mark.parametrize("breaks", [False, True])
+async def test_stopping_a_delete_reports_what_was_and_was_not_deleted(notes, breaks):
+    """A delete that failed after Stop used to forget the Stop, and the rest were deleted."""
+    started, let_go, asked = asyncio.Event(), asyncio.Event(), []
 
     async def trash(message_id):
         started.set()
         await let_go.wait()
-        gone.append(message_id)
+        asked.append(message_id)
+        if breaks:
+            raise TimeoutError("lost connection")
 
     aid = tool_approvals.request_approval("delete_emails", {"ids": ["a", "b", "c"], "permanent": False}, chat_id="tab-1")
     with patch("services.google_auth.is_authenticated", return_value=True), patch("services.gmail.trash_message", new=trash):
@@ -833,8 +837,8 @@ async def test_stopping_a_delete_reports_what_was_and_was_not_deleted(notes):
         let_go.set()
         await stopping
         result = await running
-    assert gone == ["a"] and result["succeeded"] is False
-    assert "1 of 3 messages moved to Trash" in result["execution_error"]
+    assert asked == ["a"] and result["succeeded"] is False
+    assert f"{0 if breaks else 1} of 3 messages moved to Trash" in result["execution_error"]
 
 
 @pytest.mark.asyncio
@@ -854,3 +858,48 @@ async def test_a_commit_with_odd_letters_in_its_output_still_counts(notes, tmp_p
 def test_another_models_answer_is_judged_by_what_happened_not_its_first_word():
     assert tool_approvals._tool_failed("delegate_to_model", "Gemini returned an empty response.") is True
     assert tool_approvals._tool_failed("delegate_to_model", tool_approvals.Worked("Error handling is fine.")) is False
+
+
+def _repo(folder, hook="", script=""):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    for key, value in (("user.name", "T"), ("user.email", "t@example.com")):
+        subprocess.run(["git", "-C", str(folder), "config", key, value], check=True)
+    if hook:
+        path = folder / ".git/hooks" / hook
+        path.write_text(f"#!/bin/sh\ntouch {folder}/.git/began\n{script}\n")
+        path.chmod(0o755)
+    (folder / "a.txt").write_text("x")
+    return lambda: subprocess.run(
+        ["git", "-C", str(folder), "log", "--format=%s"], capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends_by", ["time", "stop"])
+@pytest.mark.parametrize("hook, made", [("post-commit", True), ("pre-commit", False)])
+async def test_a_commit_that_is_cut_short_says_what_git_really_did(monkeypatch, notes, tmp_path, hook, made, ends_by):
+    """A slow step after the commit used to be reported as a failed commit."""
+    from services import tool_executor
+
+    log = _repo(tmp_path, hook, "sleep 20")
+    monkeypatch.setattr(tool_executor, "_COMMIT_TIMEOUT", 1 if ends_by == "time" else 60)
+    aid = tool_approvals.request_approval("git_commit", {"message": "Add it"}, chat_id="tab-1", folder=str(tmp_path))
+    running = asyncio.create_task(tool_approvals.approve_and_run(aid, wait=30))
+    if ends_by == "stop":
+        while not (tmp_path / ".git/began").exists():
+            await asyncio.sleep(0.02)
+        await tool_approvals.stop(aid)
+    result = await running
+    assert log() == ("Add it" if made else "")
+    if ends_by == "stop":
+        result = tool_approvals.get_status(aid)
+    assert result["succeeded"] is made, result
+
+
+@pytest.mark.asyncio
+async def test_a_normal_first_commit_still_works(notes, tmp_path):
+    log = _repo(tmp_path)
+    assert (await _approve("git_commit", {"message": "First"}, tmp_path))["succeeded"] is True
+    assert log() == "First"

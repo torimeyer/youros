@@ -286,7 +286,7 @@
           appendMessage(
             "ai",
             activeModel,
-            "2 Pine & Peak Cabins worktrees active: booking-calendar (Claude Code, 6/6 tests passing) and booking-tests (Claude Code, checking overlap edge cases). Codex Review Gate has 1 check ready."
+            "2 Pine & Peak Cabins worktrees active: booking-calendar (Claude Code, 18/18 tests passing) and booking-tests (Claude Code, checking overlap edge cases). Codex and Gemini have both reviewed the calendar."
           );
         } else if (promptKind === "codex") {
           appendMessage("user", null, "Ask Codex for a second opinion");

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from functools import wraps
 from pathlib import Path
 from typing import Optional
 
@@ -98,9 +100,19 @@ def resolve_origin_plan_id(
     return None
 
 
+def _one_at_a_time(change):
+    """Read, change and save as one step, so two changes never lose one."""
+    @wraps(change)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return change(self, *args, **kwargs)
+    return locked
+
+
 class TaskSourceStore:
     def __init__(self, path: Path = TASK_SOURCE_PATH):
         self._path = path
+        self._lock = threading.RLock()
         self._ensure_exists()
 
     def _ensure_exists(self) -> None:
@@ -120,6 +132,7 @@ class TaskSourceStore:
     def _save(self, data: dict[str, dict]) -> None:
         atomic_write_json(self._path, data)
 
+    @_one_at_a_time
     def set_source(
         self,
         task_id: str,
@@ -150,6 +163,7 @@ class TaskSourceStore:
             "source_ref": entry.get("source_ref"),
         }
 
+    @_one_at_a_time
     def set_task_origin_plan(
         self,
         task_id: str,
@@ -198,6 +212,7 @@ class TaskSourceStore:
         """Return the full store keyed by task_id."""
         return self._load()
 
+    @_one_at_a_time
     def remove_task(
         self,
         task_id: str,

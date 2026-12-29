@@ -1799,10 +1799,15 @@ _turns_by_reply: dict[str, _RunningTurn] = {}
 _not_started: list[tuple[WebSocket, deque[dict]]] = []
 
 
+def _wants_a_reply(item: dict) -> bool:
+    """True for a question, and for a plan that was approved or sent back."""
+    return bool(item.get("messages")) or item.get("type") in ("plan_confirm", "plan_revise")
+
+
 def _find_not_started(message_id: str) -> Optional[tuple[WebSocket, deque[dict], dict]]:
     for websocket, queued in _not_started:
         for item in queued:
-            if item.get("messages") and item.get("assistant_message_id") == message_id:
+            if _wants_a_reply(item) and item.get("assistant_message_id") == message_id:
                 return websocket, queued, item
     return None
 
@@ -2534,7 +2539,7 @@ async def chat_websocket(websocket: WebSocket):
             await turn_task
             if (
                 ws_disconnected
-                and not any(m.get("messages") for m in queued_messages)
+                and not any(_wants_a_reply(m) for m in queued_messages)
                 and getattr(websocket, "client_state", None) == WebSocketState.DISCONNECTED
             ):
                 raise WebSocketDisconnect()

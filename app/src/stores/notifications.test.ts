@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../lib/api'
 import { useNotificationStore } from './notifications'
 
 // Reset the zustand store between tests so firedKeys, notifications, and
@@ -11,6 +12,7 @@ beforeEach(() => {
     persistentToastIds: new Set<string>(),
     lastFeatureLive: null,
     notificationPreferences: {},
+    preferencesLoaded: true,
   })
   vi.useRealTimers()
 })
@@ -728,5 +730,45 @@ describe('notifications store', () => {
       expect(s.notifications).toHaveLength(1)
       expect(s.notifications[0].agentName).toBe('worker-ok')
     })
+  })
+})
+
+describe('the saved switches', () => {
+  const finish = (prefs?: Record<string, boolean>) =>
+    useNotificationStore.getState().addNotification({ name: 'builder', source: 'ui' }, 'running', 'completed', prefs)
+  const shown = () => useNotificationStore.getState().notifications.length
+
+  it('a switch turned back on in Settings beats an old "off" from an earlier version', () => {
+    finish({ 'Agent Complete': true, agent_complete: false, notify_agent_complete: false })
+    expect(shown()).toBe(1)
+  })
+
+  it.each([
+    [{ 'Agent Complete': false, agent_complete: true }],
+    [{ agent_complete: false }],
+    [{ notify_agent_complete: false }],
+  ])('stays quiet for %o', (prefs) => {
+    finish(prefs)
+    expect(shown()).toBe(0)
+  })
+
+  it('the first pop-up waits for the saved switches', async () => {
+    useNotificationStore.setState({ preferencesLoaded: false })
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ notifications: { 'Agent Complete': false, 'Agent Failed': true } } as never)
+    finish()
+    useNotificationStore.getState().addNotification({ name: 'other', source: 'ui' }, 'running', 'failed')
+    expect(shown()).toBe(0)
+    await vi.waitFor(() => expect(shown()).toBe(1))
+    expect(useNotificationStore.getState().notifications[0].agentName).toBe('other')
+    expect(get).toHaveBeenCalledTimes(1)
+    get.mockRestore()
+  })
+
+  it('still shows it when the switches cannot be read', async () => {
+    useNotificationStore.setState({ preferencesLoaded: false })
+    const get = vi.spyOn(api, 'get').mockRejectedValue(new Error('offline'))
+    finish()
+    await vi.waitFor(() => expect(shown()).toBe(1))
+    get.mockRestore()
   })
 })

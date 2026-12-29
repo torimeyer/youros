@@ -477,8 +477,11 @@ WEEK = [
     ("Which meeting?: my next meeting", "Budget review"),
     # What the person wants out of it never decides which meeting it is.
     ("What do you want out of it?: Budget renewal with Priya", "Budget review"),
-    ("Which meeting?: the one with Acme\nWhat do you want out of it?: Budget renewal", "Roadmap call"),
-    ("Which meeting?: Priya", "Roadmap call"),
+    ("Which meeting?: the Roadmap one with Acme\nWhat do you want out of it?: Budget renewal", "Roadmap call"),
+    ("Which meeting?: roadmap sync", "Roadmap call"),
+    # Two meetings with Priya. Picking one would be a guess.
+    ("Which meeting?: Priya", None),
+    ("Which meeting?: the one with Acme", None),
     ("Which meeting?: weekly review", None),
     ("Which meeting?: Globex renewal", None),
     ("Which meeting?: Initech", None),
@@ -492,7 +495,7 @@ async def test_meeting_prep_gets_the_right_meeting_and_none_of_its_private_parts
     text = body.looked_up
     titles = [e["summary"] for e in WEEK if e["summary"] in text]
     assert titles == ([picked] if picked else [])
-    assert ("matches what the person typed" in text) is (picked is None)
+    assert ("what the person typed" in text) is (picked is None)
     assert "SECRET" not in text and "@" not in text and "private" not in text and "home.example" not in text
     if picked == "Budget review":
         assert "someone at globex.com" in text and text.count("a guest without a name") == 2
@@ -523,3 +526,34 @@ async def test_mail_that_cannot_be_written_to_disk_leaves_nothing_behind(launch,
         answer, _row = await launch.start("Inbox Catch-Up")
     assert answer.status_code == 400
     assert list(launch.folder.glob("spawn-*.prompt")) == []
+
+
+def _on(days, hour, title, guests=(PRIYA,)):
+    begins = (datetime.now().astimezone() + timedelta(days=days)).replace(hour=hour, minute=0, second=0, microsecond=0)
+    return {"summary": title, "attendees": list(guests), "start": {"dateTime": begins.isoformat()},
+            "end": {"dateTime": (begins + timedelta(minutes=30)).isoformat()}}
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_is_found_by_its_whole_name_its_day_or_its_time():
+    private = _on(2, 10, "Acme confidential HR discussion", [{"displayName": "Dana Private", "email": "dana@acme.com"}])
+    review, again = _on(2, 11, "Acme weekly review"), _on(4, 11, "Acme weekly review")
+    lunch = _on(3, 13, "Acme lunch")
+    day = datetime.fromisoformat(lunch["start"]["dateTime"])
+
+    async def ask(text, events=(private, review, lunch, again)):
+        with patch("services.google_auth.is_authenticated", return_value=True), patch(
+            "services.calendar.fetch_events_uncached", new=AsyncMock(return_value=list(events))
+        ):
+            return await agent_context._one_meeting(text)
+
+    for text in ("Acme weekly review", "the acme  weekly review", "Acme review"):
+        found = await ask(text)
+        # The same meeting on two days is one meeting. The first one is meant.
+        assert "Acme weekly review" in found and f"{day - timedelta(days=1):%b %-d}" in found, text
+        assert "Dana" not in found and "HR" not in found
+    for text in (f"Acme {day:%A}", f"acme {day:%a}", "acme 1pm"):
+        assert "Acme lunch" in await ask(text), text
+    unclear = await ask("Acme")
+    assert "More than one meeting" in unclear and "HR" not in unclear and "Dana" not in unclear
+    assert "Acme review of plans" in await ask("Acme review of plans", (_on(1, 9, "Acme review of plans and budget"), _on(2, 9, "Acme review of plans")))

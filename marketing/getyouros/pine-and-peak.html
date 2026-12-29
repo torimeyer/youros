@@ -14,7 +14,7 @@
     --border-strong: #bfd0bc;
     --ink: #16261d;
     --ink-muted: #516358;
-    --ink-subtle: #708277;
+    --ink-subtle: #5a6c60;
     --pine: #1f4d36;
     --pine-hover: #173b29;
     --pine-soft: #e6f2eb;
@@ -309,8 +309,8 @@
   }
 
   .month-btn {
-    width: 32px;
-    height: 32px;
+    width: 44px;
+    height: 44px;
     border: 0;
     border-radius: 8px;
     background: transparent;
@@ -374,7 +374,7 @@
 
   .weekdays {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 6px;
     margin-bottom: 6px;
   }
@@ -391,7 +391,7 @@
 
   .calendar-grid {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 6px;
     margin-bottom: 18px;
   }
@@ -440,8 +440,11 @@
     cursor: not-allowed;
   }
 
-  .day-cell.is-unavailable.is-checkout-eligible {
-    cursor: pointer;
+  /* That night is taken, but leaving that morning is fine, so it looks open. */
+  .day-cell.is-checkout-eligible {
+    border-style: dashed;
+    border-color: var(--pine);
+    color: var(--pine);
   }
 
   .day-cell.is-unavailable .day-num {
@@ -687,7 +690,8 @@
     border: 1px solid var(--border);
     color: var(--ink-subtle);
     border-radius: 8px;
-    padding: 5px 10px;
+    min-height: 44px;
+    padding: 5px 14px;
     font: inherit;
     font-size: 12px;
     cursor: pointer;
@@ -706,6 +710,25 @@
     }
     .summary-box {
       grid-template-columns: 1fr;
+    }
+  }
+
+  /* On a phone every day is big enough for a thumb. */
+  @media (max-width: 480px) {
+    .main {
+      padding-left: 8px;
+      padding-right: 8px;
+    }
+    .booking-card {
+      padding-left: 10px;
+      padding-right: 10px;
+    }
+    .weekdays,
+    .calendar-grid {
+      gap: 2px;
+    }
+    .day-cell.is-unavailable .day-sub {
+      letter-spacing: 0;
     }
   }
 </style>
@@ -975,7 +998,13 @@
   var selectedCabinId = CABINS[0].id;
   var checkIn = null;
   var checkOut = null;
-  var bookingCounter = 4820;
+  // Carry on after the highest code already given out, also after a reload.
+  var bookingCounter = Object.keys(bookings).reduce(function (highest, cabinId) {
+    return bookings[cabinId].reduce(function (most, booking) {
+      return Math.max(most, Number(String(booking.code).replace("PP-", "")) || 0);
+    }, highest);
+  }, 4820);
+  var today = toIso(now.getFullYear(), now.getMonth(), now.getDate());
 
   var cabinListEl = document.getElementById("cabin-list");
   var cabinTitleEl = document.getElementById("selected-cabin-title");
@@ -1174,15 +1203,17 @@
           edgeSub.className = "day-sub";
           edgeSub.textContent = checkIn === iso ? "In" : "Out";
           btn.appendChild(edgeSub);
+        } else if (iso < today) {
+          btn.classList.add("is-past");
+          btn.disabled = true;
+          btn.setAttribute("aria-label", formatShort(iso) + ", in the past");
+        } else if (canCheckOutHere) {
+          btn.classList.add("is-checkout-eligible");
+          btn.setAttribute("aria-label", formatShort(iso) + ", available for check-out");
         } else if (booked) {
           btn.classList.add("is-unavailable");
-          if (canCheckOutHere) {
-            btn.classList.add("is-checkout-eligible");
-            btn.setAttribute("aria-label", formatShort(iso) + ", booked overnight, available for check-out");
-          } else {
-            btn.setAttribute("aria-disabled", "true");
-            btn.setAttribute("aria-label", formatShort(iso) + ", unavailable, already reserved");
-          }
+          btn.setAttribute("aria-disabled", "true");
+          btn.setAttribute("aria-label", formatShort(iso) + ", unavailable, already reserved");
           var sub = document.createElement("span");
           sub.className = "day-sub";
           sub.textContent = "Booked";

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { api } from '../lib/api'
+import { subscribePrivacyEpoch } from '../lib/privacyEpoch'
 import {
   isUserSpawnedAgent,
   isSystemMaintenanceAgent,
@@ -58,17 +59,19 @@ const PERSISTENT_TYPE_TO_TOGGLE: Record<string, NotificationToggleCategory> = {
   approval_required: 'approval_needed',
 }
 
+// Newest first. Settings writes the Title Case label, so when it is there it
+// decides. The others are from older versions, and nothing turns them back on.
 const TOGGLE_CATEGORY_PREF_KEYS: Record<NotificationToggleCategory, readonly string[]> = {
-  agent_complete: ['agent_complete', 'Agent Complete', 'notify_agent_complete'],
-  agent_failed: ['agent_failed', 'Agent Failed', 'notify_agent_failed'],
+  agent_complete: ['Agent Complete', 'agent_complete', 'notify_agent_complete'],
+  agent_failed: ['Agent Failed', 'agent_failed', 'notify_agent_failed'],
   agent_needs_input: [
-    'agent_needs_input',
     'Agent Needs Input',
+    'agent_needs_input',
     'needs_input',
     'notify_agent_needs_input',
     'notify_needs_input',
   ],
-  approval_needed: ['approval_needed', 'Approval Needed', 'notify_approval_needed'],
+  approval_needed: ['Approval Needed', 'approval_needed', 'notify_approval_needed'],
 }
 
 function resolveToggleFromMap(
@@ -89,10 +92,8 @@ function isToggleCategoryEnabled(
 ): boolean {
   if (!category || !prefs) return true
   const keys = TOGGLE_CATEGORY_PREF_KEYS[category]
-  for (const key of keys) {
-    if (prefs[key] === false) return false
-  }
-  return true
+  const saved = keys.find((key) => typeof prefs[key] === 'boolean')
+  return saved === undefined || prefs[saved]
 }
 
 export function isAgentStatusNotificationEnabled(
@@ -211,6 +212,8 @@ interface NotificationStore {
   /** Cached Settings notification switches (Title Case or snake_case keys).
    *  Missing keys default to enabled (true). */
   notificationPreferences: NotificationPreferences
+  /** False until the saved switches are known. The first pop-up waits for them. */
+  preferencesLoaded: boolean
   setNotificationPreferences: (prefs: NotificationPreferences | null | undefined) => void
   refreshNotificationPreferences: () => Promise<NotificationPreferences>
   addNotification: (
@@ -245,9 +248,10 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
   persistentToastIds: new Set<string>(),
   lastFeatureLive: null,
   notificationPreferences: {},
+  preferencesLoaded: false,
 
   setNotificationPreferences: (prefs) =>
-    set({ notificationPreferences: prefs ? { ...prefs } : {} }),
+    set({ notificationPreferences: prefs ? { ...prefs } : {}, preferencesLoaded: true }),
 
   refreshNotificationPreferences: async () => {
     if (inFlightPrefsRefresh) return inFlightPrefsRefresh
@@ -278,7 +282,7 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
         if (typeof settings.notify_approval_needed === 'boolean') {
           nextPrefs.notify_approval_needed = settings.notify_approval_needed
         }
-        set({ notificationPreferences: nextPrefs })
+        set({ notificationPreferences: nextPrefs, preferencesLoaded: true })
         return nextPrefs
       } catch {
         return get().notificationPreferences
@@ -290,6 +294,11 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
   },
 
   addNotification: (agent, prevStatus, status, prefsOverride) => {
+    if (!prefsOverride && !get().preferencesLoaded) {
+      // Shown once the switches are known, or with none when they cannot be read.
+      void get().refreshNotificationPreferences().then((prefs) => get().addNotification(agent, prevStatus, status, prefs))
+      return
+    }
     maybeSchedulePrefsRefresh(get().refreshNotificationPreferences)
 
     // Bug 1: never fire "Agent finished" toasts for chat sessions, audit
@@ -332,6 +341,10 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
   },
 
   addPersistentToast: (notif, prefsOverride) => {
+    if (!prefsOverride && !get().preferencesLoaded) {
+      void get().refreshNotificationPreferences().then((prefs) => get().addPersistentToast(notif, prefs))
+      return
+    }
     maybeSchedulePrefsRefresh(get().refreshNotificationPreferences)
 
     // Respect the 4 Settings notification switches for in-app pop-up toasts.
@@ -507,3 +520,10 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
       lastFeatureLive: null,
     }),
 }))
+
+// Another computer, or Demo Mode, has its own switches.
+subscribePrivacyEpoch(() => {
+  useNotificationStore.setState({ notificationPreferences: {}, preferencesLoaded: false })
+  lastPrefsRefreshAt = 0
+  inFlightPrefsRefresh = null
+})

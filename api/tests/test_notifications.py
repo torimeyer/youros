@@ -1002,3 +1002,17 @@ class TestNotificationSettingsToggles:
         assert is_notification_type_enabled("approval:abc123", settings=approval_off) is False
         assert is_notification_type_enabled("tool_approval", settings=approval_off) is False
         assert is_notification_type_enabled("agent_failed", settings=approval_off) is True
+
+
+@pytest.mark.parametrize("settings, enabled", [
+    # Settings writes the first one. An old "off" used to win forever.
+    ({"notifications": {"Agent Complete": True, "agent_complete": False}, "notify_agent_complete": False}, True),
+    ({"notifications": {"Agent Complete": False, "agent_complete": True}}, False),
+    ({"notifications": {"agent_complete": False}}, False),
+    ({"notify_agent_complete": False}, False),
+    ({}, True),
+])
+def test_the_switch_in_settings_decides(settings, enabled):
+    from services.notifications import is_notification_type_enabled
+
+    assert is_notification_type_enabled("agent_complete", settings) is enabled

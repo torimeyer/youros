@@ -124,7 +124,7 @@ async def _calendar() -> str:
 
 
 # How people say "the next one", and words that fit almost any meeting. The
-# second kind only counts when nothing better was typed.
+# second kind may be missing from a title, but only when no title has it.
 _ANY_MEETING = frozenset("a an the my our with one for about on at in and to of next upcoming meeting".split())
 _COMMON = frozenset("call sync chat catch up weekly daily monthly review check team time".split())
 
@@ -136,6 +136,16 @@ _PERSONAL_MAIL = frozenset(
 
 def _words(text: Any) -> set[str]:
     return set(re.findall(r"[^\W_]+", str(text or "").lower())) - _ANY_MEETING
+
+
+def _day_and_time(event: dict) -> str:
+    """The ways a person may point at when it is: Thursday, tomorrow, 3pm."""
+    begins = _when(event.get("start", {}).get("dateTime") or "")
+    if begins is None:
+        return ""
+    days = (begins.date() - datetime.now().astimezone().date()).days
+    near = {0: "today", 1: "tomorrow"}.get(days, "")
+    return f"{begins:%A} {begins:%a} {near} {begins:%-I}{begins:%p}"
 
 
 def _company(guest: dict) -> str:
@@ -150,6 +160,36 @@ def _public_name(guest: dict) -> str:
     if name and "@" not in name:
         return _one_line(name, 60)
     return f"someone at {_company(guest)}" if _company(guest) else "a guest without a name on the invite"
+
+
+def _the_one_meant(typed: set[str], asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, list[dict]] | str":
+    """The meeting someone named, or what to tell them. Never a guess between two."""
+    def title(event: dict) -> str:
+        return " ".join(str(event.get("summary") or "").lower().split())
+
+    def has(words: set[str], event: dict, guests: list[dict]) -> bool:
+        people = " ".join(f"{g.get('displayName', '')} {g.get('email', '')}" for g in guests)
+        return bool(words) and words <= _words(f"{title(event)} {people} {_day_and_time(event)}")
+
+    named = " ".join(asked.lower().split())
+    best = (
+        [m for m in coming if title(m[0]) == named]
+        or [m for m in coming if has(typed, *m)]
+        or [m for m in coming if has(typed - _COMMON, *m)]
+    )
+    if not best:
+        return (
+            "No meeting in the next 7 days matches what the person typed. Do not prepare another one. Tell them, and "
+            "say they can type a word from its name or a guest's name, or leave the box empty for the next meeting."
+        )
+    # A real meeting before an all-day note such as "Alex away".
+    best = [m for m in best if m[0].get("start", {}).get("dateTime")] or best
+    if len({title(event) for event, _ in best}) > 1:
+        return (
+            "More than one meeting in the next 7 days matches what the person typed. Do not prepare any of them. Tell "
+            "them, and say they can type more of its name, or its day."
+        )
+    return best[0]  # the same meeting on several days: the first one
 
 
 async def _one_meeting(asked: str) -> str:
@@ -173,21 +213,11 @@ async def _one_meeting(asked: str) -> str:
         if not _event_time(event) or declined or (ends is not None and ends <= now):
             continue
         coming.append((event, [p for p in people if not p.get("self") and not p.get("resource")]))
-    # A real meeting before an all-day note such as "Alex away".
-    coming.sort(key=lambda e: not e[0].get("start", {}).get("dateTime"))
-
     typed = _words(asked)
-    wanted = typed - _COMMON or typed
-    if wanted:
-        found = next(
-            ((e, guests) for e, guests in coming if wanted <= _words(
-                " ".join([str(e.get("summary") or ""), *(f"{g.get('displayName', '')} {g.get('email', '')}" for g in guests)])
-            )), None)
-        if found is None:
-            return (
-                "No meeting in the next 7 days matches what the person typed. Do not prepare another one. Tell them, and "
-                "say they can type a word from its name or a guest's name, or leave the box empty for the next meeting."
-            )
+    if typed:
+        found = _the_one_meant(typed, asked, coming)
+        if isinstance(found, str):
+            return found
     else:
         found = next(((e, guests) for e, guests in coming if guests and e.get("start", {}).get("dateTime")), None)
         if found is None:

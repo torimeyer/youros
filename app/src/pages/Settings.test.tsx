@@ -2957,6 +2957,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       const selectSections = () =>
         within(screen.getByTestId('settings-menu-select'))
           .getAllByRole('option')
+          .filter((opt) => !(opt as HTMLOptionElement).disabled)
           .map((opt) => (opt as HTMLOptionElement).value)
 
       fireEvent.change(searchInput, { target: { value: 'permissions' } })

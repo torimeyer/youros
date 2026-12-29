@@ -2843,8 +2843,8 @@ export function createDemoChatTurn(
     const chunks = [
       `Demo reply from ${modelLabel}: `,
       `your sample workspace currently has ${openCount} open tasks `,
-      `and ${runningCount} active agent running. `,
-      'Pair your Mac anytime to chat with your real projects and files.',
+      `and ${runningCount} ${runningCount === 1 ? 'agent' : 'agents'} running. `,
+      'Pair your computer anytime to chat with your real projects and files.',
     ]
     chunks.forEach((chunk, i) => {
       emit(210 + i * 50, { type: 'token', data: chunk })

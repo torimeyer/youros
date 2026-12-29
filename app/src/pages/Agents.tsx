@@ -2504,7 +2504,6 @@ export default function Agents() {
   const [coordinationConflicts, setCoordinationConflicts] = useState<ConflictEntry[]>([]);
   const [coordinationEvents, setCoordinationEvents] = useState<CoordinationEventEntry[]>([]);
   const [todayDigest, setTodayDigest] = useState<DigestData | null>(null);
-  const notificationPrefsRef = useRef<Record<string, boolean>>({});
   const [sessionEnrichmentMap, setSessionEnrichmentMap] = useState<Record<string, {
     label?: string;
     activity?: string;
@@ -2798,7 +2797,7 @@ export default function Agents() {
             // the store dedupes on (name, status) so the same terminal
             // transition cannot fire twice (bug 2).
             addNotification(agent, prevStatus, newStatus);
-            tryBrowserNotification(agent.name, newStatus, notificationPrefsRef.current);
+            tryBrowserNotification(agent.name, newStatus, useNotificationStore.getState().notificationPreferences);
             // Auto-switch from Active to Recent so the row moves without
             // requiring a manual tab click or page reload.
             if (activeTabRef.current === "Active" &&
@@ -2860,21 +2859,8 @@ export default function Agents() {
   const fetchPersonaTemplates = async () => {
     let persona = "";
     try {
-      const settings = await api.get<{
-        persona?: string;
-        notifications?: Record<string, boolean>;
-        notify_agent_complete?: boolean;
-        notify_agent_failed?: boolean;
-      }>("/settings");
+      const settings = await api.get<{ persona?: string }>("/settings");
       persona = (settings.persona || "").trim();
-      const nextPrefs: Record<string, boolean> = { ...(settings.notifications || {}) };
-      if (typeof settings.notify_agent_complete === "boolean") {
-        nextPrefs.notify_agent_complete = settings.notify_agent_complete;
-      }
-      if (typeof settings.notify_agent_failed === "boolean") {
-        nextPrefs.notify_agent_failed = settings.notify_agent_failed;
-      }
-      notificationPrefsRef.current = nextPrefs;
     } catch {
       // keep empty persona, will default to pm
     }

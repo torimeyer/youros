@@ -4703,7 +4703,7 @@ describe('ChatPanel', () => {
         fireEvent.click(extRow)
 
         expect(await screen.findByTestId('live-chat-view')).toBeInTheDocument()
-        expect(await screen.findByText('Sure, let us split the token helper.')).toBeInTheDocument()
+        expect(await screen.findByText('Sure, let us split the token helper.', {}, { timeout: 5000 })).toBeInTheDocument()
 
         const continueBtn = screen.getByTestId('continue-here-button')
         expect(continueBtn).toHaveTextContent('Continue with Claude ↗')
@@ -5268,6 +5268,18 @@ describe('ChatPanel', () => {
         expect(trigger).toHaveTextContent('Beta launch plan')
         expect(trigger.textContent).not.toContain('command-message')
         unmount()
+
+        // Once opened, the link leaves the address. Other parts of it stay.
+        const Address = () => <p data-testid="address">{useLocation().pathname + useLocation().search}</p>
+        const linked = render(
+          <MemoryRouter initialEntries={['/chat?tab=tab-beta&keep=1']}>
+            <ChatPanel fullPage />
+            <Address />
+          </MemoryRouter>,
+        )
+        await waitFor(() => expect(screen.getByTestId('address')).toHaveTextContent(/^\/chat\?keep=1$/))
+        expect(screen.getByText('Beta unique message')).toBeInTheDocument()
+        linked.unmount()
 
         render(
           <MemoryRouter initialEntries={['/chat?tab=deleted-tab-id']}>

@@ -377,6 +377,29 @@ async def test_a_question_waiting_on_one_device_can_be_stopped_from_another(chat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["plan_confirm", "plan_revise"])
+async def test_a_plan_cancelled_while_it_waits_never_runs(chat, answer):
+    from services.plan_mode_store import plan_mode_store
+
+    router, turn, _store = chat
+    mac = _AsyncFakeWS()
+    task = asyncio.create_task(router.chat_websocket(mac))
+    waiting = {"messages": [{"role": "user", "content": "hi"}], "tab_id": "tab-2", "model": "claude"}
+    with patch.object(type(plan_mode_store), "consume", return_value=waiting):
+        await mac.inbox.put(_ask())
+        await asyncio.wait_for(turn.started.wait(), 2)
+        await mac.inbox.put({"type": answer, "id": "p", "assistant_message_id": "b1"})
+        await mac.inbox.put({"type": "cancel", "tab_id": "tab-2", "assistant_message_id": "b1"})
+        await asyncio.sleep(0.03)
+        assert mac.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-2"}
+        turn.release.set()
+        await asyncio.sleep(0.05)
+        await mac.inbox.put(None)
+        await asyncio.wait_for(task, 2)
+    assert turn.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_a_question_still_waiting_when_the_phone_drops_is_answered(chat):
     router, turn, store = chat
     phone = _AsyncFakeWS()

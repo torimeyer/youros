@@ -1212,60 +1212,74 @@ function ChatFileQueryBridge({
   return null
 }
 
+/**
+ * Opens the chat a link points at, once, and then takes it out of the address.
+ * Left there, it would pull the person back to that chat after a refresh.
+ */
 function ChatSelectionQueryBridge({
   tabs,
+  activeTabId,
   historyHydrated,
   externalChats,
   onSelectTab,
   onSelectExternalChat,
 }: {
   tabs: ChatTab[]
+  activeTabId: string
   historyHydrated: boolean
   externalChats: LiveChat[]
   onSelectTab: (tabId: string) => void
   onSelectExternalChat: (key: string) => void
 }) {
   const location = useLocation()
-  const appliedRef = useRef<string | null>(null)
+  const navigate = useNavigate()
+  // Opened from the chats saved on this device. The full history can still
+  // replace that choice when it arrives, unless the person moved on first.
+  const early = useRef<{ link: string; tabId: string; movedOn: boolean } | null>(null)
 
   useEffect(() => {
     const params = new URLSearchParams(location.search)
     const tabParam = params.get('tab')?.trim()
     const liveParam = params.get('live')?.trim()
-
-    if (!tabParam && !liveParam) {
-      appliedRef.current = null
-      return
+    const done = () => {
+      early.current = null
+      params.delete('tab')
+      params.delete('live')
+      const rest = params.toString()
+      navigate({ pathname: location.pathname, search: rest ? `?${rest}` : '' }, { replace: true })
     }
 
     if (tabParam) {
-      const token = `${location.key}|${historyHydrated ? 'hydrated' : 'pre'}|tab:${tabParam}`
-      if (appliedRef.current === token) return
+      const opened = early.current?.link === location.key ? early.current : null
+      if (opened && !historyHydrated) {
+        if (activeTabId !== opened.tabId) opened.movedOn = true
+        return
+      }
+      if (opened?.movedOn) return done()
       const match = tabs.find((t) => t.id === tabParam)
       if (!match) return
-      appliedRef.current = token
       onSelectTab(match.id)
+      if (historyHydrated) done()
+      else early.current = { link: location.key, tabId: match.id, movedOn: false }
       return
     }
-
     if (liveParam) {
-      const token = `${location.key}|live:${liveParam}`
-      if (appliedRef.current === token) return
-      const match = externalChats.find(
-        (c) => c.key === liveParam || `${c.source}:${c.id}` === liveParam,
-      )
+      const match = externalChats.find((c) => c.key === liveParam || `${c.source}:${c.id}` === liveParam)
       if (!match) return
-      appliedRef.current = token
       onSelectExternalChat(match.key)
+      done()
     }
   }, [
     location.key,
+    location.pathname,
     location.search,
     tabs,
+    activeTabId,
     historyHydrated,
     externalChats,
     onSelectTab,
     onSelectExternalChat,
+    navigate,
   ])
 
   return null
@@ -5508,6 +5522,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       {fullPage && inRouter && (
         <ChatSelectionQueryBridge
           tabs={tabs}
+          activeTabId={activeTabId}
           historyHydrated={historyHydrated}
           externalChats={recentExternalChats}
           onSelectTab={selectTabFromQuery}
