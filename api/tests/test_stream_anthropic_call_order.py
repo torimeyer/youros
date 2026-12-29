@@ -75,16 +75,11 @@ class TestStreamAnthropicCallOrder:
 
         return log
 
-    async def test_backend_active_before_api_key_claude_code_backend(self):
-        """backend_active fires before resolve_api_key when backend is claude_code."""
+    async def test_subscription_turn_never_looks_up_the_paid_key(self):
+        """A turn on the subscription signals at once and leaves the key alone."""
         log = await self._run_stream(initial_backend="claude_code")
 
-        assert "resolve_api_key" in log
-        ba_idx = next(i for i, e in enumerate(log) if e.startswith("backend_active:"))
-        ak_idx = log.index("resolve_api_key")
-        assert ba_idx < ak_idx, (
-            f"backend_active must precede resolve_api_key; got: {log}"
-        )
+        assert log == ["resolve_backend", "backend_active:claude_code"]
 
     async def test_backend_active_before_api_key_api_backend(self):
         """backend_active fires before resolve_api_key when backend is anthropic_api."""

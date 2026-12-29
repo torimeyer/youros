@@ -3755,10 +3755,33 @@ def _fallback_release_notes(ac_texts: list[str]) -> list[str]:
     return bullets or ["Your feature is built and ready to try."]
 
 
+class _SyncClaude:
+    """Blocking ``messages.create`` on whichever Claude account was chosen.
+
+    Release notes are written from worker threads and plain functions, so
+    each call runs in its own short-lived event loop.
+    """
+
+    class messages:  # noqa: N801 - mirrors the SDK's shape
+        @staticmethod
+        def create(**kwargs):
+            from concurrent.futures import ThreadPoolExecutor
+
+            from services.ai_backend import get_ai_client
+
+            async def _ask():
+                client = await get_ai_client()
+                if client is None:
+                    raise RuntimeError("No Claude account is connected")
+                return await client.messages.create(**kwargs)
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(asyncio.run, _ask()).result()
+
+
 def _make_anthropic_client():
-    """Return an Anthropic client. Raises if the SDK or key is unavailable."""
-    import anthropic as _anthropic
-    return _anthropic.Anthropic()
+    """Return a blocking client for the Claude account the person chose."""
+    return _SyncClaude()
 
 
 def generate_release_notes(spec_title: str, ac_texts: list[str]) -> list[str]:
@@ -3916,10 +3939,12 @@ async def _fresh_verify_spec(spec_path: str) -> dict:
     prompt = _build_fresh_verify_prompt(requirements, test_context)
 
     try:
-        import anthropic as _anthropic
-        client = _anthropic.Anthropic()
-        response = await asyncio.to_thread(
-            client.messages.create,
+        from services.ai_backend import get_ai_client
+
+        client = await get_ai_client()
+        if client is None:
+            raise RuntimeError("No Claude account is connected")
+        response = await client.messages.create(
             model=AC_DRAFT_MODEL,
             max_tokens=400,
             system=(

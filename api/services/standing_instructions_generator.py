@@ -290,15 +290,15 @@ async def suggest_standing_instructions(
     integrations = _read_integration_flags(myos_dir or MYOS_DIR)
     agent_aliases = _read_agent_aliases(myos_dir or MYOS_DIR)
 
-    api_key = await _resolve_api_key()
-    if not api_key:
+    from services.ai_backend import get_ai_client
+
+    client = await get_ai_client(lambda _name: _resolve_api_key())
+    if client is None:
         return _fallback_suggestions(integrations, feedback)
 
     prompt = _build_prompt(chat_samples, feedback, integrations, agent_aliases)
 
     try:
-        import anthropic
-        client = anthropic.AsyncAnthropic(api_key=api_key)
         response = await client.messages.create(
             model=_MODEL,
             max_tokens=500,

@@ -27,6 +27,8 @@ Skip the checklist for single-step jobs and simple questions."""
 MARK = {"pending": " ", "in_progress": "/", "completed": "x"}
 STATUS = {v: k for k, v in MARK.items()}
 ITEM = re.compile(r"^- \[([ xX/])\]\s+(\d+)[.)]\s+(.+)$")
+# "**Plan: Step 5 of 7 (57% done, ...).**" also says where the work is up to.
+STEP = re.compile(r"^\W*(?:Plan:\s*)?Step\s+(\d+)\s+of\s+(\d+)\b", re.IGNORECASE)
 TIME = re.compile(r"\s*\(?~(1|2|3|5)m\)?\s*$")
 
 
@@ -95,6 +97,25 @@ class TaskStream:
         self.fenced = False
         self.todos = []
 
+    def _reach_step(self, step, total):
+        """Reaching step N means the ones before it are done."""
+        if not self.title:
+            saved = read_plan("chat", self.key)
+            if len(saved["todos"]) != total:
+                return False
+            self.title, self.todos = saved["title"], saved["todos"]
+        if len(self.todos) != total or not 1 <= step <= total:
+            return False
+        before = [t["status"] for t in self.todos]
+        for i, item in enumerate(self.todos, 1):
+            if i < step:
+                item["status"] = "completed"
+            elif i == step:
+                item["status"] = "in_progress"
+            elif item["status"] == "in_progress":
+                item["status"] = "pending"
+        return before != [t["status"] for t in self.todos]
+
     def consume(self, frame):
         kind = frame.get("type")
         changed = False
@@ -121,6 +142,8 @@ class TaskStream:
                     self.todos = []
                     changed = False
                     self.group = ""
+                elif m := STEP.match(line):
+                    changed = self._reach_step(int(m[1]), int(m[2])) or changed
                 elif self.title and line.startswith("## "):
                     self.group = line[3:][:120]
                 elif m := ITEM.match(line):

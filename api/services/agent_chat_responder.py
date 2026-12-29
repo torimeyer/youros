@@ -155,11 +155,13 @@ async def generate_reply(
         return None
 
     try:
-        api_key = await _resolve_api_key("anthropic_api_key")
+        from services.ai_backend import ClaudeCliClient, resolve_ai_backend
+
+        backend = await resolve_ai_backend(_resolve_api_key)
     except Exception as exc:
         logger.debug("agent_chat_responder: key lookup failed: %s", exc)
         return None
-    if not api_key:
+    if backend["kind"] != "claude_code" and not backend["api_key"]:
         return None
 
     messages = _build_conversation_messages(
@@ -168,7 +170,11 @@ async def generate_reply(
     system = _build_system_prompt(agent_name, agent_task)
 
     try:
-        client = _get_anthropic_client(api_key)
+        client = (
+            ClaudeCliClient()
+            if backend["kind"] == "claude_code"
+            else _get_anthropic_client(backend["api_key"])
+        )
         response = await asyncio.wait_for(
             _anthropic_retry_call(
                 lambda: client.messages.create(

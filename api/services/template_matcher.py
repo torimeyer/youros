@@ -366,10 +366,11 @@ async def match_template(
                 return _with_reason(tpl, "ai_cached")
         return None
 
-    # Resolve API key if not provided.
+    # No key handed over: only use one when the account choice allows it.
     if api_key is None:
+        from services.ai_backend import resolve_ai_backend
         from services.ostk_secrets import get_anthropic_key
-        api_key = await get_anthropic_key()
+        api_key = (await resolve_ai_backend(lambda _name: get_anthropic_key()))["api_key"]
     if not api_key:
         # No classifier available. Cache NONE so we do not try again this
         # process lifetime for the same message.

@@ -1345,3 +1345,34 @@ def _never_run_the_real_antigravity(monkeypatch):
     antigravity_provider.forget_status()
     yield
     antigravity_provider.forget_status()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_claude_for_background_jobs(monkeypatch):
+    """Keep tests from asking the real Claude on a signed-in computer.
+
+    Background jobs use the person's subscription first, so on a developer's
+    own machine an unpatched test would send a real message. Tests that want
+    the subscription route patch ``services.ai_backend.ClaudeCliClient`` or
+    ``claude_code_provider.complete`` themselves.
+    """
+    import services.ai_backend as _ai
+    from services import chat_providers as _cp
+
+    real_choice = _cp._resolve_chat_backend
+
+    async def _choice(resolve_key=None):
+        if _cp._resolve_chat_backend is real_choice and not _cp._subscription_chosen():
+            from services import claude_code_provider as _cc
+
+            if _cc.is_claude_code_available is _real_available:
+                lookup = resolve_key or _cp._resolve_api_key
+                return {"kind": "anthropic_api", "api_key": await lookup("anthropic_api_key")}
+        return await _real_resolve(resolve_key)
+
+    from services import claude_code_provider as _cc0
+
+    _real_available = _cc0.is_claude_code_available
+    _real_resolve = _ai.resolve_ai_backend
+    monkeypatch.setattr(_ai, "resolve_ai_backend", _choice)
+    yield

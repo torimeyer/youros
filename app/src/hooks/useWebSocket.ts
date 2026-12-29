@@ -39,7 +39,19 @@ const RECONNECT_CAP_MS = 16000
 // a visible error so the user is not left staring at a frozen chat panel.
 export const RECONNECT_MAX_ATTEMPTS = 10
 
-export function useWebSocket(path: string, autoConnect = false) {
+export interface UseWebSocketOptions {
+  /**
+   * The server finishes and saves a reply even when this connection drops, so
+   * a drop is news ('connection_lost', then 'connection_restored'), not an
+   * error. Only giving up after every retry is an error.
+   */
+  repliesSurviveDrops?: boolean
+}
+
+export function useWebSocket(path: string, autoConnect = false, options: UseWebSocketOptions = {}) {
+  const repliesSurviveDrops = options.repliesSurviveDrops === true
+  // True from a drop until the next successful connect.
+  const droppedRef = useRef(false)
   const [isConnected, setIsConnected] = useState(false)
   const [lastMessage, setLastMessage] = useState<WSMessage | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
@@ -114,6 +126,14 @@ export function useWebSocket(path: string, autoConnect = false) {
     }
     clearReconnectTimer()
 
+    const sayDropped = () => {
+      if (droppedRef.current) return
+      droppedRef.current = true
+      flushSync(() => {
+        setLastMessage({ type: 'connection_lost' })
+      })
+    }
+
     const scheduleReconnect = (emitTransientError: boolean) => {
       if (reconnectTimerRef.current !== null) return
       // Count this as a failed connect/drop attempt.
@@ -137,7 +157,9 @@ export function useWebSocket(path: string, autoConnect = false) {
         reconnectTimerRef.current = null
         connect()
       }, delay)
-      if (emitTransientError) {
+      if (repliesSurviveDrops) {
+        sayDropped()
+      } else if (emitTransientError) {
         flushSync(() => {
           setLastMessage({ type: 'error', data: 'Connection error. Please try again.' })
         })
@@ -161,6 +183,12 @@ export function useWebSocket(path: string, autoConnect = false) {
         // Successful connect: reset the failure counter.
         reconnectAttemptsRef.current = 0
         setIsConnected(true)
+        if (droppedRef.current) {
+          droppedRef.current = false
+          flushSync(() => {
+            setLastMessage({ type: 'connection_restored' })
+          })
+        }
         // Flush any sends that were queued while the socket was still
         // connecting. Mark the stream as in progress for each so a mid-turn
         // drop becomes a real error instead of a silent done.
@@ -198,13 +226,17 @@ export function useWebSocket(path: string, autoConnect = false) {
         } else if (!streamEndedRef.current) {
           // Case 2: mid-stream drop.
           streamEndedRef.current = true
-          flushSync(() => {
-            setLastMessage({
-              type: 'error',
-              data: 'Connection dropped before the response finished. Please try again.',
+          if (repliesSurviveDrops) {
+            sayDropped()
+          } else {
+            flushSync(() => {
+              setLastMessage({
+                type: 'error',
+                data: 'Connection dropped before the response finished. Please try again.',
+              })
             })
-          })
-        } else {
+          }
+        } else if (!repliesSurviveDrops) {
           // Case 3: idle close, no server events received at all.
           flushSync(() => {
             setLastMessage({ type: 'done' })
@@ -346,7 +378,7 @@ export function useWebSocket(path: string, autoConnect = false) {
         streamEndedRef.current = true
         scheduleReconnect(true)
       })
-  }, [clearReconnectTimer])
+  }, [clearReconnectTimer, repliesSurviveDrops])
 
   const disconnect = useCallback(() => {
     wantsConnectionRef.current = false

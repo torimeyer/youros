@@ -4103,9 +4103,10 @@ class TestTerminalTrackingWsSendFailure:
         inner = _RaisingWS()
         tracked = _TerminalTrackingWS(inner, tab_id="t")
 
-        # Try to send a done frame. The inner send raises.
-        with pytest.raises(RuntimeError):
-            await tracked.send_json({"type": "done"})
+        # Try to send a done frame. The inner send raises. That must not end
+        # the reply: the turn goes on, and only this connection is given up on.
+        await tracked.send_json({"type": "done"})
+        assert tracked.client_gone is True
 
         # Bug today: terminal_sent is True even though no frame reached
         # the client. The fix flips it only AFTER the inner send

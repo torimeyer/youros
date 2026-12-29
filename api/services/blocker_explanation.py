@@ -120,8 +120,10 @@ async def generate_explanation(
     Returns None if no API key is available, the call fails, or the
     response is empty. The caller should treat None as "skip this field".
     """
-    api_key = await _resolve_api_key()
-    if not api_key:
+    from services.ai_backend import get_ai_client
+
+    client = await get_ai_client(lambda _name: _resolve_api_key())
+    if client is None:
         return None
 
     blocker_desc = (blocker_description or "").strip() or "(no description)"
@@ -139,8 +141,6 @@ async def generate_explanation(
     )
 
     try:
-        import anthropic
-        client = anthropic.AsyncAnthropic(api_key=api_key)
         response = await client.messages.create(
             model=_MODEL,
             max_tokens=120,

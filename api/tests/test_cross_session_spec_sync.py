@@ -1263,8 +1263,8 @@ async def test_body_save_opened_before_a_report_cannot_erase_its_checkmarks(
 
 
 @pytest.mark.asyncio
-async def test_repo_list_names_the_parent_of_every_worktree(client, isolated_sync_env, monkeypatch):
-    """The Specs picker collapses worktree copies using these fields."""
+async def test_repo_list_names_the_parent_and_leaves_out_worktree_copies(client, isolated_sync_env, monkeypatch):
+    """Projects lists each project once. A worktree copy only shows while it is the active one."""
     repo_a = isolated_sync_env["repo_a"]
     monkeypatch.setattr(projects_router, "TORIOS_DIR", repo_a.parent)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: isolated_sync_env["home"]))
@@ -1276,7 +1276,11 @@ async def test_repo_list_names_the_parent_of_every_worktree(client, isolated_syn
     worktree = str(isolated_sync_env["worktree_a"].resolve())
     beta = str(isolated_sync_env["repo_b"].resolve())
     assert by_path[parent]["canonical_repo_path"] == parent
-    assert by_path[worktree]["canonical_repo_path"] == parent
-    assert by_path[worktree]["target_branch"] == "main"
+    assert worktree not in by_path
     assert by_path[beta]["canonical_repo_path"] == beta
     assert by_path[beta]["target_branch"] == "develop"
+
+    monkeypatch.setattr(projects_router, "get_active_repo_path", lambda: Path(worktree))
+    resp = await client.get("/api/projects/repos")
+    active = next(r for r in resp.json()["repos"] if r["path"] == worktree)
+    assert active["canonical_repo_path"] == parent and active["target_branch"] == "main"

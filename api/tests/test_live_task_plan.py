@@ -232,3 +232,33 @@ async def test_handoff_passes_unfinished_checklist_steps_to_successor(tmp_path, 
     finally:
         agents_mod.agent_metadata.clear()
         agents_mod.agent_metadata.update(saved_meta)
+
+
+@pytest.mark.asyncio
+async def test_step_headings_count_too(tmp_path, monkeypatch):
+    """Tori's phone said 0 of 7 because only checkbox lines were counted."""
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    ws = _TerminalTrackingWS(AsyncMock(), tab_id="t")
+    steps = "".join(f"- [ ] {n}. Step number {n} (~1m)\n" for n in range(1, 8))
+    await ws.send_json({"type": "token", "data": "# Task: TestFlight\n" + steps})
+    await ws.send_json({"type": "token", "data": "**Plan: Step 5 of 7 (57% done, ~5m for archive).** Building.\n"})
+    assert [t["status"] for t in read_plan("chat", "t")["todos"]] == ["completed"] * 4 + ["in_progress"] + ["pending"] * 2
+
+    # A later message, with no title, carries on from the saved list.
+    later = _TerminalTrackingWS(AsyncMock(), tab_id="t")
+    await later.send_json({"type": "token", "data": "**Plan: Step 7 of 7 (86% done).**\n"})
+    assert [t["status"] for t in read_plan("chat", "t")["todos"]] == ["completed"] * 6 + ["in_progress"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "Step 2 of 3 is where people get stuck.\n",
+    "Plan: Step 9 of 7\n",
+    "```\nPlan: Step 5 of 7\n```\n",
+])
+async def test_other_mentions_of_steps_change_nothing(tmp_path, monkeypatch, text):
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    ws = _TerminalTrackingWS(AsyncMock(), tab_id="t")
+    steps = "".join(f"- [ ] {n}. Step number {n} (~1m)\n" for n in range(1, 8))
+    await ws.send_json({"type": "token", "data": "# Task: TestFlight\n" + steps + text})
+    assert {t["status"] for t in read_plan("chat", "t")["todos"]} == {"pending"}

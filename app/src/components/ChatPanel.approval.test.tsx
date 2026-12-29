@@ -4,8 +4,8 @@
  * The backend replies to a risky tool call with a preview containing
  * `[approval_required tool=<name> approval_id=<id>]`. ChatPanel must show the
  * exact command or email with Approve and Deny buttons (never a native
- * browser dialog), call the approval endpoint, and then automatically send a
- * follow-up chat message so the model retries the tool with the approval id.
+ * browser dialog) and call the approval endpoint. The server runs the action
+ * once, and the chat carries on by itself with the result.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
@@ -23,6 +23,23 @@ vi.mock('../lib/api', () => ({
     delete: vi.fn().mockResolvedValue({}),
   },
 }))
+
+const { mockApiFetch } = vi.hoisted(() => ({ mockApiFetch: vi.fn() }))
+vi.mock('../lib/remoteCsrf', async (original) => ({
+  ...(await original<typeof import('../lib/remoteCsrf')>()),
+  apiFetch: mockApiFetch,
+}))
+
+const reply = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+/** The record the server hands to one device after an action finishes. */
+function finished(extra: Record<string, unknown> = {}) {
+  return {
+    approval_id: 'abc123', chat_id: null, tool: 'run_command', summary: 'Run command: rm -rf build',
+    purpose: 'Clear the old build', status: 'completed', succeeded: true, execution_result: 'Exit code: 0', ...extra,
+  }
+}
 
 vi.mock('./MemoryPill', () => ({ default: () => null }))
 
@@ -77,7 +94,9 @@ function runTurn(
 describe('ChatPanel tool approval card', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockPost.mockResolvedValue({ ok: true })
+    mockPost.mockResolvedValue({ ok: true, status: 'completed', succeeded: true })
+    mockApiFetch.mockImplementation(async (url: string) =>
+      url.endsWith('/follow-up') ? reply(finished()) : reply({}, 404))
     uuidCounter = 0
     mockLastMessage = null
     localStorage.clear()
@@ -163,7 +182,7 @@ describe('ChatPanel tool approval card', () => {
     expect(card.textContent).toContain('"channel":"general"')
   })
 
-  it('Approve calls the approve endpoint, then auto-sends a follow-up carrying the approval id', async () => {
+  it('Approve runs it on the computer once, then the chat carries on with the result', async () => {
     const { rerender } = render(<ChatPanel />)
     runTurn(rerender, 'run_command', { command: 'rm -rf build' }, 'abc123')
     mockSend.mockClear()
@@ -171,15 +190,43 @@ describe('ChatPanel tool approval card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
 
     await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1))
-    expect(mockPost).toHaveBeenCalledWith('/chat/tool-approvals/abc123/approve')
+    expect(mockPost).toHaveBeenCalledWith('/chat/tool-approvals/abc123/approve', { continue_execution: true })
     const payload = mockSend.mock.calls[0][0] as { messages: { role: string; content: string }[] }
     const last = payload.messages[payload.messages.length - 1]
     expect(last.role).toBe('user')
-    expect(last.content).toContain('run_command')
-    expect(last.content).toContain('approval_id=abc123')
-    // Buttons are gone once decided.
+    expect(last.content).toContain('already run once')
+    expect(last.content).toContain('Exit code: 0')
+    expect(last.content).not.toContain('approval_id=')
+    // Tori sees one short line, not the message written for the assistant.
+    expect(screen.getByTestId('chat-note')).toHaveTextContent('Approved: Clear the old build')
+    expect(screen.queryByText(/already run once/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
-    expect(screen.getByTestId('tool-approval-card').textContent).toContain('Approved')
+    expect(screen.getByTestId('tool-approval-card')).toHaveTextContent('Done.')
+  })
+
+  it('says plainly when an approved action failed, and tells the assistant', async () => {
+    const error = "'App.xcworkspace' does not exist."
+    mockPost.mockResolvedValue({ ok: true, status: 'failed', succeeded: false, execution_error: error })
+    mockApiFetch.mockResolvedValue(reply(finished({ status: 'failed', succeeded: false, execution_error: error })))
+    const { rerender } = render(<ChatPanel />)
+    runTurn(rerender, 'run_command', { command: 'build' }, 'abc123')
+    mockSend.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId('tool-approval-card')).toHaveTextContent(`That didn't work. ${error}`)
+    expect(screen.getByTestId('chat-note')).toHaveTextContent("Approved, but it didn't work")
+    const { messages } = mockSend.mock.calls[0][0] as { messages: { content: string }[] }
+    expect(messages[messages.length - 1].content).toContain(`it failed. ${error}`)
+  })
+
+  it('stays quiet when another device already carried the chat on', async () => {
+    mockApiFetch.mockResolvedValue(reply({ detail: 'already reported' }, 409))
+    const { rerender } = render(<ChatPanel />)
+    runTurn(rerender, 'run_command', { command: 'rm -rf build' }, 'abc123')
+    mockSend.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(screen.getByTestId('tool-approval-card')).toHaveTextContent('Done.'))
+    expect(mockSend).not.toHaveBeenCalled()
   })
 
   it('Deny calls the deny endpoint and tells the model not to run it', async () => {

@@ -49,35 +49,24 @@ denyMessage = "Tools are disabled during read-only text drafting."
 """
 
 
-async def resolve_ai_backend() -> dict:
+async def resolve_ai_backend(resolve_key: Any = None) -> dict:
     """Return ``{"kind": str, "api_key": str}`` for the configured backend.
+
+    Background work follows the same choice as chat replies: a subscription
+    is used first, and a paid key only when it is the person's sole sign-in,
+    they picked it, or they allowed it to step in.
 
     ``kind`` is one of ``"claude_code"`` or ``"anthropic_api"``.
     ``api_key`` is the resolved Anthropic key (empty string when
     ``kind == "claude_code"``).
     """
-    from services.settings_store import settings_store
-    from services.chat_providers import _resolve_api_key
-    from services import claude_code_provider
+    from services import chat_providers
 
-    pref = str(settings_store.get("chat_backend_preference", "auto") or "auto").lower()
-
-    if pref == "claude_code":
+    if await chat_providers._resolve_chat_backend() == "claude_code":
         return {"kind": "claude_code", "api_key": ""}
-
-    if pref == "anthropic_api":
-        api_key = await _resolve_api_key("anthropic_api_key")
-        return {"kind": "anthropic_api", "api_key": api_key}
-
-    # auto: API key first, then CLI, then signal "nothing available"
-    api_key = await _resolve_api_key("anthropic_api_key")
-    if api_key:
-        return {"kind": "anthropic_api", "api_key": api_key}
-    if await claude_code_provider.is_claude_code_available():
-        return {"kind": "claude_code", "api_key": ""}
-    # Neither available: return anthropic_api with empty key so callers
-    # detect "no backend" via get_ai_client() returning None.
-    return {"kind": "anthropic_api", "api_key": ""}
+    # An empty key means "no backend": get_ai_client() then returns None.
+    lookup = resolve_key or chat_providers._resolve_api_key
+    return {"kind": "anthropic_api", "api_key": await lookup("anthropic_api_key")}
 
 
 # ---------------------------------------------------------------------------
@@ -150,9 +139,12 @@ class ClaudeCliClient:
 # ---------------------------------------------------------------------------
 
 
-async def get_ai_client() -> Optional[Any]:
-    """Return a client for AI calls, or None when no backend is reachable."""
-    backend = await resolve_ai_backend()
+async def get_ai_client(resolve_key: Any = None) -> Optional[Any]:
+    """Return a client for AI calls, or None when no backend is reachable.
+
+    ``resolve_key`` lets a caller supply its own key lookup.
+    """
+    backend = await resolve_ai_backend(resolve_key)
 
     if backend["kind"] == "claude_code":
         return ClaudeCliClient()

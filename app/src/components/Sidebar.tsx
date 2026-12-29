@@ -748,7 +748,7 @@ export function Sidebar() {
       demoMode
         ? 'h-[calc(100dvh-2rem-env(safe-area-inset-top,0px))] fixed top-[calc(2rem+env(safe-area-inset-top,0px))] pt-6'
         : 'h-dvh fixed top-0 pt-[calc(1.5rem+env(safe-area-inset-top,0px))]'
-    } ${sidebarPosition === 'right' ? 'right-0 border-l' : 'left-0 border-r'} youros-sidebar-surface shadow-2xl flex flex-col pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-50 transition-transform duration-200 ${mobileOpen ? 'translate-x-0' : sidebarPosition === 'right' ? 'translate-x-full' : '-translate-x-full'} lg:translate-x-0`}>
+    } ${sidebarPosition === 'right' ? 'right-0 border-l' : 'left-0 border-r'} youros-sidebar-surface ${mobileOpen ? 'shadow-2xl' : 'shadow-none'} lg:shadow-2xl flex flex-col pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-50 transition-transform duration-200 ${mobileOpen ? 'translate-x-0' : sidebarPosition === 'right' ? 'translate-x-full' : '-translate-x-full'} lg:translate-x-0`}>
       {/* Resize handle (hidden on mobile) */}
       <div
         onMouseDown={handleSidebarMouseDown}

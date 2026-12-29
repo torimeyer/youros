@@ -17,6 +17,7 @@ Lifecycle and scope notes:
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import copy
 import hashlib
@@ -245,6 +246,8 @@ def _public_view(entry: dict[str, Any]) -> dict[str, Any]:
         "status": entry["status"],
         "summary": entry["summary"],
         "full_action": entry.get("full_action") or entry["summary"],
+        "purpose": entry.get("purpose") or "",
+        "succeeded": entry.get("succeeded"),
         "chat_id": entry.get("chat_id"),
         "run_id": entry.get("run_id"),
         "created": entry["created"],
@@ -341,7 +344,10 @@ def _format_execution_result(result: Any) -> Any:
         return None
     if isinstance(result, str):
         if len(result) > _RESULT_PREVIEW_LIMIT:
-            return result[: _RESULT_PREVIEW_LIMIT - 3] + "..."
+            # The end matters most: it holds the error and the exit code.
+            head = _RESULT_PREVIEW_LIMIT // 4
+            tail = _RESULT_PREVIEW_LIMIT - head - 5
+            return f"{result[:head]}\n...\n{result[-tail:]}"
         return result
     if isinstance(result, (bool, int, float)):
         return result
@@ -357,13 +363,32 @@ def _format_execution_result(result: Any) -> Any:
         return text
 
 
+_EXIT_CODE = re.compile(r"(?:^|\n)Exit code: (-?\d+)\s*$")
+
+
+def _tool_failed(tool: str, result: Any) -> bool:
+    """True when a tool came back with a failure instead of raising one."""
+    if not isinstance(result, str):
+        return False
+    text = result.strip()
+    if tool == "run_command":
+        if code := _EXIT_CODE.search(text):
+            return code[1] != "0"
+        if re.search(r"Command timed out after \d+ seconds$", text):
+            return True
+    return text.startswith("Error")
+
+
+def _plain_name(entry: dict[str, Any]) -> str:
+    return entry.get("purpose") or entry["summary"]
+
+
 def _append_chat_outcome(
     *,
     chat_id: str | None,
     approval_id: str,
-    summary: str,
-    status: str,
-    execution_result: Any,
+    name: str,
+    succeeded: bool,
     execution_error: str | None,
 ) -> None:
     """Fail-safe note in chat history so Mac, iPhone, and iPad all see the outcome."""
@@ -372,19 +397,12 @@ def _append_chat_outcome(
     try:
         from services import chat_history_store as chs
 
-        if status == "completed":
-            result_snippet = ""
-            if execution_result is not None:
-                result_text = (
-                    execution_result
-                    if isinstance(execution_result, str)
-                    else json.dumps(execution_result, default=str)
-                )
-                result_snippet = f"\n\nResult: {_truncate_line(result_text, 400)}"
-            content = f"Approved and completed: {summary}{result_snippet}"
+        if succeeded:
+            content = f"Done: {name}"
         else:
-            err_text = _truncate_line(execution_error or "Unknown error", 300)
-            content = f"Approved action failed: {summary}\n\nError: {err_text}"
+            content = f"That didn't work: {name}"
+            if execution_error:
+                content += f"\n\n{_truncate_line(execution_error, 300)}"
 
         chs.append_server_turn(
             tab_id=chat_id,
@@ -407,6 +425,7 @@ def request_approval(
     chat_id: str | None = None,
     run_id: str | None = None,
     summary: str | None = None,
+    purpose: str = "",
     on_approve: Callable[[], Awaitable[Any] | Any] | None = None,
 ) -> str:
     """Register a pending action and return its approval id (not yet approved)."""
@@ -429,6 +448,7 @@ def request_approval(
         "run_id": run_id,
         "summary": resolved_summary,
         "full_action": resolved_full_action,
+        "purpose": _truncate_line(purpose, 90) if isinstance(purpose, str) and purpose.strip() else "",
         "args": safe_args,
         "created": now,
         "expires_at": now + APPROVAL_TTL_SECONDS,
@@ -594,7 +614,6 @@ async def approve_and_continue(
         tool = entry["tool"]
         args = copy.deepcopy(entry["args"])
         chat_id = entry.get("chat_id")
-        summary = entry["summary"]
 
     # Execute outside the lock so other approval operations never stall.
     try:
@@ -613,54 +632,87 @@ async def approve_and_continue(
             finally:
                 _active_headless_approval_id.reset(token)
 
-        safe_result = _format_execution_result(raw_result)
-        done_at = time.time()
-        with _lock:
-            current = _pending.pop(approval_id, entry)
-            current["status"] = "completed"
-            current["execution_result"] = safe_result
-            current["execution_error"] = None
-            _store_decided_unlocked(current, done_at)
-
-        _append_chat_outcome(
-            chat_id=chat_id,
-            approval_id=approval_id,
-            summary=summary,
-            status="completed",
-            execution_result=safe_result,
-            execution_error=None,
-        )
-        return {
-            "ok": True,
-            "approval_id": approval_id,
-            "status": "completed",
-            "execution_result": safe_result,
-        }
+        error = _failure_line(raw_result) if _tool_failed(tool, raw_result) else None
+        result = _format_execution_result(raw_result)
+    except asyncio.CancelledError:
+        _finish(approval_id, entry, chat_id, None, "yourOS closed before this finished.")
+        raise
     except Exception as exc:
-        err_msg = str(exc) or exc.__class__.__name__
-        done_at = time.time()
-        with _lock:
-            current = _pending.pop(approval_id, entry)
-            current["status"] = "failed"
-            current["execution_result"] = None
-            current["execution_error"] = err_msg
-            _store_decided_unlocked(current, done_at)
+        result, error = None, str(exc) or exc.__class__.__name__
+    return _finish(approval_id, entry, chat_id, result, error)
 
-        _append_chat_outcome(
-            chat_id=chat_id,
-            approval_id=approval_id,
-            summary=summary,
-            status="failed",
-            execution_result=None,
-            execution_error=err_msg,
-        )
-        return {
-            "ok": True,
-            "approval_id": approval_id,
-            "status": "failed",
-            "execution_result": None,
-            "execution_error": err_msg,
-        }
+
+def _failure_line(result: str) -> str:
+    """The most useful line of a failed command: its last error, or its last line."""
+    lines = [line.strip() for line in result.splitlines() if line.strip()]
+    said = [line for line in lines if not line.startswith(("Exit code:", "STDERR:"))]
+    errors = [line for line in said if re.search(r"\b(error|failed|not found|denied)\b", line, re.IGNORECASE)]
+    return _truncate_line((errors or said or lines or ["It stopped without saying why."])[-1], 300)
+
+
+def _finish(
+    approval_id: str,
+    entry: dict[str, Any],
+    chat_id: str | None,
+    result: Any,
+    error: str | None,
+) -> dict[str, Any]:
+    """Record how an approved action ended, once, and tell the chat."""
+    status = "failed" if error else "completed"
+    with _lock:
+        current = _pending.pop(approval_id, entry)
+        current["status"] = status
+        current["succeeded"] = not error
+        current["execution_result"] = result
+        current["execution_error"] = error
+        _store_decided_unlocked(current, time.time())
+    _append_chat_outcome(
+        chat_id=chat_id,
+        approval_id=approval_id,
+        name=_plain_name(entry),
+        succeeded=not error,
+        execution_error=error,
+    )
+    outcome: dict[str, Any] = {
+        "ok": True,
+        "approval_id": approval_id,
+        "status": status,
+        "succeeded": not error,
+        "execution_result": result,
+    }
+    if error:
+        outcome["execution_error"] = error
+    return outcome
+
+
+_running: dict[str, asyncio.Task] = {}
+
+
+async def approve_and_run(approval_id: str, *, wait: float = 5.0) -> dict[str, Any]:
+    """Approve, run once on this computer, and answer soon either way.
+
+    A phone can lose its connection during a long build, so the work belongs
+    to the server. Quick actions finish within ``wait`` seconds and return
+    their result; longer ones return ``executing`` and are followed with
+    ``get_status``.
+    """
+    task = asyncio.create_task(approve_and_continue(approval_id, headless=True))
+    _running[approval_id] = task
+    task.add_done_callback(lambda _t: _running.pop(approval_id, None))
+    done, _ = await asyncio.wait({task}, timeout=wait)
+    if done:
+        return task.result()
+    return {"ok": True, "approval_id": approval_id, "status": "executing", "execution_result": None}
+
+
+def claim_follow_up(approval_id: str) -> dict[str, Any] | None:
+    """Hand the finished result to one device, once, so the chat carries on once."""
+    with _lock:
+        entry = _decided.get(approval_id)
+        if entry is None or entry["status"] not in ("completed", "failed") or entry.get("_followed_up"):
+            return None
+        entry["_followed_up"] = True
+        return _public_view(entry)
 
 
 def list_pending() -> list[dict[str, Any]]:

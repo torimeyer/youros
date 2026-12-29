@@ -15,7 +15,10 @@ export interface TaskPlan {
 }
 
 export function TodoListPanel({ title, todos }: TaskPlan) {
-  const [open, setOpen] = useState(true)
+  // On a phone the full list hides the conversation, so it starts as one line.
+  const [open, setOpen] = useState(
+    () => !(typeof window !== 'undefined' && window.matchMedia?.('(max-width: 1023px)')?.matches),
+  )
   const list = useRef<HTMLOListElement>(null)
   const current = todos.findIndex(t => t.status === 'in_progress')
   useEffect(() => {
@@ -41,6 +44,11 @@ export function TodoListPanel({ title, todos }: TaskPlan) {
         <span role="status" className="block text-xs mt-1 text-slate-600 dark:text-slate-300">
           {done} of {todos.length} steps done ({Math.round(100 * done / todos.length)}%), {left.length} left, ~{minutes}m remaining
         </span>
+        {!open && current >= 0 && (
+          <span data-testid="current-step" className="block truncate text-xs mt-1 text-slate-800 dark:text-slate-100">
+            Now: {todos[current].activeForm || todos[current].subject}
+          </span>
+        )}
         <progress aria-label="Steps completed" value={done} max={todos.length} className="block w-full h-1 mt-2 accent-pink-500" />
       </button>
       {open && <ol ref={list} className="relative min-h-0 overflow-y-auto px-3 pb-3 text-sm">

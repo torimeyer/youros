@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 import shlex
+import shutil
 import socket
 import subprocess
 from pathlib import Path, PurePosixPath
@@ -25,7 +26,96 @@ from config import PROJECT_ROOT
 from services.youros_paths import youros_home
 
 WORKSPACE = PROJECT_ROOT
-COMMAND_TIMEOUT = 120  # seconds
+COMMAND_TIMEOUT = 120  # seconds, for commands nobody had to approve
+APPROVED_COMMAND_TIMEOUT = 45 * 60  # an approved app build can take a while
+_OUTPUT_HEAD = 6_000
+_OUTPUT_TAIL = 24_000
+
+
+def _command_folder() -> Path:
+    """Where commands run and searches start.
+
+    The installed app must never treat its own program folder as the
+    person's project, so it uses the active project instead.
+    """
+    from services.app_paths import is_inside_app_bundle
+
+    if not is_inside_app_bundle(WORKSPACE):
+        return Path(WORKSPACE)
+    from config import get_active_repo_path
+
+    return Path(get_active_repo_path())
+
+
+class _BoundedOutput:
+    """Keeps the start and the end of a long output, dropping the middle."""
+
+    def __init__(self) -> None:
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.dropped = 0
+
+    def add(self, chunk: bytes) -> None:
+        room = _OUTPUT_HEAD - len(self.head)
+        if room > 0:
+            self.head += chunk[:room]
+            chunk = chunk[room:]
+        self.tail += chunk
+        extra = len(self.tail) - _OUTPUT_TAIL
+        if extra > 0:
+            del self.tail[:extra]
+            self.dropped += extra
+
+    def text(self) -> str:
+        middle = f"\n... ({self.dropped} characters left out) ...\n" if self.dropped else ""
+        return self.head.decode(errors="replace") + middle + self.tail.decode(errors="replace")
+
+
+def _stop_command(proc: Any) -> None:
+    """Stop a command and everything it started."""
+    import signal
+
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+async def _finish_command(proc: Any, timeout: float) -> str:
+    """Collect a command's output and exit code. Never leaves it running."""
+    out, err = _BoundedOutput(), _BoundedOutput()
+
+    async def _drain(stream: Any, into: _BoundedOutput) -> None:
+        while chunk := await stream.read(65_536):
+            into.add(chunk)
+
+    async def _all() -> int:
+        await asyncio.gather(_drain(proc.stdout, out), _drain(proc.stderr, err))
+        return await proc.wait()
+
+    timed_out = False
+    code: Optional[int] = None
+    try:
+        code = await asyncio.wait_for(_all(), timeout=timeout)
+    except asyncio.TimeoutError:
+        timed_out = True
+        _stop_command(proc)
+        await proc.wait()
+    except asyncio.CancelledError:
+        _stop_command(proc)
+        raise
+    parts = [text for text in (out.text(),) if text]
+    if errors := err.text():
+        parts.append(f"STDERR:\n{errors}")
+    if timed_out:
+        parts.append(f"Command timed out after {int(timeout)} seconds")
+    else:
+        # With pipefail, "command | head" ends as 141 when head has enough.
+        parts.append(f"Exit code: {0 if code == 141 else code}")
+    return "\n".join(parts)
 
 # Tools that mutate files, workspace state, external services, background tasks,
 # or delegate execution to another model. Stripped and blocked whenever the
@@ -484,6 +574,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "command": {
                     "type": "string",
                     "description": "The shell command to execute.",
+                },
+                "purpose": {
+                    "type": "string",
+                    "description": (
+                        "What this does for the person, in 3 to 10 plain words, for example "
+                        "\"Check the app's version number\". Shown above the command when it needs approval."
+                    ),
                 },
                 "approval_id": {
                     "type": "string",
@@ -1180,6 +1277,7 @@ async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
             return await _run_command(
                 input_data["command"],
                 approval_id=str(input_data.get("approval_id") or ""),
+                purpose=str(input_data.get("purpose") or ""),
             )
         elif name == "list_directory":
             return await _list_directory(input_data.get("path", ""))
@@ -1444,7 +1542,7 @@ async def _edit_file(
     return f"Edited {safe}"
 
 
-def _approval_preview(tool: str, args: dict[str, Any], summary: str) -> str:
+def _approval_preview(tool: str, args: dict[str, Any], summary: str, *, purpose: str = "") -> str:
     """Register a pending action and return the preview text with its approval id."""
     from services import tool_approvals
 
@@ -1458,7 +1556,7 @@ def _approval_preview(tool: str, args: dict[str, Any], summary: str) -> str:
     except Exception:
         chat_id = None
 
-    approval_id = tool_approvals.request_approval(tool, args, chat_id=chat_id)
+    approval_id = tool_approvals.request_approval(tool, args, chat_id=chat_id, purpose=purpose)
     return (
         f"Approval required before {summary}\n"
         f"approval_id: {approval_id}\n"
@@ -1469,57 +1567,46 @@ def _approval_preview(tool: str, args: dict[str, Any], summary: str) -> str:
     )
 
 
-async def _run_command(command: str, approval_id: str = "") -> str:
+async def _run_command(command: str, approval_id: str = "", purpose: str = "") -> str:
     from services import tool_approvals
 
     args = {"command": command}
     readonly = _is_safe_readonly_command(command)
     if not readonly:
         if not approval_id:
-            return _approval_preview("run_command", args, f"running shell command: `{command}`")
+            return _approval_preview(
+                "run_command", args, f"running shell command: `{command}`", purpose=purpose
+            )
         if not tool_approvals.consume(approval_id, "run_command", args):
             return (
                 "Error: this command was not approved in the app, or the approval expired, was already used, "
                 "or was for a different command. Call run_command without approval_id to ask again."
             )
-    try:
-        if readonly:
-            # Read-only commands never go through a shell: no expansion of ~,
-            # globs, or variables, and nothing can be chained.
-            proc = await asyncio.create_subprocess_exec(
-                *shlex.split(command),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(WORKSPACE),
-            )
-        else:
-            proc = await asyncio.create_subprocess_shell(
-                command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(WORKSPACE),
-            )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=COMMAND_TIMEOUT)
-        parts = []
-        if stdout:
-            parts.append(stdout.decode(errors="replace"))
-        if stderr:
-            parts.append(f"STDERR:\n{stderr.decode(errors='replace')}")
-        parts.append(f"Exit code: {proc.returncode}")
-        result = "\n".join(parts)
-        # Truncate very long output
-        if len(result) > 30_000:
-            result = result[:30_000] + "\n... (output truncated)"
-        return result
-    except asyncio.TimeoutError:
-        return f"Command timed out after {COMMAND_TIMEOUT} seconds"
+    spawn: dict[str, Any] = {
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+        "cwd": str(_command_folder()),
+        "start_new_session": os.name == "posix",
+    }
+    if readonly:
+        # Read-only commands never go through a shell: no expansion of ~,
+        # globs, or variables, and nothing can be chained.
+        proc = await asyncio.create_subprocess_exec(*shlex.split(command), **spawn)
+        return await _finish_command(proc, COMMAND_TIMEOUT)
+    bash = shutil.which("bash") if os.name == "posix" else None
+    if bash:
+        # pipefail: "build | tail" must report the build's failure, not tail's success.
+        proc = await asyncio.create_subprocess_exec(bash, "-o", "pipefail", "-c", command, **spawn)
+    else:
+        proc = await asyncio.create_subprocess_shell(command, **spawn)
+    return await _finish_command(proc, APPROVED_COMMAND_TIMEOUT)
 
 
 async def _list_directory(path: str) -> str:
     if path:
         safe = _safe_path(path)
     else:
-        safe = WORKSPACE
+        safe = _command_folder()
     if not safe.exists():
         return f"Directory not found: {path}"
     if not safe.is_dir():
@@ -1540,7 +1627,7 @@ async def _search_files(
     if path:
         safe = _safe_path(path)
     else:
-        safe = WORKSPACE
+        safe = _command_folder()
     limit = min(max(1, max_results), 200)
     try:
         grep_args = [
@@ -1825,11 +1912,9 @@ async def _build_tasks_from_file(file_path: str) -> str:
     # still produces tasks.
     titles: list[str] = []
     try:
-        from services.chat_providers import _resolve_api_key
-        import anthropic
-        api_key = await _resolve_api_key("anthropic_api_key")
-        if api_key:
-            client = anthropic.AsyncAnthropic(api_key=api_key)
+        from services.ai_backend import get_ai_client
+        client = await get_ai_client()
+        if client is not None:
             prompt = (
                 "You are a PM turning a plan into concrete trackable "
                 "tasks. Read the document and output ONLY a JSON array "
@@ -2172,7 +2257,7 @@ async def _git_status() -> str:
         proc = await asyncio.create_subprocess_exec(
             "git", "status", "--short", "--branch",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=str(WORKSPACE),
+            cwd=str(_command_folder()),
         )
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
         return stdout.decode().strip() or "Working tree clean."
@@ -2188,7 +2273,7 @@ async def _git_diff(path: str) -> str:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=str(WORKSPACE),
+            cwd=str(_command_folder()),
         )
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
         result = stdout.decode().strip()
@@ -2222,7 +2307,7 @@ async def _git_commit(message: str, approval_id: str = "") -> str:
         add_proc = await asyncio.create_subprocess_exec(
             "git", "add", "-A",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=str(WORKSPACE),
+            cwd=str(_command_folder()),
         )
         await asyncio.wait_for(add_proc.communicate(), timeout=10)
 
@@ -2230,7 +2315,7 @@ async def _git_commit(message: str, approval_id: str = "") -> str:
         proc = await asyncio.create_subprocess_exec(
             "git", "commit", "-m", message,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=str(WORKSPACE),
+            cwd=str(_command_folder()),
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
         result = stdout.decode().strip()

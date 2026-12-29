@@ -600,8 +600,10 @@ async def draft_reply(
 
     _resolve_api_key, _retry_call = _load_retry_helpers()
 
-    api_key = await _resolve_api_key("anthropic_api_key")
-    if not api_key:
+    from services.ai_backend import get_ai_client
+
+    client = await get_ai_client(_resolve_api_key)
+    if client is None:
         return {
             "ok": False,
             "error": (
@@ -609,8 +611,6 @@ async def draft_reply(
                 "Add one in Settings under AI Provider to use the drafting helper."
             ),
         }
-
-    client = anthropic.AsyncAnthropic(api_key=api_key)
 
     async def _do_call() -> Any:
         return await client.messages.create(

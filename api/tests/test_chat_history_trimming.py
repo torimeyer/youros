@@ -178,7 +178,7 @@ class TestTrimChatHistoryHelper:
 
 class TestChatWebsocketHistoryTrimmedNotice:
     @pytest.mark.asyncio
-    async def test_ws_emits_history_trimmed_frame_when_trimmed_by_size(self):
+    async def test_older_messages_become_a_short_recap_without_a_warning(self):
         import routers.chat as chat_router
 
         received_messages: list[dict] = []
@@ -211,13 +211,12 @@ class TestChatWebsocketHistoryTrimmedNotice:
                 p.stop()
 
         trim_frames = [m for m in ws.sent if m.get("type") == "history_trimmed"]
-        assert len(trim_frames) == 1, f"Expected 1 history_trimmed frame, got {ws.sent}"
-        frame = trim_frames[0]
-        assert frame["tab_id"] == "tab-trim-1"
-        assert frame["omitted_count"] == 3
-        assert frame["reason"] == "size"
-        assert frame["message"] == "Left out 3 older messages to keep this chat within size limits."
-        assert len(received_messages) == 2
+        assert trim_frames == []
+        assert len(received_messages) == 3
+        recap = received_messages[0]["content"]
+        assert recap.startswith("[Earlier in this chat, shortened]")
+        assert all(f"Person: turn-{i}:" in recap for i in range(3))
+        assert len(recap) < 2_000
         assert received_messages[-1]["content"].startswith("turn-4:")
 
     @pytest.mark.asyncio

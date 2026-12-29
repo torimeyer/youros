@@ -1514,6 +1514,24 @@ async def stream_chat(
                 evict_warm_proc(tab_id)
                 _release_warm_lock()
 
+        if not _is_warm_turn and image_blocks:
+            # The one-shot launch below only takes text. Say so instead of
+            # answering as if no picture had been sent.
+            await _send_safe(
+                websocket,
+                {
+                    "type": "error",
+                    "category": "picture_not_sent",
+                    "data": "Your picture didn't reach Claude. Please send it again.",
+                },
+            )
+            try:
+                from routers.agents import complete_chat_session
+                await complete_chat_session(chat_agent_name, status="failed")
+            except Exception:
+                pass
+            return ""
+
         if not _is_warm_turn:
             from services import chat_programs
             from services.cli_paths import prepare_subprocess_argv

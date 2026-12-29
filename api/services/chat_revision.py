@@ -169,7 +169,32 @@ def _merge_single_message(existing: dict[str, Any], incoming: dict[str, Any]) ->
     """Merge two versions of the same message_id without losing content or metadata."""
     merged = copy.deepcopy(existing)
     existing_content = existing.get("content", "")
-    incoming_content = incoming.get("content", "")
+
+    # The computer's own copy of a finished reply is the real one. A phone that
+    # lost its connection may still hold "Connection error" or a stopped state
+    # for the same reply, and must never replace it.
+    saved_reply = bool(
+        existing.get("server_saved")
+        and existing.get("role") == "assistant"
+        and not existing.get("isError")
+        and _content_is_nonempty(existing_content)
+    )
+    if saved_reply and (incoming.get("isError") or not incoming.get("server_saved")):
+        longer = (
+            not incoming.get("isError")
+            and isinstance(existing_content, str)
+            and isinstance(incoming.get("content"), str)
+            and incoming["content"].startswith(existing_content)
+        )
+        skip = {"isError"} if longer else {"isError", "content"}
+        if not existing.get("cancelled"):
+            skip.add("cancelled")
+        incoming = {k: v for k, v in incoming.items() if k not in skip}
+    elif incoming.get("server_saved") and not incoming.get("isError") and _content_is_nonempty(incoming.get("content")):
+        # The finished reply arrived after the phone had already given up.
+        merged.pop("isError", None)
+        if not incoming.get("cancelled"):
+            merged.pop("cancelled", None)
 
     for k, v in incoming.items():
         if k in ("id", "message_id"):

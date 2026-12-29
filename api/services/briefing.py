@@ -415,9 +415,10 @@ async def _call_claude(prompt: str) -> str:
         except Exception:
             pass
 
-    # Fall back to Anthropic API key
+    # A paid key only when the account choice allows it
+    from services.ai_backend import resolve_ai_backend
     from services.ostk_secrets import get_anthropic_key
-    api_key = await get_anthropic_key()
+    api_key = (await resolve_ai_backend(lambda _name: get_anthropic_key()))["api_key"]
 
     if not api_key:
         return (

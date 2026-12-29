@@ -133,15 +133,15 @@ def _build_triage_prompt(messages: list, context: str) -> str:
 async def _call_claude_batch(prompt: str) -> Optional[list]:
     """Send the batch triage prompt to Claude. Returns a parsed list or None."""
     try:
+        from services.ai_backend import get_ai_client
         from services.chat_providers import _resolve_api_key
     except ImportError:
         return None
 
-    api_key = await _resolve_api_key("anthropic_api_key")
-    if not api_key:
+    client = await get_ai_client(_resolve_api_key)
+    if client is None:
         return None
 
-    client = anthropic.AsyncAnthropic(api_key=api_key)
     try:
         response = await client.messages.create(
             model=_TRIAGE_MODEL,

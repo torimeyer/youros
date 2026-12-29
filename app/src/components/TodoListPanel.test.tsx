@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, it, expect } from 'vitest'
 import { TodoListPanel } from './TodoListPanel'
 import type { Todo } from './TodoListPanel'
@@ -78,4 +78,22 @@ it('summarizes remaining work and groups the numbered steps', () => {
   expect(screen.getByText('Review')).toBeTruthy()
   expect(screen.getByRole('progressbar')).toHaveAttribute('value', '1')
   expect(screen.getByText('2. Verify')).toBeTruthy()
+})
+
+it('starts as one line on a phone so the conversation stays visible', () => {
+  const original = window.matchMedia
+  window.matchMedia = ((query: string) => ({ matches: query.includes('max-width') })) as unknown as typeof window.matchMedia
+  try {
+    render(<TodoListPanel title="TestFlight" todos={[
+      { subject: 'Bump version', status: 'completed' },
+      { subject: 'Archive for App Store', status: 'in_progress' },
+    ]} />)
+    expect(screen.getByTestId('current-step')).toHaveTextContent('Now: Archive for App Store')
+    expect(screen.queryByTestId('todo-item-completed')).toBeNull()
+    fireEvent.click(screen.getByRole('button'))
+    expect(screen.getByTestId('todo-item-completed')).toBeInTheDocument()
+    expect(screen.queryByTestId('current-step')).toBeNull()
+  } finally {
+    window.matchMedia = original
+  }
 })

@@ -27,7 +27,7 @@ vi.mock('@capacitor/core', () => ({
   },
 }));
 
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import PendingApprovalsBanner from './PendingApprovalsBanner';
 import { REMOTE_CSRF_STORAGE_KEY } from './RemotePairingScreen';
 import { resetNativeAuthForTests, saveNativePairing } from '../lib/serverOrigin';
@@ -80,6 +80,8 @@ describe('PendingApprovalsBanner', () => {
               tool: 'run_command',
               status: 'pending',
               summary: 'Run command: git status',
+              full_action: 'git status',
+              purpose: 'Check for changes',
             },
           ],
         });
@@ -88,8 +90,9 @@ describe('PendingApprovalsBanner', () => {
         return jsonResponse({
           ok: true,
           approval_id: 'appr-1',
-          status: 'executed',
-          execution_result: 'Working tree clean',
+          status: 'completed',
+          succeeded: true,
+          execution_result: 'On branch main\nnothing to commit, working tree clean\nExit code: 0',
         });
       }
       return jsonResponse({}, 404);
@@ -101,16 +104,18 @@ describe('PendingApprovalsBanner', () => {
     );
 
     expect(
-      await screen.findByText('Run command: git status'),
+      await screen.findByText('Check for changes'),
     ).toBeInTheDocument();
-    expect(screen.getByText('run_command')).toBeInTheDocument();
+    // The plain words never stand in for the real command.
+    expect(screen.getByTestId('approval-full-action')).toHaveTextContent('git status');
 
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
 
     expect(await screen.findByTestId('approval-feedback')).toHaveTextContent(
-      'Approved: Working tree clean',
+      'Done: Check for changes',
     );
-    expect(screen.queryByText('Run command: git status')).not.toBeInTheDocument();
+    expect(screen.queryByText(/working tree clean/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('approval-full-action')).not.toBeInTheDocument();
     expect(onDecision).toHaveBeenCalledWith('appr-1', 'approved');
 
     const approveCall = fetchMock.mock.calls.find(
@@ -232,7 +237,7 @@ describe('PendingApprovalsBanner', () => {
     );
 
     expect(await screen.findByTestId('approval-feedback')).toHaveTextContent(
-      'Approved, but execution failed: Permission denied on disk',
+      "That didn't work: Write file: notes.md. Permission denied on disk",
     );
   });
 
@@ -298,5 +303,63 @@ describe('PendingApprovalsBanner', () => {
       capMock.keychainStore.clear();
       resetNativeAuthForTests();
     }
+  });
+
+  const oneWaiting = { approval_id: 'a1', tool: 'run_command', status: 'pending', summary: 'Run command: x', purpose: 'Build the app' };
+
+  it('goes away by itself after it worked, and stays when it did not', async () => {
+    for (const [answer, stays] of [[{ status: 'completed', succeeded: true }, false], [{ status: 'failed', succeeded: false, execution_error: 'no' }, true]] as const) {
+      fetchMock.mockImplementation(async (input) =>
+        String(input).endsWith('/pending') ? jsonResponse({ approvals: [oneWaiting] }) : jsonResponse({ ok: true, ...answer }));
+      const { unmount } = render(<PendingApprovalsBanner pollIntervalMs={0} />);
+      const approve = await screen.findByRole('button', { name: 'Approve' });
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(approve);
+        await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+        expect(screen.getByTestId('approval-feedback')).toBeInTheDocument();
+        await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+        expect(Boolean(screen.queryByTestId('approval-feedback'))).toBe(stays);
+      } finally {
+        vi.useRealTimers();
+        unmount();
+      }
+    }
+  });
+
+  it('follows a long action through a lost connection to its real end', async () => {
+    let asked = 0;
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/pending')) return jsonResponse({ approvals: [oneWaiting] });
+      if (url.endsWith('/approve')) return jsonResponse({ ok: true, status: 'executing' });
+      asked += 1;
+      if (asked === 1) throw new TypeError('offline');
+      return jsonResponse(asked === 2 ? { status: 'executing' } : { status: 'failed', succeeded: false, execution_error: 'Out of space' });
+    });
+    render(<PendingApprovalsBanner pollIntervalMs={0} />);
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(approve);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+      expect(screen.getByTestId('approval-running')).toHaveTextContent('Running: Build the app');
+      await act(async () => { await vi.advanceTimersByTimeAsync(6100); });
+      expect(screen.getByTestId('approval-feedback')).toHaveTextContent('Out of space');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves out an approval that is already a card in the open chat', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ approvals: [oneWaiting] }));
+    const { showApprovalInChat } = await import('../lib/approvals');
+    render(<PendingApprovalsBanner pollIntervalMs={0} />);
+    await screen.findByText('Build the app');
+    let hide = () => {};
+    act(() => { hide = showApprovalInChat('a1'); });
+    expect(screen.queryByText('Build the app')).not.toBeInTheDocument();
+    act(() => hide());
+    expect(screen.getByText('Build the app')).toBeInTheDocument();
   });
 });

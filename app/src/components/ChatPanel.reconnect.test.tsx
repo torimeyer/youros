@@ -1,0 +1,146 @@
+/**
+ * A phone that drops off mid-reply gets its reply back, and messages typed
+ * while a reply is running wait their turn with their pictures.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { ChatPanel } from './ChatPanel'
+import { useAppStore } from '../stores/app'
+
+const { mockGet, mockSend } = vi.hoisted(() => ({ mockGet: vi.fn(), mockSend: vi.fn() }))
+
+vi.mock('../lib/api', () => ({
+  api: {
+    get: mockGet,
+    post: vi.fn().mockResolvedValue({}),
+    put: vi.fn().mockResolvedValue({}),
+    patch: vi.fn().mockResolvedValue({}),
+    delete: vi.fn().mockResolvedValue({}),
+  },
+}))
+vi.mock('./MemoryPill', () => ({ default: () => null }))
+Element.prototype.scrollIntoView = vi.fn()
+
+let last: Record<string, unknown> | null = null
+vi.mock('../hooks/useWebSocket', () => ({
+  useWebSocket: () => ({
+    connect: vi.fn(), disconnect: vi.fn(), send: mockSend, isConnected: true,
+    get lastMessage() { return last },
+  }),
+}))
+
+type Sent = { tab_id: string; assistant_message_id: string; messages: { content: string; image?: string }[]; type?: string }
+const sent = () => mockSend.mock.calls.map(([m]) => m as Sent)
+
+function start() {
+  const { rerender } = render(<ChatPanel />)
+  const frame = (f: Record<string, unknown>) => {
+    last = f
+    rerender(<ChatPanel />)
+  }
+  const type = (text: string) => fireEvent.change(screen.getByTestId('chat-input'), { target: { value: text } })
+  type('build it')
+  fireEvent.click(screen.getByTestId('chat-send-btn'))
+  frame({ type: 'token', data: 'Part 1. ' })
+  return { frame, type, ask: sent()[0] }
+}
+
+describe('ChatPanel when the connection drops', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    last = null
+    mockGet.mockResolvedValue({ tabs: [], active_tab_id: '' })
+    useAppStore.setState({ chatOpen: true, chatWidth: 380, isResizing: false, defaultChatModel: 'claude' })
+  })
+
+  it('says it is reconnecting, rejoins, and shows the whole reply', () => {
+    const { frame, ask } = start()
+    frame({ type: 'connection_lost' })
+    expect(screen.getByTestId('chat-reconnecting')).toHaveTextContent('still working')
+    expect(screen.queryByText(/Connection error/)).toBeNull()
+    expect(screen.queryByTestId('retry-last-turn')).toBeNull()
+
+    frame({ type: 'connection_restored' })
+    expect(sent().at(-1)).toEqual({ type: 'rejoin', tab_id: ask.tab_id, assistant_message_id: ask.assistant_message_id })
+    frame({ type: 'rejoin', tab_id: ask.tab_id, data: { running: true, live: true, message_id: ask.assistant_message_id, text: 'Part 1. Part 2. ' } })
+    frame({ type: 'token', tab_id: ask.tab_id, data: 'Part 3.' })
+    frame({ type: 'done', tab_id: ask.tab_id })
+    expect(screen.getByText('Part 1. Part 2. Part 3.')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-reconnecting')).toBeNull()
+  })
+
+  it('shows the saved reply when it finished in the meantime', async () => {
+    const { frame, ask } = start()
+    mockGet.mockResolvedValue({ tabs: [{ id: ask.tab_id, name: 'x', messages: [
+      { id: ask.assistant_message_id, role: 'assistant', content: 'The whole answer.', server_saved: true, model: 'claude' },
+    ] }] })
+    frame({ type: 'connection_lost' })
+    frame({ type: 'connection_restored' })
+    frame({ type: 'rejoin', tab_id: ask.tab_id, data: { running: false } })
+    expect(await screen.findByText('The whole answer.')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-stop-btn')).toBeNull()
+  })
+
+  it('offers Retry only when the message never arrived', async () => {
+    const { rerender } = render(<ChatPanel />)
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello?' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const { tab_id } = sent()[0]
+    for (const f of [{ type: 'connection_lost' }, { type: 'connection_restored' }, { type: 'rejoin', tab_id, data: { running: false } }]) {
+      last = f
+      rerender(<ChatPanel />)
+    }
+    expect(await screen.findByText(/didn't reach your computer/)).toBeInTheDocument()
+    expect(screen.getByTestId('retry-last-turn')).toBeInTheDocument()
+  })
+})
+
+describe('ChatPanel while a reply is running', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    last = null
+    mockGet.mockResolvedValue({ tabs: [], active_tab_id: '' })
+    useAppStore.setState({ chatOpen: true, chatWidth: 380, isResizing: false, defaultChatModel: 'claude' })
+  })
+
+  it('keeps Stop and offers Send as soon as something is typed', () => {
+    const { type } = start()
+    expect(screen.getByTestId('chat-stop-btn')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-send-btn')).toBeNull()
+    type('one more thing')
+    expect(screen.getByTestId('chat-stop-btn')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send next' })).toBeEnabled()
+  })
+
+  it('sends the waiting message with its picture when the reply finishes', async () => {
+    const { frame, type } = start()
+    const file = new File(['x'], 'shot.png', { type: 'image/png' })
+    const picker = document.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')!
+    await act(async () => {
+      fireEvent.change(picker, { target: { files: [file] } })
+    })
+    await screen.findByAltText('Pasted')
+    type('look at this')
+    fireEvent.click(screen.getByRole('button', { name: 'Send next' }))
+    expect(sent()).toHaveLength(1)
+    expect(screen.getByTestId('chat-queued-messages')).toHaveTextContent('look at this')
+    expect(screen.queryByAltText('Pasted')).toBeNull()
+
+    frame({ type: 'done' })
+    await waitFor(() => expect(sent()).toHaveLength(2))
+    const next = sent()[1].messages.at(-1)!
+    expect(next.content).toBe('look at this')
+    expect(next.image).toMatch(/^data:image\/png/)
+    expect(screen.queryByTestId('chat-queued-messages')).toBeNull()
+  })
+
+  it('still sends a waiting message after Stop', async () => {
+    const { type } = start()
+    type('do this instead')
+    fireEvent.click(screen.getByRole('button', { name: 'Send next' }))
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    await waitFor(() => expect(sent().some((m) => m.messages?.at(-1)?.content === 'do this instead')).toBe(true))
+  })
+})

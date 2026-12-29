@@ -137,98 +137,62 @@ class TestMessagesContainImages:
 
 
 class TestAgentAnthropicImageRouting:
-    """When messages contain images, ``agent_anthropic`` must NOT call the
-    local Claude Code CLI (which cannot receive image blocks). It must
-    switch to the Anthropic API path when an API key is available, and
-    stay on the local path otherwise (which still fails clearly via the
-    underlying provider, but at least the routing decision is consistent).
-    """
+    """The subscription reads pictures, so a screenshot must never move a chat
+    to the paid API, whether or not a key is saved."""
 
     @pytest.mark.asyncio
-    async def test_image_with_api_key_routes_to_anthropic_api(self, websocket):
+    @pytest.mark.parametrize("picture_position", ["newest", "earlier"])
+    async def test_image_stays_on_the_subscription_with_a_key_saved(self, websocket, picture_position):
         from services import chat_providers
 
-        chat_providers.claude_code_provider.clear_detection_cache()
-
         service = ChatService()
+        picture = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "what is this?"},
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="},
+                },
+            ],
+        }
+        messages = [picture]
+        if picture_position == "earlier":
+            messages += [{"role": "assistant", "content": "A nav bar."}, {"role": "user", "content": "thanks"}]
+        stream_chat = AsyncMock(return_value="ok")
+        key_lookup = AsyncMock(return_value="test-key")
 
-        async def fail_if_called(*args, **kwargs):
-            raise AssertionError(
-                "claude_code_provider.stream_chat must NOT be called when "
-                "messages contain images and an API key is available."
-            )
+        with (
+            patch("services.chat_providers._resolve_chat_backend", new=AsyncMock(return_value="claude_code")),
+            patch("services.chat_providers._resolve_api_key", new=key_lookup),
+            patch("services.chat_providers.claude_code_provider.stream_chat", new=stream_chat),
+            patch("services.chat_providers._maybe_match_template", new=AsyncMock(return_value=None)),
+            patch(
+                "services.chat_providers.anthropic.AsyncAnthropic",
+                side_effect=AssertionError("the paid API must not be used"),
+            ),
+        ):
+            assert await service.agent_anthropic(messages, websocket, tab_id="t1") == "ok"
 
-        async def fake_match(messages, ws, api_key):
-            return None
+        assert stream_chat.await_args.args[0] == messages
+        key_lookup.assert_not_awaited()
+        assert [e["data"]["name"] for e in websocket.get_messages_of_type("backend_active")] == ["claude_code"]
 
-        # Build a fake Anthropic client whose first response has no tool
-        # use, so the agent loop streams the text and exits cleanly after
-        # one turn.
-        text_block = MagicMock()
-        text_block.type = "text"
-        text_block.text = "I see the image."
+    @pytest.mark.asyncio
+    async def test_picture_without_a_tab_gets_a_throwaway_one(self, websocket):
+        from services import chat_providers
 
-        fake_response = MagicMock()
-        fake_response.content = [text_block]
-        fake_response.usage.input_tokens = 5
-        fake_response.usage.output_tokens = 7
-
-        fake_messages_create = AsyncMock(return_value=fake_response)
-
-        fake_client = MagicMock()
-        fake_client.messages.create = fake_messages_create
-        fake_client_factory = MagicMock(return_value=fake_client)
-
-        messages_with_image = [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "what is this?"},
-                    {
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": "image/png",
-                            "data": "iVBORw0KGgo=",
-                        },
-                    },
-                ],
-            }
-        ]
-
-        with patch(
-            "services.chat_providers._resolve_chat_backend",
-            new=AsyncMock(return_value="claude_code"),
-        ), patch(
-            "services.chat_providers._resolve_api_key",
-            new=AsyncMock(return_value="test-key"),
-        ), patch(
-            "services.chat_providers.claude_code_provider.stream_chat",
-            new=fail_if_called,
-        ), patch(
-            "services.chat_providers._maybe_match_template",
-            new=fake_match,
-        ), patch(
-            "services.chat_providers.anthropic.AsyncAnthropic",
-            new=fake_client_factory,
-        ), patch(
-            "services.chat_providers.settings_store"
-        ) as mock_settings:
-            mock_settings.get.side_effect = lambda key, default=None: (
-                [] if key == "mcp_servers" else default
-            )
-
-            await service.agent_anthropic(messages_with_image, websocket)
-
-        # The Anthropic API client must have been built with our test key,
-        # and the messages.create call must have happened.
-        fake_client_factory.assert_called_once_with(api_key="test-key")
-        assert fake_messages_create.await_count >= 1
-
-        # backend_active must report anthropic_api, not claude_code.
-        events = websocket.get_messages_of_type("backend_active")
-        assert len(events) == 1
-        assert events[0]["data"]["name"] == "anthropic_api"
+        stream_chat = AsyncMock(return_value="ok")
+        evict = MagicMock()
+        picture = [{"role": "user", "content": [{"type": "image", "source": {}}]}]
+        with (
+            patch("services.chat_providers.claude_code_provider.stream_chat", new=stream_chat),
+            patch("services.chat_providers.claude_code_provider.evict_warm_proc", new=evict),
+        ):
+            await chat_providers._reply_on_claude_plan(picture, websocket)
+        tab = stream_chat.await_args.kwargs["tab_id"]
+        assert tab.startswith("once-")
+        evict.assert_called_once_with(tab)
 
     @pytest.mark.asyncio
     async def test_image_without_api_key_stays_on_claude_code(self, websocket):

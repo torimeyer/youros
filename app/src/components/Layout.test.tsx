@@ -395,4 +395,36 @@ describe('Layout', () => {
       expect(main.style.marginRight).toBe('')
     })
   })
+
+  describe('on a phone, with the chat covering the page', () => {
+    const width = window.innerWidth
+    const scrollTo = vi.fn()
+    beforeEach(() => {
+      Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+      window.scrollTo = scrollTo as unknown as typeof window.scrollTo
+      scrollTo.mockClear()
+      ;(window.matchMedia as unknown as ReturnType<typeof vi.fn>).mockImplementation((query: string) => ({
+        matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+      }))
+    })
+    afterEach(() => {
+      Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
+    })
+
+    it('the page behind takes no room and cannot scroll', () => {
+      renderLayout('/settings')
+      const main = document.querySelector('main') as HTMLElement
+      expect(main.className).toContain('h-dvh overflow-hidden')
+      expect(main.lastElementChild?.className).toBe('hidden')
+      expect(scrollTo).toHaveBeenCalledWith(0, 0)
+    })
+
+    it('closing the chat brings the page back', () => {
+      renderLayout('/settings')
+      act(() => useAppStore.setState({ chatOpen: false }))
+      const main = document.querySelector('main') as HTMLElement
+      expect(main.className).toContain('min-h-dvh')
+      expect(main.dataset.behindChat).toBeUndefined()
+    })
+  })
 })

@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import dataclass
 import json as _json
 import logging
 import os
@@ -11,7 +12,7 @@ from typing import Optional
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 
-from services import ai_models, chat_revision
+from services import ai_models, chat_place, chat_revision
 from services.chat_history_store import chat_history_store
 from services.chat_providers import (
     MULTI_AI_DEFAULT_ROUNDS,
@@ -1768,6 +1769,47 @@ def build_thread_context(messages: list[dict], thread_id: str) -> list[dict]:
 _TERMINAL_FRAME_TYPES = {"done", "error"}
 
 
+@dataclass
+class _RunningTurn:
+    """A reply being written right now, reachable from any connection."""
+
+    tab_id: str
+    message_id: str
+    ws: "_TerminalTrackingWS"
+    task: asyncio.Task
+    # Group replies stream several bubbles at once and cannot be replayed as one.
+    can_rejoin: bool
+    stop_requested: bool = False
+
+
+# tab id -> the reply in progress. A phone that lost its connection finds its
+# reply here again, and Stop works from whichever connection sends it.
+_running_turns: dict[str, _RunningTurn] = {}
+
+
+async def _rejoin_turn(websocket: WebSocket, tab_id: str, message_id: str) -> None:
+    """Point a reply in progress at a new connection, or say it is over."""
+    turn = _running_turns.get(tab_id)
+    if turn is None or turn.task.done():
+        await websocket.send_json({"type": "rejoin", "tab_id": tab_id, "data": {"running": False}})
+        return
+    if turn.message_id != message_id or not turn.can_rejoin:
+        await websocket.send_json({"type": "rejoin", "tab_id": tab_id, "data": {"running": True, "live": False}})
+        return
+    # Send what was written so far, then switch over. Tokens that arrive while
+    # sending are caught by comparing lengths afterwards.
+    sent = turn.ws.collected_text
+    await websocket.send_json({
+        "type": "rejoin",
+        "tab_id": tab_id,
+        "data": {"running": True, "live": True, "message_id": message_id, "text": sent},
+    })
+    missed = turn.ws.collected_text[len(sent):]
+    turn.ws.move_to(websocket)
+    if missed:
+        await websocket.send_json({"type": "token", "tab_id": tab_id, "data": missed})
+
+
 class _TerminalTrackingWS:
     """WebSocket facade that records whether a terminal frame was sent.
 
@@ -1801,6 +1843,11 @@ class _TerminalTrackingWS:
     @property
     def collected_text(self) -> str:
         return "".join(self.collected_tokens)
+
+    def move_to(self, websocket: WebSocket) -> None:
+        """Continue on a new connection after the old one dropped."""
+        self._inner = websocket
+        self.client_gone = False
 
     def _record_execution_provider(self, actor: object) -> None:
         if isinstance(actor, str) and actor.strip():
@@ -1855,7 +1902,15 @@ class _TerminalTrackingWS:
             except Exception:
                 return
         else:
-            await self._inner.send_json(data)
+            inner = self._inner
+            try:
+                await inner.send_json(data)
+            except Exception:
+                # The connection died before anyone noticed. The reply keeps
+                # going and is saved; only this connection is given up on.
+                if self._inner is inner:
+                    self.client_gone = True
+                return
         if is_terminal:
             self.terminal_sent = True
 
@@ -2078,6 +2133,40 @@ def _measure_message_chars(message: dict) -> int:
     return 0
 
 
+_OLDER_MESSAGE_CHARS = 400
+_OLDER_TOTAL_CHARS = 8_000
+
+
+def _shorten_older_messages(older: list[dict]) -> dict:
+    """Turn the messages that no longer fit into one short recap.
+
+    Written from the messages themselves, so it costs nothing and cannot
+    invent anything. The newest of them get the room first.
+    """
+    lines: list[str] = []
+    used = 0
+    for msg in reversed(older):
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            content = " ".join(
+                str(b.get("text") or "") if b.get("type") == "text" else "[picture]"
+                for b in content if isinstance(b, dict)
+            )
+        text = " ".join(str(content).split())
+        if not text:
+            continue
+        if len(text) > _OLDER_MESSAGE_CHARS:
+            text = text[:_OLDER_MESSAGE_CHARS].rstrip() + "..."
+        who = "Person" if msg.get("role") == "user" else str(msg.get("model") or "assistant").capitalize()
+        line = f"{who}: {text}"
+        if used + len(line) > _OLDER_TOTAL_CHARS:
+            break
+        lines.append(line)
+        used += len(line)
+    lines.reverse()
+    return {"role": "user", "content": "[Earlier in this chat, shortened]\n" + "\n".join(lines)}
+
+
 def _trim_chat_history(
     messages: list[dict],
     max_messages: int = MAX_HISTORY_MESSAGES,
@@ -2153,6 +2242,8 @@ async def chat_websocket(websocket: WebSocket):
         coro,
         tracked_ws: _TerminalTrackingWS,
         active_tab_id: str,
+        message_id: str = "",
+        can_rejoin: bool = False,
     ) -> bool:
         """Run a streaming turn coroutine while listening for client cancel frames.
 
@@ -2160,6 +2251,21 @@ async def chat_websocket(websocket: WebSocket):
         """
         nonlocal pending_recv, ws_disconnected
         turn_task = asyncio.create_task(coro)
+        turn = _RunningTurn(
+            tab_id=active_tab_id,
+            message_id=message_id,
+            ws=tracked_ws,
+            task=turn_task,
+            can_rejoin=can_rejoin,
+        )
+        if active_tab_id:
+            _running_turns[active_tab_id] = turn
+
+        async def _say_stopped() -> None:
+            if not tracked_ws.terminal_sent:
+                await tracked_ws.send_json({"type": "cancelled"})
+                await tracked_ws.send_json({"type": "done", "cancelled": True})
+
         try:
             while not turn_task.done():
                 if pending_recv is None and not ws_disconnected:
@@ -2199,12 +2305,7 @@ async def chat_websocket(websocket: WebSocket):
                                 await turn_task
                             except asyncio.CancelledError:
                                 pass
-                            if not tracked_ws.terminal_sent:
-                                try:
-                                    await tracked_ws.send_json({"type": "cancelled"})
-                                    await tracked_ws.send_json({"type": "done", "cancelled": True})
-                                except Exception:
-                                    pass
+                            await _say_stopped()
                             return True
                         # A cancel for another tab: that tab has no turn
                         # running on this socket. Queue it so the main loop
@@ -2214,6 +2315,10 @@ async def chat_websocket(websocket: WebSocket):
 
                     queued_messages.append(incoming)
 
+            if turn.stop_requested and turn_task.cancelled():
+                # Stop came from another connection, after this one dropped.
+                await _say_stopped()
+                return True
             await turn_task
             if ws_disconnected and getattr(websocket, "client_state", None) == WebSocketState.DISCONNECTED:
                 raise WebSocketDisconnect()
@@ -2226,6 +2331,9 @@ async def chat_websocket(websocket: WebSocket):
                 except BaseException:
                     pass
             raise
+        finally:
+            if _running_turns.get(active_tab_id) is turn:
+                del _running_turns[active_tab_id]
 
     try:
         while True:
@@ -2242,9 +2350,25 @@ async def chat_websocket(websocket: WebSocket):
             _msg_type = data.get("type")
             if _msg_type == "cancel":
                 _cancel_tab = data.get("tab_id", "")
+                _running = _running_turns.get(_cancel_tab)
+                if _running is not None and not _running.task.done():
+                    # The reply started on a connection that has since dropped.
+                    # Its own loop reports the stop, on this connection.
+                    _running.ws.move_to(websocket)
+                    _running.stop_requested = True
+                    _running.task.cancel()
+                    continue
                 _cancel_tracked = _TerminalTrackingWS(websocket, tab_id=_cancel_tab)
                 await _cancel_tracked.send_json({"type": "cancelled"})
                 await _cancel_tracked.send_json({"type": "done", "cancelled": True})
+                continue
+
+            if _msg_type == "rejoin":
+                await _rejoin_turn(
+                    websocket,
+                    str(data.get("tab_id") or ""),
+                    str(data.get("assistant_message_id") or ""),
+                )
                 continue
 
             # --- Plan confirmation intercept (→1533) ---
@@ -2532,6 +2656,7 @@ async def chat_websocket(websocket: WebSocket):
             # Programs that keep their own session compare against the chat as
             # the person sees it, before background information is added.
             chat_revision.current_chat.set(list(messages))
+            chat_place.current_tab.set(tab_id if isinstance(tab_id, str) else "")
             messages = await add_chat_context(messages, last_text, tab_id=tab_id, use_tools=use_tools)
 
             # --- Pattern watcher v2: inject learned-patterns context (→1835 NC-1) ---
@@ -2586,20 +2711,8 @@ async def chat_websocket(websocket: WebSocket):
                 max_chars=MAX_HISTORY_CHARS,
             )
             if omitted_count > 0:
-                try:
-                    await websocket.send_json({
-                        "type": "history_trimmed",
-                        "tab_id": tab_id,
-                        "omitted_count": omitted_count,
-                        "reason": trim_reason,
-                        "message": (
-                            f"Left out {omitted_count} older message"
-                            f"{'s' if omitted_count != 1 else ''} "
-                            "to keep this chat within size limits."
-                        ),
-                    })
-                except Exception:
-                    pass
+                _context_log.info("chat.history_shortened omitted=%d reason=%s", omitted_count, trim_reason)
+                messages = [_shorten_older_messages(cleaned[:omitted_count]), *messages]
 
             # Convert [gif:URL] markers to image content blocks for vision.
             # transform_image_messages calls urllib.request.urlopen and PIL
@@ -2895,7 +3008,18 @@ async def chat_websocket(websocket: WebSocket):
 
             turn_was_cancelled = False
             try:
-                turn_was_cancelled = await _run_cancellable_turn(_execute_turn(), tracked_ws, tab_id)
+                earlier_turn = _running_turns.get(tab_id) if isinstance(tab_id, str) else None
+                if earlier_turn is not None and not earlier_turn.task.done():
+                    # One reply at a time per chat. This one waits its turn
+                    # instead of starting a second copy of the work.
+                    await asyncio.wait({earlier_turn.task})
+                turn_was_cancelled = await _run_cancellable_turn(
+                    _execute_turn(),
+                    tracked_ws,
+                    tab_id,
+                    message_id=client_assistant_msg_id.strip(),
+                    can_rejoin=not (trigger_multi_ai or trigger_broadcast),
+                )
             except WebSocketDisconnect:
                 raise
             except BaseException as exc:
@@ -2984,21 +3108,22 @@ async def synthesize_intel_digest(captures: list[dict]) -> str:
     # TODO: replace with intel-synthesize skill
     This inline LLM call will be replaced when the intel-synthesize marketplace
     skill ships. The TODO marker is intentional per FR-005 so the upgrade path
-    is obvious. Until then: if ANTHROPIC_API_KEY is set, use claude-haiku-4-5
-    for synthesis; otherwise fall back to a rule-based summary.
+    is obvious. Until then: use claude-haiku-4-5 on whichever Claude account
+    the person chose; otherwise fall back to a rule-based summary.
     """
-    import os
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "")
-    if not api_key or not captures:
+    if not captures:
         return _rule_based_digest(captures)
 
     try:
-        import anthropic
+        from services.ai_backend import get_ai_client
+
+        client = await get_ai_client()
+        if client is None:
+            return _rule_based_digest(captures)
         bullets = "\n".join(
             f"- [{c.get('competitor', 'Unknown')}] {c.get('text') or c.get('url') or '(no detail)'}"
             for c in captures
         )
-        client = anthropic.AsyncAnthropic(api_key=api_key)
         message = await client.messages.create(
             model="claude-haiku-4-5-20251001",
             max_tokens=1024,

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
 import { UniversalSearch } from './UniversalSearch'
@@ -23,6 +23,7 @@ import {
 } from '../lib/remoteCsrf'
 import { clearRemoteSessionData } from '../lib/remoteSessionCleanup'
 import { useDemoMode } from '../lib/demoMode'
+import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
 
 const ChatPanel = lazy(() =>
   import('./ChatPanel').then((m) => ({ default: m.ChatPanel }))
@@ -101,6 +102,26 @@ export function Layout() {
     mql.addEventListener('change', handler)
     return () => mql.removeEventListener('change', handler)
   }, [])
+
+  // On a phone the chat covers the whole screen. The page behind it used to
+  // stay scrollable, and iOS could slide everything up and show that page
+  // under the bottom nav. While covered it takes no room and cannot scroll.
+  const chatCoversPage = !isDesktop && (chatOpen || isChatRoute)
+  const keyboardOpen = useMobileKeyboardOpen()
+  const pathRef = useRef(location.pathname)
+  pathRef.current = location.pathname
+  useLayoutEffect(() => {
+    if (!chatCoversPage) return
+    const page = pathRef.current
+    const top = window.scrollY
+    window.scrollTo(0, 0)
+    // Back to the same page: back to the same spot. A different page starts at its top.
+    return () => window.scrollTo(0, pathRef.current === page ? top : 0)
+  }, [chatCoversPage])
+  useEffect(() => {
+    // iOS pans the page to show the keyboard and does not always pan it back.
+    if (chatCoversPage && !keyboardOpen) window.scrollTo(0, 0)
+  }, [chatCoversPage, keyboardOpen])
 
   const [macStatus, setMacStatus] = useState<MacAvailabilityStatus>(() =>
     typeof navigator !== 'undefined' && navigator.onLine === false
@@ -347,7 +368,8 @@ export function Layout() {
       <main
         id="main-content"
         data-testid="main-content"
-        className={`min-h-dvh min-w-0 overflow-x-hidden flex flex-col ${
+        data-behind-chat={chatCoversPage ? 'true' : undefined}
+        className={`${chatCoversPage ? 'h-dvh overflow-hidden' : 'min-h-dvh overflow-x-hidden'} min-w-0 flex flex-col ${
           demoMode ? 'pt-[calc(2rem+env(safe-area-inset-top,0px))] ' : ''
         }pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:pb-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
         style={{
@@ -363,7 +385,7 @@ export function Layout() {
           <div
             data-testid="layout-banners"
             className={
-              !isDesktop && (chatOpen || isChatRoute)
+              chatCoversPage
                 ? `fixed ${
                     demoMode
                       ? 'top-[calc(2rem+env(safe-area-inset-top,0px)+3.25rem)]'
@@ -380,9 +402,11 @@ export function Layout() {
             />
             <PendingApprovalsBanner />
           </div>
-          <Outlet />
+          <div className={chatCoversPage ? 'hidden' : 'contents'}>
+            <Outlet />
+          </div>
         </div>
-        <div className="sticky bottom-0 bg-white/95 dark:bg-slate-950/95 backdrop-blur">
+        <div className={chatCoversPage ? 'hidden' : 'sticky bottom-0 bg-white/95 dark:bg-slate-950/95 backdrop-blur'}>
           <Footer />
         </div>
       </main>

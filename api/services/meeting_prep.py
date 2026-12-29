@@ -105,12 +105,12 @@ async def _fetch_open_tasks(priorities: list[str] | None = None) -> list[dict]:
 async def _call_claude(prompt: str) -> str:
     """Call Claude non-streaming and return the text.
 
-    Uses the Anthropic API key path when available, otherwise tries the
+    Uses a paid key only when the account choice allows it, otherwise the
     local claude binary as a subprocess (non-streaming, -p flag).
     """
-    # Try API key first.
+    from services.ai_backend import resolve_ai_backend
     from services.ostk_secrets import get_anthropic_key
-    api_key = await get_anthropic_key()
+    api_key = (await resolve_ai_backend(lambda _name: get_anthropic_key()))["api_key"]
 
     if api_key:
         try:

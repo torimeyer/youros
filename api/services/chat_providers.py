@@ -33,6 +33,7 @@ except Exception:
 from config import PROJECT_ROOT
 from services import claude_code_provider
 from services import antigravity_provider, codex_provider, gemini_cli_provider
+from services.chat_place import where_you_are
 from services.live_task_plan import CHAT_RULE
 from services.chat_repo_context import build_safe_repo_context
 from services.ostk import ostk
@@ -233,9 +234,42 @@ async def _resolve_chat_backend() -> str:
     return "anthropic_api"
 
 
+def _subscription_chosen() -> bool:
+    """True when the person picked their Claude subscription in Settings."""
+    return str(settings_store.get("chat_backend_preference", "auto") or "auto").lower() == "claude_code"
+
+
 def _paid_fallback_allowed() -> bool:
     """True when the person said an API key may step in for their plan."""
     return settings_store.get("allow_paid_fallback", False) is True
+
+
+async def _template_matcher_key() -> str:
+    """The key the template matcher may use, empty when replies run on a plan.
+
+    Matching is a background extra, so it follows the same choice as the
+    reply itself and never spends money for someone on their subscription.
+    """
+    if await _resolve_chat_backend() != "anthropic_api":
+        return ""
+    return await _resolve_api_key("anthropic_api_key")
+
+
+async def _reply_on_claude_plan(messages: list[dict], websocket: WebSocket, **kwargs: Any) -> str:
+    """Run one turn on the person's Claude subscription.
+
+    Pictures reach Claude Code through a chat tab's own process. A call with
+    no tab has nowhere to send them, so it gets a throwaway one.
+    """
+    once_tab = ""
+    if not kwargs.get("tab_id") and _messages_contain_images(messages):
+        once_tab = f"once-{_uuid.uuid4().hex}"
+        kwargs["tab_id"] = once_tab
+    try:
+        return await claude_code_provider.stream_chat(messages, websocket, **kwargs)
+    finally:
+        if once_tab:
+            claude_code_provider.evict_warm_proc(once_tab)
 
 
 async def _send_backend_active(
@@ -2326,6 +2360,7 @@ def _compose_system_prompt(matched_template: Optional[dict], messages: "list[dic
     user_rules = _user_rules_block()
     if user_rules:
         base = user_rules + "\n\n" + base
+    base += "\n\n" + where_you_are()
     boot_context = _get_boot_context()
     if boot_context:
         base += f"\n\nSESSION CONTEXT (from `ostk boot`, already run, do not run again):\n{boot_context}\n"
@@ -2422,6 +2457,7 @@ def _build_gemini_system_prompt(
     user_rules = _user_rules_block()
     if user_rules:
         base = user_rules + "\n\n" + base
+    base += "\n\n" + where_you_are()
     boot_ctx = _get_boot_context()
     if boot_ctx:
         if use_tools:
@@ -2526,7 +2562,7 @@ def _build_cached_system_blocks(matched_template: Optional[dict], messages: "lis
     activity = _recent_activity_context()
     user_memory = _user_memory_block(_extract_context_keywords(messages))
 
-    volatile_parts: list[str] = []
+    volatile_parts: list[str] = [where_you_are()]
     if boot_context:
         volatile_parts.append(
             f"SESSION CONTEXT (from `ostk boot`, already run, do not run again):\n{boot_context}"
@@ -2813,9 +2849,20 @@ class ChatService:
 
         # Key lookup is slow (keychain round-trip). It happens after the
         # signal so a cold reload does not delay the thinking indicator or
-        # allow the dead-backend timer to fire. When the user explicitly
-        # picked claude_plan, never touch the paid API key.
-        api_key = "" if pathway == "claude_plan" else await _resolve_api_key("anthropic_api_key")
+        # allow the dead-backend timer to fire. A turn on the subscription
+        # never looks up the paid key at all.
+        may_speed_up = (
+            pathway == "auto"
+            and force_api
+            and backend == "claude_code"
+            and _paid_fallback_allowed()
+            and not _subscription_chosen()
+        )
+        api_key = (
+            await _resolve_api_key("anthropic_api_key")
+            if backend == "anthropic_api" or may_speed_up
+            else ""
+        )
 
         # Broadcast ("All" pill) path: when the person allowed paid use,
         # skip the Claude Code CLI in favor of the direct Anthropic API. The CLI
@@ -2825,15 +2872,8 @@ class ChatService:
         # asyncio.gather. Direct API streaming puts Claude's first token
         # within the same second as Gemini's in practice. Falls through
         # to whatever the normal backend is if no key is configured.
-        if pathway == "auto" and force_api and backend == "claude_code":
-            if api_key and _paid_fallback_allowed():
-                backend = "anthropic_api"
-
-        # Pictures reach Claude Code through a chat tab's own process. A call
-        # with no tab has nowhere to send them, so give it a throwaway one.
-        once_tab = ""
-        if backend == "claude_code" and not tab_id and _messages_contain_images(messages):
-            once_tab = f"once-{_uuid.uuid4().hex}"
+        if may_speed_up and api_key:
+            backend = "anthropic_api"
 
         if backend != _initial_backend:
             await _send_backend_active(websocket, backend)
@@ -2854,22 +2894,14 @@ class ChatService:
             system_prompt = None
 
         if backend == "claude_code":
-            try:
-                cc_kwargs: dict[str, Any] = {
-                    "system_prompt": system_prompt,
-                    "tab_id": tab_id or once_tab,
-                    "disable_tools": disable_tools,
-                }
-                if explicit_model:
-                    cc_kwargs["model"] = explicit_model
-                return await claude_code_provider.stream_chat(
-                    messages,
-                    websocket,
-                    **cc_kwargs,
-                )
-            finally:
-                if once_tab:
-                    claude_code_provider.evict_warm_proc(once_tab)
+            cc_kwargs: dict[str, Any] = {
+                "system_prompt": system_prompt,
+                "tab_id": tab_id,
+                "disable_tools": disable_tools,
+            }
+            if explicit_model:
+                cc_kwargs["model"] = explicit_model
+            return await _reply_on_claude_plan(messages, websocket, **cc_kwargs)
 
         if not api_key:
             missing_key_msg = (
@@ -3416,14 +3448,14 @@ class ChatService:
             backend = "anthropic_api"
             api_key = await _resolve_api_key("anthropic_api_key")
         else:
-            api_key = await _resolve_api_key("anthropic_api_key")
+            # The subscription reads pictures too, so a screenshot never moves
+            # a chat to the paid API.
             backend = await _resolve_chat_backend()
-            # Claude Code CLI cannot receive inline image blocks. If the last
-            # message includes an image (GIF or pasted screenshot), force the
-            # Anthropic API backend so the model can actually see it.
-            if backend == "claude_code" and _messages_contain_images(messages):
-                if api_key:
-                    backend = "anthropic_api"
+            api_key = (
+                await _resolve_api_key("anthropic_api_key")
+                if backend == "anthropic_api"
+                else ""
+            )
 
         # Resolve the concrete model ID once, so all sub-calls within this
         # function use the same current model instead of a hardcoded value.
@@ -3455,9 +3487,7 @@ class ChatService:
             }
             if explicit_model:
                 cc_kwargs["model"] = explicit_model
-            return await claude_code_provider.stream_chat(
-                messages, websocket, **cc_kwargs
-            )
+            return await _reply_on_claude_plan(messages, websocket, **cc_kwargs)
 
         if not api_key:
             missing_key_msg = (
@@ -4240,7 +4270,7 @@ class ChatService:
         effective_tools = bool(use_tools and not plan_mode and tools_allowed)
 
         if system_instruction is None:
-            _api_key_hint = await _resolve_api_key("anthropic_api_key")
+            _api_key_hint = await _template_matcher_key()
             _matched_tmpl = await _maybe_match_template(messages, websocket, _api_key_hint)
             ro_system_instruction = _build_gemini_system_prompt(
                 _matched_tmpl, messages, use_tools=False

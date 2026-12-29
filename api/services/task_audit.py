@@ -44,6 +44,7 @@ from typing import Any, Optional
 import anthropic
 
 from config import PROJECT_ROOT
+from services.ai_backend import get_ai_client
 from services.chat_providers import _resolve_api_key
 from services.ostk import ostk, OstkError
 from services.task_visibility import is_e2e_task, is_session_task
@@ -508,10 +509,9 @@ async def _classify_with_claude(
     fails. Tests patch this function at the module level so no real
     network traffic is ever generated.
     """
-    api_key = await _resolve_api_key("anthropic_api_key")
-    if not api_key:
+    client = await get_ai_client(_resolve_api_key)
+    if client is None:
         return ""
-    client = anthropic.AsyncAnthropic(api_key=api_key)
     system, user = _build_prompt(
         task, evidence, test_evidence, has_regression_class, other_titles
     )

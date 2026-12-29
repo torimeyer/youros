@@ -5211,7 +5211,7 @@ describe('ChatPanel', () => {
         await waitFor(() => {
           expect(screen.queryByTestId('chat-group-needs-you')).toBeNull()
         })
-        expect(postMock).toHaveBeenCalledWith('/chat/tool-approvals/apr-live-1/approve')
+        expect(postMock).toHaveBeenCalledWith('/chat/tool-approvals/apr-live-1/approve', { continue_execution: true })
       } finally {
         if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
         if (originalPostImpl) postMock.mockImplementation(originalPostImpl)

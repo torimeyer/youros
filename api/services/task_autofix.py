@@ -19,6 +19,7 @@ import json
 
 import anthropic
 
+from services.ai_backend import get_ai_client
 from services.chat_providers import _resolve_api_key
 from services.ostk import ostk, OstkError
 from services.task_labeling import apply_auto_labels
@@ -34,10 +35,9 @@ async def _generate_description(title: str) -> Optional[str]:
     Returns the generated description string, or None if no API key is available
     or the call fails.
     """
-    api_key = await _resolve_api_key("anthropic_api_key")
-    if not api_key:
+    client = await get_ai_client(_resolve_api_key)
+    if client is None:
         return None
-    client = anthropic.AsyncAnthropic(api_key=api_key)
     system = (
         "You are a task description writer. Write a clear, plain-language description "
         "for the given task title. Use 1-2 sentences. No jargon. No em-dashes. "

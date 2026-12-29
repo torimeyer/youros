@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
+import { followApproval, showApprovalInChat, type ApprovalAnswer } from '../lib/approvals'
 
 /** Marker the backend puts in the preview of a risky tool call. */
 const APPROVAL_MARKER = /\[approval_required tool=([A-Za-z0-9_.-]+) approval_id=([A-Za-z0-9_-]+)\]/
@@ -16,12 +17,12 @@ export function parseApprovalRequest(result: string | undefined): ApprovalReques
   return m ? { tool: m[1], approvalId: m[2] } : null
 }
 
-type Decision = 'pending' | 'working' | 'approved' | 'denied' | 'error'
+type Decision = 'pending' | 'working' | 'running' | 'approved' | 'failed' | 'denied' | 'error'
 
 interface Props {
   request: ApprovalRequest
   input: Record<string, unknown>
-  /** Called after the server accepted the decision. Sends the follow-up chat message. */
+  /** Called after the server accepted the decision. */
   onDecided: (decision: 'approve' | 'deny', request: ApprovalRequest) => void
 }
 
@@ -52,24 +53,40 @@ export function ToolApprovalCard({ request, input, onDecided }: Props) {
   const [state, setState] = useState<Decision>('pending')
   const [error, setError] = useState('')
 
-  const title = getApprovalTitle(request.tool)
+  const purpose = field(input, 'purpose').trim()
+  const title = purpose ? `${purpose}?` : getApprovalTitle(request.tool)
+
+  useEffect(() => showApprovalInChat(request.approvalId), [request.approvalId])
 
   const decide = async (kind: 'approve' | 'deny') => {
     setState('working')
     setError('')
+    const url = `/chat/tool-approvals/${encodeURIComponent(request.approvalId)}/${kind}`
+    let answer: ApprovalAnswer
     try {
-      await api.post(`/chat/tool-approvals/${encodeURIComponent(request.approvalId)}/${kind}`)
+      // The computer runs it, once. The chat then carries on by itself.
+      answer = kind === 'approve'
+        ? ((await api.post(url, { continue_execution: true })) as ApprovalAnswer)
+        : ((await api.post(url)) as ApprovalAnswer)
     } catch {
       setState('error')
       setError('This request has expired or was already used. Ask the assistant to try again.')
       return
     }
-    setState(kind === 'approve' ? 'approved' : 'denied')
+    if (kind === 'deny') {
+      setState('denied')
+      onDecided(kind, request)
+      return
+    }
+    setState('running')
     onDecided(kind, request)
+    const outcome = await followApproval(request.approvalId, answer ?? {})
+    setError(outcome.error ?? '')
+    setState(outcome.succeeded ? 'approved' : 'failed')
   }
 
   const busy = state === 'working'
-  const decided = state === 'approved' || state === 'denied' || state === 'error'
+  const decided = state !== 'pending' && state !== 'working'
 
   const renderDetails = () => {
     if (request.tool === 'send_email') {
@@ -176,7 +193,7 @@ export function ToolApprovalCard({ request, input, onDecided }: Props) {
             type="button"
             disabled={busy}
             onClick={() => decide('approve')}
-            className="px-3 py-1 rounded-md bg-green-600 hover:bg-green-700 text-white text-xs font-medium disabled:opacity-50"
+            className="px-3 py-1 pointer-coarse:min-h-11 pointer-coarse:px-5 rounded-md bg-green-700 hover:bg-green-800 text-white text-xs font-medium disabled:opacity-50"
           >
             Approve
           </button>
@@ -184,13 +201,17 @@ export function ToolApprovalCard({ request, input, onDecided }: Props) {
             type="button"
             disabled={busy}
             onClick={() => decide('deny')}
-            className="px-3 py-1 rounded-md bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 text-xs font-medium disabled:opacity-50"
+            className="px-3 py-1 pointer-coarse:min-h-11 pointer-coarse:px-5 rounded-md bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 text-xs font-medium disabled:opacity-50"
           >
             Deny
           </button>
         </div>
       )}
-      {state === 'approved' && <div className="text-xs text-green-700 dark:text-green-400">Approved. Running it now.</div>}
+      {state === 'running' && <div role="status" className="text-xs text-slate-600 dark:text-slate-300">Approved. Running it now.</div>}
+      {state === 'approved' && <div role="status" className="text-xs text-green-700 dark:text-green-400">Done.</div>}
+      {state === 'failed' && (
+        <div role="alert" className="text-xs text-red-700 dark:text-red-300 break-words">That didn't work. {error}</div>
+      )}
       {state === 'denied' && <div className="text-xs text-slate-600 dark:text-slate-300">Denied. Nothing was run.</div>}
       {state === 'error' && <div role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</div>}
     </div>

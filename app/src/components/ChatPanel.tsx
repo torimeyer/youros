@@ -42,6 +42,7 @@ import { renderMarkdown, renderTextWithMarkdown } from '../lib/markdown'
 import { PRReviewCard, type PRReviewData } from './PRReviewCard'
 import { formatTime, formatElapsed, formatTokenCount } from '../lib/time'
 import { api } from '../lib/api'
+import { claimFollowUp, deniedMessage, followUpMessage, onApprovalFinished } from '../lib/approvals'
 import { ToolApprovalCard, parseApprovalRequest, type ApprovalRequest } from './ToolApprovalCard'
 import ChatUsagePill from './ChatUsagePill'
 import ChatWorkspacePane, {
@@ -403,6 +404,8 @@ interface Message {
    *  the user never has to re-type their question after a mid-turn
    *  socket drop. */
   isError?: boolean
+  /** Shown as a small line instead of the full text, for messages the app wrote. */
+  note?: string
   /** Set when the backend receipts gate detected a completion claim ("done",
    *  "fixed", etc.) with no supporting evidence. Rendered as a yellow warning
    *  strip pinned below the bubble. */
@@ -661,6 +664,15 @@ function tabHasUnresolvedApproval(
     }
   }
   return false
+}
+
+const OLD_APPROVAL_TEXT = /^I approved it in the app\. Go ahead and call /
+
+/** The short line to show for a message the app wrote on the person's behalf. */
+function noteFor(msg: Message): string | null {
+  if (msg.role !== 'user') return null
+  if (msg.note) return msg.note
+  return OLD_APPROVAL_TEXT.test(msg.content ?? '') ? 'Approved' : null
 }
 
 /** Trim message text for a cross-model handoff and strip @model tags so
@@ -1285,6 +1297,17 @@ function ChatExpandButton({
   )
 }
 
+const CHAT_SOCKET_OPTIONS = { repliesSurviveDrops: true }
+
+/** A message typed while a reply is still being written. */
+interface QueuedMessage {
+  text: string
+  image: string | null
+  attachment: AttachmentFile | null
+  /** Set for messages the app writes itself, shown as a small note. */
+  note?: string
+}
+
 export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const inRouter = useInRouterContext()
   // →2982: ChatPanel is always mounted inside Layout, so it must subscribe
@@ -1576,7 +1599,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // UAT item 11: visible mirror of turnQueueRef so messages typed while a turn
   // is streaming show up as queued chips (like Claude Code / Gemini CLI). The
   // ref stays the source of truth for draining; this state is display-only.
-  const [queuedMessages, setQueuedMessages] = useState<string[]>([])
+  const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([])
+  // Chats whose reply is still being written while this device is offline.
+  const [reconnecting, setReconnecting] = useState(false)
 
   useEffect(() => {
     const seed = safeChatLsGet('myos-onboarding-seed')
@@ -1905,11 +1930,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // streaming, it goes here and fires after the done event clears the
   // in-flight flag. Prevents two simultaneous turns from colliding on
   // the shared currentBubbleIdRef and routing tokens to the wrong bubble.
-  const turnQueueRef = useRef<string[]>([])
+  // Kept per chat, so switching chats never throws a waiting message away.
+  const turnQueuesRef = useRef<Record<string, QueuedMessage[]>>({})
   const turnInFlightRef = useRef(false)
   // Stable ref to the latest sendMessage so the done-handler drain can
   // call it without capturing a stale closure.
-  const sendMessageRef = useRef<(text: string) => void>(() => {})
+  const sendMessageRef = useRef<(text: string, options?: { queued?: QueuedMessage; note?: string }) => void>(() => {})
   const tackKeyHandlerRef = useRef<((e: React.KeyboardEvent) => boolean) | null>(null)
   // Maps model name ("claude", "gemini") to the bubble id currently
   // receiving that model's tokens. Populated on multi_ai_turn_start and
@@ -2025,7 +2051,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // before it ever appeared in the next push.
   const seenRunningRef = useRef<Set<string>>(new Set())
 
-  const { connect, disconnect, send, lastMessage: wsLastMessage, isConnected: wsConnected } = useWebSocket('/ws/chat')
+  const { connect, disconnect, send, lastMessage: wsLastMessage, isConnected: wsConnected } = useWebSocket('/ws/chat', false, CHAT_SOCKET_OPTIONS)
   const lastMessage = demoMode ? demoLastMessage : wsLastMessage
   const isConnected = demoMode ? true : wsConnected
   const { confirm, confirmProps } = useConfirm()
@@ -2185,6 +2211,72 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
   }, [])
 
+  const tabsRef = useRef(tabs)
+  tabsRef.current = tabs
+  const rejoinTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  useEffect(() => () => Object.values(rejoinTimersRef.current).forEach(clearTimeout), [])
+
+  const rejoinReply = (tabId: string) => {
+    const last = tabsRef.current.find(t => t.id === tabId)?.messages.at(-1)
+    if (last?.role !== 'assistant') return
+    receivedAnyServerEventByTabRef.current[tabId] = true
+    send({ type: 'rejoin', tab_id: tabId, assistant_message_id: last.id })
+  }
+
+  const endTurn = (tabId: string) => {
+    setTabStreaming(tabId, false)
+    setTabQueued(tabId, false)
+    setTabAwaitingServer(tabId, false)
+    setTabProgress(tabId, null)
+    setTabModel(tabId, null)
+    if (tabId === activeTabIdRef.current) {
+      setEtaMs(null)
+      setLiveElapsedSec(null)
+      setMultiAiStatus(null)
+      setActiveStreamingBubbleIds(new Set())
+      currentBubbleIdRef.current = null
+      bubbleIdByModelRef.current.clear()
+    }
+  }
+
+  const handleRejoin = (
+    tabId: string,
+    reply: { running: boolean; live?: boolean; message_id?: string; text?: string },
+  ) => {
+    if (!streamingByTabRef.current[tabId]) return
+    if (reply.running && reply.live) {
+      // Everything written so far. New words follow as usual.
+      setMessagesForTab(tabId, prev => prev.map(m =>
+        m.id === reply.message_id ? { ...m, content: reply.text ?? m.content, isError: undefined } : m,
+      ))
+      return
+    }
+    if (reply.running) {
+      // Several assistants are answering at once. Wait for all of them.
+      rejoinTimersRef.current[tabId] = setTimeout(() => rejoinReply(tabId), 3000)
+      return
+    }
+    // It finished while this device was away. Show the saved reply.
+    const waitingId = tabsRef.current.find(t => t.id === tabId)?.messages.at(-1)?.id
+    api
+      .get<ChatHistoryPayload>('/chat/history')
+      .then((data) => {
+        const saved = (Array.isArray(data?.tabs) ? data.tabs : []).filter(t => t.id === tabId)
+        endTurn(tabId)
+        setTabs(prev => mergeServerHistoryTabs(prev, [...prev.filter(t => t.id !== tabId), ...saved], closedTabIdsRef.current, {})
+          .sort((a, b) => prev.findIndex(t => t.id === a.id) - prev.findIndex(t => t.id === b.id))
+          .map(t => t.id !== tabId ? t : {
+            ...t,
+            messages: t.messages.map(m => m.id === waitingId && !m.content?.trim() && !m.toolCalls?.length
+              ? { ...m, content: "This message didn't reach your computer. Tap Retry to send it again.", isError: true }
+              : m),
+          }))
+      })
+      .catch(() => {
+        rejoinTimersRef.current[tabId] = setTimeout(() => rejoinReply(tabId), 3000)
+      })
+  }
+
   // Connect when the chat panel opens and keep the live WebSocket connected
   // when chatOpen becomes false so switching to Agents, Tasks, or Home never
   // drops an in-flight AI reply.
@@ -2204,6 +2296,30 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   useEffect(() => {
     if (!lastMessage) return
+
+    // Losing the connection does not stop a reply: the computer keeps writing
+    // and saves it. Say so, then pick it up again on the way back.
+    if (lastMessage.type === 'connection_lost') {
+      processedMessageRef.current = lastMessage
+      setReconnecting(true)
+      return
+    }
+    if (lastMessage.type === 'connection_restored') {
+      processedMessageRef.current = lastMessage
+      setReconnecting(false)
+      for (const [tabId, live] of Object.entries(streamingByTabRef.current)) {
+        if (live) rejoinReply(tabId)
+      }
+      return
+    }
+    if (lastMessage.type === 'rejoin') {
+      processedMessageRef.current = lastMessage
+      handleRejoin(
+        lastMessage.tab_id ?? '',
+        lastMessage.data as unknown as { running: boolean; live?: boolean; message_id?: string; text?: string },
+      )
+      return
+    }
 
     // Route streaming frames to their owning tab. Frames tagged with a tab_id
     // go to that tab's messages and per-tab state regardless of which tab is visible.
@@ -3140,7 +3256,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             : `Connection error${lastMessage.data ? `: ${lastMessage.data}` : ''}`
           updated[idx] = {
             ...target,
-            content: errorContent,
+            content: !hasCategory && target.content?.trim() ? `${target.content}\n\n${errorContent}` : errorContent,
             isError: true,
           }
         }
@@ -3541,10 +3657,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   useEffect(() => {
     if (isStreaming || placeholderAwaitingServer) return
     turnInFlightRef.current = false
-    const next = turnQueueRef.current.shift()
-    setQueuedMessages([...turnQueueRef.current])  // UAT item 11: reflect drain
-    if (next !== undefined) sendMessageRef.current(next)
-  }, [isStreaming, placeholderAwaitingServer])
+    const queue = turnQueuesRef.current[activeTabId] ?? []
+    const next = queue.shift()
+    setQueuedMessages([...queue])  // UAT item 11: reflect drain
+    if (next !== undefined) sendMessageRef.current(next.text, { queued: next })
+  }, [isStreaming, placeholderAwaitingServer, activeTabId])
 
   // Reset panel-local overlays when the active tab changes while preserving
   // per-tab streaming, queued, progress, model, backend, and draft state maps.
@@ -3556,8 +3673,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setActiveStreamingBubbleIds(new Set())
     currentBubbleIdRef.current = null
     bubbleIdByModelRef.current.clear()
-    turnQueueRef.current = []
-    setQueuedMessages([])  // UAT item 11: tab switch clears the queue
+    setQueuedMessages([...(turnQueuesRef.current[activeTabId] ?? [])])
     turnInFlightRef.current = Boolean(
       streamingByTabRef.current[activeTabId] ||
       awaitingServerByTabRef.current[activeTabId] ||
@@ -3705,7 +3821,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setPendingAiConsent(null)
     setDemoLastMessage(null)
     turnInFlightRef.current = false
-    turnQueueRef.current = []
+    turnQueuesRef.current = {}
     setQueuedMessages([])
     setStreamingByTab({})
     setQueuedByTab({})
@@ -3748,7 +3864,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setPendingAiConsent(null)
       setDemoLastMessage(null)
       turnInFlightRef.current = false
-      turnQueueRef.current = []
+      turnQueuesRef.current = {}
       setQueuedMessages([])
       setStreamingByTab({})
       setQueuedByTab({})
@@ -4095,6 +4211,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setSelectedExternalChatKey(key)
   }, [])
 
+  const carryOnRef = useRef<(approvalId: string) => Promise<void>>(async () => {})
+  useEffect(() => onApprovalFinished((id) => void carryOnRef.current(id)), [])
+
   if (!fullPage && !chatOpen) return null
 
   const handlePaste = (e: React.ClipboardEvent) => {
@@ -4136,8 +4255,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       forceSingleModel?: boolean
       skipConsentCheck?: boolean
       fromComposer?: boolean
+      queued?: QueuedMessage
+      note?: string
     },
   ): boolean => {
+    // Only the composer, or a message that waited, carries a picture or file.
+    const queued = options?.queued
+    const image = queued ? queued.image : options?.note ? null : pendingImage
+    const attachment = queued ? queued.attachment : options?.note ? null : pendingAttachment
+    const note = queued?.note ?? options?.note
     // Handle /giphy command
     if (!isNativeIos() && !demoMode && text.trim().toLowerCase().startsWith('/giphy')) {
       const searchTerm = text.trim().slice(6).trim()
@@ -4155,7 +4281,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return true
     }
 
-    if (!text.trim() && !pendingImage && !pendingAttachment) return false
+    if (!text.trim() && !image && !attachment) return false
 
     const effectiveReplyingToPreview = options?.modelOverride ? null : replyingTo
     const repliedToPreview = effectiveReplyingToPreview
@@ -4203,8 +4329,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
     // If a turn is already in flight, hold this message until done fires.
     if (turnInFlightRef.current) {
-      turnQueueRef.current.push(text)
-      setQueuedMessages([...turnQueueRef.current])  // UAT item 11: reflect enqueue
+      const queue = (turnQueuesRef.current[activeTabId] ??= [])
+      queue.push({ text, image, attachment, note })
+      setQueuedMessages([...queue])  // UAT item 11: reflect enqueue
+      if (!note) {
+        setPendingImage(null)
+        setPendingAttachment(null)
+      }
       return true
     }
     turnInFlightRef.current = true
@@ -4227,10 +4358,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
 
     let msgContent = text.trim()
-    if (pendingAttachment) {
-      const ref = pendingAttachment.path
-        ? `[Attached: ${pendingAttachment.name} - ${pendingAttachment.path}]`
-        : `[Attached: ${pendingAttachment.name}]`
+    if (attachment) {
+      const ref = attachment.path
+        ? `[Attached: ${attachment.name} - ${attachment.path}]`
+        : `[Attached: ${attachment.name}]`
       msgContent = msgContent ? `${msgContent}\n${ref}` : ref
     }
 
@@ -4242,7 +4373,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       content: msgContent,
       replyTo: effectiveReplyingTo || undefined,
       thread_id: replyThreadId,
-      imageUrl: pendingImage || undefined,
+      imageUrl: image || undefined,
+      ...(note ? { note } : {}),
       timestamp: nowIso,
     }
 
@@ -4304,8 +4436,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setLiveStreamedChars(0)
     setTabModel(targetTabId, optimisticProvider)
     setReplyingTo(null)
-    setPendingImage(null)
-    setPendingAttachment(null)
+    if (!queued && !note) {
+      setPendingImage(null)
+      setPendingAttachment(null)
+    }
     // Reset turn-level tracking for the new message so stale state
     // from the previous turn does not leak into the new one.
     // Note: processedMessageRef is intentionally NOT reset here. The
@@ -4426,12 +4560,26 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       next.add(request.approvalId)
       return next
     })
-    if (decision === 'approve') {
-      sendMessage(
-        `I approved it in the app. Go ahead and call ${request.tool} again now with the same arguments and approval_id=${request.approvalId}.`,
-      )
-    } else {
-      sendMessage(`I denied it in the app. Do not run ${request.tool}. Tell me what you would like to do instead.`)
+    // An approved action runs on the computer. Its result comes back through
+    // onApprovalFinished, wherever Approve was tapped.
+    if (decision === 'deny') {
+      const { text, note } = deniedMessage(request.tool, TOOL_LABELS[request.tool] ?? request.tool)
+      sendMessage(text, { note })
+    }
+  }
+
+  // Carry on after an approved action finishes. The server hands each result
+  // to one device only, so two open screens never both reply.
+  carryOnRef.current = async (approvalId: string) => {
+    const done = await claimFollowUp(approvalId)
+    if (!done) return
+    setResolvedApprovalIds((prev) => new Set(prev).add(approvalId))
+    const { text, note } = followUpMessage(done)
+    const chatId = done.chat_id || activeTabIdRef.current
+    if (chatId === activeTabIdRef.current) {
+      sendMessageRef.current(text, { note })
+    } else if (tabs.some((t) => t.id === chatId)) {
+      ;(turnQueuesRef.current[chatId] ??= []).push({ text, image: null, attachment: null, note })
     }
   }
 
@@ -4752,8 +4900,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       currentBubbleIdRef.current = null
       bubbleIdByModelRef.current.clear()
       turnInFlightRef.current = false
-      turnQueueRef.current = []
-      setQueuedMessages([])
       clearAllDoneGraceTimers()
     }
   }
@@ -5754,6 +5900,22 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             // where done fires before the timer sets "No response received." content.
             if (isEmpty && msg.role === 'assistant' && !isStreaming && !placeholderAwaitingServer && !confirmedDoneIds.has(msg.id)) return null
             if (isEmpty && msg.role === 'user') return null
+            const note = noteFor(msg)
+            if (note) {
+              return (
+                <div
+                  key={msg.id}
+                  id={`msg-${msg.id}`}
+                  data-testid="chat-note"
+                  className="flex items-center justify-end gap-1.5 text-xs text-slate-500 dark:text-slate-400"
+                >
+                  <Icon name={note.startsWith('Approved:') ? 'check_circle' : 'info'} size={14} />
+                  <span className="min-w-0 break-words">{note}</span>
+                </div>
+              )
+            }
+            // The app's own "Done" line, once the chat has carried on from it.
+            if (msg.id.startsWith('approval-') && messages[globalIdx + 1]?.note) return null
             const isLast = globalIdx === messages.length - 1
             const isBubbleActivelyStreaming =
               activeStreamingBubbleIds.has(msg.id) || (isStreaming && isLast)
@@ -5953,6 +6115,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                             <Icon name="refresh" className="text-sm" />
                             Retry
                           </button>
+                        )}
+                        {isLast && reconnecting && isStreaming && (
+                          <p role="status" data-testid="chat-reconnecting" className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                            Reconnecting. Your computer is still working on this.
+                          </p>
                         )}
                         {globalIdx === messages.length - 1 && !multiAiStatus && (isStreaming || placeholderAwaitingServer) && !msg.toolCalls?.length && !activeStreamingBubbleIds.has(msg.id) && (
                           <ThinkingDots etaSeconds={etaSeconds} />
@@ -6453,11 +6620,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               {queuedMessages.map((m, i) => (
                 <span
                   key={i}
-                  title={m}
+                  title={m.note ?? m.text}
                   className="inline-flex items-center gap-1 max-w-[180px] px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[11px]"
                 >
                   <Icon name="schedule" className="text-[13px]" />
-                  <span className="truncate">{m.trim() || '(attachment)'}</span>
+                  {m.image && <Icon name="image" className="text-[13px]" />}
+                  <span className="truncate">{m.note ?? (m.text.trim() || (m.image ? 'Picture' : 'Attachment'))}</span>
                 </span>
               ))}
             </div>
@@ -6661,27 +6829,28 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                     )}
                   </div>
                 )}
-                {isStreaming ? (
+                {isStreaming && (
                   <button
                     type="button"
                     onClick={handleStopStreaming}
                     aria-label="Stop response"
                     title="Stop response"
                     data-testid="chat-stop-btn"
-                    className="h-8 px-3 flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
+                    className="h-8 min-w-9 px-2 sm:px-3 pointer-coarse:h-11 pointer-coarse:min-w-11 flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
                   >
                     <Icon name="stop_circle" className="text-base" />
-                    <span>Stop</span>
+                    <span className="hidden sm:inline">Stop</span>
                   </button>
-                ) : (
+                )}
+                {(!isStreaming || input.trim() || pendingImage || pendingAttachment) && (
                   <button
                     type="button"
                     onClick={handleSend}
                     disabled={!input.trim() && !pendingImage && !pendingAttachment}
-                    aria-label="Send message"
-                    title="Send message"
+                    aria-label={isStreaming ? 'Send next' : 'Send message'}
+                    title={isStreaming ? 'Send when this reply finishes' : 'Send message'}
                     data-testid="chat-send-btn"
-                    className="w-9 h-8 flex items-center justify-center bg-blue-500 hover:bg-blue-600 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                    className="w-9 h-8 pointer-coarse:w-11 pointer-coarse:h-11 flex items-center justify-center bg-blue-500 hover:bg-blue-600 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                   >
                     <Icon name="send" className="text-base" />
                   </button>

@@ -41,10 +41,10 @@ async def approve_tool_action(
     payload: Optional[ApproveToolRequest] = Body(default=None),
 ):
     continue_execution = bool(payload.continue_execution) if payload is not None else False
-    result = await tool_approvals.approve_and_continue(
-        approval_id,
-        headless=continue_execution,
-    )
+    if continue_execution:
+        result = await tool_approvals.approve_and_run(approval_id)
+    else:
+        result = await tool_approvals.approve_and_continue(approval_id)
     if not result.get("ok"):
         raise HTTPException(
             status_code=404,
@@ -54,11 +54,21 @@ async def approve_tool_action(
         "ok": True,
         "approval_id": approval_id,
         "status": result["status"],
+        "succeeded": result.get("succeeded"),
         "execution_result": result.get("execution_result"),
     }
     if result.get("execution_error"):
         response["execution_error"] = result["execution_error"]
     return response
+
+
+@router.post("/chat/tool-approvals/{approval_id}/follow-up")
+async def claim_tool_follow_up(approval_id: str):
+    """Let exactly one device tell the chat how an approved action ended."""
+    record = tool_approvals.claim_follow_up(approval_id)
+    if record is None:
+        raise HTTPException(status_code=409, detail="This action is still running or was already reported.")
+    return record
 
 
 @router.post("/chat/tool-approvals/{approval_id}/deny")

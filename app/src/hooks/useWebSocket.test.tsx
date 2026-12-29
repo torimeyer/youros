@@ -583,6 +583,34 @@ describe('useWebSocket heartbeat frames', () => {
   })
 })
 
+describe('useWebSocket for replies that survive a dropped connection', () => {
+  beforeEach(() => {
+    exitDemoMode()
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('reports a drop and the way back, never an error', () => {
+    const seen: string[] = []
+    const { result } = renderHook(() => {
+      const ws = useWebSocket('/ws/chat', true, { repliesSurviveDrops: true })
+      if (ws.lastMessage && seen.at(-1) !== ws.lastMessage.type) seen.push(ws.lastMessage.type)
+      return ws
+    })
+    act(() => FakeWebSocket.instances[0].triggerOpen())
+    act(() => result.current.send({ messages: [] }))
+    act(() => FakeWebSocket.instances[0].emit({ type: 'token', data: 'hi' }))
+    act(() => FakeWebSocket.instances[0].triggerClose())
+    act(() => { vi.advanceTimersByTime(1100) })
+    act(() => FakeWebSocket.instances[1].triggerOpen())
+    expect(seen).toEqual(['token', 'connection_lost', 'connection_restored'])
+  })
+})
+
 describe('useWebSocket native iOS tickets, Demo Mode, and foreground resume', () => {
   beforeEach(() => {
     exitDemoMode()

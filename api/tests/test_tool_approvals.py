@@ -153,7 +153,8 @@ def test_headless_approve_and_continue_executes_once_and_records_chat_outcome(mo
     # Outcome note was appended to chat history for cross-device sync.
     assert len(chat_notes) == 1
     assert chat_notes[0]["tab_id"] == "tab-phone-1"
-    assert "Deploy finished cleanly" in chat_notes[0]["assistant_message"]["content"]
+    # The note says what happened in plain words. Raw output stays in the record.
+    assert chat_notes[0]["assistant_message"]["content"] == "Done: Run command: npm run deploy"
 
 
 def test_headless_continue_via_tool_executor_without_callback(monkeypatch):
@@ -362,3 +363,105 @@ def test_tool_executor_approval_preview_passes_chat_id_from_context():
     assert len(pending) == 1
     assert pending[0]["chat_id"] == "chat-tab-99"
     assert pending[0]["full_action"] == "rm -rf /tmp/demo"
+
+
+# --- Honest results, long commands, one follow-up (phone chat, 2026-12-28) ---
+
+
+@pytest.fixture
+def notes(monkeypatch):
+    from services import chat_history_store
+
+    seen: list[str] = []
+    monkeypatch.setattr(
+        chat_history_store, "append_server_turn",
+        lambda tab_id, user_message, assistant_message, **kw: seen.append(assistant_message["content"]) or {},
+    )
+    return seen
+
+
+def _approve_command(command: str, purpose: str = "", **kw):
+    aid = tool_approvals.request_approval("run_command", {"command": command}, chat_id="t", purpose=purpose)
+    return aid, tool_approvals.approve_and_run(aid, **kw)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_command_says_so_even_behind_a_pipe(notes):
+    # Tori's build failed, but "| tail" made it look like it had worked.
+    aid, run = _approve_command("(echo \"error: 'App.xcworkspace' does not exist.\"; exit 66) | tail -5", "Build the app")
+    result = await run
+    assert result["status"] == "failed" and result["succeeded"] is False
+    assert "App.xcworkspace" in result["execution_error"]
+    assert notes == ["That didn't work: Build the app\n\nerror: 'App.xcworkspace' does not exist."]
+    assert tool_approvals.get_status(aid)["succeeded"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_that_stops_reading_early_is_not_a_failure(notes):
+    _, run = _approve_command("yes | head -1", "Say yes")
+    assert (await run)["succeeded"] is True
+    assert notes == ["Done: Say yes"]
+
+
+@pytest.mark.asyncio
+async def test_a_long_command_keeps_running_after_the_phone_gets_its_answer(notes):
+    aid, run = _approve_command("sleep 0.6; echo built", "Build the app", wait=0.1)
+    assert (await run)["status"] == "executing"
+    assert tool_approvals.claim_follow_up(aid) is None  # not finished yet
+    for _ in range(40):
+        await asyncio.sleep(0.05)
+        if tool_approvals.get_status(aid)["status"] == "completed":
+            break
+    assert "built" in tool_approvals.get_status(aid)["execution_result"]
+
+
+@pytest.mark.asyncio
+async def test_only_one_device_carries_the_chat_on(notes):
+    aid, run = _approve_command("echo hi")
+    await run
+    assert tool_approvals.claim_follow_up(aid)["execution_result"].startswith("hi")
+    assert tool_approvals.claim_follow_up(aid) is None
+
+
+def test_nothing_to_follow_up_after_deny_or_expiry(monkeypatch):
+    denied = tool_approvals.request_approval("run_command", {"command": "make"})
+    tool_approvals.deny(denied)
+    assert tool_approvals.claim_follow_up(denied) is None
+
+
+@pytest.mark.asyncio
+async def test_two_taps_run_the_command_once(notes, tmp_path):
+    out = tmp_path / "count"
+    aid, first = _approve_command(f"echo x >> {out}")
+    results = await asyncio.gather(first, tool_approvals.approve_and_run(aid))
+    assert sorted(r["ok"] for r in results) == [False, True]
+    assert out.read_text() == "x\n"
+
+
+@pytest.mark.asyncio
+async def test_a_command_that_runs_out_of_time_is_stopped_with_its_children(monkeypatch, tmp_path):
+    from services import tool_executor
+
+    monkeypatch.setattr(tool_executor, "APPROVED_COMMAND_TIMEOUT", 0.4)
+    marker = tmp_path / "still-running"
+    _, run = _approve_command(f"(sleep 1.2; touch {marker}) & wait")
+    result = await run
+    assert result["succeeded"] is False and "timed out" in result["execution_error"]
+    await asyncio.sleep(1.2)
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_huge_output_keeps_the_end_and_the_exit_code(notes):
+    _, run = _approve_command("head -c 3000000 /dev/zero | tr '\\0' a; echo; echo the-end; exit 3")
+    result = await run
+    assert result["succeeded"] is False
+    assert "the-end" in result["execution_result"] and result["execution_result"].endswith("Exit code: 3")
+    assert len(result["execution_result"]) <= 2000
+
+
+def test_the_plain_label_never_replaces_the_real_command():
+    aid = tool_approvals.request_approval("run_command", {"command": "rm -rf build"}, purpose="Tidy up")
+    shown = tool_approvals.get_status(aid)
+    assert shown["purpose"] == "Tidy up" and shown["full_action"] == "rm -rf build"
+    assert "rm -rf build" in shown["summary"]

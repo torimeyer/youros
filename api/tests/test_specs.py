@@ -4113,8 +4113,6 @@ def test_compute_spec_status_in_progress_only_when_task_started():
 @pytest.mark.asyncio
 async def test_verify_fresh_returns_fresh_key(client, tmp_path, monkeypatch):
     """E4: /verify?fresh=true returns {fresh: True, ok, summary} without hitting task status."""
-    import anthropic as _anthropic
-
     spec_dir = tmp_path / "docs" / "spec"
     spec_dir.mkdir(parents=True, exist_ok=True)
     spec_file = spec_dir / "my-plan.md"
@@ -4129,11 +4127,11 @@ async def test_verify_fresh_returns_fresh_key(client, tmp_path, monkeypatch):
 
     mock_content = type("Content", (), {"text": "All requirements look untested."})()
     mock_resp = type("Resp", (), {"content": [mock_content]})()
-    mock_create = MagicMock(return_value=mock_resp)
+    mock_create = AsyncMock(return_value=mock_resp)
     mock_client = MagicMock()
     mock_client.messages.create = mock_create
 
-    with patch.object(_anthropic, "Anthropic", return_value=mock_client):
+    with patch("services.ai_backend.get_ai_client", new=AsyncMock(return_value=mock_client)):
         resp = await client.post("/api/specs/docs/spec/my-plan.md/verify?fresh=true")
 
     assert resp.status_code == 200
@@ -4156,8 +4154,6 @@ async def test_verify_fresh_not_found(client, tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_verify_fresh_graceful_on_llm_error(client, tmp_path, monkeypatch):
     """E4: /verify?fresh=true returns ok=False gracefully when LLM is unavailable."""
-    import anthropic as _anthropic
-
     spec_dir = tmp_path / "docs" / "spec"
     spec_dir.mkdir(parents=True, exist_ok=True)
     (spec_dir / "my-plan.md").write_text(
@@ -4167,7 +4163,7 @@ async def test_verify_fresh_graceful_on_llm_error(client, tmp_path, monkeypatch)
     from routers import specs as specs_mod
     monkeypatch.setattr("config.PROJECT_ROOT", str(tmp_path))
 
-    with patch.object(_anthropic, "Anthropic", side_effect=Exception("no key")):
+    with patch("services.ai_backend.get_ai_client", new=AsyncMock(return_value=None)):
         resp = await client.post("/api/specs/docs/spec/my-plan.md/verify?fresh=true")
 
     assert resp.status_code == 200
@@ -4202,8 +4198,6 @@ async def test_verify_fresh_prompt_contains_only_ac_not_body(client, tmp_path, m
 
     Core isolation guarantee: 'sees only the requirements and tests, not the original work'.
     """
-    import anthropic as _anthropic
-
     spec_dir = tmp_path / "docs" / "spec"
     spec_dir.mkdir(parents=True, exist_ok=True)
     (spec_dir / "my-plan.md").write_text(
@@ -4220,11 +4214,11 @@ async def test_verify_fresh_prompt_contains_only_ac_not_body(client, tmp_path, m
 
     mock_content = type("Content", (), {"text": "AC looks covered."})()
     mock_resp = type("Resp", (), {"content": [mock_content]})()
-    mock_create = MagicMock(return_value=mock_resp)
+    mock_create = AsyncMock(return_value=mock_resp)
     mock_client = MagicMock()
     mock_client.messages.create = mock_create
 
-    with patch.object(_anthropic, "Anthropic", return_value=mock_client):
+    with patch("services.ai_backend.get_ai_client", new=AsyncMock(return_value=mock_client)):
         resp = await client.post("/api/specs/docs/spec/my-plan.md/verify?fresh=true")
 
     assert resp.status_code == 200
