@@ -876,9 +876,9 @@ export function Sidebar() {
                     <span
                       aria-hidden="true"
                       data-testid={`core-nav-grip-${item.to === '/' ? 'dashboard' : item.to.slice(1)}`}
-                      className="pointer-events-none absolute left-0.5 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-60 transition-opacity duration-150 text-slate-500 flex items-center"
+                      className="pointer-events-none absolute left-0.5 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-55 transition-opacity duration-150 text-slate-400 dark:text-slate-500 flex items-center"
                     >
-                      <Icon name="drag_indicator" className="text-xs" />
+                      <Icon name="drag_indicator" size={12} />
                     </span>
                   )}
                   <Icon name={item.icon} filled={iconStyle === 'filled' ? true : isActive} className={`text-xl ${!isActive && item.iconColor ? item.iconColor : ''}`} />

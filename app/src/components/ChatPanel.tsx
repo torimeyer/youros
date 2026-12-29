@@ -5378,7 +5378,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             <aside
               data-testid="chat-page-sidebar"
               style={{ width: chatListWidth }}
-              className="hidden xl:flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 min-h-0"
+              className="hidden lg:flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 min-h-0"
             >
               <ChatList
                 tabs={sessionItems}
@@ -5422,7 +5422,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 }
               }}
               title="Drag to resize chat list (double-click to reset)"
-              className="hidden xl:block w-1.5 shrink-0 cursor-col-resize hover:bg-blue-500/30 focus-visible:bg-blue-500/40 focus-visible:outline-none transition-colors"
+              className="hidden lg:block w-1.5 shrink-0 cursor-col-resize hover:bg-blue-500/30 focus-visible:bg-blue-500/40 focus-visible:outline-none transition-colors"
             />
           </>
         )}
@@ -5450,7 +5450,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             onStopSession={handleStopTab}
             onArchiveSession={handleArchiveTab}
             onDeleteSession={handleCloseTab}
-            className={fullPage ? 'xl:hidden' : ''}
+            className={fullPage ? 'lg:hidden' : ''}
           />
 
           {selectedExternalChat && continueDraft ? (
