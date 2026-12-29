@@ -34,6 +34,11 @@ _OUTPUT_HEAD = 6_000
 _OUTPUT_TAIL = 24_000
 
 
+# Set while an approved action runs: the project it was shown with. Switching
+# projects between asking and approving must not move the action.
+_approved_folder: ContextVar[Optional[Path]] = ContextVar("_approved_folder", default=None)
+
+
 def _project_folder(folder: Path) -> Path:
     """``folder``, or the active project when ``folder`` is the installed app.
 
@@ -42,6 +47,9 @@ def _project_folder(folder: Path) -> Path:
     """
     from services.app_paths import is_inside_app_bundle
 
+    approved = _approved_folder.get()
+    if approved is not None:
+        return approved
     if not is_inside_app_bundle(folder):
         return Path(folder)
     from config import get_active_repo_path
@@ -141,10 +149,18 @@ def _ends_in_its_only_pipe(command: str) -> bool:
     """True when nothing after the first pipe could have been skipped.
 
     In "log | head && deploy" a cut-short log skips the deploy, so that must
-    not count as success. Anything unclear counts as False.
+    not count as success. The last part must also be one that is known to stop
+    reading early. Anything unclear counts as False.
     """
     steps = re.split(r"&&|\|\||[;&\n]", command.strip())
-    return not any("|" in step for step in steps[:-1])
+    if any("|" in step for step in steps[:-1]):
+        return False
+    reader = steps[-1].rsplit("|", 1)[-1].split()
+    if not reader:
+        return False
+    if reader[0] == "head":
+        return True
+    return reader[0] == "grep" and any(re.fullmatch(r"-[a-zA-Z]*[qm]\d*|--quiet|--max-count.*", a) for a in reader[1:])
 
 
 async def _finish_command(proc: Any, timeout: float) -> str:
@@ -1308,7 +1324,24 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 # ---- Tool execution ----
 
 async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
-    """Execute a tool call and return the result as a string."""
+    """Execute a tool call and return the result as a string.
+
+    An approved action runs in the project it was approved for, even when a
+    different project is open by now.
+    """
+    from services import tool_approvals
+
+    folder = tool_approvals.approved_folder(str(input_data.get("approval_id") or ""))
+    if folder and not Path(folder).is_dir():
+        return f"Error: nothing was changed. The project folder this was approved for is gone: {folder}"
+    token = _approved_folder.set(Path(folder) if folder else None)
+    try:
+        return await _execute_tool(name, input_data)
+    finally:
+        _approved_folder.reset(token)
+
+
+async def _execute_tool(name: str, input_data: dict[str, Any]) -> str:
     from services.remote_access import remote_tools_allowed
 
     if not remote_tools_allowed():
@@ -1539,6 +1572,7 @@ async def _write_file(path: str, content: str, approval_id: str = "") -> str:
                 "write_file",
                 write_args,
                 f"writing {len(content)} characters to `{path}`",
+                folder=_workspace_root(),
             )
         if not tool_approvals.consume(approval_id, "write_file", write_args):
             return (
@@ -1577,7 +1611,7 @@ async def _edit_file(
 
         edit_args = {"path": path, "old_text": old_text, "new_text": new_text}
         if not approval_id:
-            return _approval_preview("edit_file", edit_args, f"editing `{path}`")
+            return _approval_preview("edit_file", edit_args, f"editing `{path}`", folder=_workspace_root())
         if not tool_approvals.consume(approval_id, "edit_file", edit_args):
             return (
                 "Error: editing this file was not approved in the app, or the approval expired, was already used, "
@@ -1600,8 +1634,14 @@ async def _edit_file(
     return f"Edited {safe}"
 
 
-def _approval_preview(tool: str, args: dict[str, Any], summary: str, *, purpose: str = "") -> str:
-    """Register a pending action and return the preview text with its approval id."""
+def _approval_preview(
+    tool: str, args: dict[str, Any], summary: str, *, purpose: str = "", folder: Optional[Path] = None
+) -> str:
+    """Register a pending action and return the preview text with its approval id.
+
+    ``folder`` is the project the action belongs to. It is shown to the person
+    and used when the action runs, whichever project is open by then.
+    """
     from services import tool_approvals
 
     chat_id: str | None = None
@@ -1614,11 +1654,15 @@ def _approval_preview(tool: str, args: dict[str, Any], summary: str, *, purpose:
     except Exception:
         chat_id = None
 
-    approval_id = tool_approvals.request_approval(tool, args, chat_id=chat_id, purpose=purpose)
+    approval_id = tool_approvals.request_approval(
+        tool, args, chat_id=chat_id, purpose=purpose, folder=str(folder or "")
+    )
+    where = f"Project folder: {tool_approvals.folder_label(str(folder))}\n" if folder else ""
     return (
         f"Approval required before {summary}\n"
         f"approval_id: {approval_id}\n"
         f"[approval_required tool={tool} approval_id={approval_id}]\n"
+        f"{where}"
         "The app is showing the user an Approve button for this exact action. "
         f"Only after the user approves it in the app, call {tool} again with the same arguments "
         f"and approval_id={approval_id}. A yes typed in chat is not approval."
@@ -1633,7 +1677,7 @@ async def _run_command(command: str, approval_id: str = "", purpose: str = "") -
     if not readonly:
         if not approval_id:
             return _approval_preview(
-                "run_command", args, f"running shell command: `{command}`", purpose=purpose
+                "run_command", args, f"running shell command: `{command}`", purpose=purpose, folder=_command_folder()
             )
         if not tool_approvals.consume(approval_id, "run_command", args):
             return (
@@ -2356,6 +2400,7 @@ async def _git_commit(message: str, approval_id: str = "") -> str:
                 "git_commit",
                 commit_args,
                 f"creating git commit: `{message}`",
+                folder=_command_folder(),
             )
         if not tool_approvals.consume(approval_id, "git_commit", commit_args):
             return (
@@ -2918,6 +2963,7 @@ async def _chat_monitor(input_data: dict[str, Any]) -> str:
             "chat_monitor",
             monitor_args,
             f"running background monitor `{command}` (label: {label}, pattern: `{pattern}`)",
+            folder=_command_folder(),
         )
     if not tool_approvals.consume(approval_id, "chat_monitor", monitor_args):
         return (
@@ -2939,6 +2985,7 @@ async def _chat_monitor(input_data: dict[str, Any]) -> str:
         pattern=pattern,
         timeout_s=timeout_s,
         created_at=now,
+        folder=str(_command_folder()),
     )
     parked_tasks_store.park(task)
 

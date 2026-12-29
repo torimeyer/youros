@@ -193,7 +193,8 @@ describe('ChatList', () => {
     expect(toggle).toHaveTextContent('Background chats (1)')
     fireEvent.click(toggle)
     expect(screen.getByText('Auto index job')).toBeInTheDocument()
-    expect(screen.getByText('Gemini CLI')).toBeInTheDocument()
+    // The row says which app it came from, beside the app filter's own entry.
+    expect(screen.getByText('Gemini CLI', { ignore: 'option' })).toBeInTheDocument()
   })
 
   it('uses mobile-safe text-base lg:text-sm on search input and filters both yourOS and external chats', () => {
@@ -387,5 +388,52 @@ describe('ChatList', () => {
     expect(extDot?.className).toContain('bg-cyan-500')
     expect(extDot?.className).toContain('dark:bg-[#22D3EE]')
     expect(extDot?.className).toContain('motion-reduce:animate-none')
+  })
+})
+
+describe('ChatList filters', () => {
+  const pick = (testId: string, value: string) => fireEvent.change(screen.getByTestId(testId), { target: { value } })
+
+  it.each([
+    ['youros', ['Live build', 'Today notes'], ['Review PR', 'Design icon']],
+    ['codex', ['Review PR'], ['Live build', 'Design icon']],
+    ['antigravity', ['Design icon'], ['Live build', 'Review PR']],
+  ])('shows only %s chats', (app, shown, hidden) => {
+    renderList()
+    pick('chat-filter-app', app)
+    for (const title of shown) expect(screen.getByText(title)).toBeInTheDocument()
+    for (const title of hidden) expect(screen.queryByText(title)).not.toBeInTheDocument()
+  })
+
+  it('filters by time and asks for the older chats it needs', () => {
+    const onNeedDays = vi.fn()
+    renderList({ onNeedDays })
+    pick('chat-filter-period', '24h')
+    expect(screen.getByText('Today notes')).toBeInTheDocument()
+    expect(screen.queryByText('Last week chat')).not.toBeInTheDocument()
+    pick('chat-filter-period', '30d')
+    expect(screen.getByText('Last week chat')).toBeInTheDocument()
+    expect(onNeedDays).toHaveBeenLastCalledWith(30)
+  })
+
+  it('takes two dates, and clears everything when nothing matches', () => {
+    renderList()
+    expect(screen.queryByTestId('chat-filter-from')).not.toBeInTheDocument()
+    pick('chat-filter-period', 'dates')
+    pick('chat-filter-from', '2026-12-19')
+    pick('chat-filter-to', '2026-12-21')
+    expect(screen.getByText('Last week chat')).toBeInTheDocument()
+    expect(screen.queryByText('Today notes')).not.toBeInTheDocument()
+    pick('chat-filter-app', 'codex')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByText('Today notes')).toBeInTheDocument()
+    expect(screen.getByTestId('chat-filter-app')).toHaveValue('all')
+  })
+
+  it('closes from its own small arrow', () => {
+    const onCollapse = vi.fn()
+    renderList({ onCollapse })
+    fireEvent.click(screen.getByRole('button', { name: 'Hide chats' }))
+    expect(onCollapse).toHaveBeenCalledOnce()
   })
 })

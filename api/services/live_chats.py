@@ -408,7 +408,7 @@ def _claude_root() -> Path:
     return _home() / ".claude" / "projects"
 
 
-def _find_claude(now: float) -> list[dict]:
+def _find_claude(now: float, window: float = WINDOW_SECONDS) -> list[dict]:
     rows = []
     for folder in _scandir(_claude_root()):
         if not folder.is_dir() or "-worktrees-agent-" in folder.name:
@@ -418,7 +418,7 @@ def _find_claude(now: float) -> list[dict]:
             if ext != ".jsonl" or not _UUID_TAIL_RE.fullmatch(chat_id):
                 continue
             mtime = entry.stat().st_mtime
-            if now - mtime > WINDOW_SECONDS:
+            if now - mtime > window:
                 continue
             path = Path(entry.path)
 
@@ -489,13 +489,13 @@ def _codex_is_untouched_copy(tail: list[dict]) -> bool:
     return False
 
 
-def _find_codex(now: float) -> list[dict]:
+def _find_codex(now: float, window: float = WINDOW_SECONDS) -> list[dict]:
     rows = []
     titles: Optional[dict[str, str]] = None
     for entry in _codex_files():
         mtime = entry.stat().st_mtime
         tail_id = _UUID_TAIL_RE.search(entry.name[: -len(".jsonl")])
-        if now - mtime > WINDOW_SECONDS or not tail_id:
+        if now - mtime > window or not tail_id:
             continue
         path, chat_id = Path(entry.path), tail_id.group(1)
 
@@ -531,17 +531,17 @@ def _antigravity_log(root: Path, chat_id: str) -> Path:
     return root / "brain" / chat_id / ".system_generated" / "logs" / "transcript.jsonl"
 
 
-def _antigravity_summaries(root: Path, now: float) -> list[tuple]:
+def _antigravity_summaries(root: Path, now: float, window: float) -> list[tuple]:
     db = root / "conversation_summaries.db"
     if not db.is_file():
         return []
-    cutoff = datetime.fromtimestamp(now - WINDOW_SECONDS, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    cutoff = datetime.fromtimestamp(max(0.0, now - window), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
     try:
         return conn.execute(
             "SELECT conversation_id, title, preview, workspace_uris, status FROM conversation_summaries "
             "WHERE last_modified_time >= ? AND parent_conversation_id = '' AND killed = 0 "
-            "ORDER BY last_modified_time DESC LIMIT 200",
+            "ORDER BY last_modified_time DESC LIMIT 2000",
             (cutoff,),
         ).fetchall()
     finally:
@@ -560,10 +560,10 @@ def _antigravity_cwd(raw_uris: str, log: Path) -> Optional[str]:
     return _sniff_best_effort_cwd(log)
 
 
-def _find_antigravity(now: float) -> list[dict]:
+def _find_antigravity(now: float, window: float = WINDOW_SECONDS) -> list[dict]:
     rows = []
     for root in _antigravity_roots():
-        for chat_id, title, preview, uris, status in _antigravity_summaries(root, now):
+        for chat_id, title, preview, uris, status in _antigravity_summaries(root, now, window):
             log = _antigravity_log(root, str(chat_id))
             if not _ID_RE.match(str(chat_id)) or _is_youros_folder(str(uris).strip('[]"')):
                 continue
@@ -607,7 +607,7 @@ def _gemini_cli_header(path: Path) -> dict:
     return next((r for r in _head_records(path) if r.get("sessionId")), {})
 
 
-def _find_gemini_cli(now: float) -> list[dict]:
+def _find_gemini_cli(now: float, window: float = WINDOW_SECONDS) -> list[dict]:
     from services.runtime_sessions import _is_supervised_gemini_worktree_or_api, _read_gemini_project_root
 
     rows = []
@@ -616,7 +616,7 @@ def _find_gemini_cli(now: float) -> list[dict]:
             mtime = path.stat().st_mtime
         except OSError:
             continue
-        if now - mtime > WINDOW_SECONDS:
+        if now - mtime > window:
             continue
 
         def build(path: Path = path) -> dict:
@@ -638,7 +638,7 @@ def _find_gemini_cli(now: float) -> list[dict]:
     return rows
 
 
-_FINDERS: dict[str, Callable[[float], list[dict]]] = {
+_FINDERS: dict[str, Callable[[float, float], list[dict]]] = {
     "claude": _find_claude,
     "codex": _find_codex,
     "antigravity": _find_antigravity,
@@ -646,7 +646,7 @@ _FINDERS: dict[str, Callable[[float], list[dict]]] = {
 }
 
 _list_lock = threading.Lock()
-_list_cache: Optional[tuple[float, Path, dict]] = None
+_list_cache: Optional[tuple[float, Path, float, dict]] = None
 
 
 def reset_cache() -> None:
@@ -656,20 +656,23 @@ def reset_cache() -> None:
         _facts_cache.clear()
 
 
-def list_chats(now: Optional[float] = None) -> dict:
-    """Return today's chats, newest first. One app failing never hides the others."""
+def list_chats(now: Optional[float] = None, window: float = WINDOW_SECONDS) -> dict:
+    """Return the chats used within ``window`` seconds, newest first.
+
+    One app failing never hides the others.
+    """
     global _list_cache
     with _list_lock:
         home = _home()
-        if now is None and _list_cache and _list_cache[1] == home:
+        if now is None and _list_cache and _list_cache[1:3] == (home, window):
             if time.monotonic() - _list_cache[0] < LIST_TTL_SECONDS:
-                return _list_cache[2]
+                return _list_cache[3]
         ref = time.time() if now is None else now
         chats: list[dict] = []
         unavailable: list[str] = []
         for source, find in _FINDERS.items():
             try:
-                chats.extend(find(ref))
+                chats.extend(find(ref, window))
             except Exception:  # noqa: BLE001 - another company's format can change any day
                 logger.warning("Could not list %s chats", _APP[source], exc_info=True)
                 unavailable.append(_APP[source])
@@ -679,8 +682,9 @@ def list_chats(now: Optional[float] = None) -> dict:
         order = {"working": 0, "open": 1, "earlier": 2}
         chats.sort(key=lambda c: (order[c["state"]], c["age_seconds"]))
         result = {"chats": chats, "unavailable": unavailable}
-        if now is None:
-            _list_cache = (time.monotonic(), home, result)
+        # Only the everyday list is asked for again and again.
+        if now is None and window == WINDOW_SECONDS:
+            _list_cache = (time.monotonic(), home, window, result)
         return result
 
 

@@ -3886,6 +3886,23 @@ describe('Plans page redesign', () => {
     localStorage.clear()
   })
 
+  it('opens with the last plan list at once, without waiting for the computer', async () => {
+    const plan = { path: '/p/launch.md', filename: 'launch.md', title: 'Launch plan', plan_type: 'saved_plan', body: '# Launch plan\n\nShip it.', updated_at: new Date().toISOString() }
+    mockedApiGet.mockImplementation((path: string) =>
+      Promise.resolve(path.startsWith('/specs/plans') ? { plans: [plan], task_plans: [] } : { docs: [] }) as never)
+    const first = render(<MemoryRouter><Specs /></MemoryRouter>)
+    expect(await screen.findByText('Launch plan')).toBeInTheDocument()
+    first.unmount()
+
+    mockedApiGet.mockImplementation(() => new Promise(() => {}) as never)
+    render(<MemoryRouter><Specs /></MemoryRouter>)
+    expect(screen.getByText('Launch plan')).toBeInTheDocument()
+    expect(screen.queryByTestId('plans-loading-skeleton')).not.toBeInTheDocument()
+    // The full text is left out, because hundreds of plans would not fit.
+    expect(window.localStorage.getItem('myos.planListCache.v1')).not.toContain('"body"')
+    window.localStorage.clear()
+  })
+
   it('shows a loading skeleton instead of flashing "No specs yet" while plans are loading', async () => {
     let resolveSpecs!: (val: unknown) => void
     let resolvePlans!: (val: unknown) => void

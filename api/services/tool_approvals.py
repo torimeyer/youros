@@ -253,6 +253,7 @@ def _public_view(entry: dict[str, Any]) -> dict[str, Any]:
         "summary": entry["summary"],
         "full_action": entry.get("full_action") or entry["summary"],
         "purpose": entry.get("purpose") or "",
+        "folder": folder_label(entry.get("folder") or ""),
         "succeeded": entry.get("succeeded"),
         "chat_id": entry.get("chat_id"),
         "run_id": entry.get("run_id"),
@@ -417,8 +418,9 @@ def _append_chat_outcome(
             content = f"Done: {name}"
         else:
             content = f"That didn't work: {name}"
-            if execution_error:
-                content += f"\n\n{_truncate_line(execution_error, 300)}"
+        # What the command printed is shown to the person, but kept out of the
+        # text, which later goes to the assistant as something it said.
+        detail = {} if succeeded or not execution_error else {"detail": _truncate_line(execution_error, 300)}
 
         chs.append_server_turn(
             tab_id=chat_id,
@@ -428,6 +430,7 @@ def _append_chat_outcome(
                 "message_id": f"approval-{approval_id}",
                 "role": "assistant",
                 "content": content,
+                **detail,
             },
         )
     except Exception as exc:
@@ -442,6 +445,7 @@ def request_approval(
     run_id: str | None = None,
     summary: str | None = None,
     purpose: str = "",
+    folder: str = "",
     on_approve: Callable[[], Awaitable[Any] | Any] | None = None,
 ) -> str:
     """Register a pending action and return its approval id (not yet approved)."""
@@ -466,6 +470,7 @@ def request_approval(
         "full_action": resolved_full_action,
         "purpose": _truncate_line(purpose, 90) if isinstance(purpose, str) and purpose.strip() else "",
         "args": safe_args,
+        "folder": folder,
         "created": now,
         "expires_at": now + APPROVAL_TTL_SECONDS,
         "decided_at": None,
@@ -481,6 +486,19 @@ def request_approval(
 
     _dispatch_approval_notification(public_record)
     return approval_id
+
+
+def folder_label(folder: str) -> str:
+    """A project folder the way a person writes it, such as ~/claude/my-app."""
+    home = os.path.expanduser("~")
+    return "~" + folder[len(home):] if folder == home or folder.startswith(home + os.sep) else folder
+
+
+def approved_folder(approval_id: str) -> str:
+    """The project folder this action was shown with, or empty when it has none."""
+    with _lock:
+        entry = _pending.get(approval_id) or _decided.get(approval_id)
+        return str((entry or {}).get("folder") or "")
 
 
 def approve(approval_id: str) -> bool:
@@ -775,12 +793,21 @@ def claim_follow_up(approval_id: str, chat_id: str | None = None) -> dict[str, A
         return _public_view(entry)
 
 
-def confirm_follow_up(approval_id: str) -> None:
-    """The follow-up reached this computer, so nobody needs to send it again."""
+_accepted_follow_ups: dict[str, None] = {}
+
+
+def confirm_follow_up(approval_id: str) -> bool:
+    """Accept the follow-up for one action. False when it was already accepted."""
     with _lock:
         entry = _decided.get(approval_id)
+        if approval_id in _accepted_follow_ups:
+            return False
+        _accepted_follow_ups[approval_id] = None
+        while len(_accepted_follow_ups) > _MAX_DECIDED:
+            del _accepted_follow_ups[next(iter(_accepted_follow_ups))]
         if entry is not None:
             entry["_followed_up"] = True
+        return True
 
 
 def list_pending() -> list[dict[str, Any]]:
@@ -813,4 +840,5 @@ def _reset_for_tests() -> None:
     with _lock:
         _pending.clear()
         _decided.clear()
+        _accepted_follow_ups.clear()
     _notify_hook = None

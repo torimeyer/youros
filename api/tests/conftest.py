@@ -1347,32 +1347,70 @@ def _never_run_the_real_antigravity(monkeypatch):
     antigravity_provider.forget_status()
 
 
+_AI_HOSTS = ("anthropic.com", "googleapis.com", "openai.com", "chatgpt.com")
+_AI_KEYS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY")
+_AI_PROGRAMS = frozenset({"claude", "codex", "gemini", "agy", "antigravity"})
+
+
 @pytest.fixture(autouse=True)
-def _no_real_claude_for_background_jobs(monkeypatch):
-    """Keep tests from asking the real Claude on a signed-in computer.
+def _no_real_ai_from_tests(monkeypatch, request):
+    """Stop real AI requests at the door, and fail the test that made one.
 
-    Background jobs use the person's subscription first, so on a developer's
-    own machine an unpatched test would send a real message. Tests that want
-    the subscription route patch ``services.ai_backend.ClaudeCliClient`` or
-    ``claude_code_provider.complete`` themselves.
+    The code that chooses between a subscription and a paid key runs for real
+    here, so a billing mistake cannot hide. Only the way out is closed: looking
+    up an AI company's address, and starting a real AI program. A test's own
+    stand-in program, made in a temp folder, still runs, and so does the real
+    Codex in tests marked ``pretend_ai_server``, which talks to this computer.
+
+    Every test starts signed out of the Claude program, with no saved AI keys.
+    A developer's own sign-in or keychain must not change a result or be used.
     """
-    import services.ai_backend as _ai
-    from services import chat_providers as _cp
+    import shutil
+    import socket
+    import subprocess
 
-    real_choice = _cp._resolve_chat_backend
+    from services import claude_code_provider as _cc
+    from services.ostk import OstkService
 
-    async def _choice(resolve_key=None):
-        if _cp._resolve_chat_backend is real_choice and not _cp._subscription_chosen():
-            from services import claude_code_provider as _cc
+    caught: list[str] = []
+    pretend_server = request.node.get_closest_marker("pretend_ai_server") is not None
+    real_secret, real_run = OstkService.secret_get, OstkService._run
+    real_lookup, real_start = socket.getaddrinfo, subprocess.Popen.__init__
+    temp = os.path.realpath(tempfile.gettempdir())
 
-            if _cc.is_claude_code_available is _real_available:
-                lookup = resolve_key or _cp._resolve_api_key
-                return {"kind": "anthropic_api", "api_key": await lookup("anthropic_api_key")}
-        return await _real_resolve(resolve_key)
+    def lookup(host, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else str(host or "")
+        if name.endswith(_AI_HOSTS):
+            caught.append(name)
+            raise socket.gaierror(socket.EAI_NONAME, f"Tests may not contact {name}")
+        return real_lookup(host, *args, **kwargs)
 
-    from services import claude_code_provider as _cc0
+    def start(self, args, *rest, **kwargs):
+        program = str(args if isinstance(args, (str, os.PathLike)) else args[0])
+        asks_nothing = [] if isinstance(args, (str, os.PathLike)) else [str(a) for a in list(args)[1:2]]
+        if os.path.basename(program) in _AI_PROGRAMS and not pretend_server and asks_nothing != ["--version"]:
+            found = os.path.realpath(shutil.which(program) or program)
+            if os.path.exists(found) and not found.startswith((temp, "/private/tmp", "/tmp")):
+                if asks_nothing != ["agents"]:  # only lists the chats open on this computer
+                    caught.append(program)
+                raise FileNotFoundError(f"Tests may not start the real {program}")
+        return real_start(self, args, *rest, **kwargs)
 
-    _real_available = _cc0.is_claude_code_available
-    _real_resolve = _ai.resolve_ai_backend
-    monkeypatch.setattr(_ai, "resolve_ai_backend", _choice)
+    async def signed_out(_path):
+        return {"loggedIn": False}
+
+    async def secret(self, key):
+        # A test that fakes the keychain program still gets its own answer.
+        real_keychain = type(self)._run is real_run and "_run" not in vars(self)
+        return "" if key in _AI_KEYS and real_keychain else await real_secret(self, key)
+
+    for name in _AI_KEYS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(OstkService, "secret_get", secret)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(subprocess.Popen, "__init__", start)
+    monkeypatch.setattr(_cc, "_run_auth_status", signed_out)
+    _cc.clear_detection_cache()
     yield
+    _cc.clear_detection_cache()
+    assert not caught, f"This test tried to use a real AI: {sorted(set(caught))}"

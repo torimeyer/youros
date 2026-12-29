@@ -1739,7 +1739,7 @@ describe('Agents page - Templates tab', () => {
 
   // Core layout test: 2 user + 3 persona built-ins all appear under Agent Templates,
   // 5 marketplace items appear under Marketplace, banned headings are absent.
-  it('two-section layout: persona built-ins + user templates under Agent Templates, marketplace separate', async () => {
+  it('one list holds built-in, own, and shipped templates, all ready to use', async () => {
     useAppStore.setState({
       chatOpen: true,
       osName: 'yourOS',
@@ -1762,7 +1762,7 @@ describe('Agents page - Templates tab', () => {
     expect(agentTemplatesHeadings).toHaveLength(1)
 
     // All 5 installed items (2 user + 3 pm built-ins) appear under the installed grid
-    const installedGrid = screen.getByTestId('installed-templates-grid')
+    const installedGrid = screen.getByTestId('templates-list')
     expect(installedGrid).toBeInTheDocument()
     expect(installedGrid.textContent).toContain('My Task Runner')
     expect(installedGrid.textContent).toContain('My Summarizer')
@@ -1770,9 +1770,10 @@ describe('Agents page - Templates tab', () => {
     expect(installedGrid.textContent).toContain('PRD Draft')
     expect(installedGrid.textContent).toContain('Standup Summary')
 
-    // Marketplace section is present and always visible
-    expect(screen.getByTestId('marketplace-section')).toBeInTheDocument()
-    expect(screen.getByTestId('marketplace-heading')).toBeInTheDocument()
+    // Shipped templates sit in the same list, with Use instead of Add.
+    expect(screen.queryByTestId('marketplace-section')).not.toBeInTheDocument()
+    const shipped = within(screen.getByTestId('templates-all')).getByTestId('template-card-Launch Checklist')
+    expect(within(shipped).getByRole('button', { name: 'Use' })).toBeInTheDocument()
 
     // Banned headings are gone
     expect(screen.queryByText('PM Templates')).not.toBeInTheDocument()
@@ -1814,20 +1815,37 @@ describe('Agents page - Templates tab', () => {
     })
   })
 
-  it('shows Marketplace section always (not hidden behind a toggle)', async () => {
+  it('Use opens a shipped template right away, without adding it first', async () => {
     renderAgents()
-
-    const templatesTab = await screen.findByRole('button', { name: 'Templates' })
-    fireEvent.click(templatesTab)
-
-    await waitFor(() => {
-      expect(screen.getByTestId('marketplace-section')).toBeInTheDocument()
-    })
-    // There should be no "Browse Marketplace" toggle button
-    expect(screen.queryByText('Browse Marketplace')).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+    const card = await screen.findByTestId('template-card-Launch Checklist')
+    fireEvent.click(within(card).getByRole('button', { name: 'Use' }))
+    expect(await screen.findByRole('button', { name: /Spawn agent/i })).toBeInTheDocument()
   })
 
-  it('shows installed-templates-grid (with fallback items) when templates API returns empty', async () => {
+  it('a starred template moves to Favorites at the top, and back', async () => {
+    useAppStore.setState({ favoriteAgentTemplates: null, customAgentTemplates: [] })
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Launch Checklist to favorites' }))
+    const favorites = await screen.findByTestId('templates-favorites')
+    expect(within(favorites).getByTestId('template-card-Launch Checklist')).toBeInTheDocument()
+    expect(useAppStore.getState().favoriteAgentTemplates).toEqual(['Launch Checklist'])
+    expect(within(screen.getByTestId('templates-all')).queryByTestId('template-card-Launch Checklist')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Launch Checklist from favorites' }))
+    expect(screen.queryByTestId('templates-favorites')).not.toBeInTheDocument()
+  })
+
+  it('leaves out the recipes yourOS runs by itself', async () => {
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+    await screen.findByTestId('templates-list')
+    for (const name of ['Builder', 'Init', 'Handoff', 'Self Review', 'Adhoc Default']) {
+      expect(screen.queryByTestId(`template-card-${name}`)).not.toBeInTheDocument()
+    }
+  })
+
+  it('shows templates-list (with fallback items) when templates API returns empty', async () => {
     // When /agents/templates returns empty, the code uses a built-in fallback list.
     // The installed grid should render those fallback items and never show blank.
     useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true, customAgentTemplates: [] })
@@ -1847,10 +1865,9 @@ describe('Agents page - Templates tab', () => {
 
     await waitFor(() => {
       // Fallback items like Research/Builder/Diagnose must be visible
-      const grid = screen.getByTestId('installed-templates-grid')
+      const grid = screen.getByTestId('templates-list')
       expect(grid).toBeInTheDocument()
-      // Marketplace is always visible too
-      expect(screen.getByTestId('marketplace-section')).toBeInTheDocument()
+      expect(within(grid).getByTestId('template-card-Research')).toBeInTheDocument()
     })
   })
 
@@ -1889,7 +1906,7 @@ describe('Agents page - Templates tab', () => {
     // The Code Review template (engineer built-in) must appear in the installed grid.
     // It also appears in the marketplace, so we check the installed grid specifically.
     await waitFor(() => {
-      const installedGrid = screen.getByTestId('installed-templates-grid')
+      const installedGrid = screen.getByTestId('templates-list')
       expect(installedGrid.textContent).toContain('Code Review')
     })
 
@@ -3136,7 +3153,7 @@ describe('Agents page - Templates description hygiene (regression)', () => {
     const templatesPayload = {
       templates: [
         {
-          name: 'builder',
+          name: 'diagnose',
           file: 'builder.agent',
           // The raw body starts with "#" comment lines. If the frontend
           // ever falls back to slicing content, the test will catch it.
@@ -3175,7 +3192,7 @@ describe('Agents page - Templates description hygiene (regression)', () => {
 
     // The card's description paragraph must hold the full text and
     // must NOT start with "#" (the comment header leak).
-    const card = await screen.findByTestId('template-card-Builder')
+    const card = await screen.findByTestId('template-card-Diagnose')
     const paragraph = card.querySelector('p.text-slate-600') as HTMLElement
     expect(paragraph).not.toBeNull()
     expect(paragraph.textContent).toBe(fullDesc)
@@ -5435,7 +5452,7 @@ describe('Agent Templates source attribution', () => {
     expect(card.textContent).not.toContain('custom')
   })
 
-  it('user-templates endpoint output renders with custom badge', async () => {
+  it('a template the person made says so and can be deleted', async () => {
     const userResp = {
       templates: [
         {
@@ -5467,7 +5484,8 @@ describe('Agent Templates source attribution', () => {
     fireEvent.click(templatesTab)
 
     const card = await screen.findByTestId('user-template-card-custom-abc')
-    expect(card.textContent).toContain('custom')
+    expect(within(card).getByText('yours')).toBeInTheDocument()
+    expect(within(card).getByTestId('user-template-card-custom-abc-delete')).toBeInTheDocument()
   })
 
   it('stale customAgentTemplates entries that match backend names are pruned', async () => {
@@ -5519,7 +5537,7 @@ describe('Agent Templates source attribution', () => {
     fireEvent.click(templatesTab)
 
     // Wait for the grid to populate.
-    await screen.findByTestId('installed-templates-grid')
+    await screen.findByTestId('templates-list')
 
     // After the prune effect runs, customAgentTemplates no longer holds PRD.
     await waitFor(() => {
@@ -5530,7 +5548,7 @@ describe('Agent Templates source attribution', () => {
     })
   })
 
-  it('marketplace template installed via the Add button shows marketplace badge, not custom', async () => {
+  it('a template added from the old catalog starts as a favorite and is not called their own', async () => {
     // →1032: when a user clicks "Use" on a marketplace card, the installed
     // template must show "marketplace" not "custom". The fix stores
     // source: "marketplace" on the template object so displayTemplates
@@ -5539,6 +5557,7 @@ describe('Agent Templates source attribution', () => {
       chatOpen: true,
       osName: 'yourOS',
       darkMode: true,
+      favoriteAgentTemplates: null,
       customAgentTemplates: [
         { name: 'Summarizer', description: 'Summarize docs.', icon: 'summarize', model: 'sonnet', budget: 2, source: 'marketplace' },
       ],
@@ -5558,11 +5577,11 @@ describe('Agent Templates source attribution', () => {
     const templatesTab = await screen.findByRole('button', { name: 'Templates' })
     fireEvent.click(templatesTab)
 
-    await screen.findByTestId('installed-templates-grid')
+    await screen.findByTestId('templates-list')
 
     const card = await screen.findByTestId('template-card-Summarizer')
-    expect(card.textContent).toContain('catalog')
-    expect(card.textContent).not.toContain('custom')
+    expect(card.textContent).not.toMatch(/catalog|custom|yours/)
+    expect(within(screen.getByTestId('templates-favorites')).getByTestId('template-card-Summarizer')).toBe(card)
   })
 })
 

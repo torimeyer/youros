@@ -10,6 +10,8 @@ export interface PendingToolApproval {
   full_action?: string | null;
   /** What it does, in plain words. Never shown without the real action. */
   purpose?: string | null;
+  /** The project it will run in, whichever project is open by then. */
+  folder?: string | null;
   chat_id?: string | null;
   run_id?: string | null;
   created?: number;
@@ -336,6 +338,11 @@ export function PendingApprovalsBanner({
                     >
                       {approval.full_action}
                     </pre>
+                  )}
+                  {approval.folder && (
+                    <p data-testid="approval-folder" className="text-xs text-slate-600 dark:text-slate-300 break-all">
+                      In {approval.folder}
+                    </p>
                   )}
                 </div>
 

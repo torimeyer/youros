@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -215,6 +216,7 @@ async def test_each_part_of_a_group_reply_is_saved_on_its_own(chat, monkeypatch,
         await websocket.send_json({"type": "done"})
 
     monkeypatch.setattr(router, "stream_group_broadcast", group)
+    monkeypatch.setattr("services.codex_provider.status", AsyncMock(return_value={"state": "not_installed"}))
     phone = _AsyncFakeWS()
     task = asyncio.create_task(router.chat_websocket(phone))
     await phone.inbox.put({**_ask(text="hello"), "side_by_side": True})
@@ -233,6 +235,115 @@ async def test_each_part_of_a_group_reply_is_saved_on_its_own(chat, monkeypatch,
     assert [m["id"] for m in saved] == names[:2] == ["a1", "a1-2"]
     assert [m["content"] for m in saved] == [f"I am {saved[0]['model']}", f"And I am {saved[1]['model']}"]
     assert [m["role"] for m in store.load()["tabs"][0]["messages"]] == ["user", "assistant", "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_waiting_replies_run_one_at_a_time_in_order(chat):
+    """Two waiting replies used to start together when the first one ended."""
+    router, _turn, _store = chat
+    order, running, most = [], 0, 0
+
+    async def answer(provider, messages, websocket, *args, **kwargs):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        order.append(messages[-1]["content"])
+        await asyncio.sleep(0.03)
+        running -= 1
+        await websocket.send_json({"type": "done"})
+        return "ok"
+
+    with patch.object(router, "call_model", new=answer):
+        screens = [_AsyncFakeWS() for _ in range(3)]
+        tasks = []
+        for n, screen in enumerate(screens):
+            tasks.append(asyncio.create_task(router.chat_websocket(screen)))
+            await screen.inbox.put(_ask(reply_id=f"a{n}", text=f"question {n}"))
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)
+        for screen in screens:
+            await screen.inbox.put(None)
+        await asyncio.wait_for(asyncio.gather(*tasks), 2)
+    assert most == 1
+    assert [text[-10:] for text in order] == ["question 0", "question 1", "question 2"]
+    assert router._chat_lines == {} and router._running_turns == {}
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_reply_can_be_stopped_before_it_starts(chat):
+    router, turn, _store = chat
+    mac, phone = _AsyncFakeWS(), _AsyncFakeWS()
+    first = asyncio.create_task(router.chat_websocket(mac))
+    await mac.inbox.put(_ask())
+    await asyncio.wait_for(turn.started.wait(), 2)
+    second = asyncio.create_task(router.chat_websocket(phone))
+    await phone.inbox.put(_ask(reply_id="a2", text="and this?"))
+    await asyncio.sleep(0.02)
+    await phone.inbox.put({"type": "cancel", "tab_id": "tab-1"})
+    await asyncio.sleep(0.02)
+    assert [f["type"] for f in phone.sent][-2:] == ["cancelled", "done"]
+    turn.release.set()
+    await asyncio.sleep(0.05)
+    assert turn.calls == 1
+    for screen in (mac, phone):
+        await screen.inbox.put(None)
+    await asyncio.wait_for(asyncio.gather(first, second), 2)
+    assert router._chat_lines == {}
+
+
+@pytest.mark.asyncio
+async def test_the_same_follow_up_sent_twice_is_answered_once(chat):
+    router, turn, _store = chat
+    turn.release.set()
+    mac, phone = _AsyncFakeWS(), _AsyncFakeWS()
+    tasks = []
+    for n, screen in enumerate((mac, phone)):
+        tasks.append(asyncio.create_task(router.chat_websocket(screen)))
+        await screen.inbox.put({**_ask(reply_id=f"a{n}"), "follow_up_of": "approval-only-once"})
+        await asyncio.sleep(0.03)
+        await screen.inbox.put(None)
+    await asyncio.wait_for(asyncio.gather(*tasks), 2)
+    assert turn.calls == 1
+    assert phone.sent == [{"type": "done", "cancelled": True, "tab_id": "tab-1"}]
+
+
+@pytest.mark.asyncio
+async def test_a_word_on_its_way_is_never_shown_twice():
+    import routers.chat as router
+
+    mac, phone = _AsyncFakeWS(), _AsyncFakeWS()
+    gate, plain_send = asyncio.Event(), mac.send_json
+
+    async def slow(frame):
+        await gate.wait()
+        await plain_send(frame)
+
+    mac.send_json = slow
+    reply = router._TerminalTrackingWS(mac, tab_id="tab-1")
+    sending = asyncio.create_task(reply.send_json({"type": "token", "data": "found"}))
+    await asyncio.sleep(0)
+    await reply.hand_over(phone, "a1")
+    gate.set()
+    await sending
+    await reply.send_json({"type": "done"})
+    assert [f.get("data") for f in mac.sent if f["type"] == "token"] == ["found"]
+    assert phone.sent[0]["data"]["text"] == "found"
+    assert [f["type"] for f in phone.sent] == ["rejoin", "done"]
+    assert [f["type"] for f in mac.sent] == ["token", "done"]
+
+
+@pytest.mark.parametrize("copy", [
+    {"content": "The real answer. And a lot more.", "cancelled": False},
+    {"content": "The real answer. And a lot more."},
+    {"content": "Connection error", "isError": True, "cancelled": False},
+])
+def test_a_real_stop_is_never_undone_by_another_device(copy):
+    from services.chat_revision import _merge_single_message
+
+    stopped = {**REAL, "cancelled": True}
+    merged = _merge_single_message(stopped, {"id": "a1", "role": "assistant", **copy})
+    assert merged["cancelled"] is True and merged["content"] == REAL["content"]
+    assert not merged.get("isError")
 
 
 REAL = {"id": "a1", "role": "assistant", "content": "The real answer.", "server_saved": True}

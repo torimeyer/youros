@@ -100,6 +100,8 @@ class Settings(BaseModel):
     whats_new_last_seen: str = ""
     agents_last_viewed: str = ""
     custom_agent_templates: List[Dict] = []
+    # Names of the agent templates shown first. None until the person picks one.
+    favorite_agent_templates: Optional[List[str]] = None
     auto_template_matching: bool = True
     features: Dict[str, bool] = {
         "Chat": True, "Tasks": True,

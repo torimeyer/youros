@@ -579,8 +579,7 @@ describe('Tasks page', () => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    const addButton = (() => { const btns = screen.getAllByText('add'); return btns[btns.length - 1].closest('button')!; })()
-    fireEvent.click(addButton)
+    fireEvent.click(screen.getByTestId('quick-add-task-submit'))
 
     expect(mockedApiPost).not.toHaveBeenCalled()
   })
@@ -878,64 +877,84 @@ describe('Tasks page', () => {
     expect(screen.getByText('Write docs')).toBeInTheDocument()
   })
 
-  // --- Kanban tab ---
+  // --- Board view ---
 
-  it('shows Kanban tab that switches to a kanban view with status columns', async () => {
+  it('switches between List view and Board view, and has no Kanban tab', async () => {
     renderTasks()
 
     await waitFor(() => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    const kanbanTab = screen.getByRole('button', { name: 'Kanban' })
-    expect(kanbanTab).toBeInTheDocument()
-
-    fireEvent.click(kanbanTab)
+    expect(screen.queryByRole('button', { name: /kanban/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Board view' }))
 
     await waitFor(() => {
-      expect(screen.getByTestId('kanban-view')).toBeInTheDocument()
+      expect(screen.getByTestId('board-view')).toBeInTheDocument()
     })
 
     // All three status columns present
-    expect(screen.getByTestId('kanban-column-open')).toBeInTheDocument()
-    expect(screen.getByTestId('kanban-column-in_progress')).toBeInTheDocument()
-    expect(screen.getByTestId('kanban-column-closed')).toBeInTheDocument()
+    expect(screen.getByTestId('board-column-open')).toBeInTheDocument()
+    expect(screen.getByTestId('board-column-in_progress')).toBeInTheDocument()
+    expect(screen.getByTestId('board-column-closed')).toBeInTheDocument()
 
     // Open tasks show up in the open column
-    const openCol = screen.getByTestId('kanban-column-open')
+    const openCol = screen.getByTestId('board-column-open')
     expect(openCol).toHaveTextContent('Fix login bug')
 
     // Closed task shows in the closed column (mockTasks has id 4 with status closed)
-    const closedCol = screen.getByTestId('kanban-column-closed')
+    const closedCol = screen.getByTestId('board-column-closed')
     expect(closedCol).toHaveTextContent('Old completed task')
+
+    // Tasks can be added here too. The list's own filters are gone.
+    expect(screen.getByTestId('quick-add-task-input')).toBeInTheDocument()
+    expect(screen.queryByTestId('filter-drawer')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'List view' }))
+    expect(screen.queryByTestId('board-view')).not.toBeInTheDocument()
+    expect(screen.getByTestId('filter-drawer')).toBeInTheDocument()
   })
 
-  it('renders each kanban card with a separate id chip, not inline with the body text', async () => {
+  it('remembers Board view the next time Tasks opens, and hides the switch on other tabs', async () => {
+    const first = renderTasks()
+    await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Board view' }))
+    first.unmount()
+
+    renderTasks()
+    expect(await screen.findByTestId('board-view')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Labels' }))
+    expect(screen.queryByTestId('task-view-toggle')).not.toBeInTheDocument()
+    window.localStorage.clear()
+  })
+
+  it('renders each board card with a separate id chip, not inline with the body text', async () => {
     renderTasks()
 
     await waitFor(() => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Board view' }))
 
     await waitFor(() => {
-      expect(screen.getByTestId('kanban-view')).toBeInTheDocument()
+      expect(screen.getByTestId('board-view')).toBeInTheDocument()
     })
 
     // Task id 1 is "Fix login bug". Its id must render in its own chip element,
     // showing "#1", and that chip must be a distinct node (not the title node).
-    const idChip = screen.getByTestId('kanban-card-id-1')
+    const idChip = screen.getByTestId('board-card-id-1')
     expect(idChip).toBeInTheDocument()
     expect(idChip).toHaveTextContent('#1')
     // The chip carries the id only, not the full title text.
     expect(idChip).not.toHaveTextContent('Fix login bug')
   })
 
-  it('clamps a kanban card description to two lines so it cannot overflow the column', async () => {
+  it('clamps a board card description to two lines so it cannot overflow the column', async () => {
     const longDesc =
       'This is a deliberately very long task description that would, without clamping, ' +
-      'wrap into many lines and stretch the kanban card far beyond the height of every ' +
+      'wrap into many lines and stretch the board card far beyond the height of every ' +
       'other card in the column, making the board look broken and hard to scan.'
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/tasks' || path.startsWith('/tasks?'))
@@ -954,13 +973,13 @@ describe('Tasks page', () => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Board view' }))
 
     await waitFor(() => {
-      expect(screen.getByTestId('kanban-view')).toBeInTheDocument()
+      expect(screen.getByTestId('board-view')).toBeInTheDocument()
     })
 
-    const desc = screen.getByTestId('kanban-card-desc-1')
+    const desc = screen.getByTestId('board-card-desc-1')
     expect(desc).toBeInTheDocument()
     expect(desc.className).toContain('line-clamp-2')
   })
@@ -2725,8 +2744,8 @@ describe('Tasks page - simplified toolbar (2-layer layout)', () => {
   it('clicking New Task switches back to Tasks tab and opens the new task modal', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
-    await waitFor(() => expect(screen.getByTestId('kanban-view')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Board view' }))
+    await waitFor(() => expect(screen.getByTestId('board-view')).toBeInTheDocument())
 
     fireEvent.click(screen.getByTestId('new-task-btn'))
     await waitFor(() => {

@@ -731,6 +731,26 @@ function writeSpecsCache(docs: Spec[]): void {
   } catch { /* quota errors are not fatal */ }
 }
 
+const PLANS_CACHE_KEY = 'myos.planListCache.v1'
+
+/** The last plan list, so the page opens with it at once and then refreshes. */
+function readPlansCache(): PlanCandidate[] {
+  if (isDemoMode()) return []
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(PLANS_CACHE_KEY) ?? '[]')
+    return Array.isArray(parsed) ? (parsed as PlanCandidate[]) : []
+  } catch { return [] }
+}
+
+function writePlansCache(plans: PlanCandidate[]): void {
+  if (isDemoMode()) return
+  try {
+    // The full text of every plan is far too big to keep here.
+    const list = plans.map(({ body, ...plan }) => ({ ...plan, preview: plan.preview || (body ? specPreviewLine(body) : undefined) }))
+    window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify(list))
+  } catch { /* quota errors are not fatal */ }
+}
+
 export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -743,7 +763,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const [showHistory, setShowHistory] = useState(false);
   const [spawnAgentSpec, setSpawnAgentSpec] = useState<{ path: string; title: string; checks?: ReadinessCheck[] } | null>(null);
   const [docs, setDocs] = useState<Spec[]>(() => readSpecsCache());
-  const [externalPlans, setExternalPlans] = useState<PlanCandidate[]>([]);
+  const [externalPlans, setExternalPlans] = useState<PlanCandidate[]>(readPlansCache);
   const [trackingPlanPath, setTrackingPlanPath] = useState<string | null>(null);
   // Pending specs that were optimistically navigated here from
   // FilePreviewPane's "Make spec" click. The skeleton rows render in the
@@ -841,7 +861,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const importMenuRef = useRef<HTMLDivElement | null>(null);
   const [openOverflowKey, setOpenOverflowKey] = useState<string | null>(null);
   const [loadingDocs, setLoadingDocs] = useState(() => readSpecsCache().length === 0);
-  const [loadingInitialPlans, setLoadingInitialPlans] = useState(true);
+  const [loadingInitialPlans, setLoadingInitialPlans] = useState(() => readPlansCache().length === 0);
   const [planCountsMeta, setPlanCountsMeta] = useState<{
     total_plans?: number;
     total_local_plans?: number;
@@ -1107,6 +1127,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           }))
         : [];
       setExternalPlans([...regularPlans, ...taskPlans]);
+      writePlansCache([...regularPlans, ...taskPlans]);
       setPlanCountsMeta({
         total_plans: typeof data?.total_plans === "number" ? data.total_plans : undefined,
         total_local_plans:
@@ -1115,7 +1136,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           typeof data?.total_task_plans === "number" ? data.total_task_plans : undefined,
       });
     } catch {
-      setExternalPlans([]);
+      // Keep showing the last list rather than an empty page.
     } finally {
       setLoadingInitialPlans(false);
     }
@@ -1763,7 +1784,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     {
       id: "all",
       label: "All",
-      count: !loadingDocs || !loadingInitialPlans ? totalActivePlansCount : undefined,
+      count: !loadingDocs && !loadingInitialPlans ? totalActivePlansCount : undefined,
       testId: "plan-type-filter-all",
     },
     {
@@ -1855,7 +1876,8 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
 
   const isListLoading =
     loading ||
-    (planTypeFilter === "all" && (loadingDocs || loadingInitialPlans)) ||
+    // Show whichever half arrives first. Placeholders are only for an empty page.
+    (planTypeFilter === "all" && (loadingDocs || loadingInitialPlans) && totalActivePlansCount === 0) ||
     (planTypeFilter === "specs" && loadingDocs) ||
     ((planTypeFilter === "task_plans" || planTypeFilter === "local_plans") && loadingInitialPlans);
 

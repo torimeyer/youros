@@ -16,6 +16,7 @@ import { PageHeader } from '../components/ui';
 import ConfirmModal from '../components/ConfirmModal';
 import { useConfirm } from '../hooks/useConfirm';
 import { api } from '../lib/api';
+import { announceClaudeChoice, choiceFromPicker, choiceFromSettings, onClaudeChoice } from '../lib/claudeChoice';
 import { fetchedSettingsValueIsStale } from '../lib/settingsWriteBarrier';
 import { reportError } from '../lib/reportError';
 import { useNotificationStore } from '../stores/notifications';
@@ -914,8 +915,14 @@ export default function Settings() {
 
   const handleChatBackendPreferenceChange = (value: 'auto' | 'claude_code' | 'anthropic_api') => {
     setChatBackendPreference(value);
+    announceClaudeChoice(choiceFromSettings(value));
     api.patch('/settings', { chat_backend_preference: value }).catch(notifySettingsSaveError);
   };
+
+  // The chat's model picker changes this too.
+  useEffect(() => onClaudeChoice(({ pathway, preference }) => {
+    setChatBackendPreference((before) => preference ?? (pathway ? choiceFromPicker(pathway, before).preference : before));
+  }), []);
 
   useEffect(() => {
     return () => {

@@ -15,5 +15,6 @@ addopts = "-m 'not enterprise'"
 markers = [
     "integration: tests that hit external services or full stack",
     "touches_agent_registry: tests that read or write the live agent registry",
+    "pretend_ai_server: may start the real Codex, which then talks to a pretend server on this computer",
     "enterprise: opt-in Work mode and Team mode router tests (run with -m enterprise)",
 ]

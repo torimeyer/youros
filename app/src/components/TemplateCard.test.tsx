@@ -12,7 +12,6 @@ describe('TemplateCard', () => {
         description="Your go-to builder."
         icon="engineering"
         source="builtin"
-        installed={true}
         onAction={vi.fn()}
         actionLabel="Use"
         testId="tc-builder"
@@ -34,7 +33,6 @@ describe('TemplateCard', () => {
         icon="engineering"
         aliases={['saa', 'comprehensive']}
         source="builtin"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-builder-alias"
       />
@@ -51,7 +49,6 @@ describe('TemplateCard', () => {
         description="Summarize documents."
         icon="summarize"
         source="marketplace"
-        installed={false}
         onAction={vi.fn()}
         testId="tc-summarizer"
       />
@@ -70,7 +67,6 @@ describe('TemplateCard', () => {
         description="Go-to builder."
         icon="engineering"
         source="builtin"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-inst"
       />
@@ -81,7 +77,6 @@ describe('TemplateCard', () => {
         description="Summarize docs."
         icon="summarize"
         source="marketplace"
-        installed={false}
         onAction={vi.fn()}
         testId="tc-mkt"
       />
@@ -94,36 +89,29 @@ describe('TemplateCard', () => {
     expect(root1.children.length).toBe(root2.children.length)
   })
 
-  it('shows unfavorite button only for custom templates', () => {
-    const onUnfavorite = vi.fn()
-    render(
-      <TemplateCard
-        name="My Custom"
-        description="Custom template."
-        icon="smart_toy"
-        source="custom"
-        installed={true}
-        onAction={vi.fn()}
-        onUnfavorite={onUnfavorite}
-        testId="tc-custom"
-      />
+  it('stars and unstars, and says which one it will do', () => {
+    const onToggleFavorite = vi.fn()
+    const card = (favorited: boolean) => (
+      <TemplateCard name="Research" description="Finds things." icon="search" favorited={favorited}
+        onToggleFavorite={onToggleFavorite} onAction={vi.fn()} testId="tc-star" />
     )
-    expect(screen.getByTestId('tc-custom-star')).toBeInTheDocument()
+    const { rerender } = render(card(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Research to favorites' }))
+    expect(onToggleFavorite).toHaveBeenCalledOnce()
+    rerender(card(true))
+    expect(screen.getByRole('button', { name: 'Remove Research from favorites' })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('does not show unfavorite button when onUnfavorite is not provided', () => {
-    render(
-      <TemplateCard
-        name="Builder"
-        description="Built-in."
-        icon="engineering"
-        source="builtin"
-        installed={true}
-        onAction={vi.fn()}
-        testId="tc-no-delete"
-      />
-    )
-    expect(screen.queryByTestId('tc-no-delete-unfavorite')).not.toBeInTheDocument()
+  it('asks once more before deleting, and offers it only when allowed', () => {
+    const onDelete = vi.fn()
+    const { rerender } = render(
+      <TemplateCard name="Mine" description="My own." icon="star" source="custom" onDelete={onDelete} onAction={vi.fn()} testId="tc-mine" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Mine' }))
+    expect(onDelete).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Really delete Mine' }))
+    expect(onDelete).toHaveBeenCalledOnce()
+    rerender(<TemplateCard name="Research" description="Finds things." icon="search" onAction={vi.fn()} testId="tc-shipped" />)
+    expect(screen.queryByTestId('tc-shipped-delete')).not.toBeInTheDocument()
   })
 })
 
@@ -135,7 +123,6 @@ describe('TemplateCard badge behavior', () => {
         description="Your go-to builder."
         icon="engineering"
         source="builtin"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-badge-builtin"
       />
@@ -144,55 +131,19 @@ describe('TemplateCard badge behavior', () => {
     expect(card.textContent).not.toContain('built-in')
   })
 
-  it('marketplace card renders the catalog badge', () => {
-    render(
-      <TemplateCard
-        name="Summarizer"
-        description="Summarize documents."
-        icon="summarize"
-        source="marketplace"
-        installed={false}
-        onAction={vi.fn()}
-        testId="tc-badge-mkt"
-      />
-    )
-    const card = screen.getByTestId('tc-badge-mkt')
-    expect(card.textContent).toContain('catalog')
-  })
-
-  it('catalog badge uses light-mode-readable colors (not gray-on-gray)', () => {
-    render(
-      <TemplateCard
-        name="Summarizer"
-        description="Summarize documents."
-        icon="summarize"
-        source="marketplace"
-        installed={false}
-        onAction={vi.fn()}
-        testId="tc-badge-contrast"
-      />
-    )
-    const badge = screen.getByText('catalog')
-    expect(badge.className).toMatch(/bg-slate-200/)
-    expect(badge.className).toMatch(/text-slate-700/)
-    expect(badge.className).toMatch(/dark:bg-slate-700\/60/)
-    expect(badge.className).toMatch(/dark:text-slate-400/)
-  })
-
-  it('custom card renders the custom badge', () => {
+  it('a template the person made says so', () => {
     render(
       <TemplateCard
         name="My Agent"
         description="Does things."
         icon="smart_toy"
         source="custom"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-badge-custom"
       />
     )
     const card = screen.getByTestId('tc-badge-custom')
-    expect(card.textContent).toContain('custom')
+    expect(screen.getByText('yours')).toBeInTheDocument()
   })
 })
 
@@ -212,7 +163,6 @@ describe('TemplateCard layout', () => {
         description="Your go-to builder."
         icon="engineering"
         source="builtin"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-padding"
       />
@@ -229,7 +179,6 @@ describe('TemplateCard layout', () => {
         description={longDesc}
         icon="engineering"
         source="builtin"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-long"
       />
@@ -245,7 +194,6 @@ describe('TemplateCard layout', () => {
         description="Brief."
         icon="engineering"
         source="builtin"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-short"
       />
@@ -261,7 +209,6 @@ describe('TemplateCard layout', () => {
         description="Your go-to builder."
         icon="engineering"
         source="marketplace"
-        installed={true}
         onAction={vi.fn()}
         capabilities={caps}
         testId="tc-caps-btn"
@@ -277,7 +224,6 @@ describe('TemplateCard layout', () => {
         description="Your go-to builder."
         icon="engineering"
         source="marketplace"
-        installed={true}
         onAction={vi.fn()}
         capabilities={caps}
         testId="tc-caps-hover"
@@ -293,7 +239,6 @@ describe('TemplateCard layout', () => {
         description="Your go-to builder."
         icon="engineering"
         source="marketplace"
-        installed={true}
         onAction={vi.fn()}
         capabilities={caps}
         testId="tc-caps-hover"
@@ -315,7 +260,6 @@ describe('TemplateCard layout', () => {
         description="Your go-to builder."
         icon="engineering"
         source="marketplace"
-        installed={true}
         onAction={vi.fn()}
         capabilities={caps}
         testId="tc-caps-leave"
@@ -335,7 +279,6 @@ describe('TemplateCard layout', () => {
         description="Template with no capabilities."
         icon="smart_toy"
         source="marketplace"
-        installed={false}
         onAction={() => {}}
         capabilities={null}
         testId="tc-no-caps"
@@ -354,7 +297,6 @@ describe('TemplateCard name prominence', () => {
         description="Your go-to builder."
         icon="engineering"
         source="builtin"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-name-size"
       />
@@ -372,7 +314,6 @@ describe('TemplateCard name prominence', () => {
         description="Brief description."
         icon="engineering"
         source="builtin"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-name-truncate"
       />
@@ -388,7 +329,6 @@ describe('TemplateCard name prominence', () => {
         description="Your go-to builder."
         icon="engineering"
         source="builtin"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-desc-clamp"
       />
@@ -399,37 +339,34 @@ describe('TemplateCard name prominence', () => {
 })
 
 describe('TemplateCard source badge correctness', () => {
-  it('marketplace template shows "catalog" badge, NOT "custom"', () => {
+  it('a shipped template has no badge', () => {
     render(
       <TemplateCard
         name="Competitive Scan"
         description="Research what competitors are shipping."
         icon="monitor_heart"
         source="marketplace"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-mp-badge"
       />
     )
     const card = screen.getByTestId('tc-mp-badge')
-    expect(card.textContent).toContain('catalog')
-    expect(card.textContent).not.toContain('custom')
+    expect(card.textContent).not.toMatch(/catalog|custom|yours/)
   })
 
-  it('user-created custom template shows "custom" badge, NOT "marketplace"', () => {
+  it('a template the person made says "yours"', () => {
     render(
       <TemplateCard
         name="My Custom Agent"
         description="Does something I created."
         icon="smart_toy"
         source="custom"
-        installed={true}
         onAction={vi.fn()}
         testId="tc-custom-badge"
       />
     )
     const card = screen.getByTestId('tc-custom-badge')
-    expect(card.textContent).toContain('custom')
+    expect(screen.getByText('yours')).toBeInTheDocument()
     expect(card.textContent).not.toContain('marketplace')
   })
 })
@@ -467,7 +404,6 @@ describe('TemplateCard capabilities panel (marketplace template)', () => {
         description="Research what competitors are shipping in a product area."
         icon="monitor_heart"
         source="marketplace"
-        installed={false}
         onAction={() => {}}
         capabilities={marketplaceCaps}
         testId="tc-mkt-caps"
@@ -496,7 +432,6 @@ describe('TemplateCard capabilities panel (marketplace template)', () => {
         description="Does something custom."
         icon="smart_toy"
         source="custom"
-        installed={true}
         onAction={() => {}}
         capabilities={customCaps}
         testId="tc-custom-caps"
@@ -517,7 +452,6 @@ describe('TemplateCard capabilities panel (marketplace template)', () => {
         description="Template with no capabilities."
         icon="smart_toy"
         source="marketplace"
-        installed={false}
         onAction={() => {}}
         capabilities={null}
         testId="tc-no-caps2"

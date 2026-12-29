@@ -4,6 +4,7 @@ import Icon from './Icon'
 import { formatRelative } from '../lib/time'
 import { quietLabel, type LiveChat } from '../lib/liveChats'
 import type { ChatSessionItem } from './ChatSessionsBar'
+import { NO_FILTERS, PERIODS, daysNeeded, inPeriod, type ChatApp, type ChatFilters, type ChatPeriod } from '../lib/chatFilters'
 
 export interface ChatListProps {
   tabs: ChatSessionItem[]
@@ -22,6 +23,12 @@ export interface ChatListProps {
   onSearchOlderChats?: () => void
   /** Show the top header with title and New chat button. Defaults to true. */
   showHeader?: boolean
+  /** Asks for other apps' chats from further back than the last day. */
+  onNeedDays?: (days: number) => void
+  /** True while those older chats are on their way. */
+  loadingOlder?: boolean
+  /** Closes the list. The header then shows a small arrow for it. */
+  onCollapse?: () => void
   /** Optional now timestamp for deterministic grouping in tests. */
   now?: Date
   className?: string
@@ -154,6 +161,14 @@ function parseExternalSortMs(chat: LiveChat, nowMs: number): { ms: number; dayBu
   return { ms: fallbackMs, dayBucket: getDayBucket(fallbackMs, nowDate) }
 }
 
+function filterClass(isSet: boolean): string {
+  return `w-full min-w-0 min-h-[44px] lg:min-h-[32px] rounded-lg border px-2 py-1 text-base lg:text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/30 ${
+    isSet
+      ? 'border-blue-300 dark:border-blue-500/50 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+  }`
+}
+
 function getStatusDotClass(tab: ChatSessionItem): string | null {
   if (tab.status === 'working') {
     return 'bg-cyan-500 dark:bg-[#22D3EE] motion-safe:animate-pulse motion-reduce:animate-none'
@@ -246,10 +261,14 @@ export function ChatList({
   onDeleteTab,
   onSearchOlderChats,
   showHeader = true,
+  onCollapse,
+  onNeedDays,
+  loadingOlder = false,
   now,
   className = '',
 }: ChatListProps) {
   const [searchQuery, setSearchQuery] = useState('')
+  const [filters, setFilters] = useState<ChatFilters>(NO_FILTERS)
   const [showBackground, setShowBackground] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -312,7 +331,25 @@ export function ChatList({
     return { foregroundExternal: fg, backgroundExternal: bg }
   }, [externalChats])
 
+  const changeFilters = (change: Partial<ChatFilters>) => {
+    const next = { ...filters, ...change }
+    setFilters(next)
+    onNeedDays?.(daysNeeded(next, now ? now.getTime() : Date.now()))
+  }
+  const isFiltered = filters.app !== 'all' || filters.period !== 'recent'
+  const hasGeminiCli = externalChats.some((chat) => chat.source === 'gemini-cli')
+  const apps: { id: ChatApp; label: string }[] = [
+    { id: 'all', label: 'All apps' },
+    { id: 'youros', label: 'yourOS' },
+    { id: 'claude', label: 'Claude Code' },
+    { id: 'codex', label: 'Codex' },
+    { id: 'antigravity', label: 'Antigravity' },
+    ...(hasGeminiCli ? [{ id: 'gemini-cli' as const, label: 'Gemini CLI' }] : []),
+  ]
+
   const matchesTabQuery = (tab: ChatSessionItem) => {
+    if (filters.app !== 'all' && filters.app !== 'youros') return false
+    if (!inPeriod(parseTabSortMs(tab, nowMs).ms, filters, nowMs)) return false
     if (!normalizedQuery) return true
     const display = formatDisplayTitle(tab.name).toLowerCase()
     const provider = (formatProviderLabel(tab.provider) ?? '').toLowerCase()
@@ -325,6 +362,8 @@ export function ChatList({
   }
 
   const matchesExternalQuery = (chat: LiveChat) => {
+    if (filters.app !== 'all' && filters.app !== chat.source) return false
+    if (!inPeriod(parseExternalSortMs(chat, nowMs).ms, filters, nowMs)) return false
     if (!normalizedQuery) return true
     const appLabel = formatExternalAppLabel(chat).toLowerCase()
     const display = formatDisplayTitle(chat.title).toLowerCase()
@@ -372,7 +411,7 @@ export function ChatList({
 
     items.sort((a, b) => b.sortMs - a.sortMs)
     return items
-  }, [activeTabs, foregroundExternal, normalizedQuery, nowMs])
+  }, [activeTabs, foregroundExternal, normalizedQuery, filters, nowMs])
 
   const grouped = useMemo(() => {
     const workingNow: UnifiedChatEntry[] = []
@@ -400,11 +439,11 @@ export function ChatList({
     return backgroundExternal
       .filter(matchesExternalQuery)
       .sort((a, b) => parseExternalSortMs(b, nowMs).ms - parseExternalSortMs(a, nowMs).ms)
-  }, [backgroundExternal, normalizedQuery, nowMs])
+  }, [backgroundExternal, normalizedQuery, filters, nowMs])
 
   const filteredArchivedTabs = useMemo(() => {
     return archivedTabs.filter(matchesTabQuery)
-  }, [archivedTabs, normalizedQuery])
+  }, [archivedTabs, normalizedQuery, filters, nowMs])
 
   function handleStartRename(session: ChatSessionItem) {
     setOpenMenuId(null)
@@ -839,7 +878,19 @@ export function ChatList({
     >
       {showHeader && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-3 py-2">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Chats</h2>
+          <h2 className="mr-auto text-sm font-semibold text-slate-900 dark:text-white">Chats</h2>
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              data-testid="chat-list-close"
+              aria-label="Hide chats"
+              title="Hide chats"
+              className="order-last inline-flex min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[28px] items-center justify-center rounded-lg text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <Icon name="chevron_left" className="text-xl" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onNewChat}
@@ -869,6 +920,40 @@ export function ChatList({
             className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 py-1.5 pl-8 pr-3 text-base lg:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
           />
         </div>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <select
+            aria-label="Which app"
+            data-testid="chat-filter-app"
+            value={filters.app}
+            onChange={(e) => changeFilters({ app: e.target.value as ChatApp })}
+            className={filterClass(filters.app !== 'all')}
+          >
+            {apps.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+          <select
+            aria-label="When"
+            data-testid="chat-filter-period"
+            value={filters.period}
+            onChange={(e) => changeFilters({ period: e.target.value as ChatPeriod })}
+            className={filterClass(filters.period !== 'recent')}
+          >
+            {PERIODS.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+          {filters.period === 'dates' && (['from', 'to'] as const).map((end) => (
+            <label key={end} className="min-w-0 text-xs text-slate-600 dark:text-slate-400">
+              {end === 'from' ? 'From' : 'To'}
+              <input
+                type="date"
+                data-testid={`chat-filter-${end}`}
+                value={filters[end]}
+                min={end === 'to' ? filters.from || undefined : undefined}
+                max={end === 'from' ? filters.to || undefined : undefined}
+                onChange={(e) => changeFilters({ [end]: e.target.value })}
+                className={`mt-0.5 ${filterClass(Boolean(filters[end]))}`}
+              />
+            </label>
+          ))}
+        </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-2 space-y-2">
@@ -876,6 +961,10 @@ export function ChatList({
           <p className="px-2 text-xs text-amber-700 dark:text-amber-300">
             Could not read chats from {externalUnavailable.join(' and ')}. The others still show.
           </p>
+        )}
+
+        {loadingOlder && (
+          <p role="status" className="px-2 text-xs text-slate-500 dark:text-slate-400">Finding older chats...</p>
         )}
 
         {hasAnyVisibleMain ? (
@@ -893,9 +982,18 @@ export function ChatList({
             {renderGroup('Earlier', 'chat-group-earlier', grouped.earlier)}
           </>
         ) : (
-          <p className="px-3 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-            No matching chats
-          </p>
+          <div className="px-3 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+            <p>No matching chats</p>
+            {isFiltered && (
+              <button
+                type="button"
+                onClick={() => changeFilters(NO_FILTERS)}
+                className="mt-1 min-h-[44px] lg:min-h-0 px-2 font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
         )}
 
         {backgroundExternal.length > 0 && (

@@ -68,6 +68,7 @@ function previewFor(tool: string, id: string): string {
     'Approval required before running shell command: `rm -rf build`\n' +
     `approval_id: ${id}\n` +
     `[approval_required tool=${tool} approval_id=${id}]\n` +
+    'Project folder: ~/claude/my-app\n' +
     'The app is showing the user an Approve button for this exact action.'
   )
 }
@@ -109,6 +110,7 @@ describe('ChatPanel tool approval card', () => {
 
     const card = screen.getByTestId('tool-approval-card')
     expect(card.textContent).toContain('rm -rf build')
+    expect(screen.getByTestId('approval-folder')).toHaveTextContent('In ~/claude/my-app')
     expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeTruthy()
   })
@@ -221,7 +223,8 @@ describe('ChatPanel tool approval card', () => {
     expect(screen.getByTestId('tool-approval-card')).toHaveTextContent(`That didn't work. ${error}`)
     expect(screen.getByTestId('chat-note')).toHaveTextContent("Approved, but it didn't work")
     const { messages } = mockSend.mock.calls[0][0] as { messages: { content: string }[] }
-    expect(messages[messages.length - 1].content).toContain(`it failed. ${error}`)
+    expect(messages[messages.length - 1].content).toContain('Result: it failed.')
+    expect(messages[messages.length - 1].content).toContain(error)
   })
 
   it('carries on when the chat opens, if the action finished while it was closed', async () => {

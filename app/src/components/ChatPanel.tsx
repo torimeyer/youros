@@ -42,6 +42,7 @@ import { renderMarkdown, renderTextWithMarkdown } from '../lib/markdown'
 import { PRReviewCard, type PRReviewData } from './PRReviewCard'
 import { formatTime, formatElapsed, formatTokenCount } from '../lib/time'
 import { api } from '../lib/api'
+import { onClaudeChoice } from '../lib/claudeChoice'
 import { claimFollowUp, deniedMessage, followUpMessage, listFollowUps, onApprovalFinished } from '../lib/approvals'
 import { ToolApprovalCard, parseApprovalRequest, type ApprovalRequest } from './ToolApprovalCard'
 import ChatUsagePill from './ChatUsagePill'
@@ -74,6 +75,7 @@ import { ChatSessionsBar, type ChatSessionItem } from './ChatSessionsBar'
 import { ChatList, formatDisplayTitle } from './ChatList'
 import LiveChatView, { type AntigravityArtifact } from './LiveChatView'
 import { useLiveChats } from '../hooks/useLiveChats'
+import { useOlderChats } from '../hooks/useOlderChats'
 import type { LiveChat, LiveChatMessage, Provider } from '../lib/liveChats'
 import { buildContinuedChatDraft, type ContinuedFromMeta } from '../lib/continueChat'
 import type { ModelLimitsResponse } from '../pages/usage/types'
@@ -406,6 +408,8 @@ interface Message {
   isError?: boolean
   /** Shown as a small line instead of the full text, for messages the app wrote. */
   note?: string
+  /** What a failed action printed. Shown here, never sent on as something the assistant said. */
+  detail?: string
   /** Set when the backend receipts gate detected a completion claim ("done",
    *  "fixed", etc.) with no supporting evidence. Rendered as a yellow warning
    *  strip pinned below the bubble. */
@@ -1858,6 +1862,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     claudePathwayUserEditedRef.current = true
     setClaudePathway(p)
   }
+  // Settings changes this too.
+  useEffect(() => onClaudeChoice(({ pathway }) => {
+    if (!pathway) return
+    claudePathwayUserEditedRef.current = true
+    setClaudePathway(pathway)
+    safeChatLsSet(CLAUDE_PATHWAY_STORAGE_KEY, pathway)
+  }), [])
 
   // In-chat Gemini pathway selection. Persists via ChatModelPicker to localStorage and /settings.
   const geminiPathwayUserEditedRef = useRef(false)
@@ -2067,9 +2078,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const chatModels = useChatModels()
 
   const panelVisible = fullPage || chatOpen
-  const { chats: externalChats, unavailable: externalUnavailable } = useLiveChats({
+  const { chats: recentExternalChats, unavailable: externalUnavailable } = useLiveChats({
     enabled: panelVisible,
   })
+  const { chats: allExternalChats, needDays, loadingOlder } = useOlderChats(recentExternalChats)
   const [selectedExternalChatKey, setSelectedExternalChatKey] = useState<string | null>(null)
   const [resolvedApprovalIds, setResolvedApprovalIds] = useState<Set<string>>(() => new Set())
   const [externalMessages, setExternalMessages] = useState<LiveChatMessage[]>([])
@@ -2080,8 +2092,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const selectedExternalChat = useMemo<LiveChat | null>(() => {
     if (!selectedExternalChatKey) return null
-    return externalChats.find((c) => c.key === selectedExternalChatKey) ?? null
-  }, [externalChats, selectedExternalChatKey])
+    return allExternalChats.find((c) => c.key === selectedExternalChatKey) ?? null
+  }, [allExternalChats, selectedExternalChatKey])
 
   useEffect(() => {
     setExternalMessages([])
@@ -5480,7 +5492,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         <ChatSelectionQueryBridge
           tabs={tabs}
           historyHydrated={historyHydrated}
-          externalChats={externalChats}
+          externalChats={recentExternalChats}
           onSelectTab={selectTabFromQuery}
           onSelectExternalChat={selectExternalChatFromQuery}
         />
@@ -5514,22 +5526,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       >
         <div className={`flex items-center justify-between ${fullPage ? 'pl-14 pr-4 lg:px-4' : 'px-4'} py-2 sm:py-3 [@media(max-height:500px)]:py-1.5`}>
           <div className="flex items-center gap-2">
-            {fullPage && (
+            {fullPage && !chatListOpen && (
               <button
                 type="button"
-                onClick={() => setChatListOpen((prev) => !prev)}
-                aria-pressed={chatListOpen}
-                aria-label={chatListOpen ? 'Hide Chats' : 'Open Chats'}
-                title={chatListOpen ? 'Hide Chats list' : 'Open Chats list'}
-                data-testid="chat-list-toggle"
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  chatListOpen
-                    ? 'border-blue-300 dark:border-blue-500/40 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
+                onClick={() => setChatListOpen(true)}
+                aria-label="Show chats"
+                title="Show chats"
+                data-testid="chat-list-open"
+                className="-ml-2 inline-flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white transition-colors cursor-pointer"
               >
-                <Icon name="forum" size={16} />
-                <span>Chats</span>
+                <Icon name="chevron_right" className="text-xl" />
               </button>
             )}
             <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
@@ -5601,14 +5607,17 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             <aside
               data-testid="chat-page-sidebar"
               style={{ width: chatListWidth }}
-              className="flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/95 dark:bg-[#101522] min-h-0 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:shadow-2xl"
+              className="flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/95 dark:bg-[#101522] min-h-0 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:w-[min(88vw,340px)]! max-md:shadow-2xl"
             >
               <ChatList
                 tabs={sessionItems}
                 activeTabId={activeTabId}
-                externalChats={externalChats}
+                externalChats={allExternalChats}
+                onNeedDays={needDays}
+                loadingOlder={loadingOlder}
                 activeExternalChatKey={selectedExternalChat?.key ?? null}
                 externalUnavailable={externalUnavailable}
+                onCollapse={() => setChatListOpen(false)}
                 onSelectTab={handleSwitchTab}
                 onSelectExternalChat={(chat) => setSelectedExternalChatKey(chat.key)}
                 onNewChat={handleNewConversation}
@@ -5663,7 +5672,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           <ChatSessionsBar
             sessions={sessionItems}
             activeSessionId={activeTabId}
-            externalChats={externalChats}
+            externalChats={recentExternalChats}
             selectedExternalChatId={selectedExternalChat?.key ?? null}
             externalUnavailable={externalUnavailable}
             onSelectSession={handleSwitchTab}
@@ -6224,6 +6233,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                       </>
                     )}
                   </div>
+
+                  {msg.detail && (
+                    <p data-testid="action-error-detail" className="mt-1.5 text-xs text-red-700 dark:text-red-300 break-words">{msg.detail}</p>
+                  )}
 
                   {/* Receipts gate: amber/green pill when the model claims done (->1534). */}
                   {msg.receiptsStatus

@@ -186,9 +186,11 @@ def _merge_single_message(existing: dict[str, Any], incoming: dict[str, Any]) ->
             and isinstance(incoming.get("content"), str)
             and incoming["content"].startswith(existing_content)
         )
-        skip = {"isError"} if longer else {"isError", "content"}
-        if not existing.get("cancelled"):
-            skip.add("cancelled")
+        # Only the computer knows whether a reply was really stopped, and it
+        # saved every word written until then.
+        if existing.get("cancelled"):
+            longer = False
+        skip = {"isError", "cancelled"} if longer else {"isError", "cancelled", "content"}
         incoming = {k: v for k, v in incoming.items() if k not in skip}
     elif incoming.get("server_saved") and not incoming.get("isError") and _content_is_nonempty(incoming.get("content")):
         # The finished reply arrived after the phone had already given up.

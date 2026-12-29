@@ -259,6 +259,17 @@ def _validate_gemini_pathway(value) -> str:
 VALID_CLAUDE_PATHWAYS: frozenset[str] = frozenset({"auto", "claude_plan", "api_key"})
 
 
+def _claude_choice_updates(body: dict, current: dict) -> dict:
+    """Keep the two places that choose how Claude is paid for in step."""
+    from services.chat_providers import claude_choice_updates
+
+    chosen = {k: v for k, v in body.items() if k in ("chat_backend_preference", "claude_pathway")}
+    if len(chosen) == 2:
+        # A whole settings page was sent. Only what differs was just chosen.
+        chosen = {k: v for k, v in chosen.items() if v != current.get(k, "auto")}
+    return claude_choice_updates(chosen, current)
+
+
 def _validate_claude_pathway(value) -> str:
     """Reject unknown Claude pathway values with a plain-English 400."""
     if not isinstance(value, str) or value.strip() not in VALID_CLAUDE_PATHWAYS:
@@ -426,6 +437,7 @@ async def update_settings(body: dict, request: Request = None):
             body[time_field] = _validate_hhmm_time(time_field, body[time_field])
     current_settings = settings_store.load()
     _validate_review_gate_fields(body, current_settings)
+    body.update(_claude_choice_updates(body, current_settings))
     body = _scrub_incoming_secrets(body, current_settings)
     await _guard_settings(body, current_settings)
     settings_store.update(body)
@@ -469,6 +481,7 @@ async def patch_settings(body: dict, request: Request = None):
             body[time_field] = _validate_hhmm_time(time_field, body[time_field])
     current_settings = settings_store.load()
     _validate_review_gate_fields(body, current_settings)
+    body.update(_claude_choice_updates(body, current_settings))
     # Observability for onboarded flips. Users have hit cases where the
     # onboarded flag flips from false back to true without an obvious
     # trigger, so log the payload and referer to see which path

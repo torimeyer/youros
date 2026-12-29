@@ -6,6 +6,7 @@ import os
 import re
 import time
 import uuid
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -1789,6 +1790,27 @@ class _RunningTurn:
 _running_turns: dict[str, _RunningTurn] = {}
 
 
+# tab id -> whose turn it is. Replies in one chat run one at a time, in the
+# order they arrived, whichever device they came from.
+_chat_lines: dict[str, tuple[asyncio.Lock, int]] = {}
+
+
+@asynccontextmanager
+async def _next_in_line(tab_id: str):
+    """Wait for this chat's earlier replies to finish."""
+    lock, waiting = _chat_lines.get(tab_id) or (asyncio.Lock(), 0)
+    _chat_lines[tab_id] = (lock, waiting + 1)
+    try:
+        async with lock:
+            yield
+    finally:
+        lock, waiting = _chat_lines[tab_id]
+        if waiting > 1:
+            _chat_lines[tab_id] = (lock, waiting - 1)
+        else:
+            del _chat_lines[tab_id]
+
+
 _HAND_OVER_LIMIT = 10  # seconds for a new connection to take the reply so far
 _WATCHER_LIMIT = 2  # a second screen this slow is dropped, not waited for
 
@@ -1893,6 +1915,10 @@ class _TerminalTrackingWS:
             await self._handing_over.wait()
         got_it = False
         inner = self._inner
+        # Who should get these words. A screen that joins while they are on
+        # their way already has them, from the reply so far.
+        watching = list(self._also_watching)
+        reached = [inner]
         try:
             await getattr(inner, how)(data)
             got_it = True
@@ -1904,12 +1930,15 @@ class _TerminalTrackingWS:
         if self._inner is not inner and not is_text:
             # It moved while this was on its way to the old connection. Words
             # were already part of the hand over. Everything else was not.
+            reached.append(self._inner)
             try:
                 await getattr(self._inner, how)(data)
                 got_it = True
             except Exception:
                 self.client_gone = True
-        for screen in list(self._also_watching):
+        for screen in watching if is_text else list(self._also_watching):
+            if any(screen is r for r in reached):
+                continue
             try:
                 await asyncio.wait_for(getattr(screen, how)(data), timeout=_WATCHER_LIMIT)
                 got_it = True
@@ -2206,17 +2235,29 @@ def _measure_message_chars(message: dict) -> int:
 
 _OLDER_MESSAGE_CHARS = 400
 _OLDER_TOTAL_CHARS = 8_000
+_FIRST_REQUEST_CHARS = 4_000
+
+
+def _shorten_middle(text: str, limit: int) -> str:
+    """Keep the start and the end. Limits and exceptions often come last."""
+    if len(text) <= limit:
+        return text
+    end = limit // 3
+    return f"{text[:limit - end].rstrip()} ... {text[-end:].lstrip()}"
 
 
 def _shorten_older_messages(older: list[dict]) -> dict:
     """Turn the messages that no longer fit into one short recap.
 
     Written from the messages themselves, so it costs nothing and cannot
-    invent anything. The newest of them get the room first.
+    invent anything. The first request is kept nearly whole, because it often
+    sets the rules for everything after it. Then the newest get the room.
     """
     lines: list[str] = []
     used = 0
-    for msg in reversed(older):
+    first = next((m for m in older if m.get("role") == "user"), None)
+    opening = ""
+    for msg in [*([first] if first else []), *reversed([m for m in older if m is not first])]:
         content = msg.get("content", "")
         if isinstance(content, list):
             content = " ".join(
@@ -2226,17 +2267,19 @@ def _shorten_older_messages(older: list[dict]) -> dict:
         text = " ".join(str(content).split())
         if not text:
             continue
-        if len(text) > _OLDER_MESSAGE_CHARS:
-            text = text[:_OLDER_MESSAGE_CHARS].rstrip() + "..."
+        text = _shorten_middle(text, _FIRST_REQUEST_CHARS if msg is first else _OLDER_MESSAGE_CHARS)
         role = msg.get("role")
         who = {"user": "Person", "system": "Note"}.get(role) or str(msg.get("model") or "assistant").capitalize()
         line = f"{who}: {text}"
+        if msg is first:
+            opening = f"[The first request in this chat]\n{line}\n\n"
+            continue
         if used + len(line) > _OLDER_TOTAL_CHARS:
             break
         lines.append(line)
         used += len(line)
     lines.reverse()
-    return {"role": "user", "content": "[Earlier in this chat, shortened]\n" + "\n".join(lines)}
+    return {"role": "user", "content": opening + "[Earlier in this chat, shortened]\n" + "\n".join(lines)}
 
 
 def _trim_chat_history(
@@ -2321,7 +2364,24 @@ async def chat_websocket(websocket: WebSocket):
         Returns True if cancelled by a client {"type": "cancel"} frame, False otherwise.
         """
         nonlocal pending_recv, ws_disconnected
-        turn_task = asyncio.create_task(coro)
+
+        async def _when_it_is_my_turn() -> None:
+            began = False
+            try:
+                async with _next_in_line(active_tab_id) if active_tab_id else nullcontext():
+                    if active_tab_id:
+                        _running_turns[active_tab_id] = turn
+                    began = True
+                    try:
+                        await coro
+                    finally:
+                        if _running_turns.get(active_tab_id) is turn:
+                            del _running_turns[active_tab_id]
+            finally:
+                if not began:
+                    coro.close()  # stopped while waiting
+
+        turn_task = asyncio.create_task(_when_it_is_my_turn())
         turn = _RunningTurn(
             tab_id=active_tab_id,
             message_id=message_id,
@@ -2329,8 +2389,6 @@ async def chat_websocket(websocket: WebSocket):
             task=turn_task,
             can_rejoin=can_rejoin,
         )
-        if active_tab_id:
-            _running_turns[active_tab_id] = turn
 
         async def _say_stopped() -> None:
             if not tracked_ws.terminal_sent:
@@ -2402,9 +2460,6 @@ async def chat_websocket(websocket: WebSocket):
                 except BaseException:
                     pass
             raise
-        finally:
-            if _running_turns.get(active_tab_id) is turn:
-                del _running_turns[active_tab_id]
 
     try:
         while True:
@@ -2414,7 +2469,12 @@ async def chat_websocket(websocket: WebSocket):
             if isinstance(data.get("follow_up_of"), str):
                 from services import tool_approvals
 
-                tool_approvals.confirm_follow_up(data["follow_up_of"])
+                if not tool_approvals.confirm_follow_up(data["follow_up_of"]):
+                    # Another device already carried the chat on from this.
+                    await _TerminalTrackingWS(websocket, tab_id=str(data.get("tab_id") or "")).send_json(
+                        {"type": "done", "cancelled": True}
+                    )
+                    continue
             # Thread-scoped reply support. When replyToId is provided, the
             # message belongs to a thread. thread_id is the id of the root
             # message that started that thread (same as replyToId on the
@@ -3112,11 +3172,6 @@ async def chat_websocket(websocket: WebSocket):
 
             turn_was_cancelled = False
             try:
-                earlier_turn = _running_turns.get(tab_id) if isinstance(tab_id, str) else None
-                if earlier_turn is not None and not earlier_turn.task.done():
-                    # One reply at a time per chat. This one waits its turn
-                    # instead of starting a second copy of the work.
-                    await asyncio.wait({earlier_turn.task})
                 turn_was_cancelled = await _run_cancellable_turn(
                     _execute_turn(),
                     tracked_ws,

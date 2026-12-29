@@ -373,11 +373,19 @@ def test_tool_executor_approval_preview_passes_chat_id_from_context():
 def notes(monkeypatch):
     from services import chat_history_store
 
-    seen: list[str] = []
-    monkeypatch.setattr(
-        chat_history_store, "append_server_turn",
-        lambda tab_id, user_message, assistant_message, **kw: seen.append(assistant_message["content"]) or {},
-    )
+    class Notes(list):
+        details: list[str] = []
+
+    seen = Notes()
+    seen.details = []
+
+    def save(tab_id, user_message, assistant_message, **kw):
+        seen.append(assistant_message["content"])
+        if "detail" in assistant_message:
+            seen.details.append(assistant_message["detail"])
+        return {}
+
+    monkeypatch.setattr(chat_history_store, "append_server_turn", save)
     return seen
 
 
@@ -393,7 +401,9 @@ async def test_a_failed_command_says_so_even_behind_a_pipe(notes):
     result = await run
     assert result["status"] == "failed" and result["succeeded"] is False
     assert "App.xcworkspace" in result["execution_error"]
-    assert notes == ["That didn't work: Build the app\n\nerror: 'App.xcworkspace' does not exist."]
+    # What it printed is kept apart, so it never reads as the assistant's words.
+    assert notes == ["That didn't work: Build the app"]
+    assert notes.details == ["error: 'App.xcworkspace' does not exist."]
     assert tool_approvals.get_status(aid)["succeeded"] is False
 
 
@@ -474,6 +484,7 @@ def test_the_plain_label_never_replaces_the_real_command():
     ("yes | head -1 && echo deployed", "141"),  # the second half never ran
     ("yes | head -1 && echo x | cat", "141"),
     ("sh -c 'kill -PIPE $$'", "141"),  # died by itself, nobody cut it short
+    ("(exit 141) | cat", "141"),  # cat never stops reading early
     ("echo hi | cat; exit 3", "3"),
     ("false | cat", "1"),
 ])
@@ -568,3 +579,65 @@ async def test_an_older_phone_app_still_carries_the_chat_on_only_once(client, no
     later = time.time() + 120
     monkeypatch.setattr(tool_approvals.time, "time", lambda: later)
     assert tool_approvals.list_follow_ups("t") == []
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_is_accepted_once(notes):
+    aid, run = _approve_command("echo hi")
+    await run
+    assert tool_approvals.confirm_follow_up(aid) is True
+    assert tool_approvals.confirm_follow_up(aid) is False
+
+
+@pytest.fixture
+def two_projects(tmp_path, monkeypatch):
+    """The installed app, with a project open that can be switched."""
+    from pathlib import Path
+
+    from services import tool_executor
+
+    app = Path("/Applications/yourOS.app/Contents/Resources")
+    folders = {n: tmp_path / n for n in ("treehouse", "youros")}
+    for folder in folders.values():
+        folder.mkdir()
+    opened = {"now": folders["treehouse"]}
+    monkeypatch.setattr("config.PROJECT_ROOT", app)
+    monkeypatch.setattr(tool_executor, "WORKSPACE", app)
+    monkeypatch.setattr("config.get_active_repo_path", lambda: opened["now"])
+    monkeypatch.setattr(tool_executor, "_requires_edit_approval", lambda: True)
+    return folders, opened
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, args", [
+    ("run_command", {"command": "echo hi > made.txt"}),
+    ("write_file", {"path": "made.txt", "content": "hi"}),
+])
+async def test_an_approval_stays_with_the_project_it_was_shown_for(two_projects, tool, args):
+    from services import tool_executor
+
+    folders, opened = two_projects
+    preview = await tool_executor.execute_tool(tool, dict(args))
+    aid = tool_approvals.list_pending()[0]["approval_id"]
+    assert f"Project folder: {folders['treehouse'].resolve()}" in preview or f"Project folder: {folders['treehouse']}" in preview
+    assert tool_approvals.list_pending()[0]["folder"].endswith("treehouse")
+
+    opened["now"] = folders["youros"]  # she opens another project, then approves
+    assert (await tool_approvals.approve_and_run(aid))["succeeded"] is True
+    assert (folders["treehouse"] / "made.txt").read_text().strip() == "hi"
+    assert not (folders["youros"] / "made.txt").exists()
+    assert tool_executor._command_folder() == folders["youros"]  # back to normal afterwards
+
+
+@pytest.mark.asyncio
+async def test_an_approval_for_a_folder_that_is_gone_changes_nothing(two_projects):
+    from services import tool_executor
+
+    folders, opened = two_projects
+    await tool_executor.execute_tool("run_command", {"command": "touch made.txt"})
+    aid = tool_approvals.list_pending()[0]["approval_id"]
+    opened["now"] = folders["youros"]
+    folders["treehouse"].rmdir()
+    result = await tool_approvals.approve_and_run(aid)
+    assert result["succeeded"] is False and "is gone" in result["execution_error"]
+    assert not (folders["youros"] / "made.txt").exists()

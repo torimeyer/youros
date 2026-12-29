@@ -10,7 +10,8 @@ user's configured default AI provider without silent paid API fallback.
 Resolution order for get_ai_client (matches _resolve_chat_backend):
   "claude_code"    -> subscription path (Claude CLI), ignoring API key
   "anthropic_api"  -> API-key path, regardless of CLI availability
-  "auto" (default) -> API key when present, CLI when not, None when neither
+  "auto" (default) -> CLI when signed in; the key only when it is the sole
+                      sign-in or the person allowed it to step in
 """
 from __future__ import annotations
 
@@ -320,11 +321,13 @@ async def _draft_claude_readonly(
     allow_paid_fallback: bool,
 ) -> str:
     from services import claude_code_provider
-    from services.chat_providers import _resolve_api_key
+    from services.chat_providers import _resolve_api_key, _subscription_chosen
     from services.settings_store import settings_store
 
     pref = str(settings_store.get("chat_backend_preference", "auto") or "auto").strip().lower()
     pathway = str(settings_store.get("claude_pathway", "auto") or "auto").strip().lower()
+    if _subscription_chosen():
+        pref, pathway = "claude_code", "claude_plan"
     raw_model = str(settings_store.get("claude_model", "") or "").strip()
     model = raw_model if raw_model.startswith("claude-") else _DEFAULT_CLAUDE_MODEL
 
@@ -389,11 +392,13 @@ async def _try_claude_fallback_when_gemini_unsupported(
 ) -> Optional[str]:
     """Fall back to Claude when Gemini CLI is marked unsupported and Claude is ready."""
     from services import claude_code_provider
-    from services.chat_providers import _resolve_api_key
+    from services.chat_providers import _resolve_api_key, _subscription_chosen
     from services.settings_store import settings_store
 
     pref = str(settings_store.get("chat_backend_preference", "auto") or "auto").strip().lower()
     pathway = str(settings_store.get("claude_pathway", "auto") or "auto").strip().lower()
+    if _subscription_chosen():
+        pref, pathway = "claude_code", "claude_plan"
 
     claude_ready = False
     if pref == "anthropic_api" or pathway == "api_key":

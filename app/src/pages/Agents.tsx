@@ -3,7 +3,7 @@ import { TodayDigestPanel, type DigestData } from "./TodayDigestPanel";
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import PageShell from "../components/PageShell";
 import Icon from "../components/Icon";
-import TemplateCard from "../components/TemplateCard";
+import TemplateCard, { type TemplateCardProps } from "../components/TemplateCard";
 import { AgentChatThread } from "../components/AgentChatThread";
 import ConfirmModal from "../components/ConfirmModal";
 import { useConfirm } from "../hooks/useConfirm";
@@ -19,6 +19,7 @@ import { useLocksStore, type LockSnapshot } from "../stores/locksStore";
 import { useNotificationStore } from "../stores/notifications";
 import { useAppStore, type CustomAgentTemplate } from "../stores/app";
 import { AGENT_MARKETPLACE } from "../data/agentMarketplace";
+import { isPickableTemplate } from "../lib/agentTemplates";
 import { TimePill } from "../lib/timePill";
 import { type AgentInfo, agentTitleParts, isAgentActive, isUserSpawnedAgent, computeAgentGhostState, isTerminalAgentStatus, formatAgentErrorSummary } from "../lib/agentUtils";
 import { renderMarkdown } from "../lib/markdown";
@@ -2254,6 +2255,12 @@ function resolveAgentsTabFromParam(
   return "Active";
 }
 
+/** One entry in the Templates tab, wherever the template comes from. */
+type TemplateListItem = Pick<
+  TemplateCardProps,
+  "name" | "description" | "icon" | "aliases" | "source" | "capabilities" | "parseError" | "testId" | "onDelete"
+> & { onUse: () => void };
+
 export default function Agents() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialResolvedTab = resolveAgentsTabFromParam(searchParams.get("tab"), BASE_TABS) ?? "Active";
@@ -2738,6 +2745,8 @@ export default function Agents() {
   // is only a first paint cache.
   const customTemplates = useAppStore((s) => s.customAgentTemplates);
   const setCustomTemplates = useAppStore((s) => s.setCustomAgentTemplates);
+  const savedFavorites = useAppStore((s) => s.favoriteAgentTemplates);
+  const setFavorites = useAppStore((s) => s.setFavoriteAgentTemplates);
   const chatOpen = useAppStore((s) => s.chatOpen);
   const templateGridCols = chatOpen
     ? "grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-3"
@@ -2792,11 +2801,6 @@ export default function Agents() {
       setCustomTemplates(customTemplates.filter((t) => t.name !== name));
     },
     [customTemplates, setCustomTemplates],
-  );
-
-  const isCustomTemplate = useCallback(
-    (name: string) => customTemplates.some((t) => t.name === name),
-    [customTemplates]
   );
 
   // Icon map for agentfile-backed templates. Keys are lowercase stems
@@ -3004,6 +3008,29 @@ export default function Agents() {
     }
   };
 
+
+  /** Open a template from the built-in files or the shipped list. */
+  const openDisplayTemplate = (tpl: DisplayTemplate) => {
+    const key = tpl.name.toLowerCase().trim();
+    const known = [...pmTemplates, ...userTemplates, ...marketplaceCatalog].find((m) => m.name.toLowerCase().trim() === key);
+    const rawContent = tpl.isBuiltIn
+      ? (templates.find((t) => toTitleCase(t.name) === tpl.name || t.name === tpl.name)?.content ?? "")
+      : "";
+    const prompt = rawContent.match(/^PROMPT\s+"(.+)"/m)?.[1]
+      ?? (tpl.isBuiltIn ? undefined : known?.prompt_template)
+      ?? tpl.description;
+    setEditorInitial({ name: tpl.name, description: tpl.description, icon: tpl.icon, model: tpl.model, budget: tpl.budget });
+    setEditorIsNew(false);
+    setEditorBuiltInName(tpl.name);
+    setEditorPromptTemplate(prompt || undefined);
+    setEditorTemplateId(tpl.templateId ?? (tpl.isBuiltIn ? undefined : known?.id));
+    setEditorSource(tpl.isBuiltIn ? "builtin" : (tpl.source ?? "custom"));
+    setEditorAliases(tpl.aliases);
+    setEditorUserInputs(known?.user_inputs);
+    setEditorDeclaredMcps(known?.declared_mcps);
+    setEditorDeclaredSkills(known?.declared_skills);
+    setEditorOpen(true);
+  };
 
   const handleUsePmTemplate = (tpl: PMAgentTemplate) => {
     // Open the template detail modal so the user can type a prompt (or
@@ -3974,6 +4001,72 @@ export default function Agents() {
         parseError: null,
       })),
   ];
+
+  // One list of every template. The first one with a name wins, so nothing
+  // shows twice.
+  const templateKey = (name: string) => name.toLowerCase().trim();
+  const allTemplates: TemplateListItem[] = [];
+  const addTemplates = (items: TemplateListItem[]) => {
+    const seen = new Set(allTemplates.map((t) => templateKey(t.name)));
+    for (const item of items) {
+      if (seen.has(templateKey(item.name))) continue;
+      if (item.source !== "custom" && !isPickableTemplate(item.name)) continue;
+      seen.add(templateKey(item.name));
+      allTemplates.push(item);
+    }
+  };
+  addTemplates(displayTemplates.map((tpl) => ({
+    name: tpl.name,
+    description: tpl.description,
+    icon: tpl.icon,
+    aliases: tpl.aliases,
+    source: tpl.isBuiltIn ? "builtin" : (tpl.source ?? "custom"),
+    capabilities: tpl.capabilities ?? null,
+    parseError: tpl.parseError ?? null,
+    testId: `template-card-${tpl.name}`,
+    onUse: () => openDisplayTemplate(tpl),
+    onDelete: !tpl.isBuiltIn && tpl.source !== "marketplace" ? () => deleteCustomTemplate(tpl.name) : undefined,
+  })));
+  addTemplates(userTemplates.map((tpl) => ({
+    name: tpl.name,
+    description: tpl.description,
+    icon: tpl.icon,
+    source: "custom",
+    testId: `user-template-card-${tpl.id}`,
+    onUse: () => handleUsePmTemplate(tpl),
+    onDelete: () => handleDeletePmTemplate(tpl.id),
+  })));
+  addTemplates([...pmTemplates, ...marketplaceCatalog].map((tpl) => ({
+    name: tpl.name,
+    description: tpl.description,
+    icon: tpl.icon,
+    source: tpl.source ?? (tpl.builtin ? "builtin" : "marketplace"),
+    testId: `pm-template-card-${tpl.id}`,
+    onUse: () => handleUsePmTemplate(tpl),
+  })));
+  addTemplates(AGENT_MARKETPLACE.flatMap((cat) => cat.templates).map((tpl) => ({
+    name: tpl.name,
+    description: tpl.description,
+    icon: tpl.icon,
+    source: "marketplace",
+    testId: `template-card-${tpl.name}`,
+    onUse: () => openDisplayTemplate({ ...tpl, isBuiltIn: false, source: "marketplace", aliases: [], capabilities: null, parseError: null }),
+  })));
+  // Templates added from the old catalog start out as favorites.
+  const favoriteNames = savedFavorites
+    ?? customTemplates.filter((t) => t.source === "marketplace").map((t) => t.name);
+  const favoriteKeys = new Set(favoriteNames.map(templateKey));
+  const toggleFavorite = (name: string) => {
+    const key = templateKey(name);
+    setFavorites(favoriteKeys.has(key)
+      ? favoriteNames.filter((n) => templateKey(n) !== key)
+      : [...favoriteNames, name]);
+  };
+  const byName = [...allTemplates].sort((a, b) => a.name.localeCompare(b.name));
+  const templateGroups = [
+    { id: "favorites", heading: "Favorites", items: byName.filter((t) => favoriteKeys.has(templateKey(t.name))) },
+    { id: "all", heading: "All templates", items: byName.filter((t) => !favoriteKeys.has(templateKey(t.name))) },
+  ].filter((group) => group.items.length > 0);
 
   return (
     <>
@@ -5364,108 +5457,26 @@ export default function Agents() {
             Set your role in Settings to see tailored templates.
           </p>
         )}
-        {displayTemplates.length === 0 && pmTemplates.length === 0 && userTemplates.length === 0 ? (
-          <div className="border border-dashed border-slate-200 dark:border-slate-700 rounded-xl p-10 text-center mb-8" data-testid="agent-templates-empty">
-            <Icon name="storefront" className="text-4xl text-slate-600 mb-3" />
-            <p className="text-slate-600 dark:text-slate-400 text-sm font-medium">You have no templates yet</p>
-            <p className="text-slate-500 text-xs mt-1">Browse the Agents catalog below to add your first template.</p>
-          </div>
-        ) : (
-          <div className={`${templateGridCols} mb-8`} data-testid="installed-templates-grid">
-            {displayTemplates.map((tpl) => (
-              <TemplateCard
-                key={tpl.name}
-                name={tpl.name}
-                description={tpl.description}
-                icon={tpl.icon}
-                aliases={tpl.aliases}
-                source={tpl.isBuiltIn ? "builtin" : (tpl.source ?? "custom")}
-                installed={true}
-                favorited={true}
-                onAction={tpl.parseError == null ? () => {
-                  const rawContent = tpl.isBuiltIn
-                    ? (templates.find(
-                        (t) => toTitleCase(t.name) === tpl.name || t.name === tpl.name
-                      )?.content ?? "")
-                    : "";
-                  const promptMatch = rawContent.match(/^PROMPT\s+"(.+)"/m);
-                  const extractedPrompt = promptMatch ? promptMatch[1] : tpl.description;
-                  setEditorInitial({ name: tpl.name, description: tpl.description, icon: tpl.icon, model: tpl.model, budget: tpl.budget });
-                  setEditorIsNew(false);
-                  setEditorBuiltInName(tpl.name);
-                  setEditorPromptTemplate(extractedPrompt || undefined);
-                  setEditorTemplateId(tpl.templateId);
-                  setEditorSource(tpl.isBuiltIn ? "builtin" : (tpl.source ?? "custom"));
-                  setEditorAliases(tpl.aliases);
-                  // Look up user_inputs from all known sources: persona templates,
-                  // user templates, and the full marketplace catalog. Marketplace-
-                  // installed templates that fall outside the current persona would
-                  // otherwise always get undefined here, showing the generic textarea.
-                  const allKnown = [...pmTemplates, ...userTemplates, ...marketplaceCatalog];
-                  const matchedTpl = allKnown.find(
-                    (m) => m.name.toLowerCase().trim() === tpl.name.toLowerCase().trim()
-                  );
-                  setEditorUserInputs(matchedTpl?.user_inputs);
-                  setEditorDeclaredMcps(matchedTpl?.declared_mcps);
-                  setEditorDeclaredSkills(matchedTpl?.declared_skills);
-                  setEditorOpen(true);
-                } : undefined}
-                actionLabel="Use"
-                onUnfavorite={!tpl.isBuiltIn ? () => deleteCustomTemplate(tpl.name) : undefined}
-                capabilities={tpl.capabilities ?? null}
-                parseError={tpl.parseError ?? null}
-                testId={`template-card-${tpl.name}`}
-              />
-            ))}
-            {/* Persona-specific built-ins from /agents/persona-templates
-                De-dup: skip any template whose name already appears in displayTemplates */}
-            {pmTemplates
-              .filter((tpl) => !builtInNames.has(tpl.name.toLowerCase().trim()))
-              .map((tpl) => (
-                <TemplateCard
-                  key={`persona-builtin-${tpl.id}`}
-                  name={tpl.name}
-                  description={tpl.description}
-                  icon={tpl.icon}
-                  // /agents/persona-templates only returns builtin or
-                  // marketplace entries. Never label them "custom" even
-                  // if the backend forgets to set source.
-                  source={tpl.source ?? (tpl.builtin ? "builtin" : "marketplace")}
-                  installed={true}
-                  favorited={true}
-                  onAction={() => handleUsePmTemplate(tpl)}
-                  actionLabel="Use"
-                  onUnfavorite={!tpl.builtin ? () => handleDeletePmTemplate(tpl.id) : undefined}
-                  testId={`pm-template-card-${tpl.id}`}
-                />
-              ))}
-            {/* User-created templates from /agents/user-templates (persona-agnostic)
-                De-dup: skip any template whose name already appears in displayTemplates or pmTemplates */}
-            {userTemplates
-              .filter((tpl) => {
-                const key = tpl.name.toLowerCase().trim();
-                return (
-                  !builtInNames.has(key) &&
-                  !pmTemplates.some((p) => p.name.toLowerCase().trim() === key)
-                );
-              })
-              .map((tpl) => (
-                <TemplateCard
-                  key={`user-${tpl.id}`}
-                  name={tpl.name}
-                  description={tpl.description}
-                  icon={tpl.icon}
-                  source="custom"
-                  installed={true}
-                  favorited={true}
-                  onAction={() => handleUsePmTemplate(tpl)}
-                  actionLabel="Use"
-                  onUnfavorite={() => handleDeletePmTemplate(tpl.id)}
-                  testId={`user-template-card-${tpl.id}`}
-                />
-              ))}
-          </div>
-        )}
+        <div className="mb-8 space-y-6" data-testid="templates-list">
+          {templateGroups.map((group) => (
+            <section key={group.id} data-testid={`templates-${group.id}`} aria-label={group.heading}>
+              {templateGroups.length > 1 && (
+                <h3 className="mb-3 text-sm font-medium text-slate-600 dark:text-slate-400">{group.heading}</h3>
+              )}
+              <div className={templateGridCols}>
+                {group.items.map(({ onUse, ...tpl }) => (
+                  <TemplateCard
+                    key={tpl.name}
+                    {...tpl}
+                    favorited={group.id === "favorites"}
+                    onToggleFavorite={() => toggleFavorite(tpl.name)}
+                    onAction={tpl.parseError == null ? onUse : undefined}
+                  />
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
 
         {/* Embedded Template Insights (renders directly under installed templates when run history exists) */}
         <AgentInsights embedded />
@@ -5488,41 +5499,6 @@ export default function Agents() {
         )}
 
         {/* Fleets panel removed: fleet launching has been folded into the Plans page template grid. */}
-
-        {/* Agents catalog (always visible) */}
-        <div className="mt-8 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-6" data-testid="marketplace-section">
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-4" data-testid="marketplace-heading">Agents</h2>
-          {AGENT_MARKETPLACE.map((cat) => (
-            <div key={cat.id} className="mb-6 last:mb-0">
-              <h4 className="text-sm text-slate-600 dark:text-slate-400 font-medium mb-3 uppercase tracking-wider">{cat.category}</h4>
-              <div className={templateGridCols}>
-                {cat.templates.flatMap((mt) => {
-                  const alreadyAdded = isCustomTemplate(mt.name) || builtInTemplates.some(
-                    (b) => b.name.toLowerCase().trim() === mt.name.toLowerCase().trim()
-                  ) || pmTemplates.some(
-                    (p) => p.name.toLowerCase().trim() === mt.name.toLowerCase().trim()
-                  ) || userTemplates.some(
-                    (u) => u.name.toLowerCase().trim() === mt.name.toLowerCase().trim()
-                  );
-                  // Skip templates already shown in the installed grid above.
-                  if (alreadyAdded) return [];
-                  return [
-                    <TemplateCard
-                      key={mt.name}
-                      name={mt.name}
-                      description={mt.description}
-                      icon={mt.icon}
-                      source="marketplace"
-                      installed={false}
-                      onAction={() => addCustomTemplate({ ...mt, source: 'marketplace' })}
-                      testId={`marketplace-card-${mt.name}`}
-                    />
-                  ];
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
 
         {/* MCP Servers */}
         <div className="mt-6 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-6" data-testid="mcp-servers-section">

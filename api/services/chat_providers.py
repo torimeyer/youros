@@ -217,9 +217,9 @@ async def _resolve_chat_backend() -> str:
       - ``claude_code``: force the Claude subscription path.
       - ``anthropic_api``: force the API key path.
     """
-    preference = str(settings_store.get("chat_backend_preference", "auto") or "auto").lower()
-    if preference == "claude_code":
+    if _subscription_chosen():
         return "claude_code"
+    preference = str(settings_store.get("chat_backend_preference", "auto") or "auto").lower()
     if preference == "anthropic_api":
         return "anthropic_api"
     # auto
@@ -235,8 +235,34 @@ async def _resolve_chat_backend() -> str:
 
 
 def _subscription_chosen() -> bool:
-    """True when the person picked their Claude subscription in Settings."""
-    return str(settings_store.get("chat_backend_preference", "auto") or "auto").lower() == "claude_code"
+    """True when the person picked their Claude subscription anywhere.
+
+    Settings and the chat's model picker each save a choice. If either says
+    subscription, nothing may use the paid key, whatever the other one says.
+    New changes keep the two in step (see ``claude_choice_updates``).
+    """
+    preference = str(settings_store.get("chat_backend_preference", "auto") or "auto").strip().lower()
+    pathway = str(settings_store.get("claude_pathway", "auto") or "auto").strip().lower()
+    return preference == "claude_code" or pathway == "claude_plan"
+
+
+def claude_choice_updates(changes: dict, current: dict) -> dict:
+    """Extra settings to save so Settings and the chat picker always agree.
+
+    Settings covers all of yourOS. "API key" in the chat picker covers only
+    chats, so it lifts a subscription lock without moving background jobs to
+    the paid key.
+    """
+    if "chat_backend_preference" in changes:
+        same = {"claude_code": "claude_plan", "anthropic_api": "api_key"}
+        return {"claude_pathway": same.get(str(changes["chat_backend_preference"]).strip().lower(), "auto")}
+    if "claude_pathway" in changes:
+        picked = changes["claude_pathway"]
+        if picked == "claude_plan":
+            return {"chat_backend_preference": "claude_code"}
+        if picked == "auto" or current.get("chat_backend_preference") == "claude_code":
+            return {"chat_backend_preference": "auto"}
+    return {}
 
 
 def _paid_fallback_allowed() -> bool:
@@ -651,13 +677,19 @@ def _sanitize_model_id(raw: Any) -> Optional[str]:
 
 
 def _resolve_claude_pathway(claude_pathway: Optional[str]) -> str:
-    """Resolve an explicit or stored Claude pathway, defaulting to 'auto'."""
-    if isinstance(claude_pathway, str) and claude_pathway.strip() in VALID_CLAUDE_PATHWAYS:
-        return claude_pathway.strip()
-    stored = settings_store.get("claude_pathway", "auto")
-    if isinstance(stored, str) and stored.strip() in VALID_CLAUDE_PATHWAYS:
-        return stored.strip()
-    return "auto"
+    """Resolve an explicit or stored Claude pathway, defaulting to 'auto'.
+
+    A screen that still remembers "API key" from before cannot override a
+    saved choice of the subscription.
+    """
+    picked = "auto"
+    for value in (claude_pathway, settings_store.get("claude_pathway", "auto")):
+        if isinstance(value, str) and value.strip() in VALID_CLAUDE_PATHWAYS:
+            picked = value.strip()
+            break
+    if picked == "api_key" and _subscription_chosen():
+        return "claude_plan"
+    return picked
 
 _ANTIGRAVITY_EXPLICIT_HELP = {
     "needs_sign_in": (
