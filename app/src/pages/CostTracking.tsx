@@ -1,3 +1,4 @@
+import { demoStorageGuard } from '../lib/demoMode'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import PageShell from '../components/PageShell'
@@ -44,7 +45,7 @@ function resolveTab(raw: string | null): UsageTabId {
 }
 
 function readPeriod(): TimePeriod {
-  const saved = localStorage.getItem(PERIOD_KEY)
+  const saved = demoStorageGuard.readLocalStorage(PERIOD_KEY)
   return saved === 'today' || saved === 'week' || saved === 'month' || saved === 'all' ? saved : 'week'
 }
 
@@ -54,7 +55,7 @@ export default function CostTracking() {
 
   const [period, setPeriod] = useState<TimePeriod>(readPeriod)
   const [scope, setScope] = useState<UsageScope>(() =>
-    localStorage.getItem(SCOPE_KEY) === 'youros' ? 'youros' : 'all'
+    demoStorageGuard.readLocalStorage(SCOPE_KEY) === 'youros' ? 'youros' : 'all'
   )
   const viewKey = `${period}:${scope}`
 
@@ -214,12 +215,12 @@ export default function CostTracking() {
   }
 
   function changePeriod(next: TimePeriod) {
-    localStorage.setItem(PERIOD_KEY, next)
+    demoStorageGuard.writeLocalStorage(PERIOD_KEY, next)
     setPeriod(next)
   }
 
   function changeScope(next: UsageScope) {
-    localStorage.setItem(SCOPE_KEY, next)
+    demoStorageGuard.writeLocalStorage(SCOPE_KEY, next)
     setScope(next)
   }
 

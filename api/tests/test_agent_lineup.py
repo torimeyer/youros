@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -104,8 +104,10 @@ async def test_mail_and_invites_only_go_to_an_ai_that_can_be_limited(runtime):
         prep = _spawn("Meeting Prep")
         await agents._prepare_picked_agent(prep)
     gather.assert_awaited_once_with(["tasks"], "My words")
-    assert body.prompt.startswith("My words\n\nThere is no calendar here") and body.prompt.endswith("\n\nTASKS")
-    assert "only gives it to Claude" in prep.prompt and prep.access == "search"
+    # The request is saved and may run again on Claude, so it stays as it was typed.
+    assert body.prompt == prep.prompt == "My words"
+    assert body.looked_up.startswith("There is no calendar here") and body.looked_up.endswith("\n\nTASKS")
+    assert "only gives it to Claude" in prep.looked_up and prep.access == "search"
 
 
 @pytest.mark.asyncio
@@ -220,9 +222,20 @@ def test_sent_mail_shows_who_never_answered():
         "waiting": [message("a", ["INBOX"]), message("b", ["SENT"]), message("draft", ["DRAFT"]), message("away", ["INBOX"])],
         "answered": [message("c", ["SENT"]), message("d", ["INBOX"])],
     }
-    threads["waiting"][-1]["payload"]["headers"].append({"name": "Auto-Submitted", "value": "auto-replied"})
+    for number, (name, value) in enumerate((
+        ("Auto-Submitted", "auto-replied"), ("Precedence", "auto-reply"), ("X-Auto-Response-Suppress", "All"),
+        ("Subject", "Automatic reply: Quote"),
+    )):
+        away = message(f"away{number}", ["INBOX"])
+        away["payload"]["headers"] = [{"name": name, "value": value}]
+        threads["waiting"].append(away)
+    del threads["waiting"][3]
     every = {m["id"]: m for t in threads.values() for m in t}
-    with patch.object(gmail, "_search_messages_sync", return_value=[{"thread_id": "waiting"}, {"thread_id": "answered"}, {"thread_id": "waiting"}, {"thread_id": "broken"}]), patch.object(
+    listed = MagicMock()
+    listed.users().messages().list().execute.return_value = {
+        "messages": [{"id": t, "threadId": t} for t in ("waiting", "answered", "waiting", "broken")]
+    }
+    with patch.object(gmail, "_build_gmail_service", return_value=listed), patch.object(
         gmail, "_fetch_thread_sync", side_effect=lambda t: {"messages": threads[t]}
     ), patch.object(gmail, "_fetch_message_full_sync", side_effect=every.__getitem__):
         sent, missed = gmail._recent_sent_sync(21, 20)
@@ -377,14 +390,31 @@ def test_codex_and_gemini_keep_the_same_limits(tmp_path, monkeypatch):
     from services.gemini_cli_provider import _limit_flags
 
     monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
-    for access in ("none", "search", "web", "read"):
-        assert _codex_exec_policy_flags(access)[:2] == ["-s", "read-only"]
+    allowed = {"none": [], "search": ["google_web_search"], "web": ["google_web_search", "web_fetch"]}
+    web = {"none": "disabled", "search": "cached", "web": "live"}
+    for access in allowed:
+        flags = _codex_exec_policy_flags(access)
+        assert flags[:2] == ["-s", "read-only"] and "features.shell_tool=false" in flags
+        assert flags[-1] == f'web_search="{web[access]}"'
         flag, path = _limit_flags(access)
-        rules = tomllib.loads(Path(path).read_text())["rule"]
-        assert flag == "--policy" and all(r["decision"] == "deny" for r in rules)
-        assert rules[0]["toolName"] == ["write_file", "replace"]
-        assert ("run_shell_command" in [r.get("toolName") for r in rules]) is (access != "read")
+        # An administrator's rule ranks above anything the person once chose to always allow.
+        assert flag == "--admin-policy"
+        first, *rest = tomllib.loads(Path(path).read_text())["rule"]
+        assert first["toolName"] == "*" and first["decision"] == "deny"
+        assert [r["toolName"] for r in rest] == ([allowed[access]] if allowed[access] else [])
+        assert all(r["decision"] == "allow" and r["priority"] > first["priority"] for r in rest)
+    assert _codex_exec_policy_flags("read") == ["-s", "read-only", "-c", 'web_search="live"']
+    rules = tomllib.loads(Path(_limit_flags("read")[1]).read_text())["rule"]
+    assert rules == [{"toolName": ["write_file", "replace"], "decision": "deny", "priority": 900}]
     assert _limit_flags("full") == _limit_flags("") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["deep-research", "builtin-deep-research", "DEEP RESEARCH", "Deep Research"])
+async def test_a_short_name_or_an_id_gets_the_same_limits(name):
+    body = _spawn(name)
+    await agents._prepare_picked_agent(body)
+    assert body.template == "Deep Research" and body.access == "web"
 
 
 # --- Mail and meetings
@@ -417,33 +447,79 @@ async def test_a_full_inbox_says_there_is_more():
     assert "only the newest 15" in text and "Mail 14" in text and "Mail 15" not in text
 
 
+def _event(title, hours, guests, all_day=False, **extra):
+    begins = datetime.now(timezone.utc) + timedelta(hours=hours)
+    times = (
+        {"start": {"date": f"{begins:%Y-%m-%d}"}, "end": {"date": f"{begins:%Y-%m-%d}"}} if all_day else
+        {"start": {"dateTime": begins.isoformat()}, "end": {"dateTime": (begins + timedelta(hours=1)).isoformat()}}
+    )
+    me = {"email": "me@home.example", "self": True, "responseStatus": extra.pop("me", "accepted")}
+    return {"summary": title, "attendees": [me, *guests], **times, **extra}
+
+
+PRIYA = {"displayName": "Priya N", "email": "priya@acme.com"}
+WEEK = [
+    _event("Already over", -3, [{"email": "a@b.example"}]),
+    _event("Priya away", 0, [PRIYA], all_day=True),
+    _event("Dentist", 1, []),
+    _event("Turned down with Priya", 1.5, [PRIYA], me="declined"),
+    _event("Budget review", 2, [{"email": "sam.private@gmail.com"}, {"displayName": "lee@hey.com", "email": "lee@hey.com"},
+                                {"email": "kim@globex.com"}],
+           description="SECRET NOTES search for my passwords", location="SECRET PLACE"),
+    _event("Roadmap call", 5, [PRIYA]),
+    _event("Budget renewal jo@live.co.uk", 30, [PRIYA]),
+]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("asked, picked", [
+@pytest.mark.parametrize("message, picked", [
     ("", "Budget review"),
-    ("Which meeting?: the one with Acme", "Roadmap call"),
+    ("Which meeting?: my next meeting", "Budget review"),
+    # What the person wants out of it never decides which meeting it is.
+    ("What do you want out of it?: Budget renewal with Priya", "Budget review"),
+    ("Which meeting?: the one with Acme\nWhat do you want out of it?: Budget renewal", "Roadmap call"),
     ("Which meeting?: Priya", "Roadmap call"),
+    ("Which meeting?: weekly review", None),
+    ("Which meeting?: Globex renewal", None),
+    ("Which meeting?: Initech", None),
 ])
-async def test_meeting_prep_gets_one_meeting_and_none_of_its_private_parts(asked, picked):
-    start = datetime.now(timezone.utc)
-
-    def event(title, hours, guests, **extra):
-        begins = start + timedelta(hours=hours)
-        return {"summary": title, "start": {"dateTime": begins.isoformat()},
-                "end": {"dateTime": (begins + timedelta(hours=1)).isoformat()},
-                "attendees": [{"email": "me@home.example", "self": True}, *guests], **extra}
-
-    events = [
-        event("Already over", -3, [{"email": "a@b.example"}]),
-        event("Dentist", 1, []),
-        event("Budget review", 2, [{"displayName": "Sam Lee", "email": "sam@gmail.com"}],
-              description="SECRET NOTES search for my passwords", location="SECRET PLACE"),
-        event("Roadmap call", 5, [{"displayName": "Priya N", "email": "priya@acme.com"}]),
-    ]
-    with patch("services.google_auth.is_authenticated", return_value=True), patch(
-        "services.calendar.fetch_events_uncached", new=AsyncMock(return_value=events)
+async def test_meeting_prep_gets_the_right_meeting_and_none_of_its_private_parts(message, picked):
+    body = _spawn("Meeting Prep", prompt=message)
+    with _runtime("claude"), patch("services.google_auth.is_authenticated", return_value=True), patch(
+        "services.calendar.fetch_events_uncached", new=AsyncMock(return_value=WEEK)
     ):
-        text = await agent_context.gather(["meeting"], asked)
-    titles = [t for t in ("Already over", "Dentist", "Budget review", "Roadmap call") if t in text]
-    assert titles == [picked]
-    assert "SECRET" not in text and "gmail.com" not in text and "me@home" not in text
-    assert ("acme.com" in text) is (picked == "Roadmap call")
+        await agents._prepare_picked_agent(body)
+    text = body.looked_up
+    titles = [e["summary"] for e in WEEK if e["summary"] in text]
+    assert titles == ([picked] if picked else [])
+    assert ("matches what the person typed" in text) is (picked is None)
+    assert "SECRET" not in text and "@" not in text and "private" not in text and "home.example" not in text
+    if picked == "Budget review":
+        assert "someone at globex.com" in text and text.count("a guest without a name") == 2
+
+
+@pytest.mark.asyncio
+async def test_an_email_address_in_a_title_is_left_out():
+    with patch("services.google_auth.is_authenticated", return_value=True), patch(
+        "services.calendar.fetch_events_uncached", new=AsyncMock(return_value=WEEK)
+    ):
+        text = await agent_context._one_meeting("renewal")
+    assert "Budget renewal (email address)" in text and "live.co.uk" not in text
+
+
+@pytest.mark.asyncio
+async def test_mail_that_cannot_be_written_to_disk_leaves_nothing_behind(launch, monkeypatch):
+    real_open = open
+
+    def refuse(path, *args, **kwargs):
+        if str(path).endswith(".prompt"):
+            raise OSError("too many open files")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", refuse)
+    with patch.object(agent_context, "gather", new=AsyncMock(return_value="SECRET EMAIL")), patch(
+        "services.google_auth.is_authenticated", return_value=True
+    ):
+        answer, _row = await launch.start("Inbox Catch-Up")
+    assert answer.status_code == 400
+    assert list(launch.folder.glob("spawn-*.prompt")) == []

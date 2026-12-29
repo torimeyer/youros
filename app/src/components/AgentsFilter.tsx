@@ -11,6 +11,7 @@
  *                      style used in Agents.tsx
  *   isChatAgent      — pure predicate; true for agents that should be hidden
  */
+import { demoStorageGuard } from "../lib/demoMode";
 import { useState, useCallback } from "react";
 import type { AgentInfo } from "../lib/agentUtils";
 
@@ -48,7 +49,7 @@ interface ChatFilterState {
 export function useChatFilter(): ChatFilterState {
   const [showChat, setShowChat] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEY) === "true";
+      return demoStorageGuard.readLocalStorage(STORAGE_KEY) === "true";
     } catch {
       return false;
     }
@@ -58,7 +59,7 @@ export function useChatFilter(): ChatFilterState {
     setShowChat((prev) => {
       const next = !prev;
       try {
-        localStorage.setItem(STORAGE_KEY, String(next));
+        demoStorageGuard.writeLocalStorage(STORAGE_KEY, String(next));
       } catch {
         /* ignore */
       }

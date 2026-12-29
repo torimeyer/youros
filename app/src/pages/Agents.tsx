@@ -1109,9 +1109,15 @@ function agentSlug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^-+|-+$/g, "") || "agent";
 }
 
+/** An agent's row may hold the template's name, its id, or its short name. */
+function isNamed(tpl: { id: string; name: string }, name: string): boolean {
+  const short = agentSlug(name).replace(/^builtin-/, "");
+  return short === agentSlug(tpl.name) || short === tpl.id.replace(/^builtin-/, "");
+}
+
 function lineupTemplates(): PMAgentTemplate[] {
   return AGENT_LINEUP.map((agent) => ({
-    ...agent, prompt_template: agent.description, model: "sonnet", budget: 2, builtin: true, source: "builtin",
+    ...agent, prompt_template: agent.description, model: "sonnet", budget: 2, builtin: true, source: "builtin", listed: true,
   }));
 }
 
@@ -4980,7 +4986,7 @@ export default function Agents() {
                             agent={agent}
                             onRunAgain={(name, template) => {
                               const words = agent.prompt?.trim();
-                              const picked = pmTemplates.find((t) => t.name === template && t.listed);
+                              const picked = pmTemplates.find((t) => t.listed && isNamed(t, template));
                               // Only the start of a very long request is kept, so ask again
                               // instead of quietly running part of it.
                               if (picked && (!words || words.length >= SAVED_REQUEST_LIMIT)) {

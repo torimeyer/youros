@@ -34,7 +34,7 @@ from services.runtime_provider import (
     SpawnResult,
     _BaseRuntimeProvider,
 )
-from services.youros_paths import youros_home
+from services.youros_paths import agent_desk, youros_home
 
 logger = logging.getLogger("myos.chat.codex")
 
@@ -748,10 +748,20 @@ def _resolve_codex_exec_model(raw_model: Optional[str]) -> Optional[str]:
     return cleaned
 
 
+# Agents that get no commands, and how much of the web each may use. "cached"
+# searches without opening the pages themselves.
+_CODEX_WEB = {"none": "disabled", "search": "cached", "web": "live"}
+
+
 def _codex_exec_policy_flags(access: str = "") -> list[str]:
     """How far Codex may go. ``access`` limits an agent from the Templates tab."""
-    if access and access != "full":
+    if access == "read":
         return ["-s", "read-only", "-c", 'web_search="live"']
+    if access in _CODEX_WEB:
+        return [
+            "-s", "read-only", "--skip-git-repo-check", "-c", "features.shell_tool=false",
+            "-c", f'web_search="{_CODEX_WEB[access]}"',
+        ]
     from services.policy_enforcement import get_isolation_level
 
     level = get_isolation_level()
@@ -887,6 +897,9 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
                 except Exception:
                     pass
 
+        if access in _CODEX_WEB:
+            cwd_path = agent_desk()
+
         cli_model = _resolve_codex_exec_model(req.model)
         resolved_model = cli_model or "codex-default"
 
@@ -923,6 +936,9 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
                 composed_prompt = f"{recipe_prompt}\n\nTask:\n{user_prompt}"
             else:
                 composed_prompt = user_prompt or recipe_prompt
+
+            if extra.get("looked_up"):
+                composed_prompt = f"{composed_prompt}\n\n{extra['looked_up']}"
 
             if worktree_path is not None:
                 wt_header = (

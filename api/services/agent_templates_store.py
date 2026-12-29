@@ -1594,6 +1594,12 @@ def _resolve_alias(name: str) -> Optional[str]:
         for t in BUILTIN_AGENT_TEMPLATES:
             if t["name"].lower() == migrated.lower():
                 return t["id"]
+    # The agents on the Templates tab also answer to their id and file name.
+    stem = _name_to_stem(name)
+    for t in LINEUP:
+        if lower == t["id"] or stem in (_name_to_stem(t["name"]), t["id"].removeprefix("builtin-")):
+            return t["id"]
+
     return None
 
 

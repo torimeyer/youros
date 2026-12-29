@@ -1890,6 +1890,21 @@ describe('Agents page - Templates tab', () => {
     expect(spawns()[0]).toMatchObject({ name: 'what-did-i-miss', template: 'What Did I Miss?', prompt: 'How long were you away?: A day' })
   })
 
+  it.each(['Deep Research', 'builtin-deep-research', 'deep-research'])('Run again asks again for %s before the computer has answered', async (template) => {
+    window.localStorage.clear()
+    mockedApiPost.mockClear()
+    mockedApiGet.mockImplementation(((path: string) => path === '/agents'
+      ? Promise.resolve({ daemon_running: true, status: 'ok', active: [], agents: [
+          { name: 'r', status: 'completed', source: 'ui', template, spawned_at: new Date().toISOString(), completed_at: new Date().toISOString() },
+        ] })
+      : new Promise(() => {})) as never)
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Recent' }))
+    fireEvent.click(await screen.findByTestId('action-run-again'))
+    expect(await screen.findByLabelText(/What do you want to know/)).toBeInTheDocument()
+    expect(spawns()).toEqual([])
+  })
+
   it.each([
     ['the same request', 'What do you want to know?: Best kite?'],
     ['the questions again when the request was not kept', undefined],

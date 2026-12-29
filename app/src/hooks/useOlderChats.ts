@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type { LiveChat } from '../lib/liveChats'
-import { privacyEpoch, usePrivacyEpoch } from './usePrivacyEpoch'
+import { privacyEpoch } from '../lib/privacyEpoch'
+import { usePrivacyEpoch } from './usePrivacyEpoch'
 
 /**
  * Other apps' chats from further back than the last day, fetched once when a

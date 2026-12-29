@@ -16,7 +16,7 @@ import shutil
 import socket
 import subprocess
 from pathlib import Path, PurePosixPath
-from typing import Any, Optional
+from typing import Any, Awaitable, Optional
 from urllib.parse import quote_plus, urljoin, urlparse
 
 import httpx
@@ -2408,6 +2408,10 @@ async def _git_commit(message: str, approval_id: str = "") -> str:
                 "Error: this git commit was not approved in the app, or the approval expired, was already used, "
                 "or was for a different commit message. Call git_commit without approval_id to ask again."
             )
+    return (await _see_through(_commit_everything(message)))[0]
+
+
+async def _commit_everything(message: str) -> str:
     try:
         # Stage all changes
         add_proc = await asyncio.create_subprocess_exec(
@@ -2417,7 +2421,7 @@ async def _git_commit(message: str, approval_id: str = "") -> str:
         )
         _, add_err = await asyncio.wait_for(add_proc.communicate(), timeout=10)
         if add_proc.returncode != 0:
-            return f"Commit failed: {add_err.decode().strip()}"
+            return f"Commit failed: {add_err.decode(errors='replace').strip()}"
 
         # Commit
         proc = await asyncio.create_subprocess_exec(
@@ -2426,9 +2430,9 @@ async def _git_commit(message: str, approval_id: str = "") -> str:
             cwd=str(_command_folder()),
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
-        result = stdout.decode().strip()
+        result = stdout.decode(errors="replace").strip()
         if proc.returncode != 0:
-            err = stderr.decode().strip()
+            err = stderr.decode(errors="replace").strip()
             return f"Commit failed: {err or (result.splitlines() or [''])[-1]}"
         return Worked(result)
     except Exception as e:
@@ -2579,6 +2583,35 @@ async def _create_calendar_event(
         return f"Could not create the calendar event: {exc}"
 
 
+async def _see_through(work: Awaitable[Any]) -> tuple[Any, bool]:
+    """Finish something that cannot be taken back once it started.
+
+    Stop only ends the waiting. The email would still go out, and the person
+    would be told it was stopped and send it again. So wait for what really
+    happened. The second value says whether Stop was pressed meanwhile.
+    """
+    task = asyncio.ensure_future(work)
+    stopped = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled():
+                raise
+            stopped = True
+        except Exception:
+            break
+    return task.result(), stopped
+
+
+def _surely_not_sent(exc: Exception) -> bool:
+    """True when Gmail said no, or was never reached. A broken connection proves nothing."""
+    status = getattr(getattr(exc, "resp", None), "status", None)
+    return (status is not None and int(status) < 500) or isinstance(exc, (ConnectionRefusedError, socket.gaierror)) or (
+        type(exc).__name__ in ("ServerNotFoundError", "RefreshError")
+    )
+
+
 async def _send_email(to: str, subject: str, body: str, approval_id: str = "") -> str:
     """Preview or send a new email via the user's connected Gmail account."""
     try:
@@ -2635,7 +2668,15 @@ async def _send_email(to: str, subject: str, body: str, approval_id: str = "") -
                 .execute()
             )
 
-        sent = await asyncio.get_event_loop().run_in_executor(None, _send_sync)
+        try:
+            await _see_through(asyncio.get_running_loop().run_in_executor(None, _send_sync))
+        except Exception as exc:
+            if _surely_not_sent(exc):
+                raise
+            return (
+                f"Could not confirm whether the email to {to} was sent. "
+                "Look in your Sent folder before sending it again."
+            )
 
         # Invalidate inbox cache so the sent message shows up.
         try:
@@ -2730,14 +2771,17 @@ async def _delete_emails(
         succeeded: list[str] = []
         failed: list[tuple[str, str]] = []
         for message_id in clean_ids:
+            act = gmail_service.permanent_delete_message if permanent else gmail_service.trash_message
             try:
-                if permanent:
-                    await gmail_service.permanent_delete_message(message_id)
-                else:
-                    await gmail_service.trash_message(message_id)
+                _, stopped = await _see_through(act(message_id))
                 succeeded.append(message_id)
             except Exception as exc:
                 failed.append((message_id, str(exc)))
+                stopped = False
+            if stopped:
+                done = len(succeeded) + len(failed)
+                failed.extend((left, "you stopped it") for left in clean_ids[done:])
+                break
 
         verb = "permanently deleted" if permanent else "moved to Trash"
         if not failed:
@@ -3204,7 +3248,7 @@ async def _delegate_to_model(
     if proxy_ws.errors:
         return f"Delegated model error: {'; '.join(proxy_ws.errors)}"
     final_output = (proxy_ws.text or result_text or "").strip()
-    return final_output or f"{normalized_target.capitalize()} returned an empty response."
+    return Worked(final_output) if final_output else f"{normalized_target.capitalize()} returned an empty response."
 
 
 async def _secret_proxy_request(

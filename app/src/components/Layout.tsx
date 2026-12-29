@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from 'react'
+import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
 import { UniversalSearch } from './UniversalSearch'
@@ -23,6 +23,7 @@ import {
 } from '../lib/remoteCsrf'
 import { clearRemoteSessionData } from '../lib/remoteSessionCleanup'
 import { useDemoMode } from '../lib/demoMode'
+import { usePrivacyEpoch } from '../hooks/usePrivacyEpoch'
 import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
 
 const ChatPanel = lazy(() =>
@@ -75,6 +76,7 @@ export function Layout() {
   const showTour = useAppStore((s) => s.showTour)
   const setShowTour = useAppStore((s) => s.setShowTour)
   const demoMode = useDemoMode()
+  const epoch = usePrivacyEpoch()
   const navigate = useNavigate()
   const location = useLocation()
   const isChatRoute = location.pathname === '/chat'
@@ -350,10 +352,10 @@ export function Layout() {
       <Sidebar />
       {(chatEverOpened || isChatRoute) && (
         <Suspense fallback={null}>
-          <ChatPanel fullPage={isChatRoute} />
+          <ChatPanel key={epoch} fullPage={isChatRoute} />
         </Suspense>
       )}
-      <UniversalSearch open={commandPaletteOpen} onClose={closeCommandPalette} />
+      <UniversalSearch key={epoch} open={commandPaletteOpen} onClose={closeCommandPalette} />
       {showTour && <GuidedTour onComplete={() => setShowTour(false)} />}
       <NotificationToasts />
       <MemoryToast />
@@ -403,7 +405,8 @@ export function Layout() {
             <PendingApprovalsBanner />
           </div>
           <div className={chatCoversPage ? 'hidden' : 'contents'}>
-            <Outlet />
+            {/* A switch starts the open page again, so nothing it had loaded stays on screen. */}
+            <Fragment key={epoch}><Outlet /></Fragment>
           </div>
         </div>
         <div className={chatCoversPage ? 'hidden' : 'sticky bottom-0 bg-white/95 dark:bg-slate-950/95 backdrop-blur'}>

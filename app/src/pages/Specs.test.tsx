@@ -3718,12 +3718,12 @@ describe('Specs cross-session delivery sync and receipt polish', () => {
       mockedApiPost.mockResolvedValue({ agents: ['agent-1'], message: 'Build started' })
 
       const { unmount } = renderSpecs()
-      await vi.advanceTimersByTimeAsync(50)
+      await act(() => vi.advanceTimersByTimeAsync(50))
 
       const cards = screen.getAllByTestId('spec-card')
       const authCard = cards.find(c => c.textContent?.includes('auth system'))!
       fireEvent.click(authCard)
-      await vi.advanceTimersByTimeAsync(50)
+      await act(() => vi.advanceTimersByTimeAsync(50))
 
       tasksCalls = 0
       fireEvent.click(screen.getByText('Build it'))
@@ -3892,6 +3892,7 @@ describe('Plans page redesign', () => {
     const plan = { path: '/p/launch.md', filename: 'launch.md', title: 'Launch plan', plan_type: 'saved_plan', body: '# Launch plan\n\nShip it.', updated_at: new Date().toISOString() }
     mockedApiGet.mockImplementation((path: string) =>
       Promise.resolve(path.startsWith('/specs/plans') ? { plans: [plan], task_plans: [] } : { docs: [] }) as never)
+    act(() => useAppStore.setState({ activeRepoPath: '/code/one' }))
     const first = render(<MemoryRouter><Specs /></MemoryRouter>)
     expect(await screen.findByText('Launch plan')).toBeInTheDocument()
     first.unmount()
@@ -3903,6 +3904,57 @@ describe('Plans page redesign', () => {
     // The full text is left out, because hundreds of plans would not fit.
     expect(window.localStorage.getItem('myos.planListCache.v1')).not.toContain('"body"')
     window.localStorage.clear()
+    act(() => useAppStore.setState({ activeRepoPath: null }))
+  })
+
+  it('neither saves nor shows a saved list while the project is not known', async () => {
+    window.localStorage.setItem('myos.planListCache.v1', JSON.stringify([{ path: '/p/x.md', filename: 'x.md', title: 'Whose plan is this', plan_type: 'saved_plan' }]))
+    act(() => useAppStore.setState({ activeRepoPath: null, hydrated: false }))
+    mockedApiGet.mockImplementation(((path: string) => Promise.resolve(path.startsWith('/specs/plans')
+      ? { plans: [{ path: '/p/new.md', filename: 'new.md', title: 'New plan', plan_type: 'saved_plan' }], task_plans: [] } : { docs: [] })) as never)
+    const view = render(<MemoryRouter><Specs /></MemoryRouter>)
+    expect(screen.queryByText('Whose plan is this')).not.toBeInTheDocument()
+    expect(await screen.findByText('New plan')).toBeInTheDocument()
+    expect(window.localStorage.getItem('myos.planListCache.v1')).toContain('Whose plan')
+    view.unmount()
+    // A list saved by an older version has no note of whose it is.
+    act(() => useAppStore.setState({ activeRepoPath: '/code/two' }))
+    mockedApiGet.mockImplementation((() => new Promise(() => {})) as never)
+    render(<MemoryRouter><Specs /></MemoryRouter>)
+    expect(screen.queryByText('Whose plan is this')).not.toBeInTheDocument()
+    act(() => useAppStore.setState({ activeRepoPath: null }))
+    window.localStorage.clear()
+  })
+
+  it.each([
+    ['another project opens', () => useAppStore.setState({ activeRepoPath: '/code/two' })],
+    ['Demo Mode turns on', () => enterDemoMode()],
+    ['another computer is chosen', () => { window.dispatchEvent(new Event('youros-session-switch')) }],
+  ])('a delete that can still be undone stays behind when %s', async (_what, change) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.mocked(api.delete).mockClear()
+    mockedApiGet.mockImplementation(((path: string) => Promise.resolve(path === '/specs'
+      ? { docs: [{ path: 'docs/spec/private.md', filename: 'private.md', title: 'Private plan', status: 'draft', task_ids: [], acceptance_criteria: [] }] }
+      : { plans: [], task_plans: [] })) as never)
+    act(() => useAppStore.setState({ activeRepoPath: '/code/one' }))
+    try {
+      const view = render(<MemoryRouter><Specs /></MemoryRouter>)
+      await screen.findByText('Private plan')
+      openSpecOverflow(screen.getByTestId('spec-card'))
+      fireEvent.click(screen.getByTestId('delete-spec-button'))
+      expect(screen.getByTestId('undo-delete-spec-toast')).toBeInTheDocument()
+      mockedApiGet.mockImplementation((() => new Promise(() => {})) as never)
+      act(change)
+      expect(screen.queryByTestId('undo-delete-spec-toast')).not.toBeInTheDocument()
+      expect(screen.queryByText('Private plan')).not.toBeInTheDocument()
+      await act(async () => { vi.advanceTimersByTime(6000) })
+      // The same path could be someone else's plan by now.
+      expect(api.delete).not.toHaveBeenCalled()
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+      act(() => { exitDemoMode(); useAppStore.setState({ activeRepoPath: null }) })
+    }
   })
 
   it.each([

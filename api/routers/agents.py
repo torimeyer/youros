@@ -6000,9 +6000,12 @@ async def _prepare_picked_agent(body: "AgentSpawn") -> None:
     template = agent_templates_store.get_by_name_or_alias(body.template) if body.template else None
     if not template or not template.get("listed"):
         return
+    # A short name or an id works too. From here on there is only one name.
+    body.template = template["name"]
     body.access = template["access"]
     body.isolation = body.isolation or "none"
     needs = list(template["needs"])
+    note = ""
     # With nothing typed, the page sends the description. That is not a request.
     asked = "" if body.prompt == template["description"] else body.prompt or ""
     on_claude = isinstance(default_provider(), ClaudeCodeRuntimeProvider)
@@ -6012,23 +6015,31 @@ async def _prepare_picked_agent(body: "AgentSpawn") -> None:
                                      "You can switch in Settings, under AI models.")
         if {"calendar", "meeting"} & set(needs):
             needs = [n for n in needs if n not in ("calendar", "meeting")]
-            body.prompt = (
-                f"{body.prompt}\n\nThere is no calendar here, because yourOS only gives it to Claude for now. Say that in "
+            note = (
+                "There is no calendar here, because yourOS only gives it to Claude for now. Say that in "
                 "one line at the top, and that Settings, under AI models, is where to switch."
             )
-    if not needs:
-        return
     if template.get("requires_gmail"):
         # Mail is the whole job here, so say it before starting, not after.
         from services.google_auth import is_authenticated
         if not is_authenticated():
             raise HTTPException(409, f"{template['name']} needs your Gmail. Connect it in Settings, under Connected apps, "
                                      "then try again.")
-    looked_up = await agent_context.gather(needs, asked)
-    if on_claude:
-        body.looked_up = looked_up
-    else:
-        body.prompt = f"{body.prompt}\n\n{looked_up}"
+    if "meeting" in needs:
+        asked = _answer_to(template["user_inputs"][0]["label"], asked, [i["label"] for i in template["user_inputs"]])
+    # Kept apart from what the person asked, which is saved and used again.
+    body.looked_up = "\n\n".join(filter(None, [note, await agent_context.gather(needs, asked) if needs else ""]))
+
+
+def _answer_to(question: str, message: str, questions: list[str]) -> str:
+    """One answer from the text the template window makes ("Question: answer" lines).
+
+    Text that did not come from the window is taken as the answer itself.
+    """
+    lines = message.splitlines()
+    if not any(line.startswith(f"{q}: ") for line in lines for q in questions):
+        return message
+    return next((line[len(question) + 2:].strip() for line in lines if line.startswith(f"{question}: ")), "")
 
 
 def _spawn_quick_mode(body: "AgentSpawn") -> bool:
@@ -6940,6 +6951,7 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
             "source": body.source,
             "read_only": bool(body.read_only),
             "access": body.access,
+            "looked_up": body.looked_up,
         }
     )
     provider = default_provider(spawn_fn=_native_spawn_internals)
@@ -7811,12 +7823,8 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         from services.tool_executor import _project_folder
         _spawn_cwd = str(_project_folder(PROJECT_ROOT))
         if body.access in _NO_COMMANDS:
-            # Claude describes the folder it starts in, and a day plan should
-            # not be about unsaved code. An empty folder keeps it on the job.
-            from services.youros_paths import youros_home
-            _desk = youros_home() / "agent-desk"
-            _desk.mkdir(parents=True, exist_ok=True)
-            _spawn_cwd = str(_desk)
+            from services.youros_paths import agent_desk
+            _spawn_cwd = str(agent_desk())
         _worktree_path: Optional[str] = None
         _worktree_branch: Optional[str] = None
         if body.isolation == "worktree":
@@ -7910,15 +7918,6 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         _prompt_fh = None
         _prompt_temp_path = None
         _stdin_source = asyncio.subprocess.DEVNULL
-        if prompt_with_memory:
-            _fd, _prompt_temp_path = _tempfile.mkstemp(
-                prefix=f"spawn-{body.name}-", suffix=".prompt"
-            )
-            os.write(_fd, prompt_with_memory.encode())
-            os.close(_fd)
-            _prompt_fh = open(_prompt_temp_path, "rb")
-            _stdin_source = _prompt_fh
-
         async def _start():
             return await asyncio.create_subprocess_exec(
                 *prepare_subprocess_argv(cmd),
@@ -7932,6 +7931,11 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
 
         proc = None
         try:
+            if prompt_with_memory:
+                _fd, _prompt_temp_path = _tempfile.mkstemp(prefix=f"spawn-{body.name}-", suffix=".prompt")
+                with os.fdopen(_fd, "wb") as _prompt_out:
+                    _prompt_out.write(prompt_with_memory.encode())
+                _stdin_source = _prompt_fh = open(_prompt_temp_path, "rb")
             try:
                 proc = await _start()
             except FileNotFoundError:

@@ -32,6 +32,17 @@ _WIN_DRIVE_RE = re.compile(r"^([A-Za-z]):(?:[\\/]|$)")
 _WIN_ENCODED_DRIVE_RE = re.compile(r"^([A-Za-z])--(.+)$")
 
 
+def agent_desk() -> Path:
+    """An empty folder for agents that have no business with a project.
+
+    An AI describes the folder it starts in, and a day plan should not be about
+    unsaved code.
+    """
+    desk = youros_home() / "agent-desk"
+    desk.mkdir(parents=True, exist_ok=True)
+    return desk
+
+
 def youros_home() -> Path:
     """Return the yourOS data root.
 

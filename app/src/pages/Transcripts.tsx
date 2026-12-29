@@ -1,3 +1,4 @@
+import { demoStorageGuard } from "../lib/demoMode";
 import { useState, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import PageShell from "../components/PageShell";
@@ -353,7 +354,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
   // Search and filter state
   const [searchQuery, setSearchQuery] = useState("");
   const [dateRange, setDateRange] = useState<DateRange>(() => {
-    const saved = localStorage.getItem("myos_transcripts_period") as DateRange | null;
+    const saved = demoStorageGuard.readLocalStorage("myos_transcripts_period") as DateRange | null;
     return saved === "today" || saved === "week" || saved === "month" || saved === "all" ? saved : "all";
   });
   const [kindFilter, setKindFilter] = useState<string>("all");
@@ -691,7 +692,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
         {/* Date range filter */}
         <TimeFilter
           value={dateRange}
-          onChange={(r) => { setDateRange(r); localStorage.setItem("myos_transcripts_period", r); }}
+          onChange={(r) => { setDateRange(r); demoStorageGuard.writeLocalStorage("myos_transcripts_period", r); }}
           includeAll
         />
 
@@ -721,7 +722,7 @@ export default function Transcripts({ embedded }: { embedded?: boolean }) {
               setSearchInput("");
               setSearchQuery("");
               setDateRange("all");
-              localStorage.setItem("myos_transcripts_period", "all");
+              demoStorageGuard.writeLocalStorage("myos_transcripts_period", "all");
               setKindFilter("all");
               fetchTranscripts("", "all", "all");
             }}

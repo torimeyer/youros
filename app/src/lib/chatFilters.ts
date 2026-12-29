@@ -50,3 +50,16 @@ export function daysNeeded(filters: ChatFilters, now: number): number {
   if (from === null) return filters.period === 'dates' && !filters.to ? 1 : EVERYTHING
   return Math.min(EVERYTHING, Math.max(1, Math.ceil((now - from) / DAY)))
 }
+
+/** The chosen time as two moments, for the computer to filter by. */
+export function periodRange(filters: ChatFilters, now: number): { since?: string; until?: string } {
+  const length = LENGTH[filters.period]
+  if (length) return { since: new Date(now - length).toISOString() }
+  if (filters.period !== 'dates') return {}
+  const from = dayStart(filters.from)
+  const end = dayStart(filters.to, 1)
+  return {
+    ...(from === null ? {} : { since: new Date(from).toISOString() }),
+    ...(end === null ? {} : { until: new Date(end).toISOString() }),
+  }
+}

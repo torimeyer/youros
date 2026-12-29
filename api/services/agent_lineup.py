@@ -69,8 +69,7 @@ LINEUP: list[dict] = [
     _agent(
         "meeting-prep", "Meeting Prep", "groups",
         "Finds your next meeting, looks up the people and company, and writes a one-page brief.",
-        f"""Prepare the person for the meeting you were given, and start by saying which one it is. If they named a different
-        one, say you could not find it. Search the web for the companies and the people, using only public names in your
+        f"""Prepare the person for the meeting you were given, and start by saying which one it is. Search the web for the companies and the people, using only public names in your
         searches. Then write one page: what the meeting is for, who will be there with one useful line each, recent news worth knowing with
         links, three questions to ask, and what a good outcome looks like. Mark anything you could not confirm as not
         confirmed. Leave out private details about people. {_PLAIN}""",

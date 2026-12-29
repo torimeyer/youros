@@ -2674,7 +2674,13 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         title: t.friendly_title,
         snippet: t.friendly_preview,
         date: t.started_at_iso,
+        app: 'claude',
       }))
+      .filter((hit) => {
+        const [app, since, until] = ['app', 'since', 'until'].map((key) => searchParams.get(key))
+        const when = Date.parse(hit.date)
+        return (!app || hit.app === app) && (!since || when >= Date.parse(since)) && (!until || when < Date.parse(until))
+      })
     return jsonResponse({ hits })
   }
   if (pathname === '/docs/recent' && method === 'GET') {

@@ -1,5 +1,5 @@
 import { specPreviewLine } from "../lib/specPreview";
-import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import PageShell from "../components/PageShell";
 import Icon from "../components/Icon";
@@ -25,7 +25,8 @@ import { normalizeReviewRecord, type ReviewRecord } from "../components/ReviewGa
 import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
 import { downloadAuthenticatedExport } from "../components/ExportButton";
 import { isDemoMode } from "../lib/demoMode";
-import { privacyEpoch, usePrivacyEpoch } from "../hooks/usePrivacyEpoch";
+import { privacyEpoch } from "../lib/privacyEpoch";
+import { usePrivacyEpoch } from "../hooks/usePrivacyEpoch";
 
 // --- Data types ---
 
@@ -715,23 +716,33 @@ const SPECS_CACHE_KEY = 'myos.specsCache.v1'
 
 const CACHE_PLACE_KEY = 'myos.plansCachePlace.v1'
 
-/** False when the saved lists belong to a different project than the open one. */
+/** The open project, or null while yourOS does not know it yet. */
+function openProjectName(): string | null {
+  const { activeRepoPath, hydrated } = useAppStore.getState()
+  return activeRepoPath ?? (hydrated ? 'the usual workspace' : null)
+}
+
+/** True only when the saved lists are known to belong to the open project. */
 function cacheIsForThisProject(): boolean {
   try {
-    const saved = window.localStorage.getItem(CACHE_PLACE_KEY)
-    const open = useAppStore.getState().activeRepoPath
-    return !saved || !open || saved === open
+    const open = openProjectName()
+    return open !== null && window.localStorage.getItem(CACHE_PLACE_KEY) === open
   } catch { return false }
 }
 
-/** The two lists share one note of whose they are, so they always change together. */
-function claimCacheForThisProject(): void {
+/**
+ * The two lists share one note of whose they are, so they always change
+ * together. False means whose list this is is not known, so do not save it.
+ */
+function claimCacheForThisProject(): boolean {
+  const open = openProjectName()
+  if (open === null) return false
   if (!cacheIsForThisProject()) {
     window.localStorage.removeItem(SPECS_CACHE_KEY)
     window.localStorage.removeItem(PLANS_CACHE_KEY)
+    window.localStorage.setItem(CACHE_PLACE_KEY, open)
   }
-  const open = useAppStore.getState().activeRepoPath
-  if (open) window.localStorage.setItem(CACHE_PLACE_KEY, open)
+  return true
 }
 
 /** Where a list came from. An answer that arrives after a switch is dropped. */
@@ -754,7 +765,7 @@ function writeSpecsCache(docs: Spec[]): void {
   if (isDemoMode()) return
   try {
     if (typeof window === 'undefined' || !window.localStorage) return
-    claimCacheForThisProject()
+    if (!claimCacheForThisProject()) return
     window.localStorage.setItem(SPECS_CACHE_KEY, JSON.stringify(docs))
   } catch { /* quota errors are not fatal */ }
 }
@@ -775,12 +786,29 @@ function writePlansCache(plans: PlanCandidate[]): void {
   try {
     // The full text of every plan is far too big to keep here.
     const list = plans.map(({ body, ...plan }) => ({ ...plan, preview: plan.preview || (body ? specPreviewLine(body) : undefined) }))
-    claimCacheForThisProject()
+    if (!claimCacheForThisProject()) return
     window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify(list))
   } catch { /* quota errors are not fatal */ }
 }
 
-export default function Specs({ embedded }: { embedded?: boolean } = {}) {
+/**
+ * Another project, another computer, or Demo Mode gets a page of its own. Lists,
+ * a plan being edited or imported, and a delete that can still be undone all
+ * belong to where they came from.
+ */
+export default function Specs(props: { embedded?: boolean } = {}) {
+  const epoch = usePrivacyEpoch();
+  const project = useAppStore((s) => s.activeRepoPath);
+  // Learning the project's name for the first time is not a switch.
+  const [place, setPlace] = useState({ epoch, project, page: 0 });
+  if (place.epoch !== epoch || place.project !== project) {
+    const switched = place.epoch !== epoch || place.project !== null;
+    setPlace({ epoch, project, page: place.page + (switched ? 1 : 0) });
+  }
+  return <PlansOfOnePlace key={place.page} {...props} />;
+}
+
+function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const focusParam = searchParams.get("focus");
@@ -1068,11 +1096,12 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   };
 
   const deleteSpec = (spec: Spec) => {
+    const place = currentPlace();
     // Commit any previous pending delete immediately so the new one
     // can take over the toast slot.
     if (undoDelete) {
       clearTimeout(undoDelete.timer);
-      api
+      if (place === currentPlace()) api
         .delete(`/specs/${encodeDocPath(undoDelete.spec.path)}`)
         .catch(() => {});
       if (pendingDeleteSpecPathsRef.current.delete(undoDelete.spec.path)) {
@@ -1096,6 +1125,13 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     );
 
     const timer = setTimeout(() => {
+      if (place !== currentPlace()) {
+        // The same path could be a different plan there. It was never deleted,
+        // so it is back in its own list.
+        pendingDeleteSpecPathsRef.current.delete(spec.path);
+        window.dispatchEvent(new CustomEvent("myos:pending-spec-delta", { detail: { delta: 1 } }));
+        return;
+      }
       api
         .delete(`/specs/${encodeDocPath(spec.path)}`)
         .catch((e) => reportError('Failed to delete spec', e))
@@ -1175,26 +1211,15 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     }
   };
 
-  // Another project, another computer, or Demo Mode: their plans never mix.
-  // Before the screen paints, so the old list is not even seen for a moment.
-  const epoch = usePrivacyEpoch();
+  // An answer from before the project's name was known was dropped. Ask again.
   const openProject = useAppStore((s) => s.activeRepoPath);
-  const shownFor = useRef({ epoch, openProject });
-  useLayoutEffect(() => {
-    const before = shownFor.current;
-    if (before.epoch === epoch && before.openProject === openProject) return;
-    shownFor.current = { epoch, openProject };
-    if (before.epoch !== epoch || before.openProject) {
-      setDocs(readSpecsCache());
-      setExternalPlans(readPlansCache());
-      setExpandedPath(null);
-      setPlanCountsMeta({});
-      setLoadingDocs(true);
-      setLoadingInitialPlans(true);
-    }
+  const askedFor = useRef(openProject);
+  useEffect(() => {
+    if (askedFor.current === openProject) return;
+    askedFor.current = openProject;
     fetchDocs();
     fetchPlans();
-  }, [epoch, openProject]);
+  }, [openProject]);
 
   useEffect(() => {
     fetchDocs();

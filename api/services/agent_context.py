@@ -123,22 +123,41 @@ async def _calendar() -> str:
     return "\n".join(lines) or "Nothing on the calendar in the next 7 days."
 
 
-# Words that say nothing about which meeting someone means.
-_COMMON = frozenset(
-    "about after with from the and for meeting meet call sync chat catch weekly daily monthly review check next today "
-    "tomorrow which what want your you out get goal team time monday tuesday wednesday thursday friday".split()
+# How people say "the next one", and words that fit almost any meeting. The
+# second kind only counts when nothing better was typed.
+_ANY_MEETING = frozenset("a an the my our with one for about on at in and to of next upcoming meeting".split())
+_COMMON = frozenset("call sync chat catch up weekly daily monthly review check team time".split())
+
+_PERSONAL_MAIL = frozenset(
+    "gmail googlemail icloud me mac outlook hotmail live msn yahoo ymail rocketmail aol proton protonmail pm fastmail "
+    "hey gmx mail zoho yandex qq 163 126 comcast verizon att sbcglobal btinternet web tutanota duck".split()
 )
 
 
 def _words(text: Any) -> set[str]:
-    return {w for w in re.findall(r"[^\W_]{3,}", str(text or "").lower()) if w not in _COMMON}
+    return set(re.findall(r"[^\W_]+", str(text or "").lower())) - _ANY_MEETING
+
+
+def _company(guest: dict) -> str:
+    """The guest's company web address, or nothing for a personal mailbox."""
+    domain = str(guest.get("email") or "").rpartition("@")[2].lower()
+    return "" if domain.split(".")[0] in _PERSONAL_MAIL else domain
+
+
+def _public_name(guest: dict) -> str:
+    """What may be searched for. A person's own email address never is."""
+    name = str(guest.get("displayName") or "")
+    if name and "@" not in name:
+        return _one_line(name, 60)
+    return f"someone at {_company(guest)}" if _company(guest) else "a guest without a name on the invite"
 
 
 async def _one_meeting(asked: str) -> str:
     """The one meeting to prepare for, chosen here.
 
     The agent that gets this can search the web. So it is given a title, a time
-    and names to look up, and never the notes, the place or the other meetings.
+    and names to look up, and never the notes, the place, an email address or
+    the other meetings. When a meeting was named, only that one will do.
     """
     from services import calendar
     from services.google_auth import is_authenticated
@@ -146,33 +165,41 @@ async def _one_meeting(asked: str) -> str:
     if not is_authenticated():
         return _CONNECT.format("Google Calendar")
     now = datetime.now(timezone.utc)
-    coming = []
+    coming: list[tuple[dict, list[dict]]] = []
     for event in await calendar.fetch_events_uncached(days=7, details=True):
+        people = event.get("attendees") or []
         ends = _when(event.get("end", {}).get("dateTime") or "")
-        if _event_time(event) and (ends is None or ends > now):
-            coming.append(event)
+        declined = any(p.get("self") and p.get("responseStatus") == "declined" for p in people)
+        if not _event_time(event) or declined or (ends is not None and ends <= now):
+            continue
+        coming.append((event, [p for p in people if not p.get("self") and not p.get("resource")]))
+    # A real meeting before an all-day note such as "Alex away".
+    coming.sort(key=lambda e: not e[0].get("start", {}).get("dateTime"))
 
-    def match(event: dict) -> int:
-        people = [f"{g.get('displayName', '')} {g.get('email', '')}" for g in event.get("attendees") or [] if not g.get("self")]
-        return len(_words(asked) & _words(" ".join([str(event.get("summary") or ""), *people])))
-
-    best = max(coming, key=match, default=None)  # the first one wins a tie
-    if best is None or not match(best):
-        best = next((e for e in coming if _guests(e) and e.get("start", {}).get("dateTime")), None)
-    if best is None:
-        return "No meeting with other people in the next 7 days."
-    companies = sorted({
-        g["email"].rsplit("@", 1)[-1].lower() for g in best.get("attendees") or []
-        if "@" in str(g.get("email")) and not g.get("self") and not g.get("resource")
-    } - _PERSONAL_MAIL)
+    typed = _words(asked)
+    wanted = typed - _COMMON or typed
+    if wanted:
+        found = next(
+            ((e, guests) for e, guests in coming if wanted <= _words(
+                " ".join([str(e.get("summary") or ""), *(f"{g.get('displayName', '')} {g.get('email', '')}" for g in guests)])
+            )), None)
+        if found is None:
+            return (
+                "No meeting in the next 7 days matches what the person typed. Do not prepare another one. Tell them, and "
+                "say they can type a word from its name or a guest's name, or leave the box empty for the next meeting."
+            )
+    else:
+        found = next(((e, guests) for e, guests in coming if guests and e.get("start", {}).get("dateTime")), None)
+        if found is None:
+            return "No meeting with other people in the next 7 days."
+    event, guests = found
+    title = re.sub(r"\S+@\S+", "(email address)", str(event.get("summary") or "Untitled"))
+    companies = sorted({_company(g) for g in guests} - {""})
     return (
-        f"{_event_time(best)}: {_one_line(best.get('summary') or 'Untitled')}"
-        f"\nWith: {', '.join(_guests(best)[:12]) or 'nobody else on the invite'}"
-        + (f"\nTheir email addresses end in: {', '.join(companies[:6])}" if companies else "")
+        f"{_event_time(event)}: {_one_line(title)}"
+        f"\nWith: {', '.join(_public_name(g) for g in guests[:12]) or 'nobody else on the invite'}"
+        + (f"\nTheir companies: {', '.join(companies[:6])}" if companies else "")
     )
-
-
-_PERSONAL_MAIL = {"gmail.com", "googlemail.com", "icloud.com", "me.com", "outlook.com", "hotmail.com", "yahoo.com", "proton.me"}
 
 
 async def _email() -> str:

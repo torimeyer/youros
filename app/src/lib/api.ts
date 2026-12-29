@@ -21,6 +21,8 @@ import {
 
 export { apiFetch, type ApiFetchInit }
 
+import { privacyEpoch } from './privacyEpoch'
+
 const BASE = '/api'
 
 function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
@@ -337,7 +339,19 @@ async function requestOnce<T>(
   }
 }
 
+/** An answer that was asked for before Demo Mode or another computer never reaches the screen after it. */
 async function request<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
+  const asked = privacyEpoch()
+  try {
+    const answer = await requestWithRetries<T>(method, path, body, options)
+    if (privacyEpoch() === asked) return answer
+  } catch (err) {
+    if (privacyEpoch() === asked) throw err
+  }
+  throw createAbortError('Session changed')
+}
+
+async function requestWithRetries<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
   const maxRetries =
     options.retryOn502 !== undefined ? options.retryOn502 : resolveDefaultRetries(method)
   const baseDelay =

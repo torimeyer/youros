@@ -153,3 +153,32 @@ async def test_recall_names_dates_and_quotes_the_conversation(client, tmp_path):
     assert hit["date"] == "2026-12-01T10:00:00Z"
     assert hit["app"] == "claude"
     assert miss.json()["hits"] == []
+
+
+@pytest.mark.asyncio
+async def test_recall_filters_before_it_limits_and_survives_a_deleted_chat(client, tmp_path):
+    """One old match used to vanish behind fifty new ones."""
+    folder = tmp_path / "projects" / "-Users-someone-app"
+    folder.mkdir(parents=True)
+
+    def chat(name, when, **extra):
+        path = folder / f"{name}.jsonl"
+        path.write_text(json.dumps({"type": "user", "timestamp": when, "message": {"content": "Buy a kite"}, **extra}) + "\n")
+        return path
+
+    chat("old", "2026-01-05T10:00:00Z")
+    for n in range(12):
+        chat(f"new-{n}", f"2026-12-0{n % 9 + 1}T10:00:00Z", entrypoint="sdk-cli")
+    with patch("routers.transcripts.PROJECTS_DIR", tmp_path / "projects"), \
+         patch("routers.transcripts.SESSIONS_DIR", tmp_path / "sessions"), \
+         patch("routers.transcripts.TITLE_CACHE_PATH", tmp_path / "titles.json"):
+        async def ids(extra):
+            hits = (await client.get(f"/api/search/recall?q=kite&limit=5{extra}")).json()["hits"]
+            return [h["session_id"] for h in hits]
+
+        assert "old" not in await ids("")
+        assert await ids("&app=claude") == ["old"]
+        assert await ids("&until=2026-02-01T00:00:00Z") == ["old"]
+        assert await ids("&since=2026-01-01T00:00:00Z&until=2026-02-01T00:00:00Z&app=youros") == []
+        with patch("routers.transcripts._written_in", side_effect=FileNotFoundError("gone")):
+            assert await ids("") == []

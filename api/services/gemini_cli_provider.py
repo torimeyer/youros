@@ -263,24 +263,34 @@ def _gemini_install_dirs() -> list[Path]:
     return dirs
 
 
+# Agents that get no commands, and the only tools each may use.
+_GEMINI_WEB = {"none": [], "search": ["google_web_search"], "web": ["google_web_search", "web_fetch"]}
+
+
 def _limit_flags(access: str) -> list[str]:
     """Rules that keep an agent from the Templates tab to what it may use.
 
-    They rank above "allow everything", which is only there because nobody can
-    answer a question while an agent runs.
+    They are given as the administrator's rules, the only ones that rank above
+    both "allow everything" (there because nobody can answer a question while
+    an agent runs) and anything the person once chose to always allow.
     """
-    if not access or access == "full":
+    def rule(what: str, decision: str, priority: int) -> str:
+        return f'[[rule]]\n{what}\ndecision = "{decision}"\npriority = {priority}\n'
+
+    if access == "read":
+        rules = rule('toolName = ["write_file", "replace"]', "deny", 900)
+    elif access in _GEMINI_WEB:
+        rules = rule('toolName = "*"', "deny", 900)
+        if _GEMINI_WEB[access]:
+            rules += "\n" + rule(f"toolName = {json.dumps(_GEMINI_WEB[access])}", "allow", 950)
+    else:
         return []
     from services.youros_paths import youros_home
 
-    rules = '[[rule]]\ntoolName = ["write_file", "replace"]\ndecision = "deny"\npriority = 900\n'
-    if access != "read":
-        rules += '\n[[rule]]\ntoolName = "run_shell_command"\ndecision = "deny"\npriority = 900\n'
-        rules += '\n[[rule]]\nmcpName = "*"\ndecision = "deny"\npriority = 900\n'
-    path = youros_home() / "agent-limits" / f"{'read' if access == 'read' else 'web'}.toml"
+    path = youros_home() / "agent-limits" / f"{access}.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(rules)
-    return ["--policy", str(path)]
+    return ["--admin-policy", str(path)]
 
 
 def _build_subprocess_env(api_key: Optional[str] = None) -> dict[str, str]:
@@ -501,6 +511,11 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
                 except Exception:
                     pass
 
+        if access in _GEMINI_WEB:
+            from services.youros_paths import agent_desk
+
+            cwd_path = agent_desk()
+
         mapped_cli_model = resolve_gemini_cli_model(req.model)
         raw_model_lower = str(req.model or "").strip().lower()
         if mapped_cli_model:
@@ -543,6 +558,9 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
                 composed_prompt = f"{recipe_prompt}\n\nTask:\n{user_prompt}"
             else:
                 composed_prompt = user_prompt or recipe_prompt
+
+            if extra.get("looked_up"):
+                composed_prompt = f"{composed_prompt}\n\n{extra['looked_up']}"
 
             if worktree_path is not None:
                 wt_header = (

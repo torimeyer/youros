@@ -1794,6 +1794,18 @@ _running_turns: dict[str, _RunningTurn] = {}
 # reply it means, so a late one can never stop the reply after it.
 _turns_by_reply: dict[str, _RunningTurn] = {}
 
+# Every open connection and the questions it has not started yet. One window
+# has one connection, so a second chat's question can wait here.
+_not_started: list[tuple[WebSocket, deque[dict]]] = []
+
+
+def _find_not_started(message_id: str) -> Optional[tuple[WebSocket, deque[dict], dict]]:
+    for websocket, queued in _not_started:
+        for item in queued:
+            if item.get("messages") and item.get("assistant_message_id") == message_id:
+                return websocket, queued, item
+    return None
+
 
 # tab id -> whose turn it is. Replies in one chat run one at a time, in the
 # order they arrived, whichever device they came from.
@@ -1823,18 +1835,29 @@ _WATCHER_LIMIT = 2  # a second screen this slow is dropped, not waited for
 async def _rejoin_turn(websocket: WebSocket, tab_id: str, message_id: str) -> None:
     """Point a reply in progress at a new connection, or say it is over."""
     turn = _running_turns.get(tab_id)
+    if _find_not_started(message_id) is not None:
+        # Its turn has not come yet, so there is nothing to join. Ask again soon.
+        await websocket.send_json({"type": "rejoin", "tab_id": tab_id, "data": {"running": True, "live": False}})
+        return
     if turn is None or turn.task.done():
         await websocket.send_json({"type": "rejoin", "tab_id": tab_id, "data": {"running": False}})
         return
     # Once the ending went out there is nothing live to join. The saved reply
     # is ready a moment later, when the phone asks again.
     if turn.message_id != message_id or not turn.can_rejoin or turn.ws.terminal_sent:
-        await websocket.send_json({"type": "rejoin", "tab_id": tab_id, "data": {"running": True, "live": False}})
+        await websocket.send_json({
+            "type": "rejoin", "tab_id": tab_id,
+            "data": {
+                "running": True, "live": False,
+                # A group reply shows as several bubbles, "a1", "a1-2" and so on.
+                **({"message_id": turn.message_id} if message_id.startswith(f"{turn.message_id}-") else {}),
+            },
+        })
         return
     await turn.ws.hand_over(websocket, message_id)
 
 
-async def _stop_reply(websocket: WebSocket, tab_id: str, message_id: str, queued: deque[dict]) -> None:
+async def _stop_reply(websocket: WebSocket, tab_id: str, message_id: str) -> None:
     """Stop this one reply: running, waiting in line, or not started yet.
 
     When it already ended there is nothing to stop. Another reply may be
@@ -1847,11 +1870,20 @@ async def _stop_reply(websocket: WebSocket, tab_id: str, message_id: str, queued
         turn.stop_requested = True
         turn.task.cancel()
         return
-    for waiting in [m for m in queued if m.get("messages") and m.get("assistant_message_id") == message_id]:
-        queued.remove(waiting)
-    answer = _TerminalTrackingWS(websocket, tab_id=tab_id)
-    await answer.send_json({"type": "cancelled"})
-    await answer.send_json({"type": "done", "cancelled": True})
+    screens = [websocket]
+    waiting = _find_not_started(message_id)
+    if waiting is not None:
+        asked_from, queued, item = waiting
+        queued.remove(item)
+        if asked_from is not websocket:
+            screens.append(asked_from)  # it still shows the question as waiting
+    for screen in screens:
+        answer = _TerminalTrackingWS(screen, tab_id=tab_id)
+        try:
+            await answer.send_json({"type": "cancelled"})
+            await answer.send_json({"type": "done", "cancelled": True})
+        except Exception:
+            _context_log.debug("A screen left before it heard about the stop", exc_info=True)
 
 
 class _TerminalTrackingWS:
@@ -1880,7 +1912,8 @@ class _TerminalTrackingWS:
         self._reply_id = reply_id
         self.bubbles: list[dict] = []
         self.terminal_sent: bool = False
-        # How the reply ended, exactly as it was sent: done, stopped or an error.
+        # How the reply ended: done, stopped or an error. Kept even when no
+        # screen was there to hear it, for the next one that joins.
         self._ending: Optional[dict] = None
         self._tab_id = tab_id
         self._plan = TaskStream(tab_id) if tab_id else None
@@ -1938,6 +1971,7 @@ class _TerminalTrackingWS:
         if self._ending is not None:
             # It ended while this connection waited for its turn.
             await websocket.send_json(self._ending)
+            self.terminal_sent = True
 
     async def _deliver(self, how: str, data: Any, *, is_text: bool) -> bool:
         """Send one frame to every screen on this reply. True when one got it."""
@@ -1960,6 +1994,7 @@ class _TerminalTrackingWS:
         for screen in watching if is_text else list(self._also_watching):
             if any(screen is r for r in reached):
                 continue
+            reached.append(screen)
             try:
                 await asyncio.wait_for(getattr(screen, how)(data), timeout=_WATCHER_LIMIT)
                 got_it = True
@@ -1967,19 +2002,24 @@ class _TerminalTrackingWS:
                 if screen in self._also_watching:
                     self._also_watching.remove(screen)
         while not is_text:
-            # A screen can also join while the others are being told. It has
+            # Screens can also join while the others are being told. They have
             # the words so far, but not this.
             while self._handing_over is not None:
                 await self._handing_over.wait()
-            inner = self._inner
-            if any(inner is r for r in reached):
+            joined = next(
+                (w for w in (self._inner, *self._also_watching) if not any(w is r for r in reached)), None
+            )
+            if joined is None:
                 break
-            reached.append(inner)
+            reached.append(joined)
             try:
-                await getattr(inner, how)(data)
+                await asyncio.wait_for(getattr(joined, how)(data), timeout=_HAND_OVER_LIMIT)
                 got_it = True
             except Exception:
-                self.client_gone = True
+                if joined is self._inner:
+                    self.client_gone = True
+                else:
+                    self._also_watching = [w for w in self._also_watching if w is not joined]
         return got_it
 
     def _collect(self, data: dict, chunk: str) -> None:
@@ -2050,9 +2090,9 @@ class _TerminalTrackingWS:
         # then saw the socket close with no terminal frame and surfaced
         # "Connection dropped before the response finished" (→1290).
         got_it = await self._deliver("send_json", data, is_text=msg_type in ("token", "text"))
-        if is_terminal and got_it:
-            self.terminal_sent = True
-            self._ending = data
+        if is_terminal:
+            self._ending = self._ending or data
+            self.terminal_sent = self.terminal_sent or got_it
 
     async def send_text(self, data: str) -> None:
         # Best-effort peek at the type field so raw send_text callers are
@@ -2073,9 +2113,9 @@ class _TerminalTrackingWS:
         got_it = await self._deliver("send_text", data, is_text=is_text)
         if not got_it and not was_gone:
             raise RuntimeError("The connection closed before this was sent.")
-        if is_terminal and got_it:
-            self.terminal_sent = True
-            self._ending = parsed
+        if is_terminal:
+            self._ending = self._ending or parsed
+            self.terminal_sent = self.terminal_sent or got_it
 
     async def receive_json(self) -> dict:
         return await self._inner.receive_json()
@@ -2373,6 +2413,7 @@ async def chat_websocket(websocket: WebSocket):
     _register_active_ws(websocket)
 
     queued_messages: deque[dict] = deque()
+    _not_started.append((websocket, queued_messages))
     pending_recv: Optional[asyncio.Task] = None
     ws_disconnected = False
 
@@ -2468,7 +2509,7 @@ async def chat_websocket(websocket: WebSocket):
                         cancel_tab = incoming.get("tab_id", "")
                         cancel_reply = str(incoming.get("assistant_message_id") or "")
                         if cancel_reply and cancel_reply != message_id:
-                            await _stop_reply(websocket, cancel_tab, cancel_reply, queued_messages)
+                            await _stop_reply(websocket, cancel_tab, cancel_reply)
                             continue
                         if not cancel_tab or not active_tab_id or cancel_tab == active_tab_id:
                             turn_task.cancel()
@@ -2491,7 +2532,11 @@ async def chat_websocket(websocket: WebSocket):
                 await _say_stopped()
                 return True
             await turn_task
-            if ws_disconnected and getattr(websocket, "client_state", None) == WebSocketState.DISCONNECTED:
+            if (
+                ws_disconnected
+                and not any(m.get("messages") for m in queued_messages)
+                and getattr(websocket, "client_state", None) == WebSocketState.DISCONNECTED
+            ):
                 raise WebSocketDisconnect()
             return False
         except asyncio.CancelledError:
@@ -2531,7 +2576,7 @@ async def chat_websocket(websocket: WebSocket):
             if _msg_type == "cancel":
                 _cancel_tab = data.get("tab_id", "")
                 if data.get("assistant_message_id"):
-                    await _stop_reply(websocket, _cancel_tab, str(data["assistant_message_id"]), queued_messages)
+                    await _stop_reply(websocket, _cancel_tab, str(data["assistant_message_id"]))
                     continue
                 _running = _running_turns.get(_cancel_tab)
                 if _running is not None and not _running.task.done():
@@ -2596,6 +2641,7 @@ async def chat_websocket(websocket: WebSocket):
                             ),
                             _tracked,
                             _resume_tab,
+                            message_id=str(data.get("assistant_message_id") or ""),
                         )
                     finally:
                         if not _tracked.terminal_sent:
@@ -2632,6 +2678,7 @@ async def chat_websocket(websocket: WebSocket):
                             ),
                             _tracked,
                             _revise_tab,
+                            message_id=str(data.get("assistant_message_id") or ""),
                         )
                     finally:
                         if not _tracked.terminal_sent:
@@ -3255,7 +3302,7 @@ async def chat_websocket(websocket: WebSocket):
                 # seeing "no close frame received or sent".
                 if not tracked_ws.terminal_sent:
                     try:
-                        await tracked_ws.send_json({"type": "done"})
+                        await tracked_ws.send_json(tracked_ws._ending or {"type": "done"})
                     except Exception:
                         pass
 
@@ -3269,6 +3316,7 @@ async def chat_websocket(websocket: WebSocket):
             except BaseException:
                 pass
         _unregister_active_ws(websocket)
+        _not_started[:] = [entry for entry in _not_started if entry[1] is not queued_messages]
         # Close the WebSocket so the WS close-frame handshake completes
         # cleanly. Without this, if the handler exits due to an unhandled
         # BaseException (e.g. CancelledError from a server reload mid-

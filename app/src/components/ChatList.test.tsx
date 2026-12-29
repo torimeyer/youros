@@ -451,27 +451,30 @@ describe('ChatList search inside chats', () => {
     expect(within(found).getByRole('link')).toHaveAttribute('href', '/transcripts?session=s%201')
     expect(found).toHaveTextContent('we picked the blue kite')
     expect(api.get).toHaveBeenCalledTimes(1)
-    expect(api.get).toHaveBeenCalledWith('/search/recall?limit=50&q=blue%20kite')
+    expect(api.get).toHaveBeenCalledWith('/search/recall?limit=50&q=blue+kite')
     fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: '' } })
     expect(screen.queryByTestId('chat-words-found')).not.toBeInTheDocument()
   })
 
-  it('keeps to the chosen app and time', async () => {
-    vi.mocked(api.get).mockResolvedValue({ hits: [
-      { session_id: 'new', title: 'New one', snippet: 'kite', date: NOW.toISOString(), app: 'claude' },
-      { session_id: 'mine', title: 'Mine', snippet: 'kite', date: NOW.toISOString(), app: 'youros' },
-      { session_id: 'old', title: 'Old one', snippet: 'kite', date: '2020-01-01T00:00:00Z', app: 'claude' },
-    ] })
+  it('asks the computer for the chosen app and time, so old matches are not crowded out', async () => {
+    vi.mocked(api.get).mockClear()
+    vi.mocked(api.get).mockResolvedValue({ hits: [{ session_id: 's', title: 'Found', snippet: 'kite', date: '', app: 'claude' }] })
     renderList()
     fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: 'kite' } })
-    const names = () => within(screen.getByTestId('chat-words-found')).getAllByRole('link').map((l) => l.textContent)
     await screen.findByTestId('chat-words-found')
-    expect(names()).toHaveLength(3)
     fireEvent.change(screen.getByTestId('chat-filter-app'), { target: { value: 'claude' } })
-    expect(names()).toEqual(['New onekite', 'Old onekite'])
-    fireEvent.change(screen.getByTestId('chat-filter-period'), { target: { value: '7d' } })
-    expect(names()).toEqual(['New onekite'])
+    // What was found for the old filter never shows for the new one.
+    expect(screen.queryByTestId('chat-words-found')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('chat-filter-period'), { target: { value: 'dates' } })
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-01-05' } })
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-01-06' } })
+    await screen.findByTestId('chat-words-found')
+    const params = new URLSearchParams(String(vi.mocked(api.get).mock.lastCall![0]).split('?')[1])
+    expect(params.get('app')).toBe('claude')
+    expect(params.get('since')).toBe(new Date(2026, 0, 5).toISOString())
+    expect(params.get('until')).toBe(new Date(2026, 0, 7).toISOString())
     fireEvent.change(screen.getByTestId('chat-filter-app'), { target: { value: 'codex' } })
     expect(screen.queryByTestId('chat-words-found')).not.toBeInTheDocument()
+    expect(screen.getByText(/search covers chat titles only/)).toBeInTheDocument()
   })
 })

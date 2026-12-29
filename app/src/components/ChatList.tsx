@@ -4,7 +4,7 @@ import Icon from './Icon'
 import { formatRelative } from '../lib/time'
 import { quietLabel, type LiveChat } from '../lib/liveChats'
 import type { ChatSessionItem } from './ChatSessionsBar'
-import { useWordsInChats } from '../hooks/useWordsInChats'
+import { SEARCHABLE, useWordsInChats } from '../hooks/useWordsInChats'
 import { NO_FILTERS, PERIODS, daysNeeded, inPeriod, type ChatApp, type ChatFilters, type ChatPeriod } from '../lib/chatFilters'
 
 export interface ChatListProps {
@@ -270,7 +270,7 @@ export function ChatList({
 }: ChatListProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [filters, setFilters] = useState<ChatFilters>(NO_FILTERS)
-  const allWordHits = useWordsInChats(searchQuery)
+  const wordHits = useWordsInChats(searchQuery, filters)
   const inRouter = useInRouterContext()
   const [showBackground, setShowBackground] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
@@ -378,12 +378,6 @@ export function ChatList({
       chat.provider.toLowerCase().includes(normalizedQuery)
     )
   }
-
-  const wordHits = allWordHits.filter((hit) => {
-    if (filters.app !== 'all' && filters.app !== hit.app) return false
-    const ms = Date.parse(hit.date)
-    return Number.isNaN(ms) ? filters.period === 'recent' || filters.period === 'any' : inPeriod(ms, filters, nowMs)
-  })
 
   const unifiedEntries = useMemo<UnifiedChatEntry[]>(() => {
     const items: UnifiedChatEntry[] = []
@@ -1003,6 +997,12 @@ export function ChatList({
               </button>
             )}
           </div>
+        )}
+
+        {normalizedQuery.length >= 3 && !SEARCHABLE.has(filters.app) && (
+          <p className="px-2.5 py-1 text-xs text-slate-500 dark:text-slate-400">
+            For this app, search covers chat titles only.
+          </p>
         )}
 
         {inRouter && wordHits.length > 0 && (

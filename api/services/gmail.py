@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import time
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
@@ -498,7 +499,7 @@ def _fetch_thread_sync(thread_id: str) -> dict:
             userId="me",
             id=thread_id,
             format="metadata",
-            metadataHeaders=["subject", "from", "date", "auto-submitted", "precedence"],
+            metadataHeaders=["subject", "from", "date", *_AUTOMATIC],
         )
         .execute()
     )
@@ -509,12 +510,22 @@ async def get_thread(thread_id: str) -> dict:
     return await run_network(lambda: _fetch_thread_sync(thread_id))
 
 
+# Set by mail programs on "I am away" and other automatic replies.
+_AUTOMATIC = ("auto-submitted", "precedence", "x-autoreply", "x-auto-reply", "x-autorespond", "x-auto-response-suppress")
+_AWAY = re.compile(r"\s*(automatic reply|auto[- ]?reply|autoreply|out of (the )?office)\b", re.IGNORECASE)
+
+
 def _is_an_answer(message: dict) -> bool:
     """True for a message a person sent back. Not a draft, and not an "I am away" reply."""
     if {"SENT", "DRAFT"} & set(message.get("labelIds") or []):
         return False
     headers = {h["name"].lower(): h["value"].lower() for h in message.get("payload", {}).get("headers", [])}
-    return headers.get("auto-submitted", "no") == "no" and headers.get("precedence") not in ("auto_reply", "bulk", "junk")
+    return not (
+        headers.get("auto-submitted", "no") != "no"
+        or headers.get("precedence", "").replace("-", "_") in ("auto_reply", "bulk", "junk")
+        or any(headers.get(name) for name in _AUTOMATIC[2:])
+        or _AWAY.match(headers.get("subject", ""))
+    )
 
 
 def _recent_sent_sync(days: int, limit: int) -> tuple[list[dict], int]:
@@ -524,9 +535,11 @@ def _recent_sent_sync(days: int, limit: int) -> tuple[list[dict], int]:
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    thread_ids = list(dict.fromkeys(
-        m["thread_id"] for m in _search_messages_sync(f"in:sent newer_than:{days}d", max_results=limit * 2) if m["thread_id"]
-    ))[:limit]
+    # Only the list, so one unreadable message cannot make it look empty.
+    found = _build_gmail_service().users().messages().list(
+        userId="me", q=f"in:sent newer_than:{days}d", maxResults=limit * 2, fields="messages(id,threadId)",
+    ).execute()
+    thread_ids = list(dict.fromkeys(m["threadId"] for m in found.get("messages") or [] if m.get("threadId")))[:limit]
 
     def _read(thread_id: str) -> dict | None:
         try:

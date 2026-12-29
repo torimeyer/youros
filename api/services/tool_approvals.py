@@ -402,7 +402,7 @@ class Worked(str):
     """
 
 
-_SAYS_WHEN_IT_WORKED = frozenset({"write_file", "edit_file", "git_commit", "send_email", "delete_emails"})
+_SAYS_WHEN_IT_WORKED = frozenset({"write_file", "edit_file", "git_commit", "send_email", "delete_emails", "delegate_to_model"})
 _EXIT_CODE = re.compile(r"(?:^|\n)Exit code: (-?\d+)\s*$")
 
 
@@ -418,7 +418,7 @@ def _tool_failed(tool: str, result: Any) -> bool:
             return code[1] != "0"
         if re.search(r"Command timed out after \d+ seconds$", text):
             return True
-    return text.startswith(("Error", "Delegated model error", "Delegation cannot", "You are already running as"))
+    return text.startswith("Error")
 
 
 def _plain_name(entry: dict[str, Any]) -> str:

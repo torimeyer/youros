@@ -2239,11 +2239,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const rejoinTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   useEffect(() => () => Object.values(rejoinTimersRef.current).forEach(clearTimeout), [])
 
+  /** A plan's answer continues without a new message, so give Stop a name for it here. */
+  const nameNextReply = () => {
+    const id = genId()
+    replyIdByTabRef.current[activeTabIdRef.current] = id
+    return id
+  }
+
   const rejoinReply = (tabId: string) => {
     const last = tabsRef.current.find(t => t.id === tabId)?.messages.at(-1)
     if (last?.role !== 'assistant') return
     receivedAnyServerEventByTabRef.current[tabId] = true
-    replyIdByTabRef.current[tabId] ??= last.id
+    replyIdByTabRef.current[tabId] = last.id
     send({ type: 'rejoin', tab_id: tabId, assistant_message_id: last.id })
   }
 
@@ -2267,7 +2274,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     tabId: string,
     reply: { running: boolean; live?: boolean; message_id?: string; text?: string },
   ) => {
-    if (!streamingByTabRef.current[tabId]) return
+    if (!streamingByTabRef.current[tabId] && !queuedByTabRef.current[tabId]) return
+    // The computer knows the reply's name. A group reply shows it as several bubbles.
+    if (reply.message_id) replyIdByTabRef.current[tabId] = reply.message_id
     if (reply.running && reply.live) {
       // Everything written so far. New words follow as usual.
       setMessagesForTab(tabId, prev => prev.map(m =>
@@ -2331,8 +2340,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (lastMessage.type === 'connection_restored') {
       processedMessageRef.current = lastMessage
       setReconnecting(false)
-      for (const [tabId, live] of Object.entries(streamingByTabRef.current)) {
-        if (live) rejoinReply(tabId)
+      // A question that was still waiting is kept too, so ask about it as well.
+      const waiting = new Set([...Object.keys(streamingByTabRef.current), ...Object.keys(queuedByTabRef.current)])
+      for (const tabId of waiting) {
+        if (streamingByTabRef.current[tabId] || queuedByTabRef.current[tabId]) rejoinReply(tabId)
       }
       return
     }
@@ -6477,7 +6488,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             onConfirm={() => {
               const { id } = planBannerPending
               setPlanBannerPending(null)
-              send({ type: 'plan_confirm', id })
+              send({ type: 'plan_confirm', id, assistant_message_id: nameNextReply() })
             }}
             onCancel={() => {
               const { id } = planBannerPending
@@ -6488,7 +6499,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             onRevise={(comment: string) => {
               const { id } = planBannerPending
               setPlanBannerPending(null)
-              send({ type: 'plan_revise', id, comment })
+              send({ type: 'plan_revise', id, comment, assistant_message_id: nameNextReply() })
             }}
           />
         )}

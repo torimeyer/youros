@@ -82,6 +82,26 @@ describe('ChatPanel when the connection drops', () => {
     expect(screen.queryByTestId('chat-stop-btn')).toBeNull()
   })
 
+  it('Stop names the reply that is really running after a reconnect or a plan', () => {
+    const { frame, ask } = start()
+    const stop = () => {
+      fireEvent.click(screen.getByTestId('chat-stop-btn'))
+      return sent().filter((m) => m.type === 'cancel').at(-1)!.assistant_message_id
+    }
+    // A group reply shows as several bubbles. Only the computer knows its name.
+    frame({ type: 'connection_restored' })
+    frame({ type: 'rejoin', tab_id: ask.tab_id, data: { running: true, live: false, message_id: 'the-group-reply' } })
+    expect(stop()).toBe('the-group-reply')
+    frame({ type: 'done', cancelled: true, tab_id: ask.tab_id })
+
+    frame({ type: 'plan_banner', tab_id: ask.tab_id, data: { id: 'p1', plan: 'Do the work' } })
+    fireEvent.click(screen.getByTestId('plan-banner-confirm'))
+    const plan = sent().find((m) => m.type === 'plan_confirm')!
+    expect(plan.assistant_message_id).toBeTruthy()
+    frame({ type: 'token', tab_id: ask.tab_id, data: 'Working on it' })
+    expect(stop()).toBe(plan.assistant_message_id)
+  })
+
   it('offers Retry only when the message never arrived', async () => {
     const { rerender } = render(<ChatPanel />)
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello?' } })

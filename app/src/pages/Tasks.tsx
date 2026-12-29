@@ -778,11 +778,8 @@ export default function Tasks() {
     // Make sure the task is visible under the current status filter. If the
     // focused task is closed or shelved but the current filter hides it, switch.
     // "all" shows everything, so no switch needed.
-    if (statusFilter !== "all") {
-      if (match.status === "shelved" && statusFilter !== "shelved") {
-        setStatusFilter("shelved");
-      }
-    }
+    // "This week" and "Recurring" can hide it too, so go back to everything.
+    setStatusFilter(match.status === "shelved" ? "shelved" : "all");
     // Always switch to the status that frames the focused task so the user
     // sees the relevant context (e.g. deep-linking a closed task shows the
     // closed view, not everything).

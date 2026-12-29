@@ -5,6 +5,7 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from starlette.websockets import WebSocketState
 
 from tests.test_chat_multi_device_sync import _AsyncFakeWS, _router_patches
 
@@ -349,6 +350,105 @@ async def test_another_device_can_stop_a_reply_that_is_still_waiting(chat):
     for s in (mac, phone, tablet):
         await s.inbox.put(None)
     await asyncio.wait_for(asyncio.gather(*tasks), 2)
+
+
+@pytest.mark.asyncio
+async def test_a_question_waiting_on_one_device_can_be_stopped_from_another(chat):
+    """The other device used to hear "stopped", and then the question ran anyway."""
+    router, turn, _store = chat
+    mac, phone = _AsyncFakeWS(), _AsyncFakeWS()
+    tasks = [asyncio.create_task(router.chat_websocket(s)) for s in (mac, phone)]
+    await mac.inbox.put(_ask())
+    await asyncio.wait_for(turn.started.wait(), 2)
+    await mac.inbox.put(_ask(tab="tab-2", reply_id="b1"))
+    await asyncio.sleep(0.02)
+    await phone.inbox.put({"type": "rejoin", "tab_id": "tab-2", "assistant_message_id": "b1"})
+    await asyncio.sleep(0.02)
+    assert phone.sent[-1]["data"] == {"running": True, "live": False}
+    await phone.inbox.put({"type": "cancel", "tab_id": "tab-2", "assistant_message_id": "b1"})
+    await asyncio.sleep(0.02)
+    for screen in (mac, phone):
+        assert screen.sent[-1] == {"type": "done", "cancelled": True, "tab_id": "tab-2"}
+    turn.release.set()
+    for screen in (mac, phone):
+        await screen.inbox.put(None)
+    await asyncio.wait_for(asyncio.gather(*tasks), 2)
+    assert turn.calls == 1 and router._not_started == []
+
+
+@pytest.mark.asyncio
+async def test_a_question_still_waiting_when_the_phone_drops_is_answered(chat):
+    router, turn, store = chat
+    phone = _AsyncFakeWS()
+    task = asyncio.create_task(router.chat_websocket(phone))
+    await phone.inbox.put(_ask())
+    await asyncio.wait_for(turn.started.wait(), 2)
+    await phone.inbox.put(_ask(tab="tab-2", reply_id="b1"))
+    await asyncio.sleep(0.02)
+    phone.client_state = WebSocketState.DISCONNECTED
+    await phone.inbox.put(None)
+    await asyncio.sleep(0.02)
+    turn.release.set()
+    await asyncio.wait_for(task, 2)
+    assert turn.calls == 2
+    assert {t["id"] for t in store.load()["tabs"]} == {"tab-1", "tab-2"}
+
+
+@pytest.mark.asyncio
+async def test_an_error_nobody_heard_reaches_the_next_screen(chat):
+    import routers.chat as router
+
+    gone, phone = _AsyncFakeWS(), _AsyncFakeWS()
+    gone.send_json = AsyncMock(side_effect=RuntimeError("closed"))
+    reply = router._TerminalTrackingWS(gone, tab_id="tab-1")
+    await reply.send_json({"type": "error", "message": "The model is busy"})
+    assert reply.terminal_sent is False
+    await reply.hand_over(phone, "a1")
+    assert [f["type"] for f in phone.sent] == ["rejoin", "error"] and reply.terminal_sent is True
+
+
+@pytest.mark.asyncio
+async def test_two_screens_that_join_during_the_ending_both_hear_it():
+    import routers.chat as router
+
+    mac, tablet, phone = _AsyncFakeWS(), _AsyncFakeWS(), _AsyncFakeWS()
+    on_its_way, gate, plain_send = asyncio.Event(), asyncio.Event(), mac.send_json
+
+    async def slow(frame):
+        on_its_way.set()
+        await gate.wait()
+        await plain_send(frame)
+
+    mac.send_json = slow
+    reply = router._TerminalTrackingWS(mac, tab_id="tab-1")
+    ending = asyncio.create_task(reply.send_json({"type": "done"}))
+    await on_its_way.wait()
+    await reply.hand_over(tablet, "a1")
+    await reply.hand_over(phone, "a1")
+    gate.set()
+    await ending
+    for screen in (mac, tablet, phone):
+        assert [f["type"] for f in screen.sent].count("done") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["plan_confirm", "plan_revise"])
+async def test_the_reply_after_a_plan_can_be_stopped_by_name(chat, answer):
+    from services.plan_mode_store import plan_mode_store
+
+    router, turn, _store = chat
+    mac = _AsyncFakeWS()
+    task = asyncio.create_task(router.chat_websocket(mac))
+    waiting = {"messages": [{"role": "user", "content": "hi"}], "tab_id": "tab-1", "model": "claude"}
+    with patch.object(type(plan_mode_store), "consume", return_value=waiting):
+        await mac.inbox.put({"type": answer, "id": "p", "assistant_message_id": "a9"})
+        await asyncio.wait_for(turn.started.wait(), 2)
+        await mac.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "a9"})
+        await asyncio.sleep(0.03)
+    assert [f["type"] for f in mac.sent][-2:] == ["cancelled", "done"]
+    assert router._running_turns == {} and router._turns_by_reply == {}
+    await mac.inbox.put(None)
+    await asyncio.wait_for(task, 2)
 
 
 @pytest.mark.asyncio

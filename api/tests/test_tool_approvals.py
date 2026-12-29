@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -755,3 +755,102 @@ async def test_an_action_that_did_nothing_is_never_called_done(notes, tmp_path):
         two = await _approve("delete_emails", {"ids": ["a", "b"], "permanent": False}, tmp_path)
         one = await _approve("delete_emails", {"ids": ["c"], "permanent": False}, tmp_path)
     assert two["succeeded"] is False and one["succeeded"] is True
+
+
+@pytest.fixture
+def mailbox(tmp_path):
+    """A Gmail that sends only when told to, and never for real."""
+    import threading
+
+    sending, let_go = threading.Event(), threading.Event()
+    google = MagicMock()
+
+    def send():
+        sending.set()
+        let_go.wait(5)
+        if google.fails:
+            raise google.fails
+        return {"id": "1"}
+
+    google.fails = None
+    google.users().messages().send().execute.side_effect = send
+    with patch("services.google_auth.is_authenticated", return_value=True), patch(
+        "services.google_auth.get_email", return_value="me@example.com"
+    ), patch("services.gmail_reply.has_send_scope", return_value=True), patch(
+        "services.gmail_reply._build_gmail_service", return_value=google
+    ):
+        yield google, sending, let_go
+        let_go.set()
+
+
+EMAIL = {"to": "a@example.com", "subject": "Hi", "body": "Hello"}
+
+
+@pytest.mark.asyncio
+async def test_stop_never_hides_an_email_that_was_sent(notes, mailbox):
+    """It used to say "you stopped it" while the email went out, so people sent it twice."""
+    _google, sending, let_go = mailbox
+    aid = tool_approvals.request_approval("send_email", EMAIL, chat_id="tab-1", purpose="Email Sam")
+    running = asyncio.create_task(tool_approvals.approve_and_run(aid))
+    await asyncio.to_thread(sending.wait, 5)
+    stopping = asyncio.create_task(tool_approvals.stop(aid))
+    await asyncio.sleep(0.05)
+    let_go.set()
+    await stopping
+    assert (await running)["succeeded"] is True
+    assert notes == ["Done: Email Sam"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error, says", [
+    (TimeoutError("read timed out"), "Look in your Sent folder"),
+    (ConnectionRefusedError("refused"), "Could not send email"),
+])
+async def test_an_email_that_may_have_gone_out_says_so(notes, mailbox, error, says):
+    google, _sending, let_go = mailbox
+    google.fails = error
+    let_go.set()
+    aid = tool_approvals.request_approval("send_email", EMAIL, chat_id="tab-1", purpose="Email Sam")
+    result = await tool_approvals.approve_and_run(aid)
+    assert result["succeeded"] is False and says in result["execution_error"]
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_delete_reports_what_was_and_was_not_deleted(notes):
+    started, let_go, gone = asyncio.Event(), asyncio.Event(), []
+
+    async def trash(message_id):
+        started.set()
+        await let_go.wait()
+        gone.append(message_id)
+
+    aid = tool_approvals.request_approval("delete_emails", {"ids": ["a", "b", "c"], "permanent": False}, chat_id="tab-1")
+    with patch("services.google_auth.is_authenticated", return_value=True), patch("services.gmail.trash_message", new=trash):
+        running = asyncio.create_task(tool_approvals.approve_and_run(aid))
+        await started.wait()
+        stopping = asyncio.create_task(tool_approvals.stop(aid))
+        await asyncio.sleep(0.02)
+        let_go.set()
+        await stopping
+        result = await running
+    assert gone == ["a"] and result["succeeded"] is False
+    assert "1 of 3 messages moved to Trash" in result["execution_error"]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_with_odd_letters_in_its_output_still_counts(notes, tmp_path):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for key, value in (("user.name", "T"), ("user.email", "t@example.com")):
+        subprocess.run(["git", "-C", str(tmp_path), "config", key, value], check=True)
+    hook = tmp_path / ".git/hooks/post-commit"
+    hook.write_bytes(b"#!/bin/sh\nprintf '\\377\\376'\nprintf '\\377' >&2\n")
+    hook.chmod(0o755)
+    (tmp_path / "a.txt").write_text("x")
+    assert (await _approve("git_commit", {"message": "Add"}, tmp_path))["succeeded"] is True
+
+
+def test_another_models_answer_is_judged_by_what_happened_not_its_first_word():
+    assert tool_approvals._tool_failed("delegate_to_model", "Gemini returned an empty response.") is True
+    assert tool_approvals._tool_failed("delegate_to_model", tool_approvals.Worked("Error handling is fine.")) is False

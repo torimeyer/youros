@@ -135,7 +135,7 @@ def _clear_cache() -> None:
         EVENTS_CACHE_PATH.unlink(missing_ok=True)
 
 
-_DETAIL_FIELDS = ",description,attendees(displayName,email,self,resource)"
+_DETAIL_FIELDS = ",description,attendees(displayName,email,self,resource,responseStatus)"
 
 
 def _fetch_events_sync(days: int = 7, details: bool = False) -> list[dict]:
@@ -168,7 +168,7 @@ def _fetch_events_sync(days: int = 7, details: bool = False) -> list[dict]:
             calendarId="primary",
             timeMin=time_min,
             timeMax=time_max,
-            maxResults=50,
+            maxResults=250 if details else 50,
             singleEvents=True,
             orderBy="startTime",
             fields=f"items(id,summary,start,end,location,htmlLink,hangoutLink,colorId{_DETAIL_FIELDS if details else ''})",

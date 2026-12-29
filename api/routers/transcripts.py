@@ -1217,44 +1217,66 @@ def _scan_transcripts(
     return transcripts, needs_title
 
 
-def find_conversations(query: str, limit: int = 8) -> list[dict]:
+def find_conversations(
+    query: str, limit: int = 8, app: str = "", since: Optional[datetime] = None, until: Optional[datetime] = None,
+) -> list[dict]:
     """Conversations that mention ``query``, named and dated for the search popup.
 
-    Blocks on disk, so callers run it in a thread.
+    The app and time are applied before the limit, so a few old matches are
+    never crowded out by many new ones. Blocks on disk, so callers run it in a
+    thread.
     """
     files = [f for d in _find_all_project_dirs() for f in d.glob("*.jsonl")]
-    hits = conversation_index.search_conversations(files, query)[:limit]
-    if not hits:
-        return []
-    session_index = _session_index()
-    title_cache = _load_title_cache()
-    results = []
-    for hit in hits:
+    session_index = title_cache = None
+    results: list[dict] = []
+    for hit in conversation_index.search_conversations(files, query):
+        if len(results) >= limit:
+            break
+        if (since or until) and not _is_between(hit["ts"], since, until):
+            continue
         path = Path(hit["path"])
         session_id = path.stem
-        first_message, repo = _extract_first_user_message_with_meta(path)
+        try:
+            written_in = _written_in(path)
+            if app and written_in != app:
+                continue
+            first_message, repo = _extract_first_user_message_with_meta(path)
+        except OSError:
+            continue  # deleted since it was indexed
+        if session_index is None:
+            session_index, title_cache = _session_index(), _load_title_cache()
         name, _, _, _ = _title_and_preview(
             session_id, session_index.get(session_id, {}), title_cache.get(session_id),
             first_message, repo,
         )
         results.append(
-            {
-                "session_id": session_id,
-                "title": name,
-                "snippet": hit["snippet"],
-                "date": hit["ts"],
-                "app": _written_in(path),
-            }
+            {"session_id": session_id, "title": name, "snippet": hit["snippet"], "date": hit["ts"], "app": written_in}
         )
     return results
+
+
+def _is_between(when: str, since: Optional[datetime], until: Optional[datetime]) -> bool:
+    try:
+        moment = datetime.fromisoformat(str(when).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return (since is None or moment >= since) and (until is None or moment < until)
 
 
 def _written_in(path: Path) -> str:
     """yourOS runs Claude without its screen, and Claude notes that on the first message."""
     with open(path, errors="replace") as lines:
         for line in lines:
-            if '"type":"user"' in line.replace(" ", ""):
-                return "youros" if '"entrypoint":"sdk-cli"' in line.replace(" ", "") else "claude"
+            if '"user"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and entry.get("type") == "user":
+                return "youros" if entry.get("entrypoint") == "sdk-cli" else "claude"
     return "claude"
 
 
