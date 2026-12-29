@@ -130,9 +130,11 @@ _FILLER = frozenset("a an the my our with for about on at in and to of meeting".
 # The only ways to ask for whichever meeting is next. "with Sam" may follow.
 _NEXT = re.compile(
     r"\s*(?:"
-    r"(?:my|the|our)\s+(?:next|upcoming)(?:\s+(?:one|meeting|call|event))?(?=\s|$|[.!?,])"
-    r"|(?:next|upcoming)\s+(?:one|meeting|call|event)(?=\s|$|[.!?,])"
-    r"|(?:next|upcoming)(?=\s*(?:$|[.!?,])|\s+(?:with|about|for|on|at|oneonone)\b)"
+    r"(?:my|the|our)\s+(?:next|upcoming)(?!\s+steps?\b)"
+    r"(?:\s+(?:meeting|call|event)(?=\s|$|[.!?,])|\s+one(?=\s*(?:$|[.!?,])|\s+(?:with|about|for|on|at|today|tomorrow)\b))?(?=\s|$|[.!?,])"
+    r"|(?:next|upcoming)(?!\s+steps?\b)\s+(?:meeting|call|event)(?=\s|$|[.!?,])"
+    r"|(?:next|upcoming)(?!\s+steps?\b)\s+one(?=\s*(?:$|[.!?,])|\s+(?:with|about|for|on|at|today|tomorrow)\b)"
+    r"|(?:next|upcoming)(?!\s+steps?\b)(?=\s*(?:$|[.!?,])|\s+(?:with|about|for|on|at|oneonone|one)\b)"
     r")",
     re.IGNORECASE,
 )
@@ -179,7 +181,7 @@ def _day_and_time(event: dict) -> str:
     except ValueError:
         return ""
     near = {0: "today", 1: "tomorrow"}.get((day - datetime.now().astimezone().date()).days, "")
-    clock = f"{begins:%-I:%M%p} {begins:%-I:%M} {begins:%-H:%M}" if begins else ""
+    clock = f"{begins:%-I:%M%p} {begins:%-H:%M}" if begins else ""
     return f"{day:%A} {day:%a} {day:%b} {day:%-d}, {near} {clock}"
 
 

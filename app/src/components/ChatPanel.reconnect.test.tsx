@@ -318,6 +318,196 @@ describe('ChatPanel when the connection drops', () => {
     fireEvent.click(archivedToggle)
     expect(screen.getByTestId(`tab-${openingId}`)).toHaveTextContent('Kept Title')
   })
+
+  it('closing the active chat clears a pending image so the next chat never sends it', async () => {
+    mockGet.mockResolvedValue({
+      active_tab_id: 'chat-a',
+      tabs: [
+        { id: 'chat-a', name: 'Chat A', messages: [{ id: 'a1', role: 'user', content: 'from A' }] },
+        { id: 'chat-b', name: 'Chat B', messages: [{ id: 'b1', role: 'user', content: 'from B' }] },
+      ],
+    })
+    render(<ChatPanel />)
+    await screen.findByText('from A')
+
+    // Attach a private image in Chat A, then close Chat A.
+    const file = new File(['secret'], 'private.png', { type: 'image/png' })
+    const picker = document.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')!
+    await act(async () => {
+      fireEvent.change(picker, { target: { files: [file] } })
+    })
+    await screen.findByAltText('Pasted')
+
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    fireEvent.click(screen.getByTestId('chat-row-menu-chat-a'))
+    fireEvent.click(screen.getByTestId('close-tab-chat-a'))
+    fireEvent.click(screen.getByTestId('confirm-delete-session-chat-a'))
+    fireEvent.click(screen.getByLabelText('Close chats'))
+
+    expect(screen.queryByAltText('Pasted')).toBeNull()
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello in B' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const msg = sent().at(-1)!
+    expect(msg.tab_id).toBe('chat-b')
+    expect(msg.messages.at(-1)!.content).toBe('hello in B')
+    expect(msg.messages.at(-1)!.image).toBeUndefined()
+  })
+
+  it('archiving the last unarchived chat clears a pending image so the new chat never sends it', async () => {
+    mockGet.mockResolvedValue({
+      active_tab_id: 'only-chat',
+      tabs: [
+        { id: 'only-chat', name: 'Only Chat', messages: [{ id: 'm1', role: 'user', content: 'solo' }] },
+      ],
+    })
+    render(<ChatPanel />)
+    await screen.findByText('solo')
+
+    const file = new File(['secret'], 'private.png', { type: 'image/png' })
+    const picker = document.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')!
+    await act(async () => {
+      fireEvent.change(picker, { target: { files: [file] } })
+    })
+    await screen.findByAltText('Pasted')
+
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    fireEvent.click(screen.getByTestId('chat-row-menu-only-chat'))
+    fireEvent.click(screen.getByTestId('archive-session-only-chat'))
+    fireEvent.click(screen.getByLabelText('Close chats'))
+
+    expect(screen.queryByAltText('Pasted')).toBeNull()
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'fresh chat msg' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const msg = sent().at(-1)!
+    expect(msg.tab_id).not.toBe('only-chat')
+    expect(msg.messages.at(-1)!.content).toBe('fresh chat msg')
+    expect(msg.messages.at(-1)!.image).toBeUndefined()
+  })
+
+  it('reloading after sending in a new chat before history loads keeps its own tab ID instead of the old work chat ID', () => {
+    // Seed local cache with an old work chat.
+    localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify({
+        origin: 'local',
+        tabId: 'work-tab-1',
+        messages: [{ id: 'w1', role: 'user', content: 'work notes' }],
+      }),
+    )
+    // Keep /chat/history pending so history never hydrates before reload.
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? new Promise(() => {}) : Promise.resolve({}),
+    )
+
+    const { unmount } = render(<ChatPanel />)
+    fireEvent.click(screen.getByTestId('new-tab-button'))
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'my private note' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const firstSend = sent().at(-1)!
+    expect(firstSend.tab_id).not.toBe('work-tab-1')
+
+    // Simulate reload before history arrives.
+    unmount()
+    mockSend.mockClear()
+    render(<ChatPanel />)
+    expect(screen.getAllByText('my private note').length).toBeGreaterThanOrEqual(1)
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'follow up' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const afterReload = sent().at(-1)!
+    expect(afterReload.tab_id).toBe(firstSend.tab_id)
+    expect(afterReload.tab_id).not.toBe('work-tab-1')
+  })
+
+  it('rescues a touched cached chat deleted on another device with a fresh ID, and preserves server renames when sending early', async () => {
+    // Part 1: cached opening chat was deleted on another device (missing from /chat/history).
+    localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify({
+        origin: 'local',
+        tabId: 'deleted-elsewhere',
+        messages: [{ id: 'old-1', role: 'user', content: 'cached question' }],
+      }),
+    )
+    let arrive = (_: unknown) => {}
+    const late1 = new Promise((resolve) => { arrive = resolve })
+    mockGet.mockImplementation((path: string) => path === '/chat/history' ? late1 : Promise.resolve({}))
+
+    const first = render(<ChatPanel />)
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'unsent draft to rescue' } })
+    await act(async () => arrive({
+      active_tab_id: 'other-tab',
+      tabs: [{ id: 'other-tab', name: 'Other', messages: [{ id: 'o1', role: 'user', content: 'other msg' }] }],
+    }))
+    // Sending now must use a brand new ID, never the deleted server tab ID, and keep cached + new messages.
+    expect(screen.getByTestId('chat-input')).toHaveValue('unsent draft to rescue')
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const rescuedSend = sent().at(-1)!
+    expect(rescuedSend.tab_id).not.toBe('deleted-elsewhere')
+    expect(rescuedSend.tab_id).not.toBe('other-tab')
+    expect(rescuedSend.messages.map((m) => m.content)).toEqual(['cached question', 'unsent draft to rescue'])
+    first.unmount()
+
+    // Part 2: cached opening chat WAS renamed on the server; sending early must preserve the server custom name.
+    vi.clearAllMocks()
+    localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify({
+        origin: 'local',
+        tabId: 'renamed-tab',
+        messages: [{ id: 'r1', role: 'user', content: 'initial auto title' }],
+      }),
+    )
+    let arrive2 = (_: unknown) => {}
+    const late2 = new Promise((resolve) => { arrive2 = resolve })
+    mockGet.mockImplementation((path: string) => path === '/chat/history' ? late2 : Promise.resolve({}))
+
+    render(<ChatPanel />)
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'quick follow up' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    await act(async () => arrive2({
+      active_tab_id: 'renamed-tab',
+      tabs: [{
+        id: 'renamed-tab',
+        name: 'Custom Server Title',
+        updatedAt: '2020-01-01T00:00:00.000Z',
+        messages: [{ id: 'r1', role: 'user', content: 'initial auto title' }],
+      }],
+    }))
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    expect(screen.getByTestId('tab-renamed-tab')).toHaveTextContent('Custom Server Title')
+  })
+
+  it('stopping a 3-turn multi-AI conversation routes a late token without model to the 3rd bubble, not the 1st', () => {
+    const { rerender } = render(<ChatPanel />)
+    const frame = (f: Record<string, unknown>) => {
+      last = f
+      rerender(<ChatPanel />)
+    }
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'debate this' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const ask = sent()[0]
+    const replyId = ask.assistant_message_id
+
+    // Turn 1 (reuses replyId), Turn 2 (replyId-2), Turn 3 (replyId-3).
+    frame({ type: 'multi_ai_turn_start', tab_id: ask.tab_id, data: { model: 'claude', round: 1, message_id: replyId } })
+    frame({ type: 'token', tab_id: ask.tab_id, reply_id: replyId, model: 'claude', data: 'Turn one.' })
+    frame({ type: 'multi_ai_turn_end', tab_id: ask.tab_id, data: { model: 'claude', round: 1 } })
+
+    frame({ type: 'multi_ai_turn_start', tab_id: ask.tab_id, data: { model: 'gemini', round: 2, message_id: `${replyId}-2` } })
+    frame({ type: 'token', tab_id: ask.tab_id, reply_id: replyId, model: 'gemini', data: 'Turn two.' })
+    frame({ type: 'multi_ai_turn_end', tab_id: ask.tab_id, data: { model: 'gemini', round: 2 } })
+
+    frame({ type: 'multi_ai_turn_start', tab_id: ask.tab_id, data: { model: 'claude', round: 3, message_id: `${replyId}-3` } })
+    frame({ type: 'token', tab_id: ask.tab_id, reply_id: replyId, model: 'claude', data: 'Turn three' })
+
+    // User stops during turn 3, then a late token arrives without model or message_id.
+    fireEvent.click(screen.getByTestId('chat-stop-btn'))
+    frame({ type: 'token', tab_id: ask.tab_id, reply_id: replyId, data: ' tail.' })
+
+    expect(screen.getByText('Turn one.')).toBeInTheDocument()
+    expect(screen.getByText('Turn two.')).toBeInTheDocument()
+    expect(screen.getByText('Turn three tail.')).toBeInTheDocument()
+  })
 })
 
 describe('ChatPanel while a reply is running', () => {

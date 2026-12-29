@@ -1049,6 +1049,10 @@ async def call_model(
                     tab_id=tab_id,
                     model=provider,
                     plan=plan_text,
+                    model_id=model_id,
+                    claude_tier=claude_tier,
+                    claude_pathway=claude_pathway,
+                    gemini_pathway=gemini_pathway,
                 )
                 await websocket.send_json({
                     "type": "plan_banner",
@@ -1933,6 +1937,7 @@ class _TerminalTrackingWS:
         # A group reply writes several bubbles, each saved on its own.
         self._reply_id = reply_id
         self.bubbles: list[dict] = []
+        self._active_bubble_id: str = ""
         self.terminal_sent: bool = False
         # How the reply ended: done, stopped or an error. Kept even when no
         # screen was there to hear it, for the next one that joins.
@@ -2053,6 +2058,13 @@ class _TerminalTrackingWS:
                 bubble["text"] += chunk
                 break
 
+    def _bubble_id_for(self, data: dict) -> str:
+        model = data.get("model")
+        for bubble in reversed(self.bubbles):
+            if bubble["model"] == model or not model:
+                return bubble.get("id") or self._active_bubble_id
+        return self._active_bubble_id
+
     def _open_bubble(self, data: dict) -> dict:
         """Name a group reply's bubble, so every device and the saved copy agree."""
         info = data.get("data")
@@ -2063,6 +2075,7 @@ class _TerminalTrackingWS:
         if self._reply_id:
             bubble_id = self._reply_id if number == 1 else f"{self._reply_id}-{number}"
         self.bubbles.append({"model": info["model"], "id": bubble_id, "text": ""})
+        self._active_bubble_id = bubble_id
         return {**data, "data": {**info, "message_id": bubble_id}} if bubble_id else data
 
     def _record_execution_provider(self, actor: object) -> None:
@@ -2096,6 +2109,10 @@ class _TerminalTrackingWS:
                 chunk = data.get("data")
                 if isinstance(chunk, str) and chunk:
                     self._collect(data, chunk)
+                if self._active_bubble_id and "message_id" not in data:
+                    bubble_id = self._bubble_id_for(data)
+                    if bubble_id:
+                        data = {**data, "message_id": bubble_id}
             elif msg_type == "multi_ai_turn_start":
                 data = self._open_bubble(data)
             elif msg_type == "tool_use":
@@ -2611,11 +2628,29 @@ async def chat_websocket(websocket: WebSocket):
         }
         if not approved and _accepts_kwarg(call_model, "force_plan_mode"):
             options["force_plan_mode"] = True
-        extras = {
-            "model_id": _resolve_ws_model_id(None, provider),
-            "gemini_pathway": _resolve_ws_gemini_pathway(None),
-            "claude_pathway": _resolve_ws_claude_pathway(None),
+        saved_model_id = (
+            plan["model_id"]
+            if "model_id" in plan and plan["model_id"] is not None
+            else _resolve_ws_model_id(None, provider)
+        )
+        saved_gemini_pathway = (
+            plan["gemini_pathway"]
+            if "gemini_pathway" in plan and plan["gemini_pathway"] is not None
+            else _resolve_ws_gemini_pathway(None)
+        )
+        saved_claude_pathway = (
+            plan["claude_pathway"]
+            if "claude_pathway" in plan and plan["claude_pathway"] is not None
+            else _resolve_ws_claude_pathway(None)
+        )
+        saved_claude_tier = str(plan.get("claude_tier") or "")
+        extras: dict[str, Any] = {
+            "model_id": saved_model_id,
+            "gemini_pathway": saved_gemini_pathway,
+            "claude_pathway": saved_claude_pathway,
         }
+        if saved_claude_tier:
+            extras["claude_tier"] = saved_claude_tier
         for key, value in extras.items():
             if _accepts_kwarg(call_model, key) and (key != "model_id" or value is not None):
                 options[key] = value

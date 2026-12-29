@@ -703,3 +703,70 @@ def test_one_on_one_with_time_possessives_and_natural_next_queries(monkeypatch):
     # Bare "Next Steps" and "Upcoming Releases" must never strip "next"/"upcoming".
     assert isinstance(agent_context._pick("Next Steps", coming), str)
     assert isinstance(agent_context._pick("Upcoming Releases", coming), str)
+    assert agent_context._pick("my next one", coming)[0] is standup_today
+    assert agent_context._pick("my next one with Sam", coming)[0] is sam_call
+
+
+def test_morning_24h_times_never_match_evening_or_midnight():
+    from services import agent_context
+
+    alex = {"displayName": "Alex", "email": "alex@corp.example"}
+
+    def at(hour, minute, summary):
+        return (
+            {"summary": summary, "start": {"dateTime": datetime(2027, 6, 5, hour, minute).astimezone().isoformat()}},
+            [alex],
+        )
+
+    late_ten = at(22, 0, "Private 10pm")
+    morning_ten = at(10, 0, "Morning 10am")
+    assert isinstance(agent_context._pick("Alex 10:00", [late_ten]), str)
+    assert agent_context._pick("Alex 10:00", [late_ten, morning_ten])[0]["summary"] == "Morning 10am"
+    assert agent_context._pick("Alex 10pm", [late_ten, morning_ten])[0]["summary"] == "Private 10pm"
+    assert agent_context._pick("Alex 10:00pm", [late_ten, morning_ten])[0]["summary"] == "Private 10pm"
+    assert agent_context._pick("Alex 22:00", [late_ten, morning_ten])[0]["summary"] == "Private 10pm"
+
+    late_eleven = at(23, 30, "Private 11:30pm")
+    morning_eleven = at(11, 30, "Morning 11:30am")
+    assert isinstance(agent_context._pick("Alex 11:30", [late_eleven]), str)
+    assert agent_context._pick("Alex 11:30", [late_eleven, morning_eleven])[0]["summary"] == "Morning 11:30am"
+    assert agent_context._pick("Alex 11:30pm", [late_eleven, morning_eleven])[0]["summary"] == "Private 11:30pm"
+    assert agent_context._pick("Alex 23:30", [late_eleven, morning_eleven])[0]["summary"] == "Private 11:30pm"
+
+    midnight = at(0, 0, "Private midnight")
+    noon = at(12, 0, "Noon lunch")
+    assert isinstance(agent_context._pick("Alex 12:00", [midnight]), str)
+    assert agent_context._pick("Alex 12:00", [midnight, noon])[0]["summary"] == "Noon lunch"
+    assert agent_context._pick("Alex 12am", [midnight, noon])[0]["summary"] == "Private midnight"
+    assert agent_context._pick("Alex 00:00", [midnight, noon])[0]["summary"] == "Private midnight"
+
+    evening_nine = at(21, 0, "Private 9pm")
+    assert isinstance(agent_context._pick("Alex 9:00", [evening_nine]), str)
+
+
+def test_next_prefix_never_consumes_one_medical_or_next_steps():
+    from services import agent_context
+
+    alex = {"displayName": "Alex", "email": "alex@corp.example"}
+    local_tz = datetime.now().astimezone().tzinfo
+
+    def ev(day, hour, summary, guests=()):
+        return (
+            {"summary": summary, "start": {"dateTime": datetime(2027, 1, day, hour, 0, tzinfo=local_tz).isoformat()}},
+            list(guests),
+        )
+
+    private_med = ev(4, 9, "Private medical appointment", [alex])
+    one_med = ev(4, 11, "One Medical appointment", [alex])
+    med_leave = ev(4, 10, "Medical leave: Alex (confidential)", [alex])
+    terminate = ev(4, 14, "Steps to terminate Alex", [alex])
+
+    assert agent_context._pick("One Medical appointment", [private_med, one_med])[0]["summary"] == "One Medical appointment"
+    assert agent_context._pick("next One Medical appointment", [private_med, one_med])[0]["summary"] == "One Medical appointment"
+    assert agent_context._pick("my next One Medical appointment", [private_med, one_med])[0]["summary"] == "One Medical appointment"
+    assert agent_context._pick("my next One Medical", [med_leave]) == agent_context._NOT_FOUND
+    assert agent_context._pick("our next steps", [terminate]) == agent_context._NOT_FOUND
+    assert agent_context._pick("the next steps with Alex", [terminate]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Next Steps", [terminate]) == agent_context._NOT_FOUND
+    next_steps = ev(5, 10, "Next Steps", [alex])
+    assert agent_context._pick("Next Steps", [terminate, next_steps])[0]["summary"] == "Next Steps"

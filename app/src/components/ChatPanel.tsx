@@ -101,10 +101,6 @@ function getChatCacheKeyForOrigin(origin: string): string {
   return origin === 'local' ? CHAT_CACHE_KEY : `${CHAT_CACHE_PREFIX}${origin}`
 }
 
-function getChatCacheTabIdKeyForOrigin(origin: string): string {
-  return `${CHAT_CACHE_PREFIX}tabId:${origin}`
-}
-
 function clearAllChatCacheKeys(): void {
   if (isDemoMode() || typeof localStorage === 'undefined') return
   try {
@@ -580,6 +576,8 @@ function mergeServerHistoryTabs(
   serverTabs: ChatTab[],
   closedTabIds: Record<string, string>,
   streamingByTab: Record<string, boolean>,
+  renamedHere?: Set<string>,
+  archivedHere?: Set<string>,
 ): ChatTab[] {
   const localById = new Map(localTabs.map(t => [t.id, t]))
   const merged: ChatTab[] = []
@@ -596,20 +594,34 @@ function mergeServerHistoryTabs(
       })
       continue
     }
-    if (streamingByTab[srvTab.id]) {
-      // Do not clobber an actively streaming local tab.
-      merged.push(localTab)
-      continue
-    }
-    const mergedMessages = mergeTabMessages(localTab.messages, srvTab.messages ?? [])
     const srvTime = srvTab.updatedAt ? new Date(srvTab.updatedAt).getTime() : 0
     const localTime = localTab.updatedAt ? new Date(localTab.updatedAt).getTime() : 0
     const useLocalMeta = localTime > srvTime
+    const srvHasCustomName = Boolean(srvTab.name?.trim() && srvTab.name.trim() !== 'New Chat')
+    const mergedName = renamedHere
+      ? (renamedHere.has(srvTab.id)
+          ? localTab.name
+          : (srvHasCustomName ? srvTab.name : (localTab.name || srvTab.name)))
+      : (useLocalMeta ? localTab.name : (srvTab.name || localTab.name))
+    const mergedArchived = archivedHere
+      ? (archivedHere.has(srvTab.id) ? localTab.archived : (srvTab.archived ?? localTab.archived))
+      : (useLocalMeta ? localTab.archived : (srvTab.archived ?? localTab.archived))
+    if (streamingByTab[srvTab.id]) {
+      // Do not clobber an actively streaming local tab's messages, while still
+      // preserving a server-side custom rename or archive flag unless changed locally.
+      merged.push({
+        ...localTab,
+        name: mergedName,
+        archived: mergedArchived,
+      })
+      continue
+    }
+    const mergedMessages = mergeTabMessages(localTab.messages, srvTab.messages ?? [])
     merged.push({
       ...srvTab,
       ...localTab,
-      name: useLocalMeta ? localTab.name : (srvTab.name || localTab.name),
-      archived: useLocalMeta ? localTab.archived : (srvTab.archived ?? localTab.archived),
+      name: mergedName,
+      archived: mergedArchived,
       updatedAt: useLocalMeta ? localTab.updatedAt : (srvTab.updatedAt ?? localTab.updatedAt),
       messages: mergedMessages,
     })
@@ -1583,11 +1595,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // First paint reads cached messages from localStorage (scoped by Mac origin)
   // so the panel is never blank, then hydrateChatHistory below fetches the
   // authoritative copy from the server and replaces it.
-  // Tracks a temporary random ID created for a cached opening tab when no
-  // saved server tab ID was persisted in localStorage yet, so typing a draft
-  // before /chat/history arrives re-points to the matching server tab instead
-  // of forking a duplicate chat.
+  // Tracks the opening tab loaded from localStorage cache (either with its
+  // saved server tabId or a temporary ID for legacy bare-array caches) so
+  // takeSavedChats can merge it cleanly, rescue drafts/messages under a fresh
+  // ID if the cached tab was deleted on another device, or re-point legacy
+  // bare-array caches to the matching server tab.
   const cachedOpeningTabIdRef = useRef<string | null>(null)
+  const cachedOpeningHadSavedIdRef = useRef(false)
   const [tabs, setTabs] = useState<ChatTab[]>(() => {
     try {
       const origin = getActiveChatCacheOrigin()
@@ -1597,23 +1611,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       const cacheKey = getChatCacheKeyForOrigin(origin)
       const saved = safeChatLsGet(cacheKey)
       let msgs: Message[] = []
-      let savedTabId: string | null = safeChatLsGet(getChatCacheTabIdKeyForOrigin(origin))
+      let savedTabId: string | null = null
       if (saved) {
         const parsed = JSON.parse(saved)
-        if (origin === 'local') {
-          if (Array.isArray(parsed)) {
-            msgs = normalizeMessages(parsed)
-          } else if (
-            parsed &&
-            typeof parsed === 'object' &&
-            parsed.origin === 'local' &&
-            Array.isArray(parsed.messages)
-          ) {
-            msgs = normalizeMessages(parsed.messages)
-            if (typeof parsed.tabId === 'string' && parsed.tabId.trim()) {
-              savedTabId = parsed.tabId.trim()
-            }
-          }
+        if (origin === 'local' && Array.isArray(parsed)) {
+          msgs = normalizeMessages(parsed)
         } else if (
           parsed &&
           typeof parsed === 'object' &&
@@ -1629,8 +1631,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         }
       }
       const tabId = savedTabId && savedTabId.trim() ? savedTabId.trim() : genId()
-      if (!savedTabId && msgs.length > 0) {
+      if (savedTabId || msgs.length > 0) {
         cachedOpeningTabIdRef.current = tabId
+        cachedOpeningHadSavedIdRef.current = Boolean(savedTabId)
       }
       const firstTab: ChatTab = { id: tabId, name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
@@ -2103,6 +2106,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // Chats started or written in since this screen opened, before or after the
   // saved ones arrived.
   const usedHereRef = useRef<Set<string>>(new Set())
+  const renamedHereRef = useRef<Set<string>>(new Set())
+  const archivedHereRef = useRef<Set<string>>(new Set())
+  // Alias map from an old deleted cached tab ID to its rescued fresh ID so
+  // any in-flight WebSocket frames tagged with the old tab_id still land cleanly.
+  const rekeyedTabIdRef = useRef<Record<string, string>>({})
   const draftsRef = useRef<{ writing: boolean; tabIds: string[] }>({ writing: false, tabIds: [] })
   draftsRef.current = { writing: Boolean(input || pendingImage || pendingAttachment), tabIds: Object.keys(draftByTab) }
 
@@ -2113,17 +2121,107 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
    */
   const takeSavedChats = useCallback((data: ChatHistoryPayload, picksBefore: number) => {
     const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
-    if (serverTabs.length === 0) return
     const { writing, tabIds } = draftsRef.current
     const open = activeTabIdRef.current
     const cachedOpeningId = cachedOpeningTabIdRef.current
+    const cachedOpeningHadSavedId = cachedOpeningHadSavedIdRef.current
     cachedOpeningTabIdRef.current = null
-    // If the opening tab was hydrated from cached messages under a temporary
-    // random ID (no saved tabId yet) and the user only typed a draft without
-    // sending/renaming/archiving, re-point it to the matching server tab
-    // instead of forking a duplicate chat.
+    cachedOpeningHadSavedIdRef.current = false
+    const used = new Set([...usedHereRef.current, ...tabIds, ...(writing ? [open] : [])])
+
+    const moveRecordKey = <T,>(rec: Record<string, T>, from: string, to: string): Record<string, T> => {
+      if (!(from in rec)) return rec
+      const next = { ...rec, [to]: rec[from] }
+      delete next[from]
+      return next
+    }
+
+    // If the opening tab was loaded from cache with a saved server tab ID that
+    // is missing from serverTabs (deleted on another device or never saved),
+    // and the user already typed a draft or sent a message in it, rescue it
+    // under a fresh tab ID so the server's deleted-tab tombstone never drops it.
+    let rescuedOldId: string | null = null
+    let rescuedNewId: string | null = null
+    let effectiveOpen = open
+    const cachedInServer = Boolean(cachedOpeningId && serverTabs.some(t => t.id === cachedOpeningId))
+    if (
+      cachedOpeningId &&
+      cachedOpeningHadSavedId &&
+      !cachedInServer &&
+      !(cachedOpeningId in closedTabIdsRef.current) &&
+      used.has(cachedOpeningId)
+    ) {
+      const freshId = genId()
+      rescuedOldId = cachedOpeningId
+      rescuedNewId = freshId
+      rekeyedTabIdRef.current[cachedOpeningId] = freshId
+      used.delete(cachedOpeningId)
+      used.add(freshId)
+      if (usedHereRef.current.has(cachedOpeningId)) {
+        usedHereRef.current.delete(cachedOpeningId)
+        usedHereRef.current.add(freshId)
+      }
+      if (renamedHereRef.current.has(cachedOpeningId)) {
+        renamedHereRef.current.delete(cachedOpeningId)
+        renamedHereRef.current.add(freshId)
+      }
+      if (archivedHereRef.current.has(cachedOpeningId)) {
+        archivedHereRef.current.delete(cachedOpeningId)
+        archivedHereRef.current.add(freshId)
+      }
+      setDraftByTab(prev => moveRecordKey(prev, cachedOpeningId, freshId))
+      streamingByTabRef.current = moveRecordKey(streamingByTabRef.current, cachedOpeningId, freshId)
+      setStreamingByTab(prev => moveRecordKey(prev, cachedOpeningId, freshId))
+      queuedByTabRef.current = moveRecordKey(queuedByTabRef.current, cachedOpeningId, freshId)
+      setQueuedByTab(prev => moveRecordKey(prev, cachedOpeningId, freshId))
+      awaitingServerByTabRef.current = moveRecordKey(awaitingServerByTabRef.current, cachedOpeningId, freshId)
+      setAwaitingServerByTab(prev => moveRecordKey(prev, cachedOpeningId, freshId))
+      setProgressByTab(prev => moveRecordKey(prev, cachedOpeningId, freshId))
+      modelByTabRef.current = moveRecordKey(modelByTabRef.current, cachedOpeningId, freshId)
+      setModelByTab(prev => moveRecordKey(prev, cachedOpeningId, freshId))
+      setBackendByTab(prev => moveRecordKey(prev, cachedOpeningId, freshId))
+      setHistoryTrimNoticeByTab(prev => moveRecordKey(prev, cachedOpeningId, freshId))
+      setPlanToAnswer(prev => moveRecordKey(prev, cachedOpeningId, freshId))
+      replyIdByTabRef.current = moveRecordKey(replyIdByTabRef.current, cachedOpeningId, freshId)
+      currentBubbleIdByTabRef.current = moveRecordKey(currentBubbleIdByTabRef.current, cachedOpeningId, freshId)
+      bubbleIdByModelByTabRef.current = moveRecordKey(bubbleIdByModelByTabRef.current, cachedOpeningId, freshId)
+      turnQueuesRef.current = moveRecordKey(turnQueuesRef.current, cachedOpeningId, freshId)
+      receivedAnyServerEventByTabRef.current = moveRecordKey(receivedAnyServerEventByTabRef.current, cachedOpeningId, freshId)
+      if (pendingCancelAcksRef.current.has(cachedOpeningId)) {
+        pendingCancelAcksRef.current.set(freshId, pendingCancelAcksRef.current.get(cachedOpeningId)!)
+        pendingCancelAcksRef.current.delete(cachedOpeningId)
+      }
+      if (rejoinTimersRef.current[cachedOpeningId]) {
+        clearTimeout(rejoinTimersRef.current[cachedOpeningId])
+        delete rejoinTimersRef.current[cachedOpeningId]
+      }
+      if (open === cachedOpeningId) {
+        effectiveOpen = freshId
+        activeTabIdRef.current = freshId
+      }
+    }
+
+    if (serverTabs.length === 0) {
+      if (rescuedOldId && rescuedNewId) {
+        setTabs(prev => prev.map(t => t.id === rescuedOldId ? { ...t, id: rescuedNewId! } : t))
+        if (effectiveOpen !== open) {
+          setActiveTabId(effectiveOpen)
+        }
+      }
+      return
+    }
+
+    // If the opening tab was hydrated from legacy cached messages under a
+    // temporary random ID (no saved tabId yet) and the user only typed a draft
+    // without sending/renaming/archiving, re-point it to the matching server
+    // tab instead of forking a duplicate chat.
     let matchedCachedServerId: string | null = null
-    if (cachedOpeningId && open === cachedOpeningId && !usedHereRef.current.has(open)) {
+    if (
+      cachedOpeningId &&
+      !cachedOpeningHadSavedId &&
+      open === cachedOpeningId &&
+      !usedHereRef.current.has(open)
+    ) {
       const openTab = tabsRef.current.find(t => t.id === open)
       const cachedMsgIds = new Set((openTab?.messages ?? []).map(m => m.id).filter(Boolean))
       if (cachedMsgIds.size > 0) {
@@ -2134,7 +2232,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         }
       }
     }
-    const used = new Set([...usedHereRef.current, ...tabIds, ...(writing ? [open] : [])])
     if (matchedCachedServerId) {
       used.delete(open)
       setDraftByTab(prev => {
@@ -2144,15 +2241,30 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         return next
       })
     }
-    setTabs(prev => mergeServerHistoryTabs(
-      prev.filter(t => used.has(t.id)), serverTabs, closedTabIdsRef.current, streamingByTabRef.current,
-    ))
+    setTabs(prev => {
+      const normalizedPrev = rescuedOldId && rescuedNewId
+        ? prev.map(t => t.id === rescuedOldId ? { ...t, id: rescuedNewId! } : t)
+        : prev
+      return mergeServerHistoryTabs(
+        normalizedPrev.filter(t => used.has(t.id)),
+        serverTabs,
+        closedTabIdsRef.current,
+        streamingByTabRef.current,
+        renamedHereRef.current,
+        archivedHereRef.current,
+      )
+    })
     if (matchedCachedServerId) {
       setActiveTabId(matchedCachedServerId)
       return
     }
     const isThere = (id?: string) => Boolean(id) && !(id! in closedTabIdsRef.current) && (used.has(id!) || serverTabs.some(t => t.id === id))
-    if (isThere(open) && (used.has(open) || picksRef.current !== picksBefore)) return
+    if (isThere(effectiveOpen) && (used.has(effectiveOpen) || picksRef.current !== picksBefore)) {
+      if (effectiveOpen !== open) {
+        setActiveTabId(effectiveOpen)
+      }
+      return
+    }
     setActiveTabId(isThere(data.active_tab_id) ? data.active_tab_id! : (serverTabs.find(t => isThere(t.id)) ?? serverTabs[0]).id)
   }, [])
 
@@ -2166,6 +2278,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     bubbleIdByModelByTabRef.current = {}
     pendingCancelAcksRef.current.clear()
     usedHereRef.current.clear()
+    renamedHereRef.current.clear()
+    archivedHereRef.current.clear()
+    rekeyedTabIdRef.current = {}
     setPlanToAnswer({})
     setReconnecting(false)
   }, [])
@@ -2551,7 +2666,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         if (isStaleRejoinFetch()) return
         const saved = (Array.isArray(data?.tabs) ? data.tabs : []).filter(t => t.id === tabId)
         endTurn(tabId)
-        setTabs(prev => mergeServerHistoryTabs(prev, [...prev.filter(t => t.id !== tabId), ...saved], closedTabIdsRef.current, {})
+        setTabs(prev => mergeServerHistoryTabs(
+          prev,
+          [...prev.filter(t => t.id !== tabId), ...saved],
+          closedTabIdsRef.current,
+          {},
+          renamedHereRef.current,
+          archivedHereRef.current,
+        )
           .sort((a, b) => prev.findIndex(t => t.id === a.id) - prev.findIndex(t => t.id === b.id))
           .map(t => t.id !== tabId ? t : {
             ...t,
@@ -2606,8 +2728,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
     if (lastMessage.type === 'rejoin') {
       processedMessageRef.current = lastMessage
+      const rawRejoinTabId = lastMessage.tab_id ?? ''
+      const rejoinTabId = rawRejoinTabId ? (rekeyedTabIdRef.current[rawRejoinTabId] ?? rawRejoinTabId) : ''
       handleRejoin(
-        lastMessage.tab_id ?? '',
+        rejoinTabId,
         lastMessage.data as unknown as Parameters<typeof handleRejoin>[1],
         (lastMessage as unknown as { reply_id?: string }).reply_id,
       )
@@ -2616,7 +2740,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
     // Route streaming frames to their owning tab. Frames tagged with a tab_id
     // go to that tab's messages and per-tab state regardless of which tab is visible.
-    const messageTabId = (lastMessage as unknown as { tab_id?: string }).tab_id
+    const rawMessageTabId = (lastMessage as unknown as { tab_id?: string }).tab_id
+    const messageTabId = rawMessageTabId ? (rekeyedTabIdRef.current[rawMessageTabId] ?? rawMessageTabId) : undefined
     const currentActiveTabId = activeTabIdRef.current
     const targetTabId = messageTabId || currentActiveTabId
     const isForActiveTab = !messageTabId || messageTabId === currentActiveTabId
@@ -2636,17 +2761,44 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       const cancelled = (lastMessage as unknown as { cancelled?: boolean }).cancelled === true
       if (lastMessage.type === 'token') {
         const tokenModel = (lastMessage as unknown as { model?: string }).model?.trim().toLowerCase()
-        const mappedId = tokenModel ? bubbleIdByModelByTabRef.current[targetTabId]?.get(tokenModel) : undefined
-        setMessagesForTab(targetTabId, prev => prev.map(m => {
-          const matches =
-            (mappedId && m.id === mappedId) ||
-            (tokenModel
-              ? (m.id === replyId || m.id.startsWith(`${replyId}-`)) && m.model?.trim().toLowerCase() === tokenModel
-              : m.id === replyId)
-          return matches
-            ? { ...m, content: (m.isError ? '' : m.content) + (lastMessage.data as string), isError: undefined }
-            : m
-        }))
+        const msgBubbleId = (lastMessage as unknown as { message_id?: string }).message_id
+        setMessagesForTab(targetTabId, prev => {
+          let targetIdx = -1
+          if (msgBubbleId) {
+            targetIdx = prev.findIndex(m => m.id === msgBubbleId)
+          }
+          if (targetIdx === -1 && tokenModel) {
+            for (let i = prev.length - 1; i >= 0; i--) {
+              const m = prev[i]
+              if (
+                m.role === 'assistant' &&
+                (m.id === replyId || m.id.startsWith(`${replyId}-`)) &&
+                m.model?.trim().toLowerCase() === tokenModel
+              ) {
+                targetIdx = i
+                break
+              }
+            }
+          }
+          if (targetIdx === -1) {
+            for (let i = prev.length - 1; i >= 0; i--) {
+              const m = prev[i]
+              if (
+                m.role === 'assistant' &&
+                (m.id === replyId || m.id.startsWith(`${replyId}-`))
+              ) {
+                targetIdx = i
+                break
+              }
+            }
+          }
+          if (targetIdx === -1) return prev
+          return prev.map((m, idx) =>
+            idx === targetIdx
+              ? { ...m, content: (m.isError ? '' : m.content) + (lastMessage.data as string), isError: undefined }
+              : m,
+          )
+        })
       } else if (lastMessage.type === 'tool_result') {
         const data = lastMessage.data as unknown as {
           id: string
@@ -4206,6 +4358,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               serverTabs,
               closedTabIdsRef.current,
               streamingByTabRef.current,
+              renamedHereRef.current,
+              archivedHereRef.current,
             ),
           )
         }
@@ -4372,18 +4526,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     try {
       const toSave = messages.map((m) => (m.imageUrl ? { ...m, imageUrl: undefined } : m))
       const cacheKey = getChatCacheKeyForOrigin(origin)
-      if (origin === 'local') {
-        safeChatLsSet(cacheKey, JSON.stringify(toSave))
-      } else {
-        safeChatLsSet(cacheKey, JSON.stringify({ origin, tabId: activeTabId, messages: toSave }))
-      }
-      if (historyHydrated && activeTabId) {
-        safeChatLsSet(getChatCacheTabIdKeyForOrigin(origin), activeTabId)
-      }
+      safeChatLsSet(cacheKey, JSON.stringify({ origin, tabId: activeTabId, messages: toSave }))
     } catch {
       /* quota exceeded, skip */
     }
-  }, [messages, activeTabId, historyHydrated])
+  }, [messages, activeTabId])
 
   useEffect(() => {
     if (!historyHydrated || isDemoMode()) return
@@ -5670,9 +5817,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return next
     })
     delete receivedAnyServerEventByTabRef.current[tabId]
-    if (nextActiveId !== activeTabId) {
+    if (tabId === activeTabId || nextActiveId !== activeTabId) {
       setReplyingTo(null)
       setShowGiphy(false)
+      setPendingImage(null)
+      setPendingAttachment(null)
       clearAllDoneGraceTimers()
     }
   }
@@ -5711,6 +5860,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const trimmed = newName.trim()
     if (!trimmed) return
     usedHereRef.current.add(tabId)
+    renamedHereRef.current.add(tabId)
     setTabs(prev =>
       prev.map(tab =>
         tab.id === tabId
@@ -5722,6 +5872,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const handleArchiveTab = (tabId: string, archived: boolean) => {
     usedHereRef.current.add(tabId)
+    archivedHereRef.current.add(tabId)
     if (archived && activeTabId === tabId) {
       const remainingUnarchived = tabs.filter(t => t.id !== tabId && !t.archived)
       if (remainingUnarchived.length > 0) {
@@ -5753,6 +5904,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         ])
         setInput('')
         setActiveTabId(newTab.id)
+        setReplyingTo(null)
+        setShowGiphy(false)
+        setPendingImage(null)
+        setPendingAttachment(null)
         return
       }
     }

@@ -63,16 +63,29 @@ class PlanModeStore:
         tab_id: str,
         model: str,
         plan: str = "",
+        model_id: Optional[str] = None,
+        claude_tier: str = "",
+        claude_pathway: Optional[str] = None,
+        gemini_pathway: Optional[str] = None,
     ) -> None:
         # A chat has one plan to answer. A newer one takes the older one's place.
         if tab_id:
             self._plans = {k: p for k, p in self._plans.items() if p["tab_id"] != tab_id}
-        self._plans[plan_id] = {
+        entry: dict = {
             "messages": messages,
             "tab_id": tab_id,
             "model": model,
             "plan": plan,
         }
+        if model_id is not None:
+            entry["model_id"] = model_id
+        if claude_tier:
+            entry["claude_tier"] = claude_tier
+        if claude_pathway is not None:
+            entry["claude_pathway"] = claude_pathway
+        if gemini_pathway is not None:
+            entry["gemini_pathway"] = gemini_pathway
+        self._plans[plan_id] = entry
 
     def came_with(self, plan_id: str, reply_id: str) -> None:
         """Remember which reply ended with this plan."""

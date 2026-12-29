@@ -5026,9 +5026,10 @@ class _MultiAiTurnWebSocket:
     collide inside a single bubble.
     """
 
-    def __init__(self, inner: WebSocket, model_tag: Optional[str] = None):
+    def __init__(self, inner: WebSocket, model_tag: Optional[str] = None, model: str = ""):
         self._inner = inner
         self._model_tag = model_tag
+        self._model = model
         self.collected_text: list[str] = []
         # Serialize writes so parallel tasks sharing the underlying
         # WebSocket never interleave partial JSON frames mid-send.
@@ -5065,6 +5066,9 @@ class _MultiAiTurnWebSocket:
         if isinstance(data, dict) and self._model_tag:
             if "model" not in data:
                 data = {**data, "model": self._model_tag}
+        elif isinstance(data, dict) and msg_type == "token" and self._model:
+            if "model" not in data:
+                data = {**data, "model": self._model}
         if self._write_lock is not None:
             async with self._write_lock:
                 await self._inner.send_json(data)
@@ -5168,7 +5172,7 @@ async def _run_multi_ai_turn(
         "data": {"phase": "speaking", "model": model, "round": round_index},
     })
 
-    proxy = _MultiAiTurnWebSocket(websocket)
+    proxy = _MultiAiTurnWebSocket(websocket, model=model)
     messages = [{"role": "user", "content": prompt}]
     try:
         if os.environ.get("YOUROS_MOCK_LLM"):

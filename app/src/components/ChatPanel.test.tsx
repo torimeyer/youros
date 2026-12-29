@@ -434,7 +434,8 @@ describe('ChatPanel', () => {
       fireEvent.click(heartButtons[0])
 
       // Check localStorage was updated with reaction
-      const saved = JSON.parse(localStorage.getItem('myos-chat-messages') || '[]')
+      const rawSaved = JSON.parse(localStorage.getItem('myos-chat-messages') || '[]')
+      const saved = Array.isArray(rawSaved) ? rawSaved : rawSaved.messages
       const msg = saved.find((m: { id: string }) => m.id === 'msg-1')
       expect(msg.reactions).toEqual({ '❤️': 1 })
     })
@@ -1310,7 +1311,8 @@ describe('ChatPanel', () => {
       const input = screen.getByTestId('chat-input')
       fireEvent.change(input, { target: { value: 'What does hand off mean?' } })
       fireEvent.keyDown(input, { key: 'Enter' })
-      const saved = JSON.parse(localStorage.getItem('myos-chat-messages') || '[]')
+      const rawSaved = JSON.parse(localStorage.getItem('myos-chat-messages') || '[]')
+      const saved = Array.isArray(rawSaved) ? rawSaved : rawSaved.messages
       expect(saved.at(-1).role).toBe('assistant')
       expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({assistant_message_id: saved.at(-1).id}))
     })

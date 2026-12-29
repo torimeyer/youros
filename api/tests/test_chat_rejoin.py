@@ -997,3 +997,118 @@ async def test_cancelling_group_broadcast_and_multi_ai_never_emits_bare_done(mon
     with pytest.raises(asyncio.CancelledError):
         await task2
     assert not any(f.get("type") == "done" and not f.get("cancelled") for f in ws2.sent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["plan_confirm", "plan_revise"])
+async def test_plan_preserves_saved_model_and_pathway_across_settings_changes(tmp_path, monkeypatch, action):
+    import routers.chat as router
+    from services.chat_history_store import ChatHistoryStore
+    from services.plan_mode_store import plan_mode_store
+
+    store = ChatHistoryStore(tmp_path / "chat_history.json")
+    captured: list[dict] = []
+
+    async def fake_stream_anthropic(messages, websocket, **kwargs):
+        captured.append({"stage": "propose", "kwargs": dict(kwargs)})
+        await websocket.send_json({"type": "token", "data": "<plan>Step 1: check config</plan>"})
+        return "<plan>Step 1: check config</plan>"
+
+    monkeypatch.setattr(router, "chat_history_store", store)
+    monkeypatch.setattr(router.chat_service, "stream_anthropic", fake_stream_anthropic)
+    monkeypatch.setattr(router, "remote_tools_allowed", lambda: True)
+    monkeypatch.delenv("YOUROS_MOCK_LLM", raising=False)
+
+    # 1. Propose a plan with explicit model_id, claude_tier, and pathways.
+    propose_ws = _AsyncFakeWS()
+    await router.call_model(
+        "claude",
+        [{"role": "user", "content": "Refactor the authentication service to support refresh tokens"}],
+        propose_ws,
+        tab_id="tab-saved",
+        plan_mode=True,
+        model_id="claude-opus-4-6",
+        claude_tier="opus",
+        claude_pathway="api",
+        gemini_pathway="cli",
+    )
+    banner = next(f for f in propose_ws.sent if f.get("type") == "plan_banner")
+    plan_id = banner["data"]["id"]
+
+    # 2. Change global default settings before Approve / Revise.
+    monkeypatch.setattr(router, "_resolve_ws_model_id", lambda raw, provider: "claude-sonnet-4-6")
+    monkeypatch.setattr(router, "_resolve_ws_claude_pathway", lambda raw: "cli")
+    monkeypatch.setattr(router, "_resolve_ws_gemini_pathway", lambda raw: "api")
+
+    answered: dict = {}
+
+    async def fake_call_model(provider, messages, websocket, **kwargs):
+        answered["provider"] = provider
+        answered["kwargs"] = dict(kwargs)
+        await websocket.send_json({"type": "token", "data": "OK"})
+        await websocket.send_json({"type": "done"})
+        return "OK"
+
+    monkeypatch.setattr(router, "call_model", fake_call_model)
+
+    screen = _AsyncFakeWS()
+    task = asyncio.create_task(router.chat_websocket(screen))
+    payload = {
+        "type": action,
+        "id": plan_id,
+        "tab_id": "tab-saved",
+        "assistant_message_id": "r-saved",
+    }
+    if action == "plan_revise":
+        payload["comment"] = "Keep it shorter"
+    await screen.inbox.put(payload)
+    await asyncio.sleep(0.05)
+    await screen.inbox.put(None)
+    await asyncio.wait_for(task, 2)
+
+    assert answered["provider"] == "claude"
+    assert answered["kwargs"]["model_id"] == "claude-opus-4-6"
+    assert answered["kwargs"]["claude_tier"] == "opus"
+    assert answered["kwargs"]["claude_pathway"] == "api"
+    assert answered["kwargs"]["gemini_pathway"] == "cli"
+
+
+@pytest.mark.asyncio
+async def test_multi_ai_turn_tags_tokens_with_model_and_message_id():
+    import routers.chat as router
+    from services.chat_providers import _MultiAiTurnWebSocket
+
+    # 1. _MultiAiTurnWebSocket tags tokens with model without exposing sequential errors.
+    inner = _AsyncFakeWS()
+    proxy = _MultiAiTurnWebSocket(inner, model="claude")
+    await proxy.send_json({"type": "token", "data": "hello "})
+    await proxy.send_json({"type": "token", "data": "world", "model": "gemini"})
+    await proxy.send_json({"type": "error", "data": "transient"})
+    await proxy.send_json({"type": "done"})
+    assert inner.sent == [
+        {"type": "token", "data": "hello ", "model": "claude"},
+        {"type": "token", "data": "world", "model": "gemini"},
+    ]
+
+    # 2. _TerminalTrackingWS attaches message_id for sequential and parallel multi-AI bubbles.
+    out = _AsyncFakeWS()
+    tracked = router._TerminalTrackingWS(out, tab_id="tab-multi", reply_id="a1")
+    await tracked.send_json({"type": "multi_ai_turn_start", "data": {"model": "claude", "round": 1}})
+    await tracked.send_json({"type": "token", "data": "Hi from Claude", "model": "claude"})
+    await tracked.send_json({"type": "multi_ai_turn_start", "data": {"model": "gemini", "round": 1}})
+    await tracked.send_json({"type": "token", "data": "Hi from Gemini", "model": "gemini"})
+    # Parallel broadcast interleaving: Claude token after Gemini bubble opened still routes to a1.
+    await tracked.send_json({"type": "token", "data": " more Claude", "model": "claude"})
+
+    tokens = [f for f in out.sent if f.get("type") == "token"]
+    assert [(t["model"], t["message_id"]) for t in tokens] == [
+        ("claude", "a1"),
+        ("gemini", "a1-2"),
+        ("claude", "a1"),
+    ]
+
+    # 3. Single-agent replies (no multi_ai_turn_start) do not inject message_id on tokens.
+    single_out = _AsyncFakeWS()
+    single = router._TerminalTrackingWS(single_out, tab_id="tab-1", reply_id="s1")
+    await single.send_json({"type": "token", "data": "solo"})
+    assert "message_id" not in single_out.sent[0]
