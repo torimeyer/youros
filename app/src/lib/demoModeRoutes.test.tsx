@@ -236,9 +236,9 @@ describe('Demo Mode route smoke test', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
-    expect(screen.getByText('Weekly release highlights')).toBeInTheDocument()
-    expect(screen.getByText('Webhook retry timing audit')).toBeInTheDocument()
-    expect(screen.getByText('Onboarding checklist copy')).toBeInTheDocument()
+    expect(screen.getByText('Pine & Peak booking calendar')).toBeInTheDocument()
+    expect(screen.getByText('Double-booking overlap review')).toBeInTheDocument()
+    expect(screen.getByText('Seasonal cabin rate check')).toBeInTheDocument()
     expect(screen.getByText('1 tool call')).toBeInTheDocument()
     expect(screen.queryByText('1 tool calls')).toBeNull()
     recallView.unmount()
@@ -254,8 +254,8 @@ describe('Demo Mode route smoke test', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
-    expect(screen.getByText('Companion status sync')).toBeInTheDocument()
-    expect(screen.getByText('Weekly workspace digest')).toBeInTheDocument()
+    expect(screen.getByText('Pine & Peak Cabins booking calendar')).toBeInTheDocument()
+    expect(screen.getByText('Cabin photo gallery & seasonal rates')).toBeInTheDocument()
     expect(screen.queryByText('No specs yet')).toBeNull()
     dashboardView.unmount()
 
@@ -286,7 +286,7 @@ describe('Demo Mode route smoke test', () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
     expect(screen.getByText('Agents working on shared items')).toBeInTheDocument()
-    expect(screen.getByText('CHANGELOG.md (release notes)')).toBeInTheDocument()
+    expect(screen.getByText('BookingCalendar.tsx (booking calendar)')).toBeInTheDocument()
     agentsView.unmount()
     useLocksStore.setState({ locks: [] })
 

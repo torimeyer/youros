@@ -243,9 +243,9 @@
 
     var MODEL_NAMES = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
     var MODEL_NOTES = {
-      claude: "Switched to Claude with your recent messages attached.",
-      codex: "Switched to Codex (ChatGPT plan) with your recent messages attached.",
-      gemini: "Switched to Gemini with your recent messages attached."
+      claude: "Switched to Claude with your Pine & Peak Cabins booking context attached.",
+      codex: "Continued in Codex (ChatGPT plan) with your Claude Code conversation attached.",
+      gemini: "Switched to Gemini with your Pine & Peak Cabins booking context attached."
     };
 
     function appendMessage(role, label, text) {
@@ -286,14 +286,14 @@
           appendMessage(
             "ai",
             activeModel,
-            "2 worktrees active: checkout-discounts (Claude Code, 4/4 tests passing) and checkout-tests (Gemini CLI, running edge cases). Review Gate has 1 check ready."
+            "2 Pine & Peak Cabins worktrees active: booking-calendar (Claude Code, 6/6 tests passing) and booking-tests (Claude Code, checking overlap edge cases). Codex Review Gate has 1 check ready."
           );
         } else if (promptKind === "codex") {
           appendMessage("user", null, "Ask Codex for a second opinion");
           appendMessage(
             "ai",
             "Codex",
-            "Second opinion: expiry comparison looks clean, and capping discount percent at 50 prevents negative totals. Ready to confirm in the Agents tab."
+            "Second opinion: caught an overlapping-date double-booking bug on Cedar Ridge. The updated range check blocks partial and full overlaps cleanly. Ready to confirm in the Agents tab."
           );
         }
       });
@@ -383,9 +383,9 @@
     var taskCounter = demo.querySelector("[data-phone-task-counter]");
     var addTaskBtn = demo.querySelector("[data-phone-add-task]");
     var sampleTasks = [
-      { title: "Verify iPhone QR pairing flow", pri: "P1" },
-      { title: "Export weekly usage CSV", pri: "P2" },
-      { title: "Check scoped secret proxy allowlist", pri: "P2" }
+      { title: "Test back-to-back checkout and check-in dates", pri: "P1" },
+      { title: "Confirm Cedar Ridge mobile calendar layout", pri: "P2" },
+      { title: "Run Pine & Peak booking regression suite", pri: "P2" }
     ];
     var sampleIdx = 0;
 
@@ -479,11 +479,11 @@
     var MORE_COPY = {
       dashboard: {
         title: "Dashboard",
-        body: "Morning summary: 2 active worktrees, 1 Codex review waiting for confirmation, and 2 open P1 tasks."
+        body: "Morning summary: Pine & Peak Cabins has 2 active worktrees, 1 Codex review waiting for confirmation, and 2 open P1 tasks."
       },
       specs: {
         title: "Specs",
-        body: "Read project specs and acceptance checklists synced live from your computer's ~/.youros/specs folder."
+        body: "Read Pine & Peak Cabins booking plans and acceptance checklists synced live from your computer's ~/.youros/specs folder."
       },
       recall: {
         title: "Older chats",

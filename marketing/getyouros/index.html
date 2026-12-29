@@ -21,7 +21,7 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
 <link rel="stylesheet" href="/styles.css?v=10">
-<script src="/site.js?v=7" defer></script>
+<script src="/site.js?v=8" defer></script>
 </head>
 <body>
 
@@ -228,19 +228,19 @@ cd ~/youros
                 </div>
 
                 <div class="phone-chat-log" data-phone-chat-log aria-live="polite">
-                  <div class="phone-bubble phone-bubble-user">Check promo code validation before we merge.</div>
+                  <div class="phone-bubble phone-bubble-user">Continue in Codex and check the Pine &amp; Peak booking calendar before we merge.</div>
                   <div class="phone-bubble phone-bubble-ai">
                     <span class="phone-bubble-meta">Claude</span>
-                    All 4 discount tests pass in the <code>checkout-discounts</code> worktree. Ready to record the commit when you approve.
+                    Codex caught an overlapping-date double-booking bug in Pine &amp; Peak Cabins. Fix added and 6/6 reservation tests pass in <code>booking-calendar</code>. Ready to commit when you approve.
                   </div>
                 </div>
 
                 <div class="phone-approval-card" data-phone-approval>
                   <div class="phone-approval-head">
                     <span class="phone-approval-tag" data-phone-approval-status>Approval required</span>
-                    <span class="phone-approval-tool">git_commit · checkout-discounts</span>
+                    <span class="phone-approval-tool">git_commit · booking-calendar</span>
                   </div>
-                  <p class="phone-approval-desc">Commit promo expiry check and 4 unit tests on branch <code>checkout-discounts</code>.</p>
+                  <p class="phone-approval-desc">Commit double-booking overlap fix and 6 reservation tests for Pine &amp; Peak Cabins on branch <code>booking-calendar</code>.</p>
                   <div class="phone-approval-actions" data-phone-approval-actions>
                     <button type="button" class="phone-btn phone-btn-approve" data-phone-approve>Approve</button>
                     <button type="button" class="phone-btn phone-btn-decline" data-phone-decline>Decline</button>
@@ -265,18 +265,18 @@ cd ~/youros
                 <div class="phone-agent-list">
                   <div class="phone-agent-card">
                     <div class="phone-agent-row">
-                      <strong>checkout-discounts</strong>
+                      <strong>booking-calendar</strong>
                       <span class="phone-status-dot is-green">Passing</span>
                     </div>
-                    <p class="phone-agent-meta">Claude Code · separate worktree · 4/4 tests green</p>
+                    <p class="phone-agent-meta">Claude Code · separate worktree · 6/6 tests green</p>
                   </div>
 
                   <div class="phone-agent-card">
                     <div class="phone-agent-row">
-                      <strong>checkout-tests</strong>
+                      <strong>booking-tests</strong>
                       <span class="phone-status-dot is-sky">Running</span>
                     </div>
-                    <p class="phone-agent-meta">Gemini CLI · separate worktree · edge-case checks</p>
+                    <p class="phone-agent-meta">Claude Code · separate worktree · overlap edge cases</p>
                   </div>
                 </div>
 
@@ -285,13 +285,13 @@ cd ~/youros
                     <span class="phone-review-title">Review Gate</span>
                     <span class="phone-review-badge" data-phone-review-badge>Reviewed by Codex · 1 check needs confirmation</span>
                   </div>
-                  <p class="phone-review-req">Requirement: Reject expired promo codes before checkout total.</p>
+                  <p class="phone-review-req">Requirement: Block overlapping dates so two guests cannot book the same cabin.</p>
 
                   <div class="phone-diff-box" data-phone-diff-view hidden>
-                    <div class="phone-diff-file">src/checkout/discounts.ts</div>
-                    <pre class="phone-diff-code"><span class="diff-del">- if (!code) return 0;</span>
-<span class="diff-add">+ if (!code || code.expiresAt &lt; now) return 0;</span>
-<span class="diff-ctx">  return Math.min(code.percent, 50);</span></pre>
+                    <div class="phone-diff-file">src/booking/availability.ts</div>
+                    <pre class="phone-diff-code"><span class="diff-del">- return existing.every(b =&gt; b.checkIn !== checkIn);</span>
+<span class="diff-add">+ return !existing.some(b =&gt; checkIn &lt; b.checkOut &amp;&amp; checkOut &gt; b.checkIn);</span>
+<span class="diff-ctx">  // Reject any overlapping reservation for the same cabin</span></pre>
                   </div>
 
                   <div class="phone-review-actions">
@@ -314,17 +314,17 @@ cd ~/youros
                 <div class="phone-task-list" data-phone-task-list>
                   <button type="button" class="phone-task-item" role="checkbox" aria-checked="false" data-phone-task-item>
                     <span class="phone-check" aria-hidden="true"></span>
-                    <span class="phone-task-text">Review checkout-discounts diff</span>
+                    <span class="phone-task-text">Review double-booking fix in booking-calendar</span>
                     <span class="phone-task-pri">P1</span>
                   </button>
                   <button type="button" class="phone-task-item" role="checkbox" aria-checked="false" data-phone-task-item>
                     <span class="phone-check" aria-hidden="true"></span>
-                    <span class="phone-task-text">Verify expired promo error copy</span>
+                    <span class="phone-task-text">Verify unavailable-dates alert on Pine &amp; Peak</span>
                     <span class="phone-task-pri">P1</span>
                   </button>
                   <button type="button" class="phone-task-item is-done" role="checkbox" aria-checked="true" data-phone-task-item>
                     <span class="phone-check" aria-hidden="true"></span>
-                    <span class="phone-task-text">Test the checkout webhook</span>
+                    <span class="phone-task-text">Build 3-cabin availability calendar UI</span>
                     <span class="phone-task-pri">P2</span>
                   </button>
                 </div>
@@ -411,7 +411,7 @@ cd ~/youros
 
                 <div class="phone-more-preview" data-phone-more-preview aria-live="polite">
                   <strong>Dashboard</strong>
-                  <p>Morning summary: 2 active worktrees, 1 Codex review waiting for confirmation, and 2 open P1 tasks.</p>
+                  <p>Morning summary: Pine &amp; Peak Cabins has 2 active worktrees, 1 Codex review waiting for confirmation, and 2 open P1 tasks.</p>
                 </div>
               </div>
             </div>

@@ -132,9 +132,10 @@ describe('ChatWorkspacePane', () => {
     expect(screen.getByTestId('chat-workspace-pane')).toHaveAttribute('aria-label', 'Steps & Files')
     expect(screen.getByTestId('workspace-tab-steps')).toBeTruthy()
     expect(screen.queryByTestId('workspace-steps-dot')).toBeNull()
+    expect(screen.getByText('No active steps yet')).toBeTruthy()
     expect(
       screen.getByText(
-        'No steps for this chat yet. Multi-step checklists and any plans, docs, images, or videos you click in chat will open here.'
+        'Multi-step checklists, plans, docs, images, and videos from this conversation appear here automatically.'
       )
     ).toBeTruthy()
 

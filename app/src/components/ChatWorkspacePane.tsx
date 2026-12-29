@@ -580,14 +580,46 @@ export function ChatWorkspacePane({
 
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {!activeFileTab ? (
-            stepsNode ? (
+            hasSteps && stepsNode ? (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{stepsNode}</div>
             ) : (
-              <div className="flex flex-1 items-center justify-center p-6 text-center">
-                <p className="max-w-xs text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                  No steps for this chat yet. Multi-step checklists and any plans, docs, images, or
-                  videos you click in chat will open here.
-                </p>
+              <div
+                data-testid="workspace-empty-state"
+                className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center"
+              >
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-200/70 text-slate-500 dark:bg-slate-800/80 dark:text-slate-400">
+                  <Icon name="checklist" size={20} />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                    No active steps yet
+                  </p>
+                  <p className="max-w-xs text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                    Multi-step checklists, plans, docs, images, and videos from this conversation
+                    appear here automatically.
+                  </p>
+                </div>
+                {tabs.length > 0 && (
+                  <div className="w-full max-w-xs space-y-1.5 text-left">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      Files in this chat ({tabs.length})
+                    </p>
+                    <div className="divide-y divide-slate-200/70 rounded-lg border border-slate-200/80 bg-white/80 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900/60">
+                      {tabs.map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => onSelectTab(tab.id)}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                        >
+                          <Icon name={iconNameForKind(tab.kind)} size={14} className="shrink-0 text-slate-400" />
+                          <span className="min-w-0 flex-1 truncate font-medium">{tab.name}</span>
+                          <Icon name="chevron_right" size={14} className="shrink-0 text-slate-400" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )
           ) : (

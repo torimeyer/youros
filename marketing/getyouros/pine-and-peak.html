@@ -1,0 +1,1288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pine &amp; Peak Cabins: Mountain Cabin Booking</title>
+<meta name="description" content="Book cozy mountain cabins at Pine &amp; Peak Cabins with real-time availability and automatic double-booking protection.">
+<style>
+  :root {
+    --bg: #f6f8f5;
+    --surface: #ffffff;
+    --surface-soft: #f0f4ef;
+    --border: #dce4da;
+    --border-strong: #bfd0bc;
+    --ink: #16261d;
+    --ink-muted: #516358;
+    --ink-subtle: #708277;
+    --pine: #1f4d36;
+    --pine-hover: #173b29;
+    --pine-soft: #e6f2eb;
+    --pine-mid: #2f6f4e;
+    --cedar: #b45309;
+    --cedar-soft: #fef3c7;
+    --danger: #b91c1c;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --success: #166534;
+    --success-bg: #ecfdf5;
+    --success-border: #a7f3d0;
+    --radius-lg: 18px;
+    --radius-md: 12px;
+    --radius-sm: 9px;
+    --shadow-card: 0 10px 30px rgba(22, 38, 29, 0.06), 0 1px 3px rgba(22, 38, 29, 0.04);
+    --shadow-active: 0 12px 26px rgba(31, 77, 54, 0.14);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.45;
+  }
+
+  .page {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .topbar {
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+
+  .topbar-inner {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 14px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    text-decoration: none;
+    color: var(--ink);
+  }
+
+  .brand-mark {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    background: linear-gradient(145deg, #1f4d36 0%, #2f6f4e 100%);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 4px 12px rgba(31, 77, 54, 0.22);
+    flex-shrink: 0;
+  }
+
+  .brand-name {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    display: block;
+    line-height: 1.15;
+  }
+
+  .brand-sub {
+    font-size: 12px;
+    color: var(--ink-muted);
+    display: block;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: var(--pine-soft);
+    color: var(--pine);
+    font-size: 12.5px;
+    font-weight: 600;
+    border: 1px solid #cce3d5;
+  }
+
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #16a34a;
+    box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18);
+  }
+
+  .main {
+    flex: 1;
+    max-width: 1120px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 28px 24px 36px;
+  }
+
+  .hero-strip {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    margin-bottom: 24px;
+    flex-wrap: wrap;
+  }
+
+  .hero-strip h1 {
+    margin: 0 0 6px;
+    font-size: clamp(26px, 3vw, 34px);
+    font-weight: 750;
+    letter-spacing: -0.03em;
+    color: var(--ink);
+  }
+
+  .hero-strip p {
+    margin: 0;
+    color: var(--ink-muted);
+    font-size: 15px;
+    max-width: 600px;
+  }
+
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(300px, 390px) minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+  }
+
+  .section-label {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-subtle);
+    margin: 0 0 12px;
+  }
+
+  .cabin-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .cabin-card {
+    width: 100%;
+    text-align: left;
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 16px;
+    cursor: pointer;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr);
+    gap: 14px;
+    align-items: center;
+    box-shadow: 0 2px 8px rgba(22, 38, 29, 0.03);
+    font: inherit;
+    color: inherit;
+  }
+
+  .cabin-card:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-1px);
+  }
+
+  .cabin-card.is-selected {
+    border-color: var(--pine);
+    background: linear-gradient(180deg, #ffffff 0%, #f7fbf8 100%);
+    box-shadow: var(--shadow-active);
+  }
+
+  .cabin-art {
+    width: 76px;
+    height: 76px;
+    border-radius: 13px;
+    overflow: hidden;
+    flex-shrink: 0;
+    border: 1px solid rgba(22, 38, 29, 0.08);
+  }
+
+  .cabin-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+
+  .cabin-name {
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+
+  .cabin-price {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--pine);
+    white-space: nowrap;
+  }
+
+  .cabin-price span {
+    font-weight: 500;
+    color: var(--ink-subtle);
+    font-size: 12px;
+  }
+
+  .cabin-desc {
+    margin: 0 0 8px;
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+
+  .cabin-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .cabin-tag {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    background: var(--surface-soft);
+    padding: 3px 8px;
+    border-radius: 999px;
+  }
+
+  .booking-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 22px 24px 24px;
+    box-shadow: var(--shadow-card);
+  }
+
+  .booking-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+
+  .booking-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 750;
+    letter-spacing: -0.02em;
+  }
+
+  .booking-subtitle {
+    margin: 2px 0 0;
+    font-size: 13.5px;
+    color: var(--ink-muted);
+  }
+
+  .month-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface-soft);
+    padding: 4px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+  }
+
+  .month-btn {
+    width: 32px;
+    height: 32px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink);
+    font-size: 16px;
+    font-weight: 700;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+
+  .month-btn:hover {
+    background: var(--surface);
+  }
+
+  .month-label {
+    min-width: 136px;
+    text-align: center;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .calendar-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--ink-muted);
+    margin-bottom: 14px;
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .legend-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+  }
+
+  .legend-swatch.is-selected {
+    background: var(--pine);
+    border-color: var(--pine);
+  }
+
+  .legend-swatch.is-range {
+    background: var(--pine-soft);
+    border-color: #9ec9b0;
+  }
+
+  .legend-swatch.is-unavailable {
+    background: #fee2e2;
+    border-color: #fca5a5;
+  }
+
+  .weekdays {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  .weekday {
+    text-align: center;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ink-subtle);
+    padding: 4px 0;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  .calendar-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 6px;
+    margin-bottom: 18px;
+  }
+
+  .day-cell {
+    position: relative;
+    height: 46px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
+  }
+
+  .day-cell:hover:not(.is-empty):not(.is-unavailable):not(.is-past) {
+    border-color: var(--pine);
+    background: var(--pine-soft);
+  }
+
+  .day-cell.is-empty {
+    border: 0;
+    background: transparent;
+    cursor: default;
+    pointer-events: none;
+  }
+
+  .day-cell.is-past {
+    background: #f5f7f5;
+    border-color: #e6ebe5;
+    color: #a3b1a8;
+    cursor: not-allowed;
+  }
+
+  .day-cell.is-unavailable {
+    background: #fef2f2;
+    border-color: #fecaca;
+    color: #b91c1c;
+    cursor: not-allowed;
+  }
+
+  .day-cell.is-unavailable .day-num {
+    text-decoration: line-through;
+    opacity: 0.85;
+  }
+
+  .day-cell.is-unavailable .day-sub {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: #b91c1c;
+    line-height: 1;
+    margin-top: 2px;
+  }
+
+  .day-cell.is-in-range {
+    background: var(--pine-soft);
+    border-color: #9ec9b0;
+    color: var(--pine);
+  }
+
+  .day-cell.is-edge {
+    background: var(--pine);
+    border-color: var(--pine);
+    color: #ffffff;
+    box-shadow: 0 4px 10px rgba(31, 77, 54, 0.24);
+  }
+
+  .day-cell.is-edge .day-sub {
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #d8f3dc;
+    line-height: 1;
+    margin-top: 2px;
+  }
+
+  .feedback {
+    border-radius: var(--radius-md);
+    padding: 13px 15px;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    font-size: 13.5px;
+  }
+
+  .feedback[hidden] {
+    display: none;
+  }
+
+  .feedback-error {
+    background: var(--danger-bg);
+    border: 1.5px solid var(--danger-border);
+    color: var(--danger);
+  }
+
+  .feedback-success {
+    background: var(--success-bg);
+    border: 1.5px solid var(--success-border);
+    color: var(--success);
+  }
+
+  .feedback-title {
+    font-weight: 750;
+    display: block;
+    margin-bottom: 2px;
+  }
+
+  .feedback-body {
+    margin: 0;
+    opacity: 0.92;
+  }
+
+  .summary-box {
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 16px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .summary-item-label {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-subtle);
+    margin-bottom: 3px;
+  }
+
+  .summary-item-val {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .booking-form-row {
+    display: flex;
+    gap: 12px;
+    align-items: flex-end;
+    flex-wrap: wrap;
+  }
+
+  .field {
+    flex: 1 1 200px;
+  }
+
+  .field label {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    margin-bottom: 5px;
+  }
+
+  .field input {
+    width: 100%;
+    height: 44px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    padding: 0 13px;
+    font: inherit;
+    font-size: 14.5px;
+    color: var(--ink);
+  }
+
+  .field input:focus {
+    outline: 2px solid rgba(31, 77, 54, 0.25);
+    border-color: var(--pine);
+  }
+
+  .reserve-btn {
+    height: 44px;
+    padding: 0 24px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--pine);
+    color: #ffffff;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 6px 16px rgba(31, 77, 54, 0.24);
+    transition: background 0.14s ease, transform 0.14s ease, opacity 0.14s ease;
+    white-space: nowrap;
+  }
+
+  .reserve-btn:hover:not(:disabled) {
+    background: var(--pine-hover);
+    transform: translateY(-1px);
+  }
+
+  .reserve-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+    box-shadow: none;
+  }
+
+  .reservations-strip {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+  }
+
+  .reservations-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .reservations-head span {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-subtle);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+
+  .reservation-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .reservation-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  .reservation-chip strong {
+    color: var(--ink);
+  }
+
+  .reservation-chip.is-new {
+    background: var(--success-bg);
+    border-color: var(--success-border);
+    color: var(--success);
+  }
+
+  .reservation-chip.is-new strong {
+    color: var(--success);
+  }
+
+  .footer {
+    border-top: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.72);
+    margin-top: auto;
+  }
+
+  .footer-inner {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 14px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--ink-subtle);
+  }
+
+  .reset-link {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--ink-subtle);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  }
+
+  .reset-link:hover {
+    color: var(--ink);
+    border-color: var(--border-strong);
+    background: var(--surface);
+  }
+
+  @media (max-width: 860px) {
+    .workspace {
+      grid-template-columns: 1fr;
+    }
+    .summary-box {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 20h18"/>
+            <path d="M5 20l6-11 4 7 2-3 2 7"/>
+            <circle cx="17.5" cy="6.5" r="2"/>
+          </svg>
+        </div>
+        <div>
+          <span class="brand-name">Pine &amp; Peak Cabins</span>
+          <span class="brand-sub">Mountain Retreats · Colorado Rockies</span>
+        </div>
+      </div>
+
+      <div class="status-pill" role="status">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>Live availability · Double-booking protected</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+    <div class="hero-strip">
+      <div>
+        <h1>Reserve your mountain getaway</h1>
+        <p>Pick a cabin and choose your arrival and departure dates. Reserved dates lock automatically across all guests.</p>
+      </div>
+    </div>
+
+    <div class="workspace">
+      <section aria-label="Choose a cabin">
+        <h2 class="section-label">1. Select a cabin</h2>
+        <div class="cabin-list" id="cabin-list"></div>
+      </section>
+
+      <section class="booking-card" aria-label="Booking calendar and reservation">
+        <div class="booking-header">
+          <div>
+            <h2 class="booking-title" id="selected-cabin-title">Cedar Ridge</h2>
+            <p class="booking-subtitle" id="selected-cabin-meta">Select arrival and departure dates on the calendar below.</p>
+          </div>
+          <div class="month-nav" aria-label="Change calendar month">
+            <button type="button" class="month-btn" id="prev-month" aria-label="Previous month">&lsaquo;</button>
+            <span class="month-label" id="month-label">May 2026</span>
+            <button type="button" class="month-btn" id="next-month" aria-label="Next month">&rsaquo;</button>
+          </div>
+        </div>
+
+        <div class="calendar-legend" aria-hidden="true">
+          <span class="legend-item"><span class="legend-swatch"></span>Available</span>
+          <span class="legend-item"><span class="legend-swatch is-selected"></span>Check-in / Check-out</span>
+          <span class="legend-item"><span class="legend-swatch is-range"></span>Selected nights</span>
+          <span class="legend-item"><span class="legend-swatch is-unavailable"></span>Unavailable (Reserved)</span>
+        </div>
+
+        <div class="weekdays" aria-hidden="true">
+          <div class="weekday">Sun</div>
+          <div class="weekday">Mon</div>
+          <div class="weekday">Tue</div>
+          <div class="weekday">Wed</div>
+          <div class="weekday">Thu</div>
+          <div class="weekday">Fri</div>
+          <div class="weekday">Sat</div>
+        </div>
+
+        <div class="calendar-grid" id="calendar-grid" role="grid" aria-label="Cabin availability calendar"></div>
+
+        <div class="feedback feedback-error" id="error-banner" role="alert" hidden>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;margin-top:1px;">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="8" x2="12" y2="12"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <div>
+            <span class="feedback-title" id="error-title">Dates unavailable (already reserved)</span>
+            <p class="feedback-body" id="error-body">That cabin is already booked for one or more selected nights. Please pick open dates.</p>
+          </div>
+        </div>
+
+        <div class="feedback feedback-success" id="success-banner" role="status" aria-live="polite" hidden>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;margin-top:1px;">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+            <polyline points="22 4 12 14.01 9 11.01"/>
+          </svg>
+          <div>
+            <span class="feedback-title" id="success-title">Reservation confirmed</span>
+            <p class="feedback-body" id="success-body"></p>
+          </div>
+        </div>
+
+        <div class="summary-box">
+          <div>
+            <span class="summary-item-label">Check-in</span>
+            <span class="summary-item-val" id="summary-checkin">Pick arrival</span>
+          </div>
+          <div>
+            <span class="summary-item-label">Check-out</span>
+            <span class="summary-item-val" id="summary-checkout">Pick departure</span>
+          </div>
+          <div>
+            <span class="summary-item-label">Estimated total</span>
+            <span class="summary-item-val" id="summary-total">$0</span>
+          </div>
+        </div>
+
+        <form class="booking-form-row" id="booking-form">
+          <div class="field">
+            <label for="guest-name">Guest name</label>
+            <input id="guest-name" type="text" value="Alex Rivera" autocomplete="off" placeholder="Enter guest name">
+          </div>
+          <button type="submit" class="reserve-btn" id="reserve-btn" disabled>Reserve Cabin</button>
+        </form>
+
+        <div class="reservations-strip">
+          <div class="reservations-head">
+            <span id="reservations-heading">Blocked reservations for Cedar Ridge</span>
+          </div>
+          <div class="reservation-chips" id="reservation-chips"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>Pine &amp; Peak Cabins · Fictional sample booking site for the yourOS demo</span>
+      <button type="button" class="reset-link" id="reset-demo">Reset demo bookings</button>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var STORAGE_KEY = "pine-and-peak-demo-bookings-v1";
+
+  var CABINS = [
+    {
+      id: "cedar-ridge",
+      name: "Cedar Ridge",
+      rate: 240,
+      summary: "Warm timber A-frame with wood stove and private cedar deck.",
+      tags: ["4 guests", "2 beds", "Wood stove"],
+      art: '<svg viewBox="0 0 80 80" width="76" height="76" xmlns="http://www.w3.org/2000/svg"><rect width="80" height="80" fill="#e6f2eb"/><path d="M0 58 L24 30 L48 58 Z" fill="#95b8a4"/><path d="M30 58 L56 24 L80 58 Z" fill="#6b967e"/><rect y="56" width="80" height="24" fill="#2d6a4f"/><path d="M22 58 L40 34 L58 58 Z" fill="#8b5a2b"/><rect x="35" y="47" width="10" height="11" rx="1.5" fill="#fde68a"/><circle cx="62" cy="18" r="7" fill="#fbbf24"/></svg>'
+    },
+    {
+      id: "timberline-loft",
+      name: "Timberline Loft",
+      rate: 295,
+      summary: "Vaulted glass gable overlooking the alpine ridge and pine valley.",
+      tags: ["6 guests", "3 beds", "Ridge view"],
+      art: '<svg viewBox="0 0 80 80" width="76" height="76" xmlns="http://www.w3.org/2000/svg"><rect width="80" height="80" fill="#e8eff5"/><path d="M0 58 L26 26 L54 58 Z" fill="#89a8b8"/><path d="M34 58 L60 22 L80 58 Z" fill="#5b7f91"/><rect y="56" width="80" height="24" fill="#1f4d36"/><rect x="24" y="42" width="32" height="16" fill="#6d4c3d"/><path d="M20 43 L40 28 L60 43 Z" fill="#4a3328"/><rect x="31" y="46" width="18" height="8" rx="1" fill="#fef3c7"/><circle cx="18" cy="18" r="6" fill="#f59e0b"/></svg>'
+    },
+    {
+      id: "alpine-creek",
+      name: "Alpine Creek",
+      rate: 215,
+      summary: "Quiet creekside retreat with soaking tub and forest trail access.",
+      tags: ["2 guests", "1 king", "Creekside"],
+      art: '<svg viewBox="0 0 80 80" width="76" height="76" xmlns="http://www.w3.org/2000/svg"><rect width="80" height="80" fill="#edf6f2"/><path d="M0 56 L22 32 L44 56 Z" fill="#84a98c"/><path d="M36 56 L58 28 L80 56 Z" fill="#52796f"/><rect y="54" width="80" height="26" fill="#354f52"/><path d="M0 68 Q22 62 42 68 T80 68 L80 80 L0 80 Z" fill="#74c0fc" opacity="0.65"/><rect x="27" y="43" width="26" height="14" fill="#9c6644"/><path d="M24 44 L40 31 L56 44 Z" fill="#7f4f24"/><rect x="36" y="48" width="8" height="9" rx="1" fill="#fde68a"/></svg>'
+    }
+  ];
+
+  var MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  ];
+  var SHORT_MONTHS = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+  ];
+
+  function pad(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+
+  function toIso(year, monthIdx, day) {
+    return year + "-" + pad(monthIdx + 1) + "-" + pad(day);
+  }
+
+  function parseIso(iso) {
+    var parts = iso.split("-");
+    return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  }
+
+  function formatShort(iso) {
+    var d = parseIso(iso);
+    return SHORT_MONTHS[d.getMonth()] + " " + d.getDate();
+  }
+
+  function nightsBetween(startIso, endIso) {
+    var a = parseIso(startIso);
+    var b = parseIso(endIso);
+    return Math.round((b.getTime() - a.getTime()) / 86400000);
+  }
+
+  // Exact overlap guard verified by Codex Review Gate
+  function hasOverlap(existing, checkIn, checkOut) {
+    return existing.some(function (b) {
+      return checkIn < b.checkOut && checkOut > b.checkIn;
+    });
+  }
+
+  function isNightBooked(existing, dayIso) {
+    return existing.some(function (b) {
+      return dayIso >= b.checkIn && dayIso < b.checkOut;
+    });
+  }
+
+  var now = new Date();
+  var defaultMonth = now.getDate() > 16
+    ? new Date(now.getFullYear(), now.getMonth() + 1, 1)
+    : new Date(now.getFullYear(), now.getMonth(), 1);
+
+  var viewYear = defaultMonth.getFullYear();
+  var viewMonth = defaultMonth.getMonth();
+
+  function buildSeedBookings() {
+    var y = defaultMonth.getFullYear();
+    var m = defaultMonth.getMonth();
+    return {
+      "cedar-ridge": [
+        { code: "PP-1042", guest: "Morgan Lee", checkIn: toIso(y, m, 5), checkOut: toIso(y, m, 8), isNew: false }
+      ],
+      "timberline-loft": [
+        { code: "PP-1088", guest: "Jordan Patel", checkIn: toIso(y, m, 9), checkOut: toIso(y, m, 12), isNew: false }
+      ],
+      "alpine-creek": [
+        { code: "PP-1104", guest: "Casey Brooks", checkIn: toIso(y, m, 18), checkOut: toIso(y, m, 21), isNew: false }
+      ]
+    };
+  }
+
+  function loadBookings() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && Array.isArray(parsed["cedar-ridge"])) {
+          return parsed;
+        }
+      }
+    } catch (_) {
+      // Ignore storage errors in private browsing
+    }
+    return buildSeedBookings();
+  }
+
+  function saveBookings(data) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  var bookings = loadBookings();
+  var selectedCabinId = CABINS[0].id;
+  var checkIn = null;
+  var checkOut = null;
+  var bookingCounter = 4820;
+
+  var cabinListEl = document.getElementById("cabin-list");
+  var cabinTitleEl = document.getElementById("selected-cabin-title");
+  var cabinMetaEl = document.getElementById("selected-cabin-meta");
+  var monthLabelEl = document.getElementById("month-label");
+  var calendarGridEl = document.getElementById("calendar-grid");
+  var errorBannerEl = document.getElementById("error-banner");
+  var errorTitleEl = document.getElementById("error-title");
+  var errorBodyEl = document.getElementById("error-body");
+  var successBannerEl = document.getElementById("success-banner");
+  var successTitleEl = document.getElementById("success-title");
+  var successBodyEl = document.getElementById("success-body");
+  var summaryCheckInEl = document.getElementById("summary-checkin");
+  var summaryCheckOutEl = document.getElementById("summary-checkout");
+  var summaryTotalEl = document.getElementById("summary-total");
+  var guestInputEl = document.getElementById("guest-name");
+  var reserveBtnEl = document.getElementById("reserve-btn");
+  var bookingFormEl = document.getElementById("booking-form");
+  var reservationsHeadingEl = document.getElementById("reservations-heading");
+  var reservationChipsEl = document.getElementById("reservation-chips");
+  var prevMonthBtn = document.getElementById("prev-month");
+  var nextMonthBtn = document.getElementById("next-month");
+  var resetDemoBtn = document.getElementById("reset-demo");
+
+  function getCabin(id) {
+    for (var i = 0; i < CABINS.length; i += 1) {
+      if (CABINS[i].id === id) return CABINS[i];
+    }
+    return CABINS[0];
+  }
+
+  function hideBanners() {
+    errorBannerEl.hidden = true;
+    successBannerEl.hidden = true;
+  }
+
+  function showError(title, detail) {
+    successBannerEl.hidden = true;
+    errorTitleEl.textContent = title;
+    errorBodyEl.textContent = detail;
+    errorBannerEl.hidden = false;
+  }
+
+  function showSuccess(title, detail) {
+    errorBannerEl.hidden = true;
+    successTitleEl.textContent = title;
+    successBodyEl.textContent = detail;
+    successBannerEl.hidden = false;
+  }
+
+  function renderCabins() {
+    cabinListEl.innerHTML = "";
+    CABINS.forEach(function (cabin) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cabin-card" + (cabin.id === selectedCabinId ? " is-selected" : "");
+      btn.setAttribute("aria-pressed", String(cabin.id === selectedCabinId));
+      btn.innerHTML =
+        '<div class="cabin-art" aria-hidden="true">' + cabin.art + '</div>' +
+        '<div>' +
+          '<div class="cabin-top">' +
+            '<span class="cabin-name"></span>' +
+            '<span class="cabin-price">$' + cabin.rate + ' <span>/ night</span></span>' +
+          '</div>' +
+          '<p class="cabin-desc"></p>' +
+          '<div class="cabin-tags">' +
+            cabin.tags.map(function (t) { return '<span class="cabin-tag">' + t + '</span>'; }).join("") +
+          '</div>' +
+        '</div>';
+      btn.querySelector(".cabin-name").textContent = cabin.name;
+      btn.querySelector(".cabin-desc").textContent = cabin.summary;
+      btn.addEventListener("click", function () {
+        if (selectedCabinId === cabin.id) return;
+        selectedCabinId = cabin.id;
+        checkIn = null;
+        checkOut = null;
+        hideBanners();
+        renderAll();
+      });
+      cabinListEl.appendChild(btn);
+    });
+  }
+
+  function renderSummary() {
+    var cabin = getCabin(selectedCabinId);
+    cabinTitleEl.textContent = cabin.name;
+    cabinMetaEl.textContent = "$" + cabin.rate + " per night · Click arrival then departure date.";
+    summaryCheckInEl.textContent = checkIn ? formatShort(checkIn) : "Pick arrival";
+    summaryCheckOutEl.textContent = checkOut ? formatShort(checkOut) : "Pick departure";
+    if (checkIn && checkOut) {
+      var nights = nightsBetween(checkIn, checkOut);
+      summaryTotalEl.textContent = "$" + (nights * cabin.rate) + " (" + nights + (nights === 1 ? " night)" : " nights)");
+      reserveBtnEl.disabled = false;
+    } else {
+      summaryTotalEl.textContent = "$0";
+      reserveBtnEl.disabled = true;
+    }
+  }
+
+  function renderReservationsStrip() {
+    var cabin = getCabin(selectedCabinId);
+    var list = bookings[selectedCabinId] || [];
+    reservationsHeadingEl.textContent = "Blocked reservations for " + cabin.name;
+    reservationChipsEl.innerHTML = "";
+    if (!list.length) {
+      var empty = document.createElement("span");
+      empty.className = "reservation-chip";
+      empty.textContent = "No reservations yet";
+      reservationChipsEl.appendChild(empty);
+      return;
+    }
+    list.forEach(function (b) {
+      var chip = document.createElement("span");
+      chip.className = "reservation-chip" + (b.isNew ? " is-new" : "");
+      chip.innerHTML = "<strong></strong><span></span>";
+      chip.querySelector("strong").textContent = formatShort(b.checkIn) + " to " + formatShort(b.checkOut);
+      chip.querySelector("span").textContent = b.guest + " (" + b.code + ")";
+      reservationChipsEl.appendChild(chip);
+    });
+  }
+
+  function handleDayClick(iso, unavailable) {
+    var cabin = getCabin(selectedCabinId);
+    var existing = bookings[selectedCabinId] || [];
+
+    if (unavailable) {
+      showError(
+        "Dates unavailable (already reserved)",
+        cabin.name + " is already reserved on " + formatShort(iso) + ". Double-booking is blocked."
+      );
+      return;
+    }
+
+    hideBanners();
+
+    if (!checkIn || (checkIn && checkOut)) {
+      checkIn = iso;
+      checkOut = null;
+      renderCalendar();
+      renderSummary();
+      return;
+    }
+
+    if (iso <= checkIn) {
+      checkIn = iso;
+      checkOut = null;
+      renderCalendar();
+      renderSummary();
+      return;
+    }
+
+    if (hasOverlap(existing, checkIn, iso)) {
+      showError(
+        "Dates unavailable (already reserved)",
+        cabin.name + " already has a reservation overlapping " + formatShort(checkIn) + " to " + formatShort(iso) + ". Please choose open dates."
+      );
+      checkIn = null;
+      checkOut = null;
+      renderCalendar();
+      renderSummary();
+      return;
+    }
+
+    checkOut = iso;
+    renderCalendar();
+    renderSummary();
+  }
+
+  function renderCalendar() {
+    monthLabelEl.textContent = MONTH_NAMES[viewMonth] + " " + viewYear;
+    calendarGridEl.innerHTML = "";
+
+    var existing = bookings[selectedCabinId] || [];
+    var firstDay = new Date(viewYear, viewMonth, 1).getDay();
+    var daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+
+    for (var i = 0; i < firstDay; i += 1) {
+      var blank = document.createElement("div");
+      blank.className = "day-cell is-empty";
+      blank.setAttribute("aria-hidden", "true");
+      calendarGridEl.appendChild(blank);
+    }
+
+    for (var day = 1; day <= daysInMonth; day += 1) {
+      (function (d) {
+        var iso = toIso(viewYear, viewMonth, d);
+        var booked = isNightBooked(existing, iso);
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "day-cell";
+
+        var numSpan = document.createElement("span");
+        numSpan.className = "day-num";
+        numSpan.textContent = String(d);
+        btn.appendChild(numSpan);
+
+        if (booked) {
+          btn.classList.add("is-unavailable");
+          btn.setAttribute("aria-disabled", "true");
+          btn.setAttribute("aria-label", formatShort(iso) + ", unavailable, already reserved");
+          var sub = document.createElement("span");
+          sub.className = "day-sub";
+          sub.textContent = "Booked";
+          btn.appendChild(sub);
+        } else {
+          btn.setAttribute("aria-label", formatShort(iso) + ", available");
+          if (checkIn === iso || checkOut === iso) {
+            btn.classList.add("is-edge");
+            var edgeSub = document.createElement("span");
+            edgeSub.className = "day-sub";
+            edgeSub.textContent = checkIn === iso ? "In" : "Out";
+            btn.appendChild(edgeSub);
+          } else if (checkIn && checkOut && iso > checkIn && iso < checkOut) {
+            btn.classList.add("is-in-range");
+          }
+        }
+
+        btn.addEventListener("click", function () {
+          handleDayClick(iso, booked);
+        });
+
+        calendarGridEl.appendChild(btn);
+      })(day);
+    }
+  }
+
+  function renderAll() {
+    renderCabins();
+    renderCalendar();
+    renderSummary();
+    renderReservationsStrip();
+  }
+
+  bookingFormEl.addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (!checkIn || !checkOut) return;
+
+    var cabin = getCabin(selectedCabinId);
+    var existing = bookings[selectedCabinId] || [];
+
+    if (hasOverlap(existing, checkIn, checkOut)) {
+      showError(
+        "Dates unavailable (already reserved)",
+        cabin.name + " is already reserved for those dates. Double-booking is blocked."
+      );
+      return;
+    }
+
+    bookingCounter += 1;
+    var guest = (guestInputEl.value || "").trim() || "Alex Rivera";
+    var nights = nightsBetween(checkIn, checkOut);
+    var total = nights * cabin.rate;
+    var code = "PP-" + bookingCounter;
+
+    existing.push({
+      code: code,
+      guest: guest,
+      checkIn: checkIn,
+      checkOut: checkOut,
+      isNew: true
+    });
+    bookings[selectedCabinId] = existing;
+    saveBookings(bookings);
+
+    var bookedStart = formatShort(checkIn);
+    var bookedEnd = formatShort(checkOut);
+    checkIn = null;
+    checkOut = null;
+
+    renderCalendar();
+    renderSummary();
+    renderReservationsStrip();
+
+    showSuccess(
+      "Booking confirmed (" + code + ")",
+      cabin.name + " reserved for " + guest + " from " + bookedStart + " to " + bookedEnd + " (" + nights + (nights === 1 ? " night" : " nights") + ", $" + total + "). Those dates are now blocked on the calendar."
+    );
+  });
+
+  prevMonthBtn.addEventListener("click", function () {
+    viewMonth -= 1;
+    if (viewMonth < 0) {
+      viewMonth = 11;
+      viewYear -= 1;
+    }
+    renderCalendar();
+  });
+
+  nextMonthBtn.addEventListener("click", function () {
+    viewMonth += 1;
+    if (viewMonth > 11) {
+      viewMonth = 0;
+      viewYear += 1;
+    }
+    renderCalendar();
+  });
+
+  resetDemoBtn.addEventListener("click", function () {
+    bookings = buildSeedBookings();
+    saveBookings(bookings);
+    checkIn = null;
+    checkOut = null;
+    viewYear = defaultMonth.getFullYear();
+    viewMonth = defaultMonth.getMonth();
+    selectedCabinId = CABINS[0].id;
+    hideBanners();
+    renderAll();
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

@@ -137,8 +137,8 @@ describe('Demo Mode complete storage & network isolation', () => {
 
     // Wait for Demo Mode fixtures to hydrate into Tasks, Agents, and ChatPanel.
     await waitFor(() => {
-      expect(container.textContent).toContain('Prepare launch notes for the companion release')
-      expect(container.textContent).toContain('Draft weekly release summary from merged changes')
+      expect(container.textContent).toContain('Build Pine & Peak Cabins booking calendar UI')
+      expect(container.textContent).toContain('Build Pine & Peak Cabins date-range booking calendar')
       expect(container.textContent).toContain('demo workspace snapshot')
     })
 

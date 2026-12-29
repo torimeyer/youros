@@ -509,34 +509,35 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(status.enabled).toBe(true)
     expect(status.playwright_available).toBe(true)
 
-    const review = await (await handleDemoApiFetch('/api/agents/release-notes-drafter/review')).json()
+    const review = await (await handleDemoApiFetch('/api/agents/booking-calendar-ui/review')).json()
     expect(review.state).toBe('needs_you')
-    expect(review.rounds[0].requirements.some((r: { result: string }) => r.result === 'cannot_tell')).toBe(true)
-    expect(review.rounds[0].previews.length).toBeGreaterThanOrEqual(2)
-    for (const preview of review.rounds[0].previews) {
+    const latestRound = review.rounds[review.rounds.length - 1]
+    expect(latestRound.requirements.some((r: { result: string }) => r.result === 'cannot_tell')).toBe(true)
+    expect(latestRound.previews.length).toBeGreaterThanOrEqual(2)
+    for (const preview of latestRound.previews) {
       expect(String(preview.data_url)).toMatch(/^data:image\/png;base64,/)
     }
 
     const diff = await (
-      await handleDemoApiFetch('/api/agents/release-notes-drafter/review/diff')
+      await handleDemoApiFetch('/api/agents/booking-calendar-ui/review/diff')
     ).json()
     expect(Array.isArray(diff.files)).toBe(true)
     expect(diff.files.length).toBeGreaterThan(0)
     expect(diff.files[0].hunks.length).toBeGreaterThan(0)
 
-    const cannotTellReq = review.rounds[0].requirements.find(
+    const cannotTellReq = latestRound.requirements.find(
       (r: { result: string }) => r.result === 'cannot_tell',
     )
     const confirmRes = await handleDemoApiFetch(
-      '/api/agents/release-notes-drafter/review/confirm-requirement',
+      '/api/agents/booking-calendar-ui/review/confirm-requirement',
       {
         method: 'POST',
         body: JSON.stringify({
           requirement_id: cannotTellReq.id,
           note: 'Checked mobile screenshot at 390px.',
-          head_sha: review.rounds[0].head_sha,
-          requirements_hash: review.rounds[0].requirements_hash,
-          round_index: 0,
+          head_sha: latestRound.head_sha,
+          requirements_hash: latestRound.requirements_hash,
+          round_index: review.rounds.length - 1,
           confirm: true,
         }),
       },
@@ -674,13 +675,13 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(detailBody.session_id).toBe(firstId)
     expect(detailBody.messages.length).toBeGreaterThan(0)
 
-    const filteredBody = await (await handleDemoApiFetch('/api/transcripts?search=webhook')).json()
+    const filteredBody = await (await handleDemoApiFetch('/api/transcripts?search=booking')).json()
     expect(filteredBody.transcripts.length).toBeGreaterThan(0)
 
-    const recallHits = await (await handleDemoApiFetch('/api/search/recall?q=release')).json()
+    const recallHits = await (await handleDemoApiFetch('/api/search/recall?q=booking')).json()
     expect(recallHits.hits.length).toBeGreaterThan(0)
 
-    const taskSearch = await (await handleDemoApiFetch('/api/search?q=webhook')).json()
+    const taskSearch = await (await handleDemoApiFetch('/api/search?q=booking')).json()
     expect(taskSearch.tasks.length).toBeGreaterThan(0)
 
     expect(fetchSpy).not.toHaveBeenCalled()
@@ -693,22 +694,22 @@ describe('Demo Mode (strictly in-memory)', () => {
     // 1. Running agent spawned_at is ~12 minutes ago (well under 1 hour, never a fixed April 2026 date)
     const agentsBody = await (await handleDemoApiFetch('/api/agents')).json()
     const runningAgent = agentsBody.agents.find((a: { status: string }) => a.status === 'running')
-    expect(runningAgent?.name).toBe('release-notes-drafter')
+    expect(runningAgent?.name).toBe('booking-calendar-ui')
     const runningAgeMs = nowMs - Date.parse(runningAgent.spawned_at)
     expect(runningAgeMs).toBeGreaterThanOrEqual(10 * 60_000)
     expect(runningAgeMs).toBeLessThan(60 * 60_000)
 
     // 2. Running agent current_step does not duplicate session coordination activity
     const coordBody = await (await handleDemoApiFetch('/api/sessions/coordination')).json()
-    const agentSession = coordBody.sessions.find((s: { name: string }) => s.name === 'release-notes-drafter')
+    const agentSession = coordBody.sessions.find((s: { name: string }) => s.name === 'booking-calendar-ui')
     expect(agentSession).toBeTruthy()
     expect(agentSession.activity).not.toBe(runningAgent.current_step)
 
     // 3. Wrap-up lists only the 2 genuinely completed agents, never the running agent
     const wrapupBody = await (await handleDemoApiFetch('/api/briefing/wrapup')).json()
     const completedNames = wrapupBody.agent_runs_today.map((a: { name: string }) => a.name)
-    expect(completedNames).toEqual(['dependency-audit', 'test-coverage-check'])
-    expect(completedNames).not.toContain('release-notes-drafter')
+    expect(completedNames).toEqual(['codex-overlap-review', 'cabin-rates-check'])
+    expect(completedNames).not.toContain('booking-calendar-ui')
 
     // 4. Dashboard Recent Specs (/api/specs/recent) returns 2 sample specs with fresh timestamps
     const recentSpecsBody = await (await handleDemoApiFetch('/api/specs/recent')).json()
@@ -735,18 +736,18 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(historyBody.tabs.length).toBeGreaterThanOrEqual(2)
     expect(historyBody.tabs.map((t: { id: string }) => t.id)).toContain('demo-tab-2')
     const assistantMsg = historyBody.tabs[0].messages.find((m: { role: string }) => m.role === 'assistant')
-    expect(assistantMsg.content).toContain('I prepared the test run and paused for your approval.')
+    expect(assistantMsg.content).toContain('paused for your approval')
     expect(assistantMsg.content).not.toContain('below')
 
     // 7. Short crisp titles for live chats (including antigravity, older, and background) and Recall transcripts
     const liveChats = await (await handleDemoApiFetch('/api/sessions/chats')).json()
     expect(liveChats.chats.map((c: { title: string }) => c.title)).toEqual([
-      'Fix checkout discounts',
-      'Review checkout plan',
-      'Design order confirmation',
-      'Audit shipping rates',
-      'Clean up cart icons',
-      'Nightly link checker',
+      'Build cabin booking calendar',
+      'Review booking overlap guard',
+      'Plan Pine & Peak booking flow',
+      'Check seasonal cabin rates',
+      'Polish cabin photo gallery',
+      'Nightly booking link checker',
     ])
     expect(liveChats.chats.some((c: { source: string }) => c.source === 'antigravity')).toBe(true)
     expect(liveChats.chats.some((c: { source: string }) => c.source === 'gemini-cli')).toBe(false)
@@ -755,9 +756,9 @@ describe('Demo Mode (strictly in-memory)', () => {
 
     const transcripts = await (await handleDemoApiFetch('/api/transcripts')).json()
     expect(transcripts.transcripts.map((t: { friendly_title: string }) => t.friendly_title)).toEqual([
-      'Weekly release highlights',
-      'Webhook retry timing audit',
-      'Onboarding checklist copy',
+      'Pine & Peak booking calendar',
+      'Double-booking overlap review',
+      'Seasonal cabin rate check',
     ])
 
     expect(fetchSpy).not.toHaveBeenCalled()
@@ -771,46 +772,46 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(Array.isArray(plansRes.plans)).toBe(true)
     expect(Array.isArray(plansRes.task_plans)).toBe(true)
     expect(plansRes.plans.map((p: { path: string }) => p.path)).toEqual([
-      'plans/companion-sync-plan.md',
-      'plans/checkout-redesign-plan.md',
+      'plans/pine-and-peak-booking-plan.md',
+      'plans/guest-confirmation-guide-plan.md',
     ])
     expect(plansRes.task_plans.map((p: { path: string }) => p.path)).toEqual([
       'transcripts/plan-101.md',
     ])
     expect(plansRes.plans[0].plan_type).toBe('repo_plan')
-    expect(plansRes.plans[0].body).toContain('# Companion Sync Rollout Plan')
+    expect(plansRes.plans[0].body).toContain('# Pine & Peak Cabins Booking Calendar')
     expect(plansRes.task_plans[0].plan_type).toBe('task_plan')
-    expect(plansRes.task_plans[0].task_id).toBe('T-1')
-    expect(plansRes.task_plans[0].body).toContain('# Webhook Retry Timing Fix')
+    expect(plansRes.task_plans[0].task_id).toBe('T-2')
+    expect(plansRes.task_plans[0].body).toContain('# Double-Booking Overlap Guard Fix')
 
     // 2. POST /specs/from-plan marks the local plan as tracked and adds a new spec to /specs
     const trackedRes = await (
       await handleDemoApiFetch('/api/specs/from-plan', {
         method: 'POST',
-        body: JSON.stringify({ plan_path: 'plans/checkout-redesign-plan.md' }),
+        body: JSON.stringify({ plan_path: 'plans/guest-confirmation-guide-plan.md' }),
       })
     ).json()
     expect(trackedRes.spec_id).toBeTruthy()
     expect(trackedRes.status).toBe('draft')
-    expect(trackedRes.title).toBe('Checkout Redesign Plan')
+    expect(trackedRes.title).toBe('Guest Confirmation & Arrival Guide Plan')
 
     const plansAfter = await (await handleDemoApiFetch('/api/specs/plans?include_all=true')).json()
-    const checkoutPlan = plansAfter.plans.find(
-      (p: { path: string }) => p.path === 'plans/checkout-redesign-plan.md',
+    const guestPlan = plansAfter.plans.find(
+      (p: { path: string }) => p.path === 'plans/guest-confirmation-guide-plan.md',
     )
-    expect(checkoutPlan.already_tracked_spec_id).toBe(trackedRes.spec_id)
+    expect(guestPlan.already_tracked_spec_id).toBe(trackedRes.spec_id)
 
     const specsAfter = await (await handleDemoApiFetch('/api/specs')).json()
     expect(specsAfter.docs.some((s: { spec_id: string }) => s.spec_id === trackedRes.spec_id)).toBe(true)
 
     // 3. GET /chat/preview returns valid WorkspaceFilePreview objects for local plans and task plans
     const localPreview = await (
-      await handleDemoApiFetch('/api/chat/preview?path=plans%2Fcompanion-sync-plan.md')
+      await handleDemoApiFetch('/api/chat/preview?path=plans%2Fpine-and-peak-booking-plan.md')
     ).json()
     expect(localPreview.kind).toBe('markdown')
-    expect(localPreview.name).toBe('companion-sync-plan.md')
-    expect(localPreview.path).toBe('plans/companion-sync-plan.md')
-    expect(localPreview.content).toContain('# Companion Sync Rollout Plan')
+    expect(localPreview.name).toBe('pine-and-peak-booking-plan.md')
+    expect(localPreview.path).toBe('plans/pine-and-peak-booking-plan.md')
+    expect(localPreview.content).toContain('# Pine & Peak Cabins Booking Calendar')
     expect(localPreview.size).toBe(localPreview.content.length)
     expect(localPreview.truncated).toBe(false)
 
@@ -820,14 +821,14 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(taskPreview.kind).toBe('markdown')
     expect(taskPreview.name).toBe('plan-101.md')
     expect(taskPreview.path).toBe('transcripts/plan-101.md')
-    expect(taskPreview.content).toContain('# Webhook Retry Timing Fix')
+    expect(taskPreview.content).toContain('# Double-Booking Overlap Guard Fix')
     expect(taskPreview.truncated).toBe(false)
 
-    // 4. Demo tab 2 includes a clickable link to plans/companion-sync-plan.md
+    // 4. Demo tab 2 includes a clickable link to plans/pine-and-peak-booking-plan.md
     const historyBody = await (await handleDemoApiFetch('/api/chat/history')).json()
     const tab2 = historyBody.tabs.find((t: { id: string }) => t.id === 'demo-tab-2')
     const tab2Assistant = tab2.messages.find((m: { role: string }) => m.role === 'assistant')
-    expect(tab2Assistant.content).toContain('[companion-sync-plan.md](plans/companion-sync-plan.md)')
+    expect(tab2Assistant.content).toContain('[pine-and-peak-booking-plan.md](plans/pine-and-peak-booking-plan.md)')
 
     expect(fetchSpy).not.toHaveBeenCalled()
   })

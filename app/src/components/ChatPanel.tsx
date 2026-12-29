@@ -1312,6 +1312,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const CHAT_LIST_DEFAULT_WIDTH = 260
   const CHAT_LIST_MIN_WIDTH = 200
   const CHAT_LIST_MAX_WIDTH = 440
+  const [chatListOpen, setChatListOpen] = useState<boolean>(true)
   const [chatListWidth, setChatListWidth] = useState<number>(() => {
     const saved = Number(safeChatLsGet('myos-chat-list-width'))
     if (Number.isFinite(saved) && saved >= CHAT_LIST_MIN_WIDTH && saved <= CHAT_LIST_MAX_WIDTH) {
@@ -5309,6 +5310,24 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       >
         <div className={`flex items-center justify-between ${fullPage ? 'pl-14 pr-4 lg:px-4' : 'px-4'} py-2 sm:py-3 [@media(max-height:500px)]:py-1.5`}>
           <div className="flex items-center gap-2">
+            {fullPage && (
+              <button
+                type="button"
+                onClick={() => setChatListOpen((prev) => !prev)}
+                aria-pressed={chatListOpen}
+                aria-label={chatListOpen ? 'Hide Chats' : 'Open Chats'}
+                title={chatListOpen ? 'Hide Chats list' : 'Open Chats list'}
+                data-testid="chat-list-toggle"
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  chatListOpen
+                    ? 'border-blue-300 dark:border-blue-500/40 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Icon name="forum" size={16} />
+                <span>Chats</span>
+              </button>
+            )}
             <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
             <span className="font-bold text-slate-900 dark:text-white">{displayOsName} Chat</span>
             {isConnected && (
@@ -5372,13 +5391,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1">
-        {fullPage && (
+      <div className="relative flex min-h-0 flex-1">
+        {fullPage && chatListOpen && (
           <>
             <aside
               data-testid="chat-page-sidebar"
               style={{ width: chatListWidth }}
-              className="hidden lg:flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 min-h-0"
+              className="flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/95 dark:bg-[#101522] min-h-0 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:shadow-2xl"
             >
               <ChatList
                 tabs={sessionItems}
@@ -5422,7 +5441,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 }
               }}
               title="Drag to resize chat list (double-click to reset)"
-              className="hidden lg:block w-1.5 shrink-0 cursor-col-resize hover:bg-blue-500/30 focus-visible:bg-blue-500/40 focus-visible:outline-none transition-colors"
+              className="hidden md:block w-1.5 shrink-0 cursor-col-resize hover:bg-blue-500/30 focus-visible:bg-blue-500/40 focus-visible:outline-none transition-colors"
             />
           </>
         )}
