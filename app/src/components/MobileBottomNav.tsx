@@ -106,7 +106,7 @@ export function MobileBottomNav() {
     <nav
       aria-label="Mobile navigation"
       data-testid="mobile-bottom-nav"
-      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 after:absolute after:inset-x-0 after:top-full after:h-dvh after:bg-inherit after:pointer-events-none pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]"
+      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 after:content-[''] after:absolute after:inset-x-0 after:top-full after:h-dvh after:bg-inherit after:pointer-events-none pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]"
     >
       <div
         data-testid="mobile-bottom-nav-grid"
