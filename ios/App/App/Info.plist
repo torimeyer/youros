@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan your Mac's pairing QR code or attach photos in chat.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>yourOS uses your local Wi-Fi network to send a wake signal to your Mac when it is asleep.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Attach photos from your library in chat.</string>
 	<key>UIApplicationSceneManifest</key>

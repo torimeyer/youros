@@ -953,13 +953,23 @@ def test_distinct_guests_email_local_part_weekday_abbrs_honorifics_and_bare_next
         == "Design review"
     )
 
-    # 2. Email domain never masquerades as a person's name in bare "with Alex".
+    # 2. Email domain never masquerades as a person's name, even when the title matches.
+    nameless_bob_at_alex = {"email": "bob@alex.com"}
+    bob_chen_at_alex = {"displayName": "Bob Chen", "email": "bob.chen@alex.com"}
     bob_budget = ev(4, 9, 0, "Budget review", [bob_at_alex])
+    nameless_bob_budget = ev(4, 9, 30, "Budget review", [nameless_bob_at_alex])
+    bob_chen_budget = ev(4, 9, 45, "Budget review", [bob_chen_at_alex])
     bob_about_alex = ev(4, 10, 0, "Confidential call about Alex", [bob_at_alex])
     real_alex = ev(4, 11, 0, "Roadmap sync", [alex_lee])
+    real_alex_budget = ev(4, 12, 0, "Budget review", [alex_lee])
     assert agent_context._pick("My next meeting with Alex", [bob_budget]) == agent_context._NOT_FOUND
     assert agent_context._pick("My next meeting with Alex", [bob_about_alex]) == agent_context._NOT_FOUND
     assert agent_context._pick("My next meeting with Alex", [bob_budget, bob_about_alex, real_alex])[0]["summary"] == "Roadmap sync"
+    assert agent_context._pick("Budget review with Alex", [bob_budget]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Budget review with Alex", [nameless_bob_budget]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Budget review with Alex Chen", [bob_chen_budget]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Budget review with Alex", [bob_budget, nameless_bob_budget, real_alex_budget])[0]["summary"] == "Budget review"
+    assert agent_context._pick("Budget review with Alex", [bob_budget, real_alex_budget])[1] == [alex_lee]
 
     # 3. Unambiguous weekday abbreviations (mon/tue/tues/wed/thu/thur/thurs/fri) match the real day, not title text.
     # 2027-01-06 is Wed, 2027-01-07 is Thu, 2027-01-09 is Sat, 2027-01-10 is Sun.
@@ -973,15 +983,26 @@ def test_distinct_guests_email_local_part_weekday_abbrs_honorifics_and_bare_next
     assert agent_context._pick("My next meeting with Alex Thu", [wed_alex, wed_thu_prep, thu_sam, thu_alex])[0]["summary"] == "Architecture chat"
     assert agent_context._pick("My next meeting with Alex Thu", [wed_alex, wed_thu_prep, thu_sam]) == agent_context._NOT_FOUND
 
-    # 4. Explicit "on Sat" / "on Sun" matches the weekend day, never weekday title mentions.
+    # 4. Explicit and trailing/standalone "Sat" / "Sun" match the weekend day, while names like "Sun Li" and "SAT prep" still work.
     wed_sat_prep = ev(6, 9, 0, "SAT prep", [sam_lee])
     sat_brunch = ev(9, 10, 0, "Weekend brunch", [sam_lee])
     wed_sun_plan = ev(6, 12, 0, "Performance plan for Sun", [sam_lee])
     sun_call = ev(10, 11, 0, "Family call", [sam_lee])
+    sun_li = {"displayName": "Sun Li", "email": "sun.li@corp.example"}
+    wed_with_sun = ev(6, 15, 0, "Product sync", [sun_li])
     assert agent_context._pick("My next meeting on Sat", [wed_sat_prep, sat_brunch])[0]["summary"] == "Weekend brunch"
     assert agent_context._pick("My next meeting on Sat", [wed_sat_prep]) == agent_context._NOT_FOUND
+    assert agent_context._pick("My next meeting Sat", [wed_sat_prep, sat_brunch])[0]["summary"] == "Weekend brunch"
+    assert agent_context._pick("My next meeting Sat", [wed_sat_prep]) == agent_context._NOT_FOUND
+    assert agent_context._pick("My next meeting with Sam Sat", [wed_sat_prep, sat_brunch])[0]["summary"] == "Weekend brunch"
+    assert agent_context._pick("My next meeting with Sam Sat", [wed_sat_prep]) == agent_context._NOT_FOUND
+    assert agent_context._pick("My next meeting Sat with Sam", [wed_sat_prep, sat_brunch])[0]["summary"] == "Weekend brunch"
+    assert agent_context._pick("My next meeting Sun", [wed_sun_plan, sun_call])[0]["summary"] == "Family call"
+    assert agent_context._pick("My next meeting Sun", [wed_sun_plan]) == agent_context._NOT_FOUND
     assert agent_context._pick("Meeting with Sam on Sun", [wed_sun_plan, sun_call])[0]["summary"] == "Family call"
     assert agent_context._pick("Meeting with Sam on Sun", [wed_sun_plan]) == agent_context._NOT_FOUND
+    assert agent_context._pick("SAT prep", [wed_sat_prep, sat_brunch])[0]["summary"] == "SAT prep"
+    assert agent_context._pick("meeting with Sun", [wed_with_sun, sun_call])[0]["summary"] == "Product sync"
 
     # 5. Honorifics: "meeting with Dr. Smith" matches "Checkup" attended by Jane Smith.
     checkup = ev(4, 15, 0, "Checkup", [jane_smith])

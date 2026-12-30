@@ -1608,6 +1608,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   >(null)
 
   // --- Tab state ---
+  // Tabs hydrated from localStorage cache on mount, and tabs where the user
+  // actually sent a message in this session. Used so a server-side Clear
+  // History (cleared_at > 0) drops legacy cached conversations that have no
+  // saved tabId instead of resurrecting them under a fresh random ID.
+  const cacheHydratedTabIdsRef = useRef<Set<string>>(new Set())
+  const sentInSessionTabIdsRef = useRef<Set<string>>(new Set())
   // First paint reads cached messages from localStorage (scoped by Mac origin)
   // so the panel is never blank, then hydrateChatHistory below fetches the
   // authoritative copy from the server and replaces it.
@@ -1640,6 +1646,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         }
       }
       const tabId = savedTabId && savedTabId.trim() ? savedTabId.trim() : genId()
+      if (msgs.length > 0) {
+        cacheHydratedTabIdsRef.current.add(tabId)
+      }
       const firstTab: ChatTab = { id: tabId, name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
     } catch {
@@ -1745,6 +1754,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // is kept through a lost connection and forgotten when the reply ends.
   const replyIdByTabRef = useRef<Record<string, string>>({})
   const rejoinTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  // Last outgoing user-turn payload per tab so a single lost send during a
+  // brief disconnect can be resent automatically once without an error flash.
+  const pendingOutgoingPayloadRef = useRef<
+    Record<string, { assistantMessageId: string; payload: Record<string, unknown> }>
+  >({})
+  const autoRetriedReplyIdsRef = useRef<Set<string>>(new Set())
 
   const setTabStreaming = useCallback((tabId: string, value: boolean) => {
     if (!value && !queuedByTabRef.current[tabId]) delete replyIdByTabRef.current[tabId]
@@ -2161,6 +2176,22 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         usedHereRef.current.delete(oldId)
         usedHereRef.current.add(freshId)
       }
+      if (cacheHydratedTabIdsRef.current.has(oldId)) {
+        cacheHydratedTabIdsRef.current.delete(oldId)
+        cacheHydratedTabIdsRef.current.add(freshId)
+      }
+      if (sentInSessionTabIdsRef.current.has(oldId)) {
+        sentInSessionTabIdsRef.current.delete(oldId)
+        sentInSessionTabIdsRef.current.add(freshId)
+      }
+      if (oldId in pendingOutgoingPayloadRef.current) {
+        const entry = pendingOutgoingPayloadRef.current[oldId]
+        delete pendingOutgoingPayloadRef.current[oldId]
+        pendingOutgoingPayloadRef.current[freshId] = {
+          assistantMessageId: entry.assistantMessageId,
+          payload: { ...entry.payload, tab_id: freshId },
+        }
+      }
       if (renamedHereRef.current.has(oldId)) {
         const prevName = renamedHereRef.current.get(oldId)!
         renamedHereRef.current.delete(oldId)
@@ -2220,7 +2251,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const clearedPostClearRescuedIds = new Set<string>()
     const droppedDeletedIds = new Set<string>()
     for (const tab of localTabs) {
-      if (!(tab.id in serverDeleted)) continue
+      const isCacheHydratedCleared =
+        historyWasCleared &&
+        cacheHydratedTabIdsRef.current.has(tab.id) &&
+        !sentInSessionTabIdsRef.current.has(tab.id)
+      if (!(tab.id in serverDeleted) && !isCacheHydratedCleared) continue
       if (tab.id in closedTabIdsRef.current) {
         droppedDeletedIds.add(tab.id)
       } else if (historyWasCleared) {
@@ -2246,18 +2281,24 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           setDraftByTab(prev => moveRecordKey(prev, tab.id, freshId))
           usedHereRef.current.delete(tab.id)
           usedHereRef.current.add(freshId)
+          cacheHydratedTabIdsRef.current.delete(tab.id)
           renamedHereRef.current.delete(tab.id)
           archivedHereRef.current.delete(tab.id)
         } else {
           droppedDeletedIds.add(tab.id)
+          cacheHydratedTabIdsRef.current.delete(tab.id)
         }
       } else if (!isTouched(tab.id)) {
         droppedDeletedIds.add(tab.id)
+        cacheHydratedTabIdsRef.current.delete(tab.id)
       } else {
         const freshId = genId()
         rescuedMap.set(tab.id, freshId)
         rekeyTabState(tab.id, freshId)
       }
+    }
+    for (const st of serverTabs) {
+      cacheHydratedTabIdsRef.current.delete(st.id)
     }
 
     const mapRescuedTab = (t: ChatTab): ChatTab => {
@@ -2437,6 +2478,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     bubbleIdByModelByTabRef.current = {}
     pendingCancelAcksRef.current.clear()
     usedHereRef.current.clear()
+    cacheHydratedTabIdsRef.current.clear()
+    sentInSessionTabIdsRef.current.clear()
+    pendingOutgoingPayloadRef.current = {}
+    autoRetriedReplyIdsRef.current.clear()
     renamedHereRef.current.clear()
     archivedHereRef.current.clear()
     rekeyedTabIdRef.current = {}
@@ -2739,6 +2784,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const endTurn = (tabId: string) => {
     clearRejoinTimer(tabId)
     clearBubbleTrackingForTab(tabId)
+    delete pendingOutgoingPayloadRef.current[tabId]
     setTabStreaming(tabId, false)
     setTabQueued(tabId, false)
     setTabAwaitingServer(tabId, false)
@@ -2790,6 +2836,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       replyIdByTabRef.current[tabId] = reply.message_id
     }
     if (reply.running && reply.live) {
+      delete pendingOutgoingPayloadRef.current[tabId]
       clearRejoinTimer(tabId)
       // Everything written so far. New words follow as usual.
       setMessagesForTab(tabId, prev => prev.some(m => m.id === reply.message_id)
@@ -2798,12 +2845,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return
     }
     if (reply.running) {
+      delete pendingOutgoingPayloadRef.current[tabId]
       // Several assistants are answering at once. Wait for all of them.
       clearRejoinTimer(tabId)
       rejoinTimersRef.current[tabId] = setTimeout(() => rejoinReply(tabId), 3000)
       return
     }
     if (reply.plan) {
+      delete pendingOutgoingPayloadRef.current[tabId]
       // It ended with a plan while this device was away.
       endTurn(tabId)
       showPlan(tabId, reply.plan)
@@ -2825,6 +2874,44 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       .then((data) => {
         if (isStaleRejoinFetch()) return
         const saved = (Array.isArray(data?.tabs) ? data.tabs : []).filter(t => t.id === tabId)
+        const savedTab = saved[0]
+        const savedWaitingMsg = waitingId
+          ? savedTab?.messages?.find(m => m.id === waitingId)
+          : undefined
+        const serverHasReplyForWaiting = Boolean(
+          (savedWaitingMsg && (savedWaitingMsg.content?.trim() || savedWaitingMsg.toolCalls?.length)) ||
+            (waitingId &&
+              savedTab?.messages?.some(
+                m =>
+                  m.role === 'assistant' &&
+                  m.id.startsWith(`${waitingId}-`) &&
+                  (m.content?.trim() || m.toolCalls?.length),
+              )),
+        )
+        const localWaitingMsg = waitingId
+          ? tabsRef.current.find(t => t.id === tabId)?.messages.find(m => m.id === waitingId)
+          : undefined
+        const localHasReplyForWaiting = Boolean(
+          localWaitingMsg && (localWaitingMsg.content?.trim() || localWaitingMsg.toolCalls?.length),
+        )
+        const placeholderStillEmpty =
+          Boolean(waitingId) && !serverHasReplyForWaiting && !localHasReplyForWaiting
+        const pending = pendingOutgoingPayloadRef.current[tabId]
+        if (
+          placeholderStillEmpty &&
+          waitingId &&
+          pending &&
+          pending.assistantMessageId === waitingId &&
+          !autoRetriedReplyIdsRef.current.has(waitingId) &&
+          !stoppedRepliesRef.current.has(waitingId)
+        ) {
+          // The original send never reached the server. Seamlessly resend it
+          // once while keeping the spinner alive, with zero error flash.
+          autoRetriedReplyIdsRef.current.add(waitingId)
+          receivedAnyServerEventByTabRef.current[tabId] = false
+          send(pending.payload)
+          return
+        }
         endTurn(tabId)
         setTabs(prev => mergeServerHistoryTabs(
           prev,
@@ -3031,6 +3118,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
 
     if (lastMessage.type === 'plan_banner') {
+      if (targetTabId) delete pendingOutgoingPayloadRef.current[targetTabId]
       const data = lastMessage.data as unknown as { id: string; plan: string }
       if (data?.id && data?.plan) {
         endTurn(targetTabId)
@@ -3072,6 +3160,25 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // proves the server is processing this turn and prevents the dead-backend timer.
     if (targetTabId && lastMessage.type !== 'done') {
       receivedAnyServerEventByTabRef.current[targetTabId] = true
+    }
+
+    // As soon as any real server output arrives for this reply, clear the
+    // stored outgoing payload so it can never be auto-resent on a later drop.
+    if (
+      targetTabId &&
+      (lastMessage.type === 'token' ||
+        lastMessage.type === 'thinking' ||
+        lastMessage.type === 'tool_use' ||
+        lastMessage.type === 'mcp_tool_use' ||
+        lastMessage.type === 'tool_use_delta' ||
+        lastMessage.type === 'tool_result' ||
+        lastMessage.type === 'mcp_tool_result' ||
+        lastMessage.type === 'multi_ai_turn_start' ||
+        lastMessage.type === 'multi_ai_status' ||
+        lastMessage.type === 'done' ||
+        lastMessage.type === 'error')
+    ) {
+      delete pendingOutgoingPayloadRef.current[targetTabId]
     }
 
     if (lastMessage.type === 'history_trimmed') {
@@ -5410,9 +5517,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return true
     }
 
+    sentInSessionTabIdsRef.current.add(activeTabId)
     clearBubbleTrackingForTab(activeTabId)
     replyIdByTabRef.current[activeTabId] = assistantMessage.id
-    send({
+    const outgoingPayload: Record<string, unknown> = {
       model: wsModel,
       messages: apiMessages,
       assistant_message_id: assistantMessage.id,
@@ -5435,7 +5543,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // Plan mode: when on, backend asks model to write a plan first.
       plan_mode: safeChatLsGet('plan_mode') === '1',
       ...(followUpOf ? { follow_up_of: followUpOf } : {}),
-    })
+    }
+    pendingOutgoingPayloadRef.current[activeTabId] = {
+      assistantMessageId: assistantMessage.id,
+      payload: outgoingPayload,
+    }
+    send(outgoingPayload)
     return true
   }
 
@@ -5705,9 +5818,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       content: m.gifUrl ? `[gif:${m.gifUrl}]` : (m.content || ''),
     }))
 
+    sentInSessionTabIdsRef.current.add(activeTabId)
     clearBubbleTrackingForTab(activeTabId)
     replyIdByTabRef.current[activeTabId] = assistantMessage.id
-    send({
+    const outgoingGifPayload: Record<string, unknown> = {
       model: `@${defaultChatModel}`,
       messages: apiMessages,
       assistant_message_id: assistantMessage.id,
@@ -5720,7 +5834,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       claude_tier: claudeTier,
       claude_pathway: claudePathway,
       gemini_pathway: geminiPathway,
-    })
+    }
+    pendingOutgoingPayloadRef.current[activeTabId] = {
+      assistantMessageId: assistantMessage.id,
+      payload: outgoingGifPayload,
+    }
+    send(outgoingGifPayload)
   }
 
   // --------------- Slash command surface (→1394) ---------------
@@ -5832,6 +5951,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const handleStopTab = (tabId: string) => {
     clearRejoinTimer(tabId)
     clearBubbleTrackingForTab(tabId)
+    delete pendingOutgoingPayloadRef.current[tabId]
     if (isDemoMode()) {
       demoTurnCancelRef.current?.()
       demoTurnCancelRef.current = null

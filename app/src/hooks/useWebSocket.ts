@@ -38,6 +38,10 @@ const RECONNECT_CAP_MS = 16000
 // After this many consecutive failed connects, stop retrying and surface
 // a visible error so the user is not left staring at a frozen chat panel.
 export const RECONNECT_MAX_ATTEMPTS = 10
+// If an OPEN socket has seen no server traffic (including heartbeat/ping) for
+// longer than this when the app wakes from iOS suspension, reconnect cleanly
+// so a zombie TCP socket never swallows the next send.
+const STALE_SOCKET_RESUME_MS = 10_000
 
 export interface UseWebSocketOptions {
   /**
@@ -80,6 +84,7 @@ export function useWebSocket(path: string, autoConnect = false, options: UseWebS
   const isConnectingRef = useRef(false)
   const connectGenRef = useRef(0)
   const wantsConnectionRef = useRef(false)
+  const lastServerActivityAtRef = useRef<number>(0)
   pathRef.current = path
 
   // Clear any pending reconnect timer.
@@ -180,18 +185,13 @@ export function useWebSocket(path: string, autoConnect = false, options: UseWebS
           ws.close()
           return
         }
-        // Successful connect: reset the failure counter.
+        // Successful connect: reset the failure counter and mark fresh activity.
         reconnectAttemptsRef.current = 0
+        lastServerActivityAtRef.current = Date.now()
         setIsConnected(true)
-        if (droppedRef.current) {
-          droppedRef.current = false
-          flushSync(() => {
-            setLastMessage({ type: 'connection_restored' })
-          })
-        }
         // Flush any sends that were queued while the socket was still
-        // connecting. Mark the stream as in progress for each so a mid-turn
-        // drop becomes a real error instead of a silent done.
+        // connecting BEFORE emitting connection_restored so a queued chat turn
+        // always hits the wire ahead of any rejoin frame triggered by reconnect.
         if (pendingSendsRef.current.length > 0) {
           const queued = pendingSendsRef.current
           pendingSendsRef.current = []
@@ -200,6 +200,12 @@ export function useWebSocket(path: string, autoConnect = false, options: UseWebS
             serverDoneReceivedRef.current = false
             ws.send(payload)
           }
+        }
+        if (droppedRef.current) {
+          droppedRef.current = false
+          flushSync(() => {
+            setLastMessage({ type: 'connection_restored' })
+          })
         }
       }
       ws.onclose = () => {
@@ -257,6 +263,7 @@ export function useWebSocket(path: string, autoConnect = false, options: UseWebS
       }
       ws.onmessage = (event) => {
         if (getSessionEpoch() !== epoch) return
+        lastServerActivityAtRef.current = Date.now()
         let parsed: WSMessage
         try {
           parsed = JSON.parse(event.data) as WSMessage
@@ -437,23 +444,29 @@ export function useWebSocket(path: string, autoConnect = false, options: UseWebS
   }, [autoConnect, connect, disconnect])
 
   // On native iOS, automatically reset reconnect backoff and reconnect when
-  // returning to the foreground so a paused connection recovers cleanly.
+  // returning to the foreground so a paused or stale connection recovers cleanly.
   useEffect(() => {
     return onAppResume(() => {
       if (isDemoMode() || !wantsConnectionRef.current) return
       const ws = wsRef.current
-      if (
-        ws?.readyState === WebSocket.OPEN ||
-        ws?.readyState === WebSocket.CONNECTING ||
-        isConnectingRef.current
-      ) {
+      if (ws?.readyState === WebSocket.CONNECTING || isConnectingRef.current) {
         return
+      }
+      if (ws?.readyState === WebSocket.OPEN) {
+        if (Date.now() - lastServerActivityAtRef.current <= STALE_SOCKET_RESUME_MS) {
+          return
+        }
+        // Socket has seen no server traffic for > 10 s across suspension;
+        // reconnect cleanly and notify consumers so any in-flight reply rejoins.
+        if (repliesSurviveDrops) {
+          droppedRef.current = true
+        }
       }
       reconnectAttemptsRef.current = 0
       clearReconnectTimer()
       connect()
     })
-  }, [clearReconnectTimer, connect])
+  }, [clearReconnectTimer, connect, repliesSurviveDrops])
 
   return { connect, disconnect, send, lastMessage, isConnected }
 }

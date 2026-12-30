@@ -3,6 +3,9 @@ import { render, fireEvent, act } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { Layout } from './Layout'
 import { useAppStore } from '../stores/app'
+import { useRunningAgentsStore } from '../stores/runningAgents'
+import { setRemoteSessionActive } from '../lib/remoteCsrf'
+import { clearMacWakeInfo, getMacWakeInfo } from '../lib/serverOrigin'
 
 const mockNavigate = vi.fn()
 
@@ -425,6 +428,154 @@ describe('Layout', () => {
       const main = document.querySelector('main') as HTMLElement
       expect(main.className).toContain('min-h-dvh')
       expect(main.dataset.behindChat).toBeUndefined()
+    })
+  })
+
+  describe('Mac availability polling stability', () => {
+    const originalFetch = globalThis.fetch
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      setRemoteSessionActive(true)
+      useRunningAgentsStore.setState({ connected: false })
+      clearMacWakeInfo()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+      setRemoteSessionActive(false)
+      useRunningAgentsStore.setState({ connected: false })
+      clearMacWakeInfo()
+      globalThis.fetch = originalFetch
+    })
+
+    it('does not flash reconnecting on background 5s polls and requires 2 consecutive failures for mac_asleep', async () => {
+      let resolveFirst: ((value: Response) => void) | null = null
+      let sessionCallCount = 0
+      const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes('/api/remote-access/session')) {
+          sessionCallCount += 1
+          if (sessionCallCount === 1) {
+            return new Promise<Response>((resolve) => {
+              resolveFirst = resolve
+            })
+          }
+          return Promise.reject(new Error('network blip'))
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }))
+      })
+      globalThis.fetch = fetchMock as unknown as typeof fetch
+
+      const { queryByTestId } = renderLayout('/')
+
+      // First 5s poll starts in flight: banner must stay hidden (no reconnecting flash).
+      await act(async () => {
+        vi.advanceTimersByTime(5000)
+      })
+      expect(queryByTestId('mac-availability-banner')).toBeNull()
+
+      // Resolve first poll with wake_mac info.
+      await act(async () => {
+        resolveFirst?.(
+          new Response(
+            JSON.stringify({
+              authenticated: true,
+              is_remote: true,
+              wake_mac: 'aa:bb:cc:dd:ee:ff',
+              wake_broadcast: '192.168.1.255',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(queryByTestId('mac-availability-banner')).toBeNull()
+      expect(getMacWakeInfo(window.location.origin)).toEqual({
+        macAddress: 'aa:bb:cc:dd:ee:ff',
+        broadcastAddress: '192.168.1.255',
+      })
+
+      // First failed poll: stays online (1 failure is not enough).
+      await act(async () => {
+        vi.advanceTimersByTime(5000)
+        await Promise.resolve()
+      })
+      expect(queryByTestId('mac-availability-banner')).toBeNull()
+
+      // Second consecutive failed poll: transitions to mac_asleep.
+      await act(async () => {
+        vi.advanceTimersByTime(5000)
+        await Promise.resolve()
+      })
+      const banner = queryByTestId('mac-availability-banner')
+      expect(banner?.getAttribute('data-status')).toBe('mac_asleep')
+    })
+
+    it('treats Mac as awake when live agents WebSocket is connected even if HTTP poll fails', async () => {
+      useRunningAgentsStore.setState({ connected: true })
+      const fetchMock = vi.fn().mockRejectedValue(new Error('transient timeout'))
+      globalThis.fetch = fetchMock as unknown as typeof fetch
+
+      const { queryByTestId } = renderLayout('/')
+
+      await act(async () => {
+        vi.advanceTimersByTime(5000)
+        await Promise.resolve()
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(5000)
+        await Promise.resolve()
+      })
+
+      expect(queryByTestId('mac-availability-banner')).toBeNull()
+    })
+
+    it('refreshes availability on visibilitychange and clears mac_asleep', async () => {
+      let shouldFail = true
+      const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes('/api/remote-access/session')) {
+          if (shouldFail) {
+            return Promise.reject(new Error('asleep'))
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ authenticated: true, is_remote: true }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          )
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }))
+      })
+      globalThis.fetch = fetchMock as unknown as typeof fetch
+
+      const { queryByTestId } = renderLayout('/')
+
+      // Trigger 2 failed polls -> mac_asleep
+      await act(async () => {
+        vi.advanceTimersByTime(5000)
+        await Promise.resolve()
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(5000)
+        await Promise.resolve()
+      })
+      expect(queryByTestId('mac-availability-banner')?.getAttribute('data-status')).toBe('mac_asleep')
+
+      // Mac wakes up and user returns to the app.
+      shouldFail = false
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'visible',
+        configurable: true,
+      })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(queryByTestId('mac-availability-banner')).toBeNull()
     })
   })
 })

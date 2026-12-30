@@ -9,6 +9,7 @@ import ReleaseNotesWatcher from './ReleaseNotesWatcher'
 import { useUserActivity } from '../hooks/useUserActivity'
 import { useAdhdMode } from '../hooks/useAdhdMode'
 import { useAppStore } from '../stores/app'
+import { useRunningAgentsStore } from '../stores/runningAgents'
 import AdhdCheckin from './AdhdCheckin'
 import { Footer } from './Footer'
 import { MobileBottomNav } from './MobileBottomNav'
@@ -22,6 +23,14 @@ import {
   type RemoteSessionState,
 } from '../lib/remoteCsrf'
 import { clearRemoteSessionData } from '../lib/remoteSessionCleanup'
+import { onAppResume, sendWakeOnLan } from '../lib/nativeBridge'
+import {
+  getMacWakeInfo,
+  getServerOrigin,
+  isNativeIos,
+  saveMacWakeInfo,
+  type MacWakeInfo,
+} from '../lib/serverOrigin'
 import { useDemoMode } from '../lib/demoMode'
 import { usePrivacyEpoch } from '../hooks/usePrivacyEpoch'
 import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
@@ -130,83 +139,172 @@ export function Layout() {
       ? 'tailscale_disconnected'
       : 'online',
   )
+  const macStatusRef = useRef<MacAvailabilityStatus>(macStatus)
+  macStatusRef.current = macStatus
+  const availabilityInFlightRef = useRef(false)
+  const availabilitySeqRef = useRef(0)
+  const availabilityAbortRef = useRef<AbortController | null>(null)
+  const consecutivePollFailuresRef = useRef(0)
   const [lastSeenAt, setLastSeenAt] = useState<string | null>(null)
+  const [savedWakeInfo, setSavedWakeInfo] = useState<MacWakeInfo | null>(() => {
+    const origin =
+      getServerOrigin() || (typeof window !== 'undefined' ? window.location.origin : '')
+    return origin ? getMacWakeInfo(origin) : null
+  })
+  const agentsWsConnected = useRunningAgentsStore((s) => s.connected)
 
-  const checkMacAvailability = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setMacStatus('tailscale_disconnected')
-      return
-    }
-    setMacStatus('reconnecting')
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
-    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null
-    try {
-      const res = await apiFetch('/api/remote-access/session', {
-        method: 'GET',
-        credentials: 'include',
-        signal: controller?.signal,
-      })
-      if (res.status === 401) {
-        setMacStatus('revoked')
-        if (isRemoteSessionActive()) {
-          void clearRemoteSessionData()
-          clearRemoteCsrfToken()
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent(REMOTE_REVOKED_EVENT, {
-                detail: {
-                  message:
-                    'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your computer.',
-                },
-              }),
-            )
-          }
+  type SessionWithWakeInfo = RemoteSessionState & {
+    wake_mac?: string | null
+    wake_broadcast?: string | null
+  }
+
+  const checkMacAvailability = useCallback(
+    async (options?: { showReconnecting?: boolean; force?: boolean }) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        consecutivePollFailuresRef.current = 0
+        setMacStatus('tailscale_disconnected')
+        return
+      }
+      if (availabilityInFlightRef.current && !options?.force) {
+        return
+      }
+      if (options?.force && availabilityAbortRef.current) {
+        availabilityAbortRef.current.abort()
+      }
+
+      const seq = ++availabilitySeqRef.current
+      availabilityInFlightRef.current = true
+
+      if (options?.showReconnecting && macStatusRef.current !== 'online') {
+        setMacStatus('reconnecting')
+      }
+
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+      availabilityAbortRef.current = controller
+      const timer = controller ? setTimeout(() => controller.abort(), 5000) : null
+
+      const handlePollFailure = () => {
+        if (seq !== availabilitySeqRef.current) return
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          consecutivePollFailuresRef.current = 0
+          setMacStatus('tailscale_disconnected')
+          return
         }
-        return
-      }
-      if (res.status === 502 || res.status === 503 || res.status === 504) {
-        setMacStatus('backend_stopped')
-        return
-      }
-      if (!res.ok) {
+        if (useRunningAgentsStore.getState().connected) {
+          consecutivePollFailuresRef.current = 0
+          setMacStatus('online')
+          return
+        }
+        consecutivePollFailuresRef.current += 1
+        if (macStatusRef.current === 'online' && consecutivePollFailuresRef.current < 2) {
+          return
+        }
         setMacStatus('mac_asleep')
-        return
       }
-      const data = (await res.json().catch(() => null)) as RemoteSessionState | null
-      if (data?.is_remote && (!data.authenticated || data.enabled === false)) {
-        setMacStatus('revoked')
-        if (isRemoteSessionActive()) {
-          void clearRemoteSessionData()
-          clearRemoteCsrfToken()
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent(REMOTE_REVOKED_EVENT, {
-                detail: {
-                  message:
-                    data.enabled === false
-                      ? 'Phone access was turned off on your computer.'
-                      : 'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your computer.',
-                },
-              }),
-            )
+
+      try {
+        const res = await apiFetch('/api/remote-access/session', {
+          method: 'GET',
+          credentials: 'include',
+          signal: controller?.signal,
+        })
+        if (seq !== availabilitySeqRef.current) return
+
+        if (res.status === 401) {
+          consecutivePollFailuresRef.current = 0
+          setMacStatus('revoked')
+          if (isRemoteSessionActive()) {
+            void clearRemoteSessionData()
+            clearRemoteCsrfToken()
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent(REMOTE_REVOKED_EVENT, {
+                  detail: {
+                    message:
+                      'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your computer.',
+                  },
+                }),
+              )
+            }
+          }
+          return
+        }
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          consecutivePollFailuresRef.current = 0
+          setMacStatus('backend_stopped')
+          return
+        }
+        if (!res.ok) {
+          handlePollFailure()
+          return
+        }
+        const data = (await res.json().catch(() => null)) as SessionWithWakeInfo | null
+        if (seq !== availabilitySeqRef.current) return
+
+        if (data?.is_remote && (!data.authenticated || data.enabled === false)) {
+          consecutivePollFailuresRef.current = 0
+          setMacStatus('revoked')
+          if (isRemoteSessionActive()) {
+            void clearRemoteSessionData()
+            clearRemoteCsrfToken()
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent(REMOTE_REVOKED_EVENT, {
+                  detail: {
+                    message:
+                      data.enabled === false
+                        ? 'Phone access was turned off on your computer.'
+                        : 'This device was disconnected. Enter a new 6-digit pairing code from yourOS Settings on your computer.',
+                  },
+                }),
+              )
+            }
+          }
+          return
+        }
+
+        consecutivePollFailuresRef.current = 0
+        setMacStatus('online')
+        setLastSeenAt(new Date().toISOString())
+
+        if (typeof data?.wake_mac === 'string' && data.wake_mac.trim()) {
+          const origin =
+            getServerOrigin() || (typeof window !== 'undefined' ? window.location.origin : '')
+          if (origin) {
+            saveMacWakeInfo(origin, {
+              macAddress: data.wake_mac,
+              broadcastAddress: data.wake_broadcast ?? null,
+            })
+            const updated = getMacWakeInfo(origin)
+            if (updated) {
+              setSavedWakeInfo(updated)
+            }
           }
         }
-        return
+      } catch {
+        handlePollFailure()
+      } finally {
+        if (timer !== null) {
+          clearTimeout(timer)
+        }
+        if (seq === availabilitySeqRef.current) {
+          availabilityInFlightRef.current = false
+          availabilityAbortRef.current = null
+        }
       }
-      setMacStatus('online')
-      setLastSeenAt(new Date().toISOString())
-    } catch {
-      setMacStatus(
-        typeof navigator !== 'undefined' && navigator.onLine === false
-          ? 'tailscale_disconnected'
-          : 'mac_asleep',
-      )
-    } finally {
-      if (timer !== null) {
-        clearTimeout(timer)
-      }
-    }
-  }, [])
+    },
+    [],
+  )
+
+  const handleWakeMac = useCallback(async () => {
+    const origin =
+      getServerOrigin() || (typeof window !== 'undefined' ? window.location.origin : '')
+    const wakeInfo = savedWakeInfo ?? (origin ? getMacWakeInfo(origin) : null)
+    if (!wakeInfo?.macAddress) return false
+    return sendWakeOnLan(wakeInfo.macAddress, wakeInfo.broadcastAddress ?? undefined)
+  }, [savedWakeInfo])
+
+  const canWakeMac = isNativeIos() && Boolean(savedWakeInfo?.macAddress)
 
   const handleReturnToPairing = useCallback(() => {
     clearRemoteCsrfToken()
@@ -218,22 +316,50 @@ export function Layout() {
   }, [navigate])
 
   useEffect(() => {
+    if (agentsWsConnected) {
+      consecutivePollFailuresRef.current = 0
+      setMacStatus((prev) =>
+        prev === 'mac_asleep' || prev === 'reconnecting' ? 'online' : prev,
+      )
+    }
+  }, [agentsWsConnected])
+
+  useEffect(() => {
     const handleOffline = () => {
+      consecutivePollFailuresRef.current = 0
       setMacStatus('tailscale_disconnected')
     }
     const handleOnline = () => {
-      void checkMacAvailability()
+      void checkMacAvailability({ force: true })
     }
     const handleRevoked = () => {
+      consecutivePollFailuresRef.current = 0
       setMacStatus('revoked')
+    }
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        (isRemoteSessionActive() || macStatusRef.current === 'mac_asleep')
+      ) {
+        void checkMacAvailability({ force: true })
+      }
     }
     window.addEventListener('offline', handleOffline)
     window.addEventListener('online', handleOnline)
     window.addEventListener(REMOTE_REVOKED_EVENT, handleRevoked)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    const unsubscribeResume = onAppResume(() => {
+      if (isRemoteSessionActive() || macStatusRef.current === 'mac_asleep') {
+        void checkMacAvailability({ force: true })
+      }
+    })
     return () => {
       window.removeEventListener('offline', handleOffline)
       window.removeEventListener('online', handleOnline)
       window.removeEventListener(REMOTE_REVOKED_EVENT, handleRevoked)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      unsubscribeResume()
+      availabilityAbortRef.current?.abort()
     }
   }, [checkMacAvailability])
 
@@ -399,8 +525,10 @@ export function Layout() {
             <MacAvailabilityBanner
               status={macStatus}
               lastSeenAt={lastSeenAt}
-              onRetry={() => void checkMacAvailability()}
+              onRetry={() => void checkMacAvailability({ force: true, showReconnecting: true })}
               onReturnToPairing={handleReturnToPairing}
+              canWakeMac={canWakeMac}
+              onWakeMac={handleWakeMac}
             />
             <PendingApprovalsBanner />
           </div>

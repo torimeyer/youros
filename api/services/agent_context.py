@@ -158,6 +158,24 @@ _PERSONAL_MAIL = frozenset(
     "gmail googlemail icloud me mac outlook hotmail live msn yahoo ymail rocketmail aol proton protonmail pm fastmail "
     "hey gmx mail zoho yandex qq 163 126 comcast verizon att sbcglobal btinternet web tutanota duck".split()
 )
+_COMMON_FIRST_NAMES = frozenset(
+    "aaron abby abigail adam aidan alan alex alexander alice ali amanda amelia amir amit amy ana andrew andy angela "
+    "anna anthony april ashley audrey ava avery becca ben benjamin beth bill blake bob bobby brandon brian bruce bryan "
+    "caleb cameron carlos carmen carol carolyn casey catherine charles charlie charlotte chloe chris christine cindy "
+    "claire clara colin connor cynthia dan dana daniel danny dave david debbie deborah dennis devon diane diego donna "
+    "doug douglas drew dylan ed edward eli elijah elizabeth ella elena emily emma eric ethan eva evan evelyn ezra "
+    "finn fiona frank gabe gabriel gary gavin george greg gregory hana hannah harper hassan heather helen henry ian "
+    "isabella isaac ivan jack jacob jake james jamie jane janet jason javier jeff jeffrey jen jennifer jeremy jerry "
+    "jesse jessica jessie jim joe john jon jonah jonathan jordan jose joseph josh joshua joyce juan jude julia julie "
+    "june justin karen karim kate katherine kathleen kathy katie kelly kenji kevin kim kimberly kyle larry laura "
+    "lauren leah leila liam lily linda lisa liz logan lucas lucia lucy luis luke madison maria mark martha mary mason "
+    "mateo matt matthew maya megan mei melissa mia michael michelle miguel mike milo morgan nadia nancy nate nathan "
+    "natalie naomi neil nicholas nick nicole nina noah nora olga oliver olivia omar owen pablo pat patrick paul pete "
+    "peter phil philip priya quinn rachel raj ray raymond rebecca reese richard rick riley rob robert rosa ruth ryan "
+    "sam samantha samuel sandra sara sarah sasha sean seth shannon sharon skyler sofia sophia sophie stephanie "
+    "stephen steve steven tariq taylor theo thomas tim timothy tom tony tori tracy tyler vera vicky victoria vincent "
+    "wei will william yasmin yuki yusuf zach zachary zara zoe".split()
+)
 
 
 _CLOCK = re.compile(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*(?:([ap])\.?\s?m\b\.?)|\b(\d{1,2}):(\d{2})\b", re.IGNORECASE)
@@ -170,7 +188,13 @@ _DATE = re.compile(
     re.IGNORECASE,
 )
 _HONORIFIC_DOT = re.compile(r"\b(dr|mr|mrs|ms|prof)\.\s*", re.IGNORECASE)
-_ON_WEEKEND_ABBR = re.compile(r"\bon\s+(sat|sun)\b", re.IGNORECASE)
+_WEEKEND_ABBR = re.compile(
+    rf"\bon\s+(sat|sun)\b"
+    rf"|\b(?:{_CORE_MEETING_NOUNS}|{_NEXT_TYPES})\s+(sat|sun)\b"
+    rf"|^\s*(sat|sun)(?=\s*(?:$|[.!?])|\s+(?:{_PREPS}|\d+h\d+[ap]?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)d\d{{1,2}})\b)"
+    rf"|(?<!\bwith\s)(?<!\bfor\s)(?<!\babout\s)(?<!\band\s)\b(sat|sun)(?=\s*[.!?]?\s*$)",
+    re.IGNORECASE,
+)
 _WITH_CLAUSE = re.compile(
     rf"\bwith\b(.*?)(?=[.;?!]|\b(?:at|on|about|for|{_SAFE_DAYS}|\d+h\d+[ap]?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)d\d{{1,2}})\b|$)",
     re.IGNORECASE,
@@ -267,15 +291,17 @@ def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, lis
             return False
         if guest_chunks:
             allow_company = bool(non_guest_wanted and (non_guest_wanted & _every_word(title(event))))
-            each_guest = [guest_words(g, include_company=allow_company) for g in guests]
-            if len(each_guest) < len(guest_chunks):
+            each_guest_base = [guest_words(g, include_company=False) for g in guests]
+            each_guest_company = [guest_words(g, include_company=True) for g in guests] if allow_company else each_guest_base
+            if len(guests) < len(guest_chunks):
                 return False
 
             def assign_distinct(idx: int, used: set[int]) -> bool:
                 if idx == len(guest_chunks):
                     return True
                 chunk = guest_chunks[idx]
-                for gi, gw in enumerate(each_guest):
+                pool = each_guest_company if (allow_company and not (chunk & _COMMON_FIRST_NAMES)) else each_guest_base
+                for gi, gw in enumerate(pool):
                     if gi not in used and chunk <= gw:
                         used.add(gi)
                         if assign_distinct(idx + 1, used):
@@ -305,12 +331,15 @@ def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, lis
         w for w in wanted
         if _CLOCK_TOKEN.match(w) or _DATE_TOKEN.match(w) or w in _DAY_WORDS
     }
-    when_wanted = base_when_wanted | {m.group(1).lower() for m in _ON_WEEKEND_ABBR.finditer(normalized_tail)}
+    when_wanted = base_when_wanted | {
+        next(g.lower() for g in m.groups() if g)
+        for m in _WEEKEND_ABBR.finditer(normalized_tail)
+    }
     guest_chunks: list[set[str]] = []
     stripped_honorifics: set[str] = set()
     for clause in _WITH_CLAUSE.findall(normalized_tail):
         for part in re.split(r"(?:\s*(?:,|&|/|\band\b)\s*)+", clause):
-            words = set(re.findall(r"[^\W_]+", part)) - _FILLER - base_when_wanted
+            words = set(re.findall(r"[^\W_]+", part)) - _FILLER - when_wanted
             if not words or (words & _GROUP_WORDS):
                 continue
             core = words - _HONORIFICS

@@ -21,6 +21,7 @@
 		A10000062F00000100000001 /* QrScannerPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000052F00000100000001 /* QrScannerPlugin.swift */; };
 		A10000092F00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A10000082F00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A100000E2F00000100000001 /* DeviceCheckPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000D2F00000100000001 /* DeviceCheckPlugin.swift */; };
+		A10000102F00000100000001 /* WakeOnLanPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000F2F00000100000001 /* WakeOnLanPlugin.swift */; };
 		A20000042F00000100000001 /* AppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000032F00000100000001 /* AppTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -54,6 +55,7 @@
 		A100000B2F00000100000001 /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		A100000C2F00000100000001 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = SOURCE_ROOT; };
 		A100000D2F00000100000001 /* DeviceCheckPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCheckPlugin.swift; sourceTree = "<group>"; };
+		A100000F2F00000100000001 /* WakeOnLanPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakeOnLanPlugin.swift; sourceTree = "<group>"; };
 		A20000022F00000100000001 /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000032F00000100000001 /* AppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -124,6 +126,7 @@
 				A10000032F00000100000001 /* KeychainPlugin.swift */,
 				A10000052F00000100000001 /* QrScannerPlugin.swift */,
 				A100000D2F00000100000001 /* DeviceCheckPlugin.swift */,
+				A100000F2F00000100000001 /* WakeOnLanPlugin.swift */,
 			);
 			path = Plugins;
 			sourceTree = "<group>";
@@ -255,6 +258,7 @@
 				A10000042F00000100000001 /* KeychainPlugin.swift in Sources */,
 				A10000062F00000100000001 /* QrScannerPlugin.swift in Sources */,
 				A100000E2F00000100000001 /* DeviceCheckPlugin.swift in Sources */,
+				A10000102F00000100000001 /* WakeOnLanPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

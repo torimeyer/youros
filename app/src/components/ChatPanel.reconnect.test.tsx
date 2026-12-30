@@ -214,15 +214,37 @@ describe('ChatPanel when the connection drops', () => {
     expect(sent().at(-1)!.messages.map((m) => m.content)).toEqual(['private question'])
   })
 
-  it('offers Retry only when the message never arrived', async () => {
+  it('auto-resends a lost send once seamlessly, and offers Retry only if the auto-retry also fails', async () => {
     const { rerender } = render(<ChatPanel />)
-    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello?' } })
-    fireEvent.click(screen.getByTestId('chat-send-btn'))
-    const { tab_id } = sent()[0]
-    for (const f of [{ type: 'connection_lost' }, { type: 'connection_restored' }, { type: 'rejoin', tab_id, data: { running: false } }]) {
+    const frame = (f: Record<string, unknown>) => {
       last = f
       rerender(<ChatPanel />)
     }
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello?' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const firstSend = sent()[0]
+    const { tab_id, assistant_message_id } = firstSend
+
+    // First drop before the server ever received the message: auto-resends seamlessly once.
+    frame({ type: 'connection_lost' })
+    frame({ type: 'connection_restored' })
+    frame({ type: 'rejoin', tab_id, data: { running: false } })
+
+    await waitFor(() => {
+      const userTurnSends = sent().filter((m) => !m.type && m.assistant_message_id === assistant_message_id)
+      expect(userTurnSends).toHaveLength(2)
+    })
+    const autoRetrySend = sent().filter((m) => !m.type && m.assistant_message_id === assistant_message_id)[1]
+    expect(autoRetrySend).toEqual(firstSend)
+    expect(screen.queryByText(/didn't reach your computer/)).toBeNull()
+    expect(screen.queryByTestId('retry-last-turn')).toBeNull()
+    expect(screen.getByTestId('chat-stop-btn')).toBeInTheDocument()
+
+    // Second drop where even the automatic retry never reached the server: fall back to Retry.
+    frame({ type: 'connection_lost' })
+    frame({ type: 'connection_restored' })
+    frame({ type: 'rejoin', tab_id, data: { running: false } })
+
     expect(await screen.findByText(/didn't reach your computer/)).toBeInTheDocument()
     expect(screen.getByTestId('retry-last-turn')).toBeInTheDocument()
   })
@@ -1278,6 +1300,47 @@ describe('ChatPanel when the connection drops', () => {
       'Could not clear chat history. Check your connection and try again.',
     )
     expect(screen.getByText('Keep this message')).toBeInTheDocument()
+  })
+
+  it('drops legacy cached messages without a saved tabId when server history has cleared_at > 0 instead of resurrecting them', async () => {
+    // Legacy bare-array cache format (no saved tabId).
+    localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify([
+        { id: 'legacy-1', role: 'user', content: 'Old legacy secret', timestamp: '2026-01-01T00:00:00.000Z' },
+      ]),
+    )
+    let arrive = (_: unknown) => {}
+    const late = new Promise((resolve) => { arrive = resolve })
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? late : Promise.resolve({}),
+    )
+
+    render(<ChatPanel />)
+    expect(screen.getAllByText('Old legacy secret').length).toBeGreaterThanOrEqual(1)
+
+    vi.useFakeTimers()
+    try {
+      mockPut.mockClear()
+      await act(async () => arrive({
+        active_tab_id: '',
+        tabs: [],
+        deleted_tab_ids: { 'some-old-server-tab': '2026-01-02T00:00:00.000Z' },
+        cleared_at: '2026-01-02T00:00:00.000Z',
+      }))
+
+      expect(screen.queryByText('Old legacy secret')).toBeNull()
+
+      // Debounced save must never upload or resurrect the cleared legacy messages.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      for (const [, body] of mockPut.mock.calls) {
+        const payload = body as { tabs?: Array<{ messages?: Array<{ content?: string }> }> }
+        const allContents = (payload.tabs ?? []).flatMap((t) => (t.messages ?? []).map((m) => m.content))
+        expect(allContents).not.toContain('Old legacy secret')
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
