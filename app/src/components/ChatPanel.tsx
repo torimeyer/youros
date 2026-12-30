@@ -772,11 +772,15 @@ function resolveToolInput(call: ToolCall): Record<string, unknown> {
   return call.input ?? {}
 }
 
-function ToolCallBlock({ call }: { call: ToolCall }) {
-  const [expanded, setExpanded] = useState(false)
-  const label = call.isMcp
+function getToolCallLabel(call: ToolCall): string {
+  return call.isMcp
     ? (MCP_TOOL_LABELS[call.tool] ?? `${call.mcpServer}: ${call.tool}`)
     : (TOOL_LABELS[call.tool] ?? call.tool)
+}
+
+function ToolCallBlock({ call }: { call: ToolCall }) {
+  const [expanded, setExpanded] = useState(false)
+  const label = getToolCallLabel(call)
 
   const resolvedInput = resolveToolInput(call)
   let summary = ''
@@ -817,14 +821,16 @@ function ToolCallBlock({ call }: { call: ToolCall }) {
   }
 
   return (
-    <div className="my-1.5 border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-900/50">
+    <div className="rounded-md overflow-hidden">
       <button
+        type="button"
         onClick={() => setExpanded(!expanded)}
-        className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/50 transition-colors"
+        aria-expanded={expanded}
+        className="w-full min-h-[36px] flex items-center gap-2 px-2 py-1.5 text-left text-xs text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 rounded-md transition-colors cursor-pointer"
         data-testid="tool-call-pill"
       >
-        <Icon name={expanded ? 'expand_more' : 'chevron_right'} className="text-sm" />
-        <span className={`font-medium ${labelColor}`}>{label}</span>
+        <Icon name={expanded ? 'expand_more' : 'chevron_right'} className="text-sm shrink-0 text-slate-400 dark:text-slate-500" />
+        <span className={`font-medium shrink-0 ${labelColor}`}>{label}</span>
         {actorKey && (
           <span
             data-testid="tool-call-actor"
@@ -842,17 +848,17 @@ function ToolCallBlock({ call }: { call: ToolCall }) {
           </span>
         )}
         {summary && (
-          <span className="text-slate-500 truncate max-w-[200px]">{summary}</span>
+          <span className="text-slate-500 dark:text-slate-400 min-w-0 flex-1 truncate">{summary}</span>
         )}
         {call.result !== undefined && (
-          <Icon name="check_circle" className="text-green-500 text-sm ml-auto" />
+          <Icon name="check_circle" className="text-green-500 text-sm shrink-0 ml-auto" />
         )}
         {call.result === undefined && (
-          <span className="ml-auto inline-block w-3 h-3 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
+          <span className="ml-auto shrink-0 inline-block w-3 h-3 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
         )}
       </button>
       {expanded && (
-        <div className="border-t border-slate-200 dark:border-slate-700 px-3 py-2 max-h-64 overflow-y-auto">
+        <div className="mt-1 mb-1.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-3 py-2 max-h-64 overflow-y-auto">
           {prettyArgs && (
             <div className="mb-2" data-testid="tool-call-args">
               <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Arguments</div>
@@ -885,8 +891,17 @@ function ToolCallGroup({
   onApprovalDecided?: (decision: 'approve' | 'deny', request: ApprovalRequest, call: ToolCall) => void
 }) {
   const [open, setOpen] = useState(false)
+  const runningCall = [...calls].reverse().find((c) => c.result === undefined)
+  const firstLabel = calls.length > 0 ? getToolCallLabel(calls[0]) : 'tools'
+  const activeLabel = runningCall ? getToolCallLabel(runningCall) : firstLabel
+  const summaryLabel = runningCall
+    ? `${activeLabel}... (${calls.length})`
+    : calls.length === 1
+      ? `Used ${firstLabel} (1)`
+      : `Used ${firstLabel} and ${calls.length - 1} more (${calls.length})`
+
   return (
-    <div className="mb-2">
+    <div className="mb-2 py-0.5">
       {onApprovalDecided && calls.map((tc) => {
         const request = parseApprovalRequest(tc.result)
         if (!request) return null
@@ -900,15 +915,23 @@ function ToolCallGroup({
         )
       })}
       <button
+        type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         data-testid={`tool-calls-toggle-${msgId}`}
-        className="flex items-center gap-1.5 px-2 py-1 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/50 rounded transition-colors"
+        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-200 transition-colors cursor-pointer max-w-full"
       >
-        <Icon name={open ? 'expand_more' : 'chevron_right'} className="text-sm" />
-        {open ? 'Hide' : 'Show'} tool calls ({calls.length})
+        <Icon name={open ? 'expand_more' : 'chevron_right'} className="text-sm shrink-0 text-slate-400 dark:text-slate-500" />
+        {runningCall && (
+          <span className="inline-block w-3 h-3 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin shrink-0" />
+        )}
+        <span className="truncate">{summaryLabel}</span>
       </button>
-      {open && calls.map((tc) => <ToolCallBlock key={tc.id} call={tc} />)}
+      {open && (
+        <div className="mt-1.5 ml-2 border-l-2 border-slate-200 dark:border-slate-800 pl-3 space-y-1">
+          {calls.map((tc) => <ToolCallBlock key={tc.id} call={tc} />)}
+        </div>
+      )}
     </div>
   )
 }
@@ -5534,11 +5557,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // Build the messages payload. Include the model field on assistant
     // messages so the backend can detect multi-model conversations and
     // include the full history for models that need cross-model context.
-    // Never include unverified legacy cached messages (hydrated without a saved
-    // tabId) before /chat/history confirms whether history was cleared.
-    const omitUnverifiedLegacyCache =
-      !historyHydrated && legacyCacheTabIdsRef.current.has(targetTabId)
-    const apiSourceMessages = omitUnverifiedLegacyCache
+    // Never include unverified cached messages before /chat/history confirms
+    // whether history was cleared on another device.
+    const omitUnverifiedCache = !historyHydrated
+    const apiSourceMessages = omitUnverifiedCache
       ? updatedMessages.filter(m => Boolean(m.id) && !cacheHydratedMessageIdsRef.current.has(m.id))
       : updatedMessages
     const apiMessages = apiSourceMessages.map(m => {
@@ -5873,9 +5895,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setLiveElapsedSec(0)
     setLiveStreamedChars(0)
 
-    const omitUnverifiedLegacyCache =
-      !historyHydrated && legacyCacheTabIdsRef.current.has(targetTabId)
-    const apiSourceMessages = omitUnverifiedLegacyCache
+    const omitUnverifiedCache = !historyHydrated
+    const apiSourceMessages = omitUnverifiedCache
       ? updatedMessages.filter(m => Boolean(m.id) && !cacheHydratedMessageIdsRef.current.has(m.id))
       : updatedMessages
     // Send messages with GIF URLs so the AI can see them
@@ -6667,8 +6688,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             )}
             <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
             <span className="font-bold text-slate-900 dark:text-white">{displayOsName} Chat</span>
-            {isConnected && (
-              <span className="w-1.5 h-1.5 rounded-full bg-green-400" />
+            {isConnected && !reconnecting && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+            )}
+            {reconnecting && (
+              <span
+                role="status"
+                data-testid="chat-header-reconnecting"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400 shrink-0"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                <span>Reconnecting...</span>
+              </span>
             )}
           </div>
           <div className="flex items-center gap-2">

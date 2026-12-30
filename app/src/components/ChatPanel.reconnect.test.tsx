@@ -1417,6 +1417,55 @@ describe('ChatPanel when the connection drops', () => {
     expect(outgoingContents).toEqual(['Brand new prompt'])
     expect(outgoingContents).not.toContain('Cleared legacy secret')
   })
+
+  it('omits unverified legacy cached messages even after closing and reopening before server history loads', () => {
+    // Legacy bare-array cache format (no saved tabId).
+    localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify([
+        { id: 'legacy-reopen-1', role: 'user', content: 'Cleared legacy secret', timestamp: '2026-01-01T00:00:00.000Z' },
+      ]),
+    )
+    // Keep /chat/history pending across both mounts.
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? new Promise(() => {}) : Promise.resolve({}),
+    )
+
+    // First mount loads the legacy cache and re-saves it with a generated tabId.
+    const first = render(<ChatPanel />)
+    expect(screen.getAllByText('Cleared legacy secret').length).toBeGreaterThanOrEqual(1)
+    const rewrittenCache = JSON.parse(localStorage.getItem('myos-chat-messages') || '{}') as {
+      tabId?: string
+      messages?: Array<{ content?: string }>
+    }
+    expect(rewrittenCache.tabId).toBeTruthy()
+    expect(rewrittenCache.messages?.map((m) => m.content)).toContain('Cleared legacy secret')
+
+    // Close and reopen BEFORE /chat/history resolves, then immediately send.
+    first.unmount()
+    mockSend.mockClear()
+    render(<ChatPanel />)
+    expect(screen.getAllByText('Cleared legacy secret').length).toBeGreaterThanOrEqual(1)
+
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'Fresh prompt after reopen' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+
+    expect(sent()).toHaveLength(1)
+    const outgoingContents = sent()[0].messages.map((m) => m.content)
+    expect(outgoingContents).toEqual(['Fresh prompt after reopen'])
+    expect(outgoingContents).not.toContain('Cleared legacy secret')
+  })
+
+  it('shows quiet reconnecting status in the chat header on connection_lost and clears it on connection_restored', () => {
+    const { frame } = start()
+    expect(screen.queryByTestId('chat-header-reconnecting')).toBeNull()
+
+    frame({ type: 'connection_lost' })
+    expect(screen.getByTestId('chat-header-reconnecting')).toHaveTextContent('Reconnecting...')
+
+    frame({ type: 'connection_restored' })
+    expect(screen.queryByTestId('chat-header-reconnecting')).toBeNull()
+  })
 })
 
 describe('ChatPanel while a reply is running', () => {
