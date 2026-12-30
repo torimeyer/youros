@@ -434,13 +434,21 @@
 
       <div class="showcase demo-gallery-wrap" data-tabs>
         <div class="tab-list" role="tablist" aria-label="yourOS desktop screens">
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-home" aria-selected="true" aria-controls="demo-panel-home" tabindex="0">Chat &amp; Workspace</button>
+          <button type="button" class="tab-btn" role="tab" id="demo-tab-dashboard" aria-selected="true" aria-controls="demo-panel-dashboard" tabindex="0">Dashboard</button>
+          <button type="button" class="tab-btn" role="tab" id="demo-tab-home" aria-selected="false" aria-controls="demo-panel-home" tabindex="-1">Chat &amp; Workspace</button>
           <button type="button" class="tab-btn" role="tab" id="demo-tab-specs" aria-selected="false" aria-controls="demo-panel-specs" tabindex="-1">Plans</button>
           <button type="button" class="tab-btn" role="tab" id="demo-tab-tasks" aria-selected="false" aria-controls="demo-panel-tasks" tabindex="-1">Tasks</button>
           <button type="button" class="tab-btn" role="tab" id="demo-tab-agents" aria-selected="false" aria-controls="demo-panel-agents" tabindex="-1">Agents</button>
         </div>
 
-        <div class="tab-panel" role="tabpanel" id="demo-panel-home" aria-labelledby="demo-tab-home">
+        <div class="tab-panel" role="tabpanel" id="demo-panel-dashboard" aria-labelledby="demo-tab-dashboard">
+          <div class="showcase-frame">
+            <img src="/assets/app/home-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Dashboard showing the Daily Wrap-Up, Today's Focus tasks, running agents, and Recent Plans.">
+          </div>
+          <p class="showcase-caption">Start with your Daily Wrap-Up, open tasks, active agents, and recent plans in one view.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="demo-panel-home" aria-labelledby="demo-tab-home" hidden>
           <div class="showcase-frame">
             <img src="/assets/app/chat-workspace-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Chat screen showing Claude Code, Codex, and Antigravity sessions, live plan limits, inline command approval, and the side-by-side Workspace pane rendering a plan.">
           </div>
