@@ -934,10 +934,17 @@ def _should_use_stdin(prompt: str) -> bool:
     return cli_paths._is_windows() or len(prompt.encode("utf-8")) > _LONG_PROMPT_THRESHOLD
 
 
-def _system_prompt_args(system_prompt: str, scope: str = "chat") -> list[str]:
+def _system_prompt_args(
+    system_prompt: str,
+    scope: str = "chat",
+    *,
+    replace: bool = False,
+) -> list[str]:
     """Pass long system prompts via a private file on Windows to stay under command limits."""
+    inline_flag = "--system-prompt" if replace else "--append-system-prompt"
+    file_flag = "--system-prompt-file" if replace else "--append-system-prompt-file"
     if not is_windows() or len(system_prompt.encode("utf-8")) <= _LONG_PROMPT_THRESHOLD:
-        return ["--append-system-prompt", system_prompt]
+        return [inline_flag, system_prompt]
 
     from services.atomic_io import SECRET_FILE_MODE, atomic_write_text
     from services.youros_paths import youros_home
@@ -959,7 +966,7 @@ def _system_prompt_args(system_prompt: str, scope: str = "chat") -> list[str]:
     digest = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()[:12]
     target = prompt_dir / f"{safe_scope}-{digest}.txt"
     atomic_write_text(target, system_prompt, mode=SECRET_FILE_MODE)
-    return ["--append-system-prompt-file", str(target)]
+    return [file_flag, str(target)]
 
 
 async def complete(
@@ -1248,6 +1255,7 @@ async def stream_chat(
     image_blocks: list[dict] = []  # pictures in the newest message
     saw_deltas = False   # track if any streaming deltas arrived (skip assistant dup)
 
+    _disable_tools = bool(kwargs.get("disable_tools"))
     if tab_id:
         session_uuid = _session_id_for_tab(tab_id)
         is_resume = session_uuid in _known_sessions
@@ -1314,7 +1322,10 @@ async def stream_chat(
     else:
         session_uuid = None
         is_resume = False
-        prompt = _messages_to_prompt(messages, system_prompt)
+        prompt = _messages_to_prompt(
+            messages,
+            None if (_disable_tools and system_prompt) else system_prompt,
+        )
 
     _permission_flags = get_claude_cli_permission_flags()
     args = [
@@ -1352,7 +1363,7 @@ async def stream_chat(
     # blocks skills/commands, and --strict-mcp-config with no explicit
     # --mcp-config blocks every MCP server so remote tools cannot fire
     # either (->3118).
-    if kwargs.get("disable_tools"):
+    if _disable_tools:
         args.extend([
             "--tools=",
             "--disable-slash-commands",
@@ -1373,7 +1384,7 @@ async def stream_chat(
     # present, so the helper loads exactly the approved set and nothing
     # else. Plain-text turns (disable_tools) never load any server.
     _mcp_allowlist_cfg: Optional[str] = None
-    if not kwargs.get("disable_tools"):
+    if not _disable_tools:
         _mcp_allowlist_cfg = _chat_mcp_config()
         if _mcp_allowlist_cfg:
             args.extend(["--mcp-config", _mcp_allowlist_cfg])
@@ -1386,10 +1397,24 @@ async def stream_chat(
         else:
             args.extend(["--session-id", session_uuid])
             if system_prompt:
-                args.extend(_system_prompt_args(system_prompt, tab_id or "chat"))
+                args.extend(
+                    _system_prompt_args(
+                        system_prompt,
+                        tab_id or "chat",
+                        replace=_disable_tools,
+                    )
+                )
         _known_sessions.add(session_uuid)
     else:
         args.append("--no-session-persistence")
+        if _disable_tools and system_prompt:
+            args.extend(
+                _system_prompt_args(
+                    system_prompt,
+                    tab_id or "chat",
+                    replace=True,
+                )
+            )
 
     # Separate option flags (used by warm stream-json stdin mode) from the
     # cold-spawn argv, which terminates options with "--" before the prompt

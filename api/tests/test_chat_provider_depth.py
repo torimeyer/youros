@@ -100,7 +100,7 @@ class TestGeminiSystemPrompt:
         assert "you cannot take actions" in GEMINI_SYSTEM_INSTRUCTION
 
     def test_gemini_prompt_routes_tool_tasks_to_claude(self):
-        assert "switch to Claude" in GEMINI_SYSTEM_INSTRUCTION
+        assert "switch to a single assistant" in GEMINI_SYSTEM_INSTRUCTION
 
     def test_gemini_prompt_identifies_itself_correctly(self):
         # Identity must be the OS name (yourOS), not "Gemini, Google's AI model".

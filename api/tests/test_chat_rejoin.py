@@ -1500,3 +1500,71 @@ async def test_duplicate_assistant_message_id_rejoins_while_running_and_acks_don
     # Clear history clears the seen reply id table as well.
     await router.clear_chat_history()
     assert len(router._SEEN_REPLY_IDS) == 0
+
+
+@pytest.mark.asyncio
+async def test_broadcast_turn_rejoin_returns_bubbles_snapshot_and_streams_live(chat, monkeypatch):
+    """A reconnecting socket can rejoin a live All-mode broadcast and keep streaming all 3 columns."""
+    router, _turn, store = chat
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def group(*, websocket, models, **_):
+        for model in models:
+            await websocket.send_json({"type": "multi_ai_turn_start", "data": {"model": model, "round": 1}})
+        for model in models:
+            await websocket.send_json({"type": "token", "data": f"{model} part 1. ", "model": model})
+        started.set()
+        await release.wait()
+        for model in models:
+            await websocket.send_json({"type": "token", "data": f"{model} part 2.", "model": model})
+        await websocket.send_json({"type": "done"})
+
+    monkeypatch.setattr(router, "stream_group_broadcast", group)
+    monkeypatch.setattr("services.codex_provider.status", AsyncMock(return_value={"state": "ready"}))
+
+    first_ws = _AsyncFakeWS()
+    first_task = asyncio.create_task(router.chat_websocket(first_ws))
+    await first_ws.inbox.put({**_ask(tab="tab-1", reply_id="a1", text="hi all"), "side_by_side": True})
+    await asyncio.wait_for(started.wait(), 2)
+
+    # First connection drops mid-broadcast.
+    await first_ws.inbox.put(None)
+    await asyncio.sleep(0.02)
+
+    # Reconnect and rejoin the running broadcast turn.
+    back_ws = _AsyncFakeWS()
+    back_task = asyncio.create_task(router.chat_websocket(back_ws))
+    await back_ws.inbox.put({"type": "rejoin", "tab_id": "tab-1", "assistant_message_id": "a1"})
+    await asyncio.sleep(0.03)
+
+    rejoin_frame = back_ws.sent[0]
+    assert rejoin_frame["type"] == "rejoin"
+    assert rejoin_frame["data"]["running"] is True
+    assert rejoin_frame["data"]["live"] is True
+    assert rejoin_frame["data"]["message_id"] == "a1"
+    bubbles = rejoin_frame["data"]["bubbles"]
+    assert len(bubbles) == 3
+    assert [b["id"] for b in bubbles] == ["a1", "a1-2", "a1-3"]
+    assert [b["model"] for b in bubbles] == ["claude", "gemini", "codex"]
+    assert [b["text"] for b in bubbles] == ["claude part 1. ", "gemini part 1. ", "codex part 1. "]
+
+    # Release the broadcast; live tokens for all 3 columns and done stream to back_ws.
+    release.set()
+    await asyncio.wait_for(first_task, 2)
+    live_tokens = [f for f in back_ws.sent[1:] if f.get("type") == "token"]
+    assert [(f["model"], f["data"], f["message_id"]) for f in live_tokens] == [
+        ("claude", "claude part 2.", "a1"),
+        ("gemini", "gemini part 2.", "a1-2"),
+        ("codex", "codex part 2.", "a1-3"),
+    ]
+    assert any(f.get("type") == "done" for f in back_ws.sent[1:])
+
+    await back_ws.inbox.put(None)
+    await asyncio.wait_for(back_task, 2)
+    saved = _saved(store)
+    assert len(saved) == 3
+    assert [m["content"] for m in saved] == [
+        "claude part 1. claude part 2.",
+        "gemini part 1. gemini part 2.",
+        "codex part 1. codex part 2.",
+    ]

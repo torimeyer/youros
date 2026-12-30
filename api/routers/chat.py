@@ -2064,12 +2064,27 @@ class _TerminalTrackingWS:
             await self._handing_over.wait()
         moved = self._handing_over = asyncio.Event()
         try:
+            payload_data: dict[str, Any] = {
+                "running": True,
+                "live": True,
+                "message_id": message_id,
+                "text": self.collected_text,
+            }
+            if len(self.bubbles) > 1:
+                payload_data["bubbles"] = [
+                    {
+                        "id": b.get("id", ""),
+                        "model": b.get("model", ""),
+                        "text": b.get("text", b.get("content", "")),
+                    }
+                    for b in self.bubbles
+                ]
             await asyncio.wait_for(
                 websocket.send_json({
                     "type": "rejoin",
                     "tab_id": tab_id or self._tab_id,
                     "reply_id": message_id,
-                    "data": {"running": True, "live": True, "message_id": message_id, "text": self.collected_text},
+                    "data": payload_data,
                 }),
                 timeout=_HAND_OVER_LIMIT,
             )
@@ -3491,7 +3506,7 @@ async def chat_websocket(websocket: WebSocket):
                     tracked_ws,
                     tab_id,
                     message_id=client_assistant_msg_id,
-                    can_rejoin=not (trigger_multi_ai or trigger_broadcast),
+                    can_rejoin=not trigger_multi_ai,
                 )
             except WebSocketDisconnect:
                 raise

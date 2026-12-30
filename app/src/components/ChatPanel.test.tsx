@@ -65,6 +65,7 @@ describe('ChatPanel', () => {
       chatWidth: 380,
       isResizing: false,
       defaultChatModel: 'claude',
+      sideBySideEnabled: false,
     })
     useRunningAgentsStore.setState({
       count: 0,
@@ -3867,8 +3868,8 @@ describe('ChatPanel', () => {
       const resolvers: Array<(value: Response) => void> = []
 
       globalThis.fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
-        // Only GIF searches count here. The chat also asks about finished approvals.
-        if (String(_url).includes('/tool-approvals/')) return Promise.resolve(new Response('{}'))
+        // Only GIF searches count here. The chat also asks about finished approvals and model options.
+        if (!String(_url).includes('/giphy/')) return Promise.resolve(new Response('{}'))
         if (init?.signal) signals.push(init.signal)
         return new Promise<Response>((resolve) => {
           resolvers.push(resolve)
@@ -5497,6 +5498,155 @@ describe('ChatPanel', () => {
       } finally {
         if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
       }
+    })
+  })
+
+  describe('Live 3-column broadcast streaming and bottom Copy button', () => {
+    it('immediately renders side-by-side placeholder columns on send before any server frame and streams tokens independently', async () => {
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const originalGetImpl = getMock.getMockImplementation()
+      getMock.mockImplementation((path: string) => {
+        if (path === '/chat/models') {
+          return Promise.resolve({
+            models: [
+              { key: 'claude', label: 'Claude', state: 'ready' },
+              { key: 'gemini', label: 'Gemini', state: 'ready' },
+              { key: 'codex', label: 'Codex', state: 'ready' },
+            ],
+          }) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+      useAppStore.setState({ sideBySideEnabled: true })
+
+      try {
+        const { rerender } = render(<ChatPanel />)
+
+        // Wait for /chat/models to load so all 3 models are ready.
+        await waitFor(() => {
+          expect(screen.getByTitle(/Claude and Gemini and Codex/i)).toBeTruthy()
+        })
+
+        const input = screen.getByTestId('chat-input')
+        fireEvent.change(input, { target: { value: 'Compare three ideas' } })
+        fireEvent.keyDown(input, { key: 'Enter' })
+
+        // Before any WebSocket frame arrives, all 3 columns must render side by side
+        // inside a broadcast-pair container with thinking indicators in each column.
+        const broadcastGrid = screen.getByTestId('broadcast-pair')
+        expect(broadcastGrid).toBeTruthy()
+        const sentPayload = mockSend.mock.calls.at(-1)?.[0] as { assistant_message_id: string }
+        const baseId = sentPayload.assistant_message_id
+
+        const claudeBubble = screen.getByTestId(`bubble-${baseId}`)
+        const geminiBubble = screen.getByTestId(`bubble-${baseId}-2`)
+        const codexBubble = screen.getByTestId(`bubble-${baseId}-3`)
+        expect(broadcastGrid.contains(claudeBubble)).toBe(true)
+        expect(broadcastGrid.contains(geminiBubble)).toBe(true)
+        expect(broadcastGrid.contains(codexBubble)).toBe(true)
+        expect(screen.getAllByTestId('thinking-label').length).toBe(3)
+
+        // Server opens turns (with a different id for codex to test id reconciliation)
+        mockLastMessage = { type: 'multi_ai_turn_start', data: { model: 'claude', round: 1, message_id: baseId } }
+        rerender(<ChatPanel />)
+        mockLastMessage = { type: 'multi_ai_turn_start', data: { model: 'gemini', round: 1, message_id: `${baseId}-2` } }
+        rerender(<ChatPanel />)
+        mockLastMessage = { type: 'multi_ai_turn_start', data: { model: 'codex', round: 1, message_id: `${baseId}-codex` } }
+        rerender(<ChatPanel />)
+
+        // Interleaved model-tagged tokens stream into each column independently.
+        mockLastMessage = { type: 'token', model: 'gemini', data: 'Gemini view.' } as any
+        rerender(<ChatPanel />)
+        mockLastMessage = { type: 'token', model: 'claude', data: 'Claude view.' } as any
+        rerender(<ChatPanel />)
+        mockLastMessage = { type: 'token', model: 'codex', data: 'Codex view.' } as any
+        rerender(<ChatPanel />)
+
+        expect(screen.getByTestId(`bubble-${baseId}`).textContent).toContain('Claude view.')
+        expect(screen.getByTestId(`bubble-${baseId}-2`).textContent).toContain('Gemini view.')
+        expect(screen.getByTestId(`bubble-${baseId}-codex`).textContent).toContain('Codex view.')
+
+        mockLastMessage = { type: 'done' }
+        rerender(<ChatPanel />)
+      } finally {
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+      }
+    })
+
+    it('removes untouched placeholder columns on done when a provider was not opened by the server', async () => {
+      const { api } = await import('../lib/api')
+      const getMock = vi.mocked(api.get)
+      const originalGetImpl = getMock.getMockImplementation()
+      getMock.mockImplementation((path: string) => {
+        if (path === '/chat/models') {
+          return Promise.resolve({
+            models: [
+              { key: 'claude', label: 'Claude', state: 'ready' },
+              { key: 'gemini', label: 'Gemini', state: 'ready' },
+              { key: 'codex', label: 'Codex', state: 'ready' },
+            ],
+          }) as never
+        }
+        if (originalGetImpl) return originalGetImpl(path)
+        return Promise.resolve({}) as never
+      })
+      useAppStore.setState({ sideBySideEnabled: true })
+
+      try {
+        const { rerender } = render(<ChatPanel />)
+
+        await waitFor(() => {
+          expect(screen.getByTitle(/Claude and Gemini and Codex/i)).toBeTruthy()
+        })
+
+        const input = screen.getByTestId('chat-input')
+        fireEvent.change(input, { target: { value: 'Quick check' } })
+        fireEvent.keyDown(input, { key: 'Enter' })
+
+        const sentPayload = mockSend.mock.calls.at(-1)?.[0] as { assistant_message_id: string }
+        const baseId = sentPayload.assistant_message_id
+        expect(screen.getByTestId(`bubble-${baseId}-3`)).toBeTruthy()
+
+        // Only Claude and Gemini open; Codex never opens.
+        mockLastMessage = { type: 'multi_ai_turn_start', data: { model: 'claude', round: 1, message_id: baseId } }
+        rerender(<ChatPanel />)
+        mockLastMessage = { type: 'multi_ai_turn_start', data: { model: 'gemini', round: 1, message_id: `${baseId}-2` } }
+        rerender(<ChatPanel />)
+        mockLastMessage = { type: 'token', model: 'claude', data: 'Claude ok' } as any
+        rerender(<ChatPanel />)
+        mockLastMessage = { type: 'token', model: 'gemini', data: 'Gemini ok' } as any
+        rerender(<ChatPanel />)
+        mockLastMessage = { type: 'done' }
+        rerender(<ChatPanel />)
+
+        expect(screen.getByTestId(`bubble-${baseId}`)).toBeTruthy()
+        expect(screen.getByTestId(`bubble-${baseId}-2`)).toBeTruthy()
+        expect(screen.queryByTestId(`bubble-${baseId}-3`)).toBeNull()
+      } finally {
+        if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
+      }
+    })
+
+    it('renders the Copy button at the bottom of completed assistant messages after the message text', () => {
+      const messages = [
+        { id: 'u-copy', role: 'user', content: 'Say hello', timestamp: '2026-01-01T12:00:00Z' },
+        { id: 'a-copy', role: 'assistant', content: 'Hello from Claude.', model: 'claude', timestamp: '2026-01-01T12:00:05Z' },
+      ]
+      localStorage.setItem('myos-chat-messages', JSON.stringify(messages))
+
+      render(<ChatPanel />)
+
+      const body = screen.getByTestId('bubble-body-a-copy')
+      const timestamp = screen.getByTestId('msg-timestamp-a-copy')
+      const copyBtn = screen.getByTestId('copy-message-a-copy')
+
+      // Copy button must appear in DOM order AFTER the message body, next to the timestamp.
+      expect(body.compareDocumentPosition(copyBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(timestamp.parentElement?.contains(copyBtn)).toBe(true)
+      expect(copyBtn.getAttribute('aria-label')).toBe('Copy full response')
+      expect(copyBtn.textContent).toContain('Copy')
     })
   })
 

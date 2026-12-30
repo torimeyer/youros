@@ -1517,4 +1517,40 @@ describe('ChatPanel while a reply is running', () => {
     fireEvent.click(screen.getByTestId('chat-stop-btn'))
     await waitFor(() => expect(sent().some((m) => m.messages?.at(-1)?.content === 'do this instead')).toBe(true))
   })
+
+  it('rejoining a live multi-model broadcast hydrates all live columns and routes follow-up tokens', () => {
+    useAppStore.setState({ sideBySideEnabled: true })
+    const { frame, ask } = start('compare three')
+    const baseId = ask.assistant_message_id
+
+    frame({
+      type: 'rejoin',
+      tab_id: ask.tab_id,
+      reply_id: baseId,
+      data: {
+        running: true,
+        live: true,
+        message_id: baseId,
+        bubbles: [
+          { id: baseId, model: 'claude', content: 'Claude partial ' },
+          { id: `${baseId}-2`, model: 'gemini', content: 'Gemini partial ' },
+          { id: `${baseId}-3`, model: 'codex', content: '' },
+        ],
+      },
+    })
+
+    expect(screen.getByTestId('broadcast-pair')).toBeInTheDocument()
+    expect(screen.getByTestId(`bubble-${baseId}`)).toHaveTextContent('Claude partial')
+    expect(screen.getByTestId(`bubble-${baseId}-2`)).toHaveTextContent('Gemini partial')
+    expect(screen.getByTestId(`bubble-${baseId}-3`)).toBeInTheDocument()
+
+    // Subsequent tokens continue streaming into each column cleanly.
+    frame({ type: 'token', tab_id: ask.tab_id, model: 'claude', data: 'done.' })
+    frame({ type: 'token', tab_id: ask.tab_id, model: 'codex', data: 'Codex joined.' })
+    frame({ type: 'done', tab_id: ask.tab_id })
+
+    expect(screen.getByTestId(`bubble-${baseId}`)).toHaveTextContent('Claude partial done.')
+    expect(screen.getByTestId(`bubble-${baseId}-2`)).toHaveTextContent('Gemini partial')
+    expect(screen.getByTestId(`bubble-${baseId}-3`)).toHaveTextContent('Codex joined.')
+  })
 })

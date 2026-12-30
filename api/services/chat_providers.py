@@ -474,8 +474,8 @@ _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE = (
     "repository manifest, and matched file excerpts) and describe or plan against them. "
     "However, you cannot take actions: no creating calendar events, sending emails, "
     "editing files, or modifying tasks. "
-    "If the user wants to take an action, tell them to switch to Claude using the "
-    "toggle below the chat input. Claude has full tool access. "
+    "If the user wants to take an action, tell them to switch to a single assistant "
+    "using the selector below the chat input so it can use tools directly. "
     + _PLANNING_AND_CODEBASE_RUBRIC
 )
 
@@ -2675,8 +2675,10 @@ def _no_tools_system_blocks(matched_template: Optional[dict]) -> list[dict]:
         "question directly and helpfully in plain text. Do not "
         "attempt to call any tool. Do not emit XML-style tool tags "
         "(<function_calls>, <invoke>, <parameter>, <tool_use>, "
-        "etc). Do not say you lack tools, cannot run tools, or that "
-        "tools are unavailable — never mention tools at all. If a "
+        "<tool_call>, <tool_response>, etc). Never simulate or "
+        "fabricate tool calls, tool responses, or fetched webpage "
+        "HTML. Do not say you lack tools, cannot run tools, or that "
+        "tools are unavailable; never mention tools at all. If a "
         "question would normally require a tool, answer it "
         "conversationally from your knowledge instead.\n\n"
         "Keep answers brief and conversational. Never use em-dashes. "
@@ -2747,6 +2749,133 @@ def _strip_tool_blocks_from_messages(messages: list[dict]) -> list[dict]:
         else:
             cleaned.append(m)
     return cleaned
+
+
+_FAKE_TOOL_XML_TAGS: tuple[str, ...] = (
+    "tool_call",
+    "tool_response",
+    "function_calls",
+)
+_FAKE_TOOL_XML_BLOCK_RE = re.compile(
+    r"<(?P<tag>tool_call|tool_response|function_calls)\b[^>]*>.*?</(?P=tag)\s*>",
+    re.DOTALL | re.IGNORECASE,
+)
+_FAKE_TOOL_XML_STRAY_RE = re.compile(
+    r"</?(?:tool_call|tool_response|function_calls)\b[^>]*>",
+    re.IGNORECASE,
+)
+_FAKE_TOOL_XML_OPEN_RE = re.compile(
+    r"<(?P<tag>tool_call|tool_response|function_calls)(?:\s[^>]*)?>",
+    re.IGNORECASE,
+)
+
+
+def _strip_fake_tool_xml(text: str) -> str:
+    """Remove simulated tool XML blocks from plain-text replies."""
+    if not text or "<" not in text:
+        return text
+    cleaned = _FAKE_TOOL_XML_BLOCK_RE.sub("", text)
+    cleaned = _FAKE_TOOL_XML_STRAY_RE.sub("", cleaned)
+    return cleaned
+
+
+class _FakeToolXmlFilter:
+    """Incremental streaming filter that strips fake tool XML blocks across chunks."""
+
+    def __init__(self) -> None:
+        self._buf: str = ""
+        self._inside_tag: Optional[str] = None
+
+    def _could_be_partial_open(self, tail: str) -> bool:
+        lower = tail.lower()
+        if not lower.startswith("<"):
+            return False
+        for tag in _FAKE_TOOL_XML_TAGS:
+            prefix = f"<{tag}"
+            if prefix.startswith(lower):
+                return True
+            if lower.startswith(prefix) and ">" not in lower:
+                # Could be attributes before the closing '>'.
+                rest = lower[len(prefix):]
+                if not rest or rest[0].isspace():
+                    return True
+        return False
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        self._buf += chunk
+        out: list[str] = []
+        while self._buf:
+            if self._inside_tag:
+                close_re = re.compile(
+                    rf"</{self._inside_tag}\s*>",
+                    re.IGNORECASE,
+                )
+                m = close_re.search(self._buf)
+                if m:
+                    self._buf = self._buf[m.end():]
+                    self._inside_tag = None
+                    continue
+                # Keep only enough tail to match a split closing tag.
+                keep = len(self._inside_tag) + 8
+                if len(self._buf) > keep:
+                    self._buf = self._buf[-keep:]
+                break
+
+            m = _FAKE_TOOL_XML_OPEN_RE.search(self._buf)
+            if m:
+                if m.start() > 0:
+                    out.append(_FAKE_TOOL_XML_STRAY_RE.sub("", self._buf[:m.start()]))
+                self._inside_tag = m.group("tag").lower()
+                self._buf = self._buf[m.end():]
+                continue
+
+            last_lt = self._buf.rfind("<")
+            if last_lt != -1 and self._could_be_partial_open(self._buf[last_lt:]):
+                if last_lt > 0:
+                    out.append(_FAKE_TOOL_XML_STRAY_RE.sub("", self._buf[:last_lt]))
+                self._buf = self._buf[last_lt:]
+                break
+
+            out.append(_FAKE_TOOL_XML_STRAY_RE.sub("", self._buf))
+            self._buf = ""
+        return "".join(out)
+
+    def flush(self) -> str:
+        if self._inside_tag:
+            self._buf = ""
+            self._inside_tag = None
+            return ""
+        tail = _strip_fake_tool_xml(self._buf)
+        self._buf = ""
+        return tail
+
+
+class _FakeToolXmlFilterWS:
+    """WebSocket proxy that strips fake tool XML from streamed tokens on no-tools turns."""
+
+    def __init__(self, inner: WebSocket) -> None:
+        self._inner = inner
+        self._filter = _FakeToolXmlFilter()
+
+    async def send_json(self, data: dict) -> None:
+        if isinstance(data, dict):
+            msg_type = data.get("type")
+            if msg_type in ("token", "text") and isinstance(data.get("data"), str):
+                cleaned = self._filter.feed(data["data"])
+                if not cleaned:
+                    return
+                await self._inner.send_json({**data, "data": cleaned})
+                return
+            if msg_type in ("done", "error", "cancelled"):
+                tail = self._filter.flush()
+                if tail:
+                    await self._inner.send_json({"type": "token", "data": tail})
+        await self._inner.send_json(data)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
 _WIRE_MESSAGE_ALLOWED_KEYS: frozenset[str] = frozenset({"role", "content"})
@@ -2931,13 +3060,25 @@ class ChatService:
         )
         # Always compose the system prompt when the user has standing
         # instructions saved, even if no template matched, so the Claude
-        # Code fallback still picks them up.
-        if matched_template or _standing_instructions_block():
+        # Code fallback still picks them up. On no-tools turns (such as All
+        # mode broadcast), always force the minimal no-tools system prompt so
+        # Claude Code replaces its default coding-agent prompt instead of
+        # simulating tool calls in plain text.
+        if disable_tools:
+            system_prompt = _no_tools_system_blocks(matched_template)[0]["text"]
+        elif matched_template or _standing_instructions_block():
             system_prompt = _compose_system_prompt(matched_template, messages)
         else:
             system_prompt = None
 
+        stream_ws = _FakeToolXmlFilterWS(websocket) if disable_tools else websocket
+
         if backend == "claude_code":
+            cc_messages = (
+                _strip_tool_blocks_from_messages(messages)
+                if disable_tools
+                else messages
+            )
             cc_kwargs: dict[str, Any] = {
                 "system_prompt": system_prompt,
                 "tab_id": tab_id,
@@ -2945,7 +3086,8 @@ class ChatService:
             }
             if explicit_model:
                 cc_kwargs["model"] = explicit_model
-            return await _reply_on_claude_plan(messages, websocket, **cc_kwargs)
+            cc_result = await _reply_on_claude_plan(cc_messages, stream_ws, **cc_kwargs)
+            return _strip_fake_tool_xml(cc_result) if disable_tools else cc_result
 
         if not api_key:
             missing_key_msg = (
@@ -3156,7 +3298,7 @@ class ChatService:
                                                 )
                                                 _first_token_logged[0] = True
                                             full_text += text
-                                            await websocket.send_json({
+                                            await stream_ws.send_json({
                                                 "type": "token",
                                                 "data": text,
                                             })
@@ -3192,7 +3334,7 @@ class ChatService:
                                 if _had_text_block and not _in_text_block:
                                     sep = "\n\n"
                                     full_text += sep
-                                    await websocket.send_json(
+                                    await stream_ws.send_json(
                                         {"type": "token", "data": sep}
                                     )
                                 _in_text_block = True
@@ -3212,7 +3354,7 @@ class ChatService:
                                         )
                                         _first_token_logged[0] = True
                                     full_text += text
-                                    await websocket.send_json(
+                                    await stream_ws.send_json(
                                         {"type": "token", "data": text}
                                     )
                     return await stream.get_final_message()
@@ -3295,7 +3437,7 @@ class ChatService:
                         })
             except Exception:
                 pass
-            await websocket.send_json({
+            await stream_ws.send_json({
                 "type": "done",
                 "usage": {
                     "input_tokens": response.usage.input_tokens,
@@ -3361,7 +3503,7 @@ class ChatService:
                 "data": _c["user_message"],
             })
 
-        return full_text
+        return _strip_fake_tool_xml(full_text) if disable_tools else full_text
 
     def _get_mcp_servers(self) -> list[dict]:
         """Return enabled MCP server configs from settings."""

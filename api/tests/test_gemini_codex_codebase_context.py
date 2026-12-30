@@ -285,7 +285,7 @@ class TestGeminiAndCodexPromptsAndInjection:
         assert "\u2014" not in instruction
         assert "\u2013" not in instruction
         assert "you cannot take actions" in instruction
-        assert "switch to Claude" in instruction
+        assert "switch to a single assistant" in instruction
 
         # Planning rubric present
         assert "Existing (reuse):" in instruction

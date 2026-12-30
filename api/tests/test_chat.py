@@ -4791,3 +4791,151 @@ class TestUniversalPlanModeEnrichedLabelsAndPersistence:
         assert m2["model_id"] == "claude-opus-4-7"
         assert m2["model_label"] == "Opus 4.7"
         assert m2["execution_providers"] == ["claude", "gemini"]
+
+
+class TestNoToolsBroadcastSafety:
+    """Regression tests for no-tools All mode broadcast replies."""
+
+    @pytest.mark.asyncio
+    async def test_stream_anthropic_disable_tools_claude_code_passes_no_tools_prompt_strips_blocks_and_filters_xml(self):
+        from services import chat_providers
+        from services.chat_providers import ChatService
+
+        captured: dict = {}
+
+        async def fake_reply_on_claude_plan(messages, websocket, **kwargs):
+            captured["messages"] = messages
+            captured["kwargs"] = kwargs
+            await websocket.send_json({"type": "token", "data": "Sure! "})
+            await websocket.send_json({"type": "token", "data": "<tool"})
+            await websocket.send_json({"type": "token", "data": "_call>{\"name\":\"web\"}</tool_call>"})
+            await websocket.send_json({"type": "token", "data": "<tool_response><html>fake</html></tool_response>"})
+            await websocket.send_json({"type": "token", "data": "Here is the answer."})
+            await websocket.send_json({"type": "done"})
+            return "Sure! <tool_call>{\"name\":\"web\"}</tool_call><tool_response><html>fake</html></tool_response>Here is the answer."
+
+        ws = FakeWebSocket()
+        history = [
+            {"role": "user", "content": "Check the weather"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Checking now."},
+                    {"type": "tool_use", "id": "tu_1", "name": "web_search", "input": {"q": "weather"}},
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "tu_1", "content": "Sunny 72F"},
+                ],
+            },
+            {"role": "user", "content": "What should I wear?"},
+        ]
+
+        svc = ChatService()
+        with (
+            patch.object(chat_providers, "_resolve_claude_pathway", return_value="auto"),
+            patch.object(chat_providers, "_resolve_chat_backend", AsyncMock(return_value="claude_code")),
+            patch.object(chat_providers, "_resolve_api_key", AsyncMock(return_value="")),
+            patch.object(chat_providers, "_maybe_match_template", AsyncMock(return_value=None)),
+            patch.object(chat_providers, "_standing_instructions_block", return_value=""),
+            patch.object(chat_providers, "_user_rules_block", return_value=""),
+            patch.object(chat_providers, "_reply_on_claude_plan", side_effect=fake_reply_on_claude_plan),
+        ):
+            result = await svc.stream_anthropic(history, ws, disable_tools=True)
+
+        sys_prompt = captured["kwargs"].get("system_prompt") or ""
+        assert captured["kwargs"].get("disable_tools") is True
+        assert "<tool_call>" in sys_prompt
+        assert "<tool_response>" in sys_prompt
+        assert "Never simulate or fabricate tool calls" in sys_prompt
+
+        # Tool blocks and tool_result-only messages must be stripped before calling Claude Code.
+        sent_messages = captured["messages"]
+        assert len(sent_messages) == 3
+        for m in sent_messages:
+            if isinstance(m.get("content"), list):
+                assert all(b.get("type") not in ("tool_use", "tool_result") for b in m["content"])
+
+        # Fake tool XML split across chunks must never reach the WebSocket or return value.
+        streamed = "".join(f["data"] for f in ws.messages if f.get("type") == "token")
+        assert "<tool_call>" not in streamed
+        assert "<tool_response>" not in streamed
+        assert streamed == "Sure! Here is the answer."
+        assert result == "Sure! Here is the answer."
+
+    @pytest.mark.asyncio
+    async def test_claude_code_provider_disable_tools_passes_system_prompt_flag(self):
+        from services import claude_code_provider
+
+        captured_argv: list[str] = []
+
+        class _FakeStream:
+            def __init__(self, lines: list[bytes]):
+                self._lines = list(lines)
+
+            async def readline(self) -> bytes:
+                return self._lines.pop(0) if self._lines else b""
+
+            async def read(self) -> bytes:
+                return b""
+
+        class _FakeProc:
+            def __init__(self):
+                self.stdout = _FakeStream([
+                    b'{"type":"assistant","message":{"content":[{"type":"text","text":"Plain reply."}]}}\n',
+                    b'{"type":"result","subtype":"success","result":"Plain reply."}\n',
+                ])
+                self.stderr = _FakeStream([])
+                self.stdin = None
+                self.returncode = 0
+
+            async def wait(self) -> int:
+                return 0
+
+        async def fake_create_subprocess_exec(*argv, **kwargs):
+            captured_argv.extend(str(a) for a in argv)
+            return _FakeProc()
+
+        ws = FakeWebSocket()
+        no_tools_prompt = "No tools available. Answer in plain text."
+        messages = [{"role": "user", "content": "Hello everyone"}]
+
+        with (
+            patch.object(claude_code_provider, "_find_claude_binary", return_value="/usr/local/bin/claude"),
+            patch.object(claude_code_provider, "is_windows", return_value=False),
+            patch.object(claude_code_provider, "_should_use_stdin", return_value=False),
+            patch.object(claude_code_provider, "_chat_model_args", return_value=["--model", "claude-sonnet-4-6"]),
+            patch("routers.agents.register_chat_session", AsyncMock()),
+            patch("routers.agents.complete_chat_session", AsyncMock()),
+            patch("asyncio.create_subprocess_exec", side_effect=fake_create_subprocess_exec),
+        ):
+            result = await claude_code_provider.stream_chat(
+                messages,
+                ws,
+                system_prompt=no_tools_prompt,
+                disable_tools=True,
+            )
+
+        assert result == "Plain reply."
+        assert "--system-prompt" in captured_argv
+        idx = captured_argv.index("--system-prompt")
+        assert captured_argv[idx + 1] == no_tools_prompt
+        assert "--append-system-prompt" not in captured_argv
+        assert "--no-session-persistence" in captured_argv
+        assert "--tools=" in captured_argv
+        # Positional prompt after "--" should contain only conversation messages, not the system prompt.
+        dash_idx = captured_argv.index("--")
+        positional_prompt = captured_argv[dash_idx + 1]
+        assert "Hello everyone" in positional_prompt
+        assert no_tools_prompt not in positional_prompt
+
+    def test_gemini_no_tools_instruction_uses_single_assistant_wording(self):
+        from services.chat_providers import _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE
+
+        assert "switch to Claude" not in _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE
+        assert (
+            "switch to a single assistant using the selector below the chat input "
+            "so it can use tools directly."
+        ) in _GEMINI_SYSTEM_INSTRUCTION_TEMPLATE

@@ -2085,6 +2085,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // currently receiving that model's tokens. Populated on multi_ai_turn_start
   // and cleared on multi_ai_turn_end / turn completion / tab close.
   const bubbleIdByModelByTabRef = useRef<Record<string, Map<string, string>>>({})
+  // Tracks optimistic broadcast placeholder bubble IDs: `all` holds every
+  // pre-created placeholder for the turn, while `unopened` holds those not yet
+  // confirmed by multi_ai_turn_start or tokens so done can prune untouched
+  // columns (e.g. if a provider was not configured on the backend).
+  const unopenedPlaceholderIdsByTabRef = useRef<
+    Record<string, { all: Set<string>; unopened: Set<string> }>
+  >({})
   const getBubbleMapForTab = (tabId: string): Map<string, string> => {
     let map = bubbleIdByModelByTabRef.current[tabId]
     if (!map) {
@@ -2096,6 +2103,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const clearBubbleTrackingForTab = (tabId: string) => {
     delete currentBubbleIdByTabRef.current[tabId]
     delete bubbleIdByModelByTabRef.current[tabId]
+    delete unopenedPlaceholderIdsByTabRef.current[tabId]
   }
   const findBubbleIndexForTab = (
     msgs: Message[],
@@ -2878,7 +2886,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const handleRejoin = (
     tabId: string,
-    reply: { running: boolean; live?: boolean; message_id?: string; text?: string; plan?: { id: string; plan: string } },
+    reply: {
+      running: boolean
+      live?: boolean
+      message_id?: string
+      text?: string
+      bubbles?: Array<{ id?: string; model?: string; content?: string }>
+      plan?: { id: string; plan: string }
+    },
     topLevelReplyId?: string,
   ) => {
     if (!reply) return
@@ -2916,6 +2931,54 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (reply.running && reply.live) {
       delete pendingOutgoingPayloadRef.current[tabId]
       clearRejoinTimer(tabId)
+      if (Array.isArray(reply.bubbles) && reply.bubbles.length > 0) {
+        const tabBubbleMap = getBubbleMapForTab(tabId)
+        const liveIds = new Set<string>()
+        const normalizedBubbles = reply.bubbles.map((b, idx) => {
+          const fallbackId = reply.message_id
+            ? (idx === 0 ? reply.message_id : `${reply.message_id}-${idx + 1}`)
+            : genId()
+          const id = b.id || fallbackId
+          const model = (b.model || '').trim().toLowerCase()
+          const content = b.content ?? ''
+          if (model) {
+            tabBubbleMap.set(model, id)
+          }
+          liveIds.add(id)
+          unopenedPlaceholderIdsByTabRef.current[tabId]?.unopened.delete(id)
+          return { id, model, content }
+        })
+        setMessagesForTab(tabId, prev => {
+          const next = [...prev]
+          for (const b of normalizedBubbles) {
+            const existingIdx = next.findIndex(m => m.id === b.id)
+            if (existingIdx !== -1) {
+              next[existingIdx] = {
+                ...next[existingIdx],
+                content: b.content || next[existingIdx].content,
+                model: b.model || next[existingIdx].model,
+                isError: undefined,
+              }
+            } else {
+              next.push({
+                id: b.id,
+                role: 'assistant',
+                content: b.content,
+                model: b.model,
+              })
+            }
+          }
+          return next
+        })
+        if (tabId === activeTabIdRef.current) {
+          setActiveStreamingBubbleIds(prev => {
+            const next = new Set(prev)
+            for (const id of liveIds) next.add(id)
+            return next
+          })
+        }
+        return
+      }
       // Everything written so far. New words follow as usual.
       setMessagesForTab(tabId, prev => prev.some(m => m.id === reply.message_id)
         ? prev.map(m => m.id === reply.message_id ? { ...m, content: reply.text ?? m.content, isError: undefined } : m)
@@ -3393,6 +3456,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         // append-to-last-assistant path the single-model flow uses.
         const bubbleId = routedBubbleId
         if (bubbleId) {
+          unopenedPlaceholderIdsByTabRef.current[targetTabId]?.unopened.delete(bubbleId)
           // Cancel any pending Done. grace timer for this bubble.
           const existing = doneGraceTimersRef.current.get(bubbleId)
           if (existing !== undefined) {
@@ -3503,15 +3567,28 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // sendMessage pre-creates one bubble per model so thinking dots
       // render side by side from the first commit. If that placeholder
       // already exists, reuse it instead of pushing a new bubble. This
-      // keeps the two optimistic bubbles stable while tokens arrive.
+      // keeps the optimistic bubbles stable while tokens arrive.
+      const normalizedTurnModel = data.model.trim().toLowerCase()
       const tabBubbleMap = getBubbleMapForTab(targetTabId)
-      const existingBubbleId = tabBubbleMap.get(data.model)
+      const existingBubbleId =
+        tabBubbleMap.get(data.model) || tabBubbleMap.get(normalizedTurnModel)
       if (existingBubbleId) {
-        currentBubbleIdByTabRef.current[targetTabId] = existingBubbleId
+        const resolvedId = data.message_id || existingBubbleId
+        unopenedPlaceholderIdsByTabRef.current[targetTabId]?.unopened.delete(existingBubbleId)
+        unopenedPlaceholderIdsByTabRef.current[targetTabId]?.unopened.delete(resolvedId)
+        if (resolvedId !== existingBubbleId) {
+          setMessages(prev =>
+            prev.map(m => (m.id === existingBubbleId ? { ...m, id: resolvedId } : m)),
+          )
+          tabBubbleMap.set(data.model, resolvedId)
+          tabBubbleMap.set(normalizedTurnModel, resolvedId)
+        }
+        currentBubbleIdByTabRef.current[targetTabId] = resolvedId
         setActiveStreamingBubbleIds(prev => {
-          if (prev.has(existingBubbleId)) return prev
+          if (resolvedId === existingBubbleId && prev.has(resolvedId)) return prev
           const next = new Set(prev)
-          next.add(existingBubbleId)
+          if (resolvedId !== existingBubbleId) next.delete(existingBubbleId)
+          next.add(resolvedId)
           return next
         })
         setIsStreaming(true)
@@ -3519,7 +3596,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       }
       // The computer saves each part under this id, so both copies stay one.
       const newBubbleId = data.message_id || genId()
-      const normalizedTurnModel = data.model.trim().toLowerCase()
       const turnModelId = isPickerProvider(normalizedTurnModel)
         ? (selectedModels[normalizedTurnModel] || undefined)
         : undefined
@@ -3574,9 +3650,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // turn_end is dropped, which is the safe behavior.
       const endData = lastMessage.data as unknown as { model?: string }
       if (endData?.model) {
+        const normalizedEndModel = endData.model.trim().toLowerCase()
         const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
-        const endedBubbleId = tabBubbleMap?.get(endData.model)
+        const endedBubbleId =
+          tabBubbleMap?.get(endData.model) || tabBubbleMap?.get(normalizedEndModel)
         tabBubbleMap?.delete(endData.model)
+        tabBubbleMap?.delete(normalizedEndModel)
         if (endedBubbleId) {
           setActiveStreamingBubbleIds(prev => {
             if (!prev.has(endedBubbleId)) return prev
@@ -3969,16 +4048,52 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           setLastCacheRatio(Math.round((cr / (cr + cc)) * 100))
         }
       }
+      // Snapshot any untouched optimistic broadcast placeholders so we can
+      // drop columns the server never opened (e.g. an unconfigured provider).
+      // If EVERY placeholder from this turn was untouched (the server sent
+      // done with zero turn_starts and zero content), keep the first bubble
+      // so the grace timer can surface the retryable "No response received"
+      // error instead of silently vanishing the reply.
+      const broadcastTracker = unopenedPlaceholderIdsByTabRef.current[targetTabId]
+        ? {
+            all: new Set(unopenedPlaceholderIdsByTabRef.current[targetTabId].all),
+            unopened: new Set(unopenedPlaceholderIdsByTabRef.current[targetTabId].unopened),
+          }
+        : null
+      const pruneUntouchedPlaceholders = (list: Message[]): Message[] => {
+        if (!broadcastTracker || broadcastTracker.unopened.size === 0) return [...list]
+        const untouchedIds = new Set(
+          list
+            .filter(
+              m =>
+                broadcastTracker.unopened.has(m.id) &&
+                m.role === 'assistant' &&
+                !m.content?.trim() &&
+                !m.toolCalls?.length &&
+                !m.isError,
+            )
+            .map(m => m.id),
+        )
+        if (untouchedIds.size === 0) return [...list]
+        const anySiblingOpened =
+          broadcastTracker.unopened.size < broadcastTracker.all.size ||
+          untouchedIds.size < broadcastTracker.all.size
+        const idToKeep = anySiblingOpened
+          ? null
+          : (list.find(m => untouchedIds.has(m.id))?.id ?? null)
+        return list.filter(m => !untouchedIds.has(m.id) || m.id === idToKeep)
+      }
       // Resolve lastMsgId from the closure messages snapshot BEFORE
       // calling setMessages. Relying on the setMessages reducer to set
       // lastMsgId is a bug: React 18 defers the reducer so the
       // enclosing code runs with lastMsgId still null, and the
       // grace-window timer below never gets registered.
-      const lastExisting = messages[messages.length - 1]
+      const remainingMessages = pruneUntouchedPlaceholders(messages)
+      const lastExisting = remainingMessages[remainingMessages.length - 1]
       const lastMsgId: string | null =
         lastExisting && lastExisting.role === 'assistant' ? lastExisting.id : null
       setMessages(prev => {
-        const updated = [...prev]
+        const updated = pruneUntouchedPlaceholders(prev)
         const last = updated[updated.length - 1]
         if (last && last.role === 'assistant') {
           // Stamp the model name only when the bubble does not already
@@ -4189,15 +4304,26 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       } else if (lastMessage.type === 'multi_ai_turn_start') {
         const data = lastMessage.data as unknown as { model: string; round: number; message_id?: string }
         if (!data?.model) return
+        const normalizedTurnModel = data.model.trim().toLowerCase()
         const tabBubbleMap = getBubbleMapForTab(targetTabId)
-        const existingBubbleId = tabBubbleMap.get(data.model)
+        const existingBubbleId =
+          tabBubbleMap.get(data.model) || tabBubbleMap.get(normalizedTurnModel)
         if (existingBubbleId) {
-          currentBubbleIdByTabRef.current[targetTabId] = existingBubbleId
+          const resolvedId = data.message_id || existingBubbleId
+          unopenedPlaceholderIdsByTabRef.current[targetTabId]?.unopened.delete(existingBubbleId)
+          unopenedPlaceholderIdsByTabRef.current[targetTabId]?.unopened.delete(resolvedId)
+          if (resolvedId !== existingBubbleId) {
+            setMessagesForTab(targetTabId, prev =>
+              prev.map(m => (m.id === existingBubbleId ? { ...m, id: resolvedId } : m)),
+            )
+            tabBubbleMap.set(data.model, resolvedId)
+            tabBubbleMap.set(normalizedTurnModel, resolvedId)
+          }
+          currentBubbleIdByTabRef.current[targetTabId] = resolvedId
           setTabStreaming(targetTabId, true)
           return
         }
         const newBubbleId = data.message_id || genId()
-        const normalizedTurnModel = data.model.trim().toLowerCase()
         const turnModelId = isPickerProvider(normalizedTurnModel)
           ? (selectedModels[normalizedTurnModel] || undefined)
           : undefined
@@ -4242,7 +4368,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       } else if (lastMessage.type === 'multi_ai_turn_end') {
         const endData = lastMessage.data as unknown as { model?: string }
         if (endData?.model) {
+          const normalizedEndModel = endData.model.trim().toLowerCase()
           bubbleIdByModelByTabRef.current[targetTabId]?.delete(endData.model)
+          bubbleIdByModelByTabRef.current[targetTabId]?.delete(normalizedEndModel)
         }
         currentBubbleIdByTabRef.current[targetTabId] = null
       } else if (lastMessage.type === 'token') {
@@ -4483,8 +4611,42 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         }
       } else if (lastMessage.type === 'done') {
         const tabModel = modelByTabRef.current[targetTabId] ?? null
+        const broadcastTracker = unopenedPlaceholderIdsByTabRef.current[targetTabId]
+          ? {
+              all: new Set(unopenedPlaceholderIdsByTabRef.current[targetTabId].all),
+              unopened: new Set(unopenedPlaceholderIdsByTabRef.current[targetTabId].unopened),
+            }
+          : null
         setMessagesForTab(targetTabId, prev => {
-          const updated = [...prev]
+          const untouchedIds =
+            broadcastTracker && broadcastTracker.unopened.size > 0
+              ? new Set(
+                  prev
+                    .filter(
+                      m =>
+                        broadcastTracker.unopened.has(m.id) &&
+                        m.role === 'assistant' &&
+                        !m.content?.trim() &&
+                        !m.toolCalls?.length &&
+                        !m.isError,
+                    )
+                    .map(m => m.id),
+                )
+              : null
+          const anySiblingOpened = Boolean(
+            broadcastTracker &&
+              untouchedIds &&
+              (broadcastTracker.unopened.size < broadcastTracker.all.size ||
+                untouchedIds.size < broadcastTracker.all.size),
+          )
+          const idToKeep =
+            untouchedIds && untouchedIds.size > 0 && !anySiblingOpened
+              ? (prev.find(m => untouchedIds.has(m.id))?.id ?? null)
+              : null
+          const updated =
+            untouchedIds && untouchedIds.size > 0
+              ? prev.filter(m => !untouchedIds.has(m.id) || m.id === idToKeep)
+              : [...prev]
           const last = updated[updated.length - 1]
           if (last && last.role === 'assistant') {
             const withModel = tabModel && !last.model
@@ -5512,21 +5674,49 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       resolveModelDisplayLabel(optimisticProvider, optimisticModelId) ?? undefined
 
     const updatedMessages = [...messages, userMessage]
-    const assistantMessage: Message = {
-      id: genId(),
-      role: 'assistant',
-      content: '',
-      model: optimisticProvider,
-      ...(optimisticModelId ? { model_id: optimisticModelId } : {}),
-      ...(optimisticModelLabel ? { model_label: optimisticModelLabel } : {}),
-      thread_id: replyThreadId,
-      timestamp: nowIso,
-    }
+    const assistantMessageId = genId()
+    const readyAllModels = effectiveSideBySide && !isDemoMode() ? modelsForAll(chatModels) : []
+    const broadcastModels =
+      effectiveSideBySide && !isDemoMode()
+        ? (readyAllModels.length > 0 ? readyAllModels : ['claude', 'gemini'])
+        : []
+    const placeholderMessages: Message[] =
+      broadcastModels.length > 0
+        ? broadcastModels.map((modelKey, idx) => {
+            const normalizedKey = modelKey.trim().toLowerCase()
+            const mId = isPickerProvider(normalizedKey)
+              ? (selectedModels[normalizedKey] || undefined)
+              : undefined
+            const mLabel = resolveModelDisplayLabel(normalizedKey, mId) ?? undefined
+            return {
+              id: idx === 0 ? assistantMessageId : `${assistantMessageId}-${idx + 1}`,
+              role: 'assistant',
+              content: '',
+              model: normalizedKey,
+              ...(mId ? { model_id: mId } : {}),
+              ...(mLabel ? { model_label: mLabel } : {}),
+              thread_id: replyThreadId,
+              timestamp: nowIso,
+            }
+          })
+        : [
+            {
+              id: assistantMessageId,
+              role: 'assistant',
+              content: '',
+              model: optimisticProvider,
+              ...(optimisticModelId ? { model_id: optimisticModelId } : {}),
+              ...(optimisticModelLabel ? { model_label: optimisticModelLabel } : {}),
+              thread_id: replyThreadId,
+              timestamp: nowIso,
+            },
+          ]
+    const assistantMessage = placeholderMessages[0]
     const targetTabId = activeTabId
     const anotherTabStreaming = Object.entries(streamingByTabRef.current).some(
       ([id, s]) => id !== targetTabId && s,
     )
-    setMessages([...updatedMessages, assistantMessage])
+    setMessages([...updatedMessages, ...placeholderMessages])
     if (anotherTabStreaming) {
       setTabQueued(targetTabId, true)
       setTabStreaming(targetTabId, false)
@@ -5603,6 +5793,21 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
     sentInSessionTabIdsRef.current.add(activeTabId)
     clearBubbleTrackingForTab(activeTabId)
+    if (broadcastModels.length > 0) {
+      const tabBubbleMap = getBubbleMapForTab(targetTabId)
+      const placeholderIds = new Set<string>()
+      for (const pm of placeholderMessages) {
+        if (pm.model) {
+          tabBubbleMap.set(pm.model, pm.id)
+        }
+        placeholderIds.add(pm.id)
+      }
+      unopenedPlaceholderIdsByTabRef.current[targetTabId] = {
+        all: new Set(placeholderIds),
+        unopened: new Set(placeholderIds),
+      }
+      setActiveStreamingBubbleIds(placeholderIds)
+    }
     replyIdByTabRef.current[activeTabId] = assistantMessage.id
     const outgoingPayload: Record<string, unknown> = {
       model: wsModel,
@@ -7277,29 +7482,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                         </button>
                       </span>
                     )}
-                    {showCopyButton && (
-                      <>
-                        <button
-                          type="button"
-                          data-testid={`copy-message-${msg.id}`}
-                          onClick={() => {
-                            void handleCopyMessage(msg.id, msg.content)
-                          }}
-                          aria-label="Copy full response"
-                          title="Copy full response"
-                          className="ml-auto inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-7 lg:min-w-0 px-2 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-                        >
-                          <Icon
-                            name={copiedMsgId === msg.id ? 'check' : 'content_copy'}
-                            className="text-sm"
-                          />
-                          <span>{copiedMsgId === msg.id ? 'Copied' : 'Copy'}</span>
-                        </button>
-                        <span className="sr-only" aria-live="polite" role="status">
-                          {copiedMsgId === msg.id ? 'Copied full response' : ''}
-                        </span>
-                      </>
-                    )}
                   </div>
                 )}
 
@@ -7395,7 +7577,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                             fan-out appears as a blank bubble while only
                             the first shows activity. */}
                         {activeStreamingBubbleIds.has(msg.id) && !msg.content?.trim() && !msg.toolCalls?.some(tc => tc.result === undefined) && (
-                          <ThinkingDots />
+                          <ThinkingDots etaSeconds={etaSeconds} />
                         )}
                         {isStreaming && globalIdx === messages.length - 1 && (msg.toolCalls?.some(tc => tc.result === undefined)) && (
                           <ThinkingDots />
@@ -7471,13 +7653,42 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                     </div>
                   )}
 
-                  {/* →1734 per-message timestamp */}
-                  {msg.timestamp && (
+                  {/* →1734 per-message timestamp + assistant Copy action */}
+                  {(msg.timestamp || showCopyButton) && (
                     <div
-                      data-testid={`msg-timestamp-${msg.id}`}
-                      className={`text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 ${msg.role === 'user' ? 'text-right' : 'text-left'}`}
+                      className={`flex items-center gap-2 mt-1 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
-                      {formatTime(msg.timestamp)}
+                      {msg.timestamp && (
+                        <div
+                          data-testid={`msg-timestamp-${msg.id}`}
+                          className={`text-[10px] text-slate-500 dark:text-slate-400 ${msg.role === 'user' ? 'text-right' : 'text-left'}`}
+                        >
+                          {formatTime(msg.timestamp)}
+                        </div>
+                      )}
+                      {showCopyButton && (
+                        <>
+                          <button
+                            type="button"
+                            data-testid={`copy-message-${msg.id}`}
+                            onClick={() => {
+                              void handleCopyMessage(msg.id, msg.content)
+                            }}
+                            aria-label="Copy full response"
+                            title="Copy full response"
+                            className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-7 lg:min-w-0 px-2 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Icon
+                              name={copiedMsgId === msg.id ? 'check' : 'content_copy'}
+                              className="text-sm"
+                            />
+                            <span>{copiedMsgId === msg.id ? 'Copied' : 'Copy'}</span>
+                          </button>
+                          <span className="sr-only" aria-live="polite" role="status">
+                            {copiedMsgId === msg.id ? 'Copied full response' : ''}
+                          </span>
+                        </>
+                      )}
                     </div>
                   )}
 
@@ -7567,7 +7778,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   data-testid="broadcast-pair"
                   // Side by side only when each reply gets a readable width.
                   className="grid gap-3 items-start w-full"
-                  style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}
+                  style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))' }}
                 >
                   {inOrder.map((m) => (
                     <div key={m.id}>
