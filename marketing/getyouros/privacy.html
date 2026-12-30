@@ -16,8 +16,8 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=10">
-<script src="/site.js?v=7" defer></script>
+<link rel="stylesheet" href="/styles.css?v=11">
+<script src="/site.js?v=9" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -134,7 +134,7 @@
         <li><strong>Your messages go only to the AI you pick:</strong> Anthropic for Claude, Google for Gemini, or OpenAI for Codex. That includes any files or project details the chat uses.</li>
         <li><strong>Switching AIs shares recent messages.</strong> The new one gets up to 20, so it can follow along. yourOS tells you the first time.</li>
         <li><strong>One AI asking another for help</strong> needs your okay first, unless you turn on automatic sharing in Settings.</li>
-        <li><strong>API keys are never a surprise.</strong> If your plan can't answer, yourOS stops. It uses a key only if you turned that on.</li>
+        <li><strong>Your subscriptions and API keys:</strong> yourOS itself is free and uses the AI subscriptions or API keys you configure.</li>
         <li><strong>A second opinion on code is off by default.</strong> If you turn it on, your code changes and project files go to the AI you choose, after a check on your computer for passwords and keys.</li>
       </ul>
       <p>Each AI company also keeps its own copy under its own privacy policy. Deleting a chat in yourOS does not delete theirs.</p>
@@ -156,9 +156,9 @@
 
   <section class="doc-section" id="push-privacy">
     <div class="container container-narrow">
-      <h2>iPhone and iPad</h2>
-      <p>The companion app connects straight to your computer over your own private network. Your phone keeps its sign-in and a few recent messages. Disconnecting removes both.</p>
-      <p>Phone alerts are optional. They pass through a small yourOS service at <code>push.getyouros.com</code> and then Apple. The service gets a device address for delivery and a general reason, such as "an agent needs your approval". It never gets your messages, task names, or code. To stop abuse, it remembers a scrambled device ID and internet address for up to one hour, in memory only.</p>
+      <h2>iPhone, iPad, and mobile browser</h2>
+      <p>Your mobile browser and the iPhone Companion app (in TestFlight) connect straight to your computer over your own private network. Your phone keeps its sign-in and a few recent messages. Disconnecting removes both.</p>
+      <p>iPhone Companion alerts are optional and generic: they never include your messages, task names, or code. They pass through a small yourOS service at <code>push.getyouros.com</code> and then Apple. The service gets a device address for delivery and a general reason, such as "an agent needs your approval". It never gets your messages, task names, or code. To stop abuse, it remembers a scrambled device ID and internet address for up to one hour, in memory only. Browser push notifications are generic by default, with optional detail if you enable it.</p>
     </div>
   </section>
 
@@ -180,7 +180,7 @@
       <div class="callout" role="note">
         <strong>Want the technical details?</strong> The <a href="https://github.com/torimeyer/youros/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer">full privacy document on GitHub</a> lists every file and connection. Questions? Email <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>.
       </div>
-      <p>Last updated December 28, 2026.</p>
+      <p>Last updated December 29, 2026.</p>
     </div>
   </section>
 </main>

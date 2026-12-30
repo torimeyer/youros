@@ -20,8 +20,8 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=10">
-<script src="/site.js?v=8" defer></script>
+<link rel="stylesheet" href="/styles.css?v=11">
+<script src="/site.js?v=9" defer></script>
 </head>
 <body>
 
@@ -131,7 +131,7 @@
     <div class="container">
       <div class="hero-badge">
         <span class="hero-badge-dot" aria-hidden="true"></span>
-        <span>Open source · macOS, Linux, and Windows · Built on <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a></span>
+        <span>Open source · macOS, Linux, and Windows</span>
       </div>
 
       <h1 class="hero-title">An OS that <span class="hero-title-gradient">works the way you do</span>.</h1>
@@ -160,7 +160,7 @@
         </a>
       </div>
 
-      <p class="hero-meta">Apple Silicon Mac app (v5.19.2, signed and Apple-notarized). Also available for <a href="/install">Linux, Windows, and Terminal install</a>. Works with the Claude, Google, and ChatGPT plans you already have.</p>
+      <p class="hero-meta">Apple Silicon Mac app (v5.19.2, signed and notarized), plus <a href="/install">Linux, Windows, and terminal install</a>.</p>
 
       <div class="quick-install" data-os-switch>
         <div class="quick-install-header">
@@ -181,13 +181,32 @@ cd ~/youros
     </div>
   </section>
 
+  <!-- Desktop still screenshot preview (>= 768px) -->
+  <section class="section desktop-preview-shot" aria-label="yourOS desktop workspace preview">
+    <div class="container">
+      <div class="desktop-preview-frame">
+        <img
+          src="/assets/app/chat-workspace-v4.webp"
+          alt="yourOS desktop workspace showing multi-AI chat, project context, and live controls"
+          width="1920"
+          height="1080"
+          loading="eager"
+          decoding="async"
+        >
+      </div>
+      <p class="desktop-preview-caption">
+        Desktop workspace. <a href="/demo">Explore the interactive demo</a>
+      </p>
+    </div>
+  </section>
+
   <!-- Mobile live interactive iPhone Companion demo (< 768px) -->
   <section class="section preview-mobile-only" id="iphone-demo" aria-labelledby="iphone-demo-title">
     <div class="container">
       <div class="section-header">
-        <span class="section-eyebrow">iPhone &amp; iPad Companion</span>
+        <span class="section-eyebrow">iPhone &amp; iPad Companion (TestFlight)</span>
         <h2 class="section-title" id="iphone-demo-title">Try the iPhone Companion right here</h2>
-        <p class="section-subtitle">Tap through all five tabs to test model switching, live approvals, review diffs, tasks, and settings.</p>
+        <p class="section-subtitle">Tap all five tabs: chat, approvals, diffs, tasks, and settings.</p>
       </div>
 
       <div class="phone-demo-stage">
@@ -240,7 +259,7 @@ cd ~/youros
                     <span class="phone-approval-tag" data-phone-approval-status>Approval required</span>
                     <span class="phone-approval-tool">git_commit · booking-calendar</span>
                   </div>
-                  <p class="phone-approval-desc">Commit double-booking overlap fix and 6 reservation tests for Pine &amp; Peak Cabins on branch <code>booking-calendar</code>.</p>
+                  <p class="phone-approval-desc">Commit double-booking overlap fix and 6/6 reservation tests for Pine &amp; Peak Cabins on branch <code>booking-calendar</code>.</p>
                   <div class="phone-approval-actions" data-phone-approval-actions>
                     <button type="button" class="phone-btn phone-btn-approve" data-phone-approve>Approve</button>
                     <button type="button" class="phone-btn phone-btn-decline" data-phone-decline>Decline</button>
@@ -268,7 +287,7 @@ cd ~/youros
                       <strong>booking-calendar</strong>
                       <span class="phone-status-dot is-green">Passing</span>
                     </div>
-                    <p class="phone-agent-meta">Claude Code · separate worktree · 6/6 tests green</p>
+                    <p class="phone-agent-meta">Claude Code · separate worktree · 6/6 reservation tests</p>
                   </div>
 
                   <div class="phone-agent-card">
@@ -283,7 +302,7 @@ cd ~/youros
                 <div class="phone-review-card" data-phone-review-gate>
                   <div class="phone-review-head">
                     <span class="phone-review-title">Review Gate</span>
-                    <span class="phone-review-badge" data-phone-review-badge>Reviewed by Codex · 1 check needs confirmation</span>
+                    <span class="phone-review-badge" data-phone-review-badge>Waiting for commit approval in Chat</span>
                   </div>
                   <p class="phone-review-req">Requirement: Block overlapping dates so two guests cannot book the same cabin.</p>
 
@@ -296,9 +315,8 @@ cd ~/youros
 
                   <div class="phone-review-actions">
                     <button type="button" class="phone-btn phone-btn-ghost" data-phone-diff-toggle aria-expanded="false">Inspect diff</button>
-                    <button type="button" class="phone-btn phone-btn-confirm" data-phone-confirm-check>Confirm check</button>
-                    <button type="button" class="phone-btn phone-btn-merge" data-phone-merge disabled>Merge</button>
                   </div>
+                  <p class="phone-review-note" data-phone-review-note>Final review decisions stay on your computer.</p>
                 </div>
               </div>
 
@@ -359,7 +377,7 @@ cd ~/youros
                   <div class="phone-push-preview" data-phone-push-preview>
                     <span class="phone-push-label">Lock screen preview:</span>
                     <strong data-phone-push-text>"An agent needs your approval"</strong>
-                    <span class="phone-push-note">Zero chat text, repo names, or code leaves your Mac.</span>
+                    <span class="phone-push-note">iPhone Companion alerts are generic and never include your messages, task names, or code.</span>
                   </div>
                 </div>
 
@@ -411,7 +429,7 @@ cd ~/youros
 
                 <div class="phone-more-preview" data-phone-more-preview aria-live="polite">
                   <strong>Dashboard</strong>
-                  <p>Morning summary: Pine &amp; Peak Cabins has 2 active worktrees, 1 Codex review waiting for confirmation, and 2 open P1 tasks.</p>
+                  <p>Morning summary: Pine &amp; Peak Cabins has 2 active worktrees, 1 commit waiting for approval, and 2 open P1 tasks.</p>
                 </div>
               </div>
             </div>
@@ -453,52 +471,46 @@ cd ~/youros
   <section class="section" id="why" aria-labelledby="why-title">
     <div class="container">
       <div class="section-header">
-        <span class="section-eyebrow">Why yourOS</span>
-        <h2 class="section-title" id="why-title">Your work outlives the chat window</h2>
-        <p class="section-subtitle">Claude, Gemini, and Codex each keep their own history. yourOS gives them one shared place on your machine for plans, tasks, and progress.</p>
+        <span class="section-eyebrow">How it works</span>
+        <h2 class="section-title" id="why-title">Plan, build, review, stay in sync</h2>
       </div>
 
-      <div class="grid-3">
-        <article class="card card-accent">
-          <div class="card-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2v4"/>
-              <path d="M12 18v4"/>
-              <path d="M4.93 4.93l2.83 2.83"/>
-              <path d="M16.24 16.24l2.83 2.83"/>
-              <path d="M2 12h4"/>
-              <path d="M18 12h4"/>
-              <path d="M4.93 19.07l2.83-2.83"/>
-              <path d="M16.24 7.76l2.83-2.83"/>
-            </svg>
-          </div>
-          <h3>One plan, whichever AI you use</h3>
-          <p>Change AIs in the same chat and the next one gets your recent messages and saved preferences. Your plans and tasks are still there after a restart.</p>
-        </article>
+      <ol class="workflow-steps">
+        <li class="workflow-step">
+          <span class="workflow-step-num" aria-hidden="true">1</span>
+          <h3>Plan</h3>
+          <p>Turn on <code>/plan</code> to Approve, Revise, or Reject before bigger changes.</p>
+        </li>
+        <li class="workflow-step">
+          <span class="workflow-step-num" aria-hidden="true">2</span>
+          <h3>Build</h3>
+          <p>Run several Claude Code agents at once. Each works in its own copy of your project, with Codex handoff.</p>
+        </li>
+        <li class="workflow-step">
+          <span class="workflow-step-num" aria-hidden="true">3</span>
+          <h3>Review</h3>
+          <p>Review Gate lets a second AI check work and request fixes (0 to 5 rounds, 2 default), then asks you.</p>
+        </li>
+        <li class="workflow-step">
+          <span class="workflow-step-num" aria-hidden="true">4</span>
+          <h3>Phone</h3>
+          <p>Chat and manage tasks over Tailscale; final reviews stay local.</p>
+        </li>
+      </ol>
 
-        <article class="card card-accent">
-          <div class="card-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="14" rx="2"/>
-              <path d="M8 21h8"/>
-              <path d="M12 18v3"/>
-              <path d="M8 11l2.5 2.5L16 8"/>
-            </svg>
-          </div>
-          <h3>Several agents you can actually check</h3>
-          <p>Run several Claude Code agents at once. Each works in its own copy of your project, so they don't overwrite each other. See every change line by line and get a second opinion from another AI before you keep it.</p>
-        </article>
-
-        <article class="card card-accent">
-          <div class="card-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="7" y="2" width="10" height="20" rx="2"/>
-              <line x1="12" y1="18" x2="12.01" y2="18"/>
-            </svg>
-          </div>
-          <h3>On your computer, and with you</h3>
-          <p>Your plans, chats, and tasks stay on your own computer. Connect the optional iPhone and iPad app to approve work and check changes away from your desk.</p>
-        </article>
+      <div class="pillars-strip">
+        <div class="pillar-item">
+          <strong>Multi-AI workspace</strong>
+          <span>Chat, Review Gate, undo, and Continue here.</span>
+        </div>
+        <div class="pillar-item">
+          <strong>Everyday work</strong>
+          <span>Morning Briefing, Plans, Tasks, Memory, optional Google.</span>
+        </div>
+        <div class="pillar-item">
+          <strong>Private by design</strong>
+          <span>Stored on your computer; iPhone Companion alerts are generic.</span>
+        </div>
       </div>
     </div>
   </section>

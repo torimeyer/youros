@@ -21,8 +21,8 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=10">
-<script src="/site.js?v=7" defer></script>
+<link rel="stylesheet" href="/styles.css?v=11">
+<script src="/site.js?v=9" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -67,7 +67,7 @@
       "name": "What can my phone do once it is paired?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "New phones can chat and manage tasks. You can give a phone more or less access in Settings → Preferences → Phone & iPad Access on your computer. Saved keys, trust signing, and final review decisions always stay on your computer."
+        "text": "New phones start with Interact access (chat and tasks). Turn on Full control in Settings → Preferences → Phone & iPad Access on your computer to approve tool requests or start agents. Saved keys, trust signing, and final review decisions always stay on your computer."
       }
     },
     {
@@ -75,7 +75,7 @@
       "name": "Are phone alerts private?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. Alerts are optional and only say something general, like \"an agent needs your approval\". They never include your messages, task names, or code. The Privacy page has the details."
+        "text": "Yes. iPhone Companion alerts are optional and generic: they never include your messages, task names, or code. Browser push notifications are generic by default, with optional detail if you enable it."
       }
     },
     {
@@ -196,15 +196,15 @@
 
   <section class="doc-section" id="pairing">
     <div class="container container-narrow">
-      <h2>Connect your iPhone or iPad</h2>
-      <p>The yourOS Companion app connects straight to your own Mac, Linux, or Windows computer. Both devices need <a href="https://tailscale.com/" target="_blank" rel="noopener noreferrer">Tailscale</a>, an app that gives them a private connection.</p>
+      <h2>Connect your phone or tablet</h2>
+      <p>Use your mobile browser over <a href="https://tailscale.com/" target="_blank" rel="noopener noreferrer">Tailscale</a> with HTTPS today, or pair the native iPhone Companion app (in TestFlight). Both connect straight to your computer while it is awake.</p>
       <ol>
         <li>Start yourOS on your computer, and turn on Tailscale with HTTPS on both devices.</li>
-        <li>In yourOS, open <strong>Settings → Preferences → Phone &amp; iPad Access</strong> and click <strong>Pair a device</strong> to show a QR code.</li>
-        <li>Open <strong>yourOS Companion</strong> on your phone, tap <strong>Scan QR Code</strong>, and scan it.</li>
+        <li>In yourOS, open <strong>Settings → Preferences → Phone &amp; iPad Access</strong> and click <strong>Pair a device</strong> to get a 6-digit pairing code and QR code.</li>
+        <li><strong>Phone browser:</strong> open your computer's Tailscale HTTPS address and enter the 6-digit pairing code. <strong>iPhone Companion (TestFlight):</strong> open the app, tap <strong>Scan QR Code</strong>, and scan it.</li>
       </ol>
       <div class="callout" role="note" id="demo-mode">
-        <strong>Just looking?</strong> Tap <strong>Try Demo Mode</strong> on the app's welcome screen to explore with sample data. No computer or account needed. You can also try the <a href="/demo">demo in your browser</a>.
+        <strong>Just looking?</strong> Tap <strong>Try Demo Mode</strong> on the iPhone Companion welcome screen to explore with sample data. No computer or account needed. You can also try the <a href="/demo">demo in your browser</a>.
       </div>
     </div>
   </section>
@@ -218,15 +218,15 @@
         </div>
         <details>
           <summary><h3>What can my phone do once it is paired?</h3></summary>
-          <p>New phones can chat and manage tasks. You can give a phone more or less access in <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer. Saved keys, trust signing, and final review decisions always stay on your computer.</p>
+          <p>New phones start with Interact access (chat and tasks). Turn on Full control in <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer to approve tool requests or start agents. Saved keys, trust signing, and final review decisions always stay on your computer.</p>
         </details>
         <details>
           <summary><h3>Are phone alerts private?</h3></summary>
-          <p>Yes. Alerts are optional and only say something general, like "an agent needs your approval". They never include your messages, task names, or code. The <a href="/privacy#push-privacy">Privacy page</a> has the details.</p>
+          <p>Yes. iPhone Companion alerts are optional and generic: they never include your messages, task names, or code. Browser push notifications are generic by default, with optional detail if you enable it. The <a href="/privacy#push-privacy">Privacy page</a> has the details.</p>
         </details>
         <details>
           <summary><h3>Why won't my phone connect?</h3></summary>
-          <p>Check that your computer is awake, yourOS is running, and Tailscale is on for both devices. If it still won't connect, tap <strong>Disconnect this device</strong> in the phone app and scan a new code.</p>
+          <p>Check that your computer is awake, yourOS is running, and Tailscale is on for both devices. If it still won't connect, tap <strong>Disconnect this device</strong> in the phone app and scan a new code, or pair again in your mobile browser.</p>
         </details>
         <details>
           <summary><h3>How do I disconnect a phone?</h3></summary>

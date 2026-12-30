@@ -249,7 +249,7 @@ def test_features_page_covers_everything_the_roadmap_listed_as_released() -> Non
         "vercel and posthog",
         "capture an idea",
         "save approved plans from claude code, codex, or antigravity",
-        "continue the job with claude or gemini",
+        "continue the job with claude or codex",
         "independent ai review",
         "check test results",
         "preview screenshots",

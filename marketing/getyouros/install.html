@@ -20,8 +20,8 @@
   <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
   <meta name="theme-color" content="#020617">
   <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-  <link rel="stylesheet" href="/styles.css?v=10">
-  <script src="/site.js?v=7" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=11">
+  <script src="/site.js?v=9" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -255,10 +255,11 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
 
     <section id="first-run">
       <h2>Launch yourOS</h2>
-      <p>Open a new terminal and run <code>youros</code>. Your browser opens the setup wizard at <code>https://localhost:8000</code> (or <code>http://localhost:8000</code> on Windows).</p>
+      <p><strong>Mac desktop app:</strong> open <strong>yourOS</strong> from <strong>Applications</strong>. The app opens directly to the setup wizard.</p>
+      <p><strong>Terminal install (Intel Mac, Linux, Windows):</strong> open a new terminal and run <code>youros</code>. Your browser opens the setup wizard at <code>https://localhost:8000</code> (or <code>http://localhost:8000</code> on Windows).</p>
       <details>
         <summary>Connect AI tools and choose tracking settings</summary>
-        <p>Connect Claude Code, Gemini via Antigravity or Gemini CLI, or Codex CLI via your ChatGPT plan. API keys are optional. The wizard also checks the kernel and HUMANFILE signature.</p>
+        <p>Connect Claude Code, Gemini via Antigravity or Gemini CLI, or Codex CLI via your ChatGPT plan. API keys are optional.</p>
         <p>Track agents in yourOS, by project with <code>youros-track</code>, or across Claude Code sessions. Then pick your display name, workspace name, and theme.</p>
       </details>
       <details id="daily-commands">

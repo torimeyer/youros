@@ -163,7 +163,7 @@ try {
         const slug = route === '/' ? 'home' : route.replace(/^\//, '');
         await page.screenshot({
           path: path.join(screenshotsDir, `${slug}-${vp.name}.png`),
-          fullPage: route === '/' || vp.name === 'desktop',
+          fullPage: route === '/' || route === '/features' || vp.name === 'desktop',
         });
       }
 
@@ -300,13 +300,24 @@ try {
   }
   await page.locator('[data-os-switch] [data-os-btn="unix"]').click();
 
-  // The app screens live on /demo only; the homepage must not repeat them
+  // Desktop / shows a single still desktop preview (no repeated .showcase gallery, mobile preview hidden)
   const repeatedScreens = await page.locator('.showcase').count();
   const mobilePreviewHidden = !(await page.locator('.preview-mobile-only').isVisible());
-  if (repeatedScreens === 0 && mobilePreviewHidden) {
-    pass('Desktop / leaves the app screens to /demo');
+  const desktopPreviewCount = await page.locator('.desktop-preview-shot').count();
+  const desktopPreviewVisible = desktopPreviewCount === 1 && await page.locator('.desktop-preview-shot').first().isVisible();
+  const desktopPreviewImgLoaded = desktopPreviewVisible && await page.locator('.desktop-preview-shot img').first().evaluate(async (img) => {
+    if (!img.complete) {
+      await new Promise((resolve) => {
+        img.addEventListener('load', resolve, { once: true });
+        img.addEventListener('error', resolve, { once: true });
+      });
+    }
+    return img.complete && img.naturalWidth > 0;
+  });
+  if (repeatedScreens === 0 && mobilePreviewHidden && desktopPreviewVisible && desktopPreviewImgLoaded) {
+    pass('Desktop / shows a single loaded desktop preview and leaves the gallery to /demo');
   } else {
-    fail(`Desktop / repeats the demo (screens=${repeatedScreens}, mobileHidden=${mobilePreviewHidden})`);
+    fail(`Desktop / preview check failed (showcase=${repeatedScreens}, mobileHidden=${mobilePreviewHidden}, desktopCount=${desktopPreviewCount}, desktopVisible=${desktopPreviewVisible}, imgLoaded=${desktopPreviewImgLoaded})`);
   }
 
   // Test Light/Dark theme toggle & reload persistence on desktop /
@@ -387,29 +398,32 @@ try {
     if (afterMsgs >= beforeMsgs + 2) pass('iPhone demo Chat quick prompt appends reply');
     else fail(`iPhone demo Chat quick prompt did not append reply (${beforeMsgs} -> ${afterMsgs})`);
 
+    const approveCount = await phoneDemo.locator('[data-phone-approve]').count();
+    const reviewBadgeBefore = (await phoneDemo.locator('[data-phone-review-badge]').textContent())?.trim() || '';
     await phoneDemo.locator('[data-phone-approve]').click();
     const approvalText = (await phoneDemo.locator('[data-phone-approval-status]').textContent())?.trim() || '';
     const toastVisible = await phoneDemo.locator('[data-phone-toast]').isVisible();
-    if (approvalText.includes('Approved') && toastVisible) {
+    if (approveCount === 1 && approvalText.includes('Approved') && toastVisible) {
       pass('iPhone demo Chat Tool Approval updates card and shows push toast');
     } else {
-      fail(`iPhone demo Chat approval failed (status="${approvalText}", toast=${toastVisible})`);
+      fail(`iPhone demo Chat approval failed (approveCount=${approveCount}, status="${approvalText}", toast=${toastVisible})`);
     }
-    await phoneDemo.locator('[data-phone-reset]').click();
 
-    // 2. Agents tab: Inspect diff, Confirm check, Merge
+    // 2. Agents tab: read-only review status updated by Chat commit approval + diff toggle (no phone Confirm/Merge)
     await phoneDemo.locator('[data-phone-tab="agents"]').click();
     const agentsVisible = await phoneDemo.locator('[data-phone-panel="agents"]').isVisible();
+    const reviewBadgeAfter = (await phoneDemo.locator('[data-phone-review-badge]').textContent())?.trim() || '';
+    const reviewUpdated = reviewBadgeAfter.length > 0 && reviewBadgeAfter !== reviewBadgeBefore;
+    const confirmCount = await phoneDemo.locator('[data-phone-confirm-check]').count();
+    const mergeCount = await phoneDemo.locator('[data-phone-merge]').count();
+    const agentsText = (await phoneDemo.locator('[data-phone-panel="agents"]').textContent()) || '';
+    const hasReadOnlyNotice = /final review decisions stay on your computer/i.test(agentsText);
     await phoneDemo.locator('[data-phone-diff-toggle]').click();
     const diffVisible = await phoneDemo.locator('[data-phone-diff-view]').isVisible();
-    await phoneDemo.locator('[data-phone-confirm-check]').click();
-    const confirmedText = (await phoneDemo.locator('[data-phone-review-badge]').textContent())?.trim() || '';
-    await phoneDemo.locator('[data-phone-merge]').click();
-    const mergedText = (await phoneDemo.locator('[data-phone-review-badge]').textContent())?.trim() || '';
-    if (agentsVisible && diffVisible && confirmedText.includes('Confirmed by you') && mergedText.includes('Merged')) {
-      pass('iPhone demo Agents tab inspects diff, confirms check, and merges cleanly');
+    if (agentsVisible && reviewUpdated && confirmCount === 0 && mergeCount === 0 && hasReadOnlyNotice && diffVisible) {
+      pass('iPhone demo Agents tab reflects Chat approval, stays read-only, and toggles diff cleanly');
     } else {
-      fail(`iPhone demo Agents check failed (agents=${agentsVisible}, diff=${diffVisible}, confirmed="${confirmedText}", merged="${mergedText}")`);
+      fail(`iPhone demo Agents check failed (agents=${agentsVisible}, badgeBefore="${reviewBadgeBefore}", badgeAfter="${reviewBadgeAfter}", confirmCount=${confirmCount}, mergeCount=${mergeCount}, readOnlyNotice=${hasReadOnlyNotice}, diff=${diffVisible})`);
     }
 
     // 3. Tasks tab: toggle checkbox + add sample task
@@ -448,8 +462,9 @@ try {
       fail(`iPhone demo More tab preview failed: "${previewText}"`);
     }
 
-    // Switch back to Chat tab
+    // Switch back to Chat tab and reset demo state
     await phoneDemo.locator('[data-phone-tab="chat"]').click();
+    await phoneDemo.locator('[data-phone-reset]').click();
   } else {
     fail('Interactive iPhone Companion demo [data-phone-demo] is missing on /demo');
   }
