@@ -1614,6 +1614,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // saved tabId instead of resurrecting them under a fresh random ID.
   const cacheHydratedTabIdsRef = useRef<Set<string>>(new Set())
   const cacheHydratedMessageIdsRef = useRef<Set<string>>(new Set())
+  const legacyCacheTabIdsRef = useRef<Set<string>>(new Set())
   const sentInSessionTabIdsRef = useRef<Set<string>>(new Set())
   // First paint reads cached messages from localStorage (scoped by Mac origin)
   // so the panel is never blank, then hydrateChatHistory below fetches the
@@ -1649,6 +1650,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       const tabId = savedTabId && savedTabId.trim() ? savedTabId.trim() : genId()
       if (msgs.length > 0) {
         cacheHydratedTabIdsRef.current.add(tabId)
+        if (!savedTabId) {
+          legacyCacheTabIdsRef.current.add(tabId)
+        }
         for (const msg of msgs) {
           if (msg.id) {
             cacheHydratedMessageIdsRef.current.add(msg.id)
@@ -2186,6 +2190,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         cacheHydratedTabIdsRef.current.delete(oldId)
         cacheHydratedTabIdsRef.current.add(freshId)
       }
+      if (legacyCacheTabIdsRef.current.has(oldId)) {
+        legacyCacheTabIdsRef.current.delete(oldId)
+        legacyCacheTabIdsRef.current.add(freshId)
+      }
       if (sentInSessionTabIdsRef.current.has(oldId)) {
         sentInSessionTabIdsRef.current.delete(oldId)
         sentInSessionTabIdsRef.current.add(freshId)
@@ -2338,6 +2346,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     for (const st of serverTabs) {
       cacheHydratedTabIdsRef.current.delete(st.id)
     }
+    legacyCacheTabIdsRef.current.clear()
 
     const mapRescuedTab = (t: ChatTab): ChatTab => {
       const freshId = rescuedMap.get(t.id)
@@ -2524,6 +2533,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     usedHereRef.current.clear()
     cacheHydratedTabIdsRef.current.clear()
     cacheHydratedMessageIdsRef.current.clear()
+    legacyCacheTabIdsRef.current.clear()
     sentInSessionTabIdsRef.current.clear()
     pendingOutgoingPayloadRef.current = {}
     autoRetriedReplyIdsRef.current.clear()
@@ -5524,7 +5534,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // Build the messages payload. Include the model field on assistant
     // messages so the backend can detect multi-model conversations and
     // include the full history for models that need cross-model context.
-    const apiMessages = updatedMessages.map(m => {
+    // Never include unverified legacy cached messages (hydrated without a saved
+    // tabId) before /chat/history confirms whether history was cleared.
+    const omitUnverifiedLegacyCache =
+      !historyHydrated && legacyCacheTabIdsRef.current.has(targetTabId)
+    const apiSourceMessages = omitUnverifiedLegacyCache
+      ? updatedMessages.filter(m => Boolean(m.id) && !cacheHydratedMessageIdsRef.current.has(m.id))
+      : updatedMessages
+    const apiMessages = apiSourceMessages.map(m => {
       const base: Record<string, string> = { role: m.role, content: m.content || '' }
       if (m.model) base.model = m.model
       if (m.imageUrl) { base.content = m.content || '[image]'; (base as any).image = m.imageUrl }
@@ -5856,8 +5873,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setLiveElapsedSec(0)
     setLiveStreamedChars(0)
 
+    const omitUnverifiedLegacyCache =
+      !historyHydrated && legacyCacheTabIdsRef.current.has(targetTabId)
+    const apiSourceMessages = omitUnverifiedLegacyCache
+      ? updatedMessages.filter(m => Boolean(m.id) && !cacheHydratedMessageIdsRef.current.has(m.id))
+      : updatedMessages
     // Send messages with GIF URLs so the AI can see them
-    const apiMessages = updatedMessages.map(m => ({
+    const apiMessages = apiSourceMessages.map(m => ({
       id: m.id,
       role: m.role,
       content: m.gifUrl ? `[gif:${m.gifUrl}]` : (m.content || ''),

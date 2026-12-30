@@ -1392,6 +1392,31 @@ describe('ChatPanel when the connection drops', () => {
       vi.useRealTimers()
     }
   })
+
+  it('omits unverified legacy bare-array cached messages from the initial WebSocket send before server history loads', () => {
+    // Legacy bare-array cache format (no saved tabId).
+    localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify([
+        { id: 'legacy-ws-1', role: 'user', content: 'Cleared legacy secret', timestamp: '2026-01-01T00:00:00.000Z' },
+      ]),
+    )
+    // Keep /chat/history pending so history has not loaded when the user sends.
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? new Promise(() => {}) : Promise.resolve({}),
+    )
+
+    render(<ChatPanel />)
+    expect(screen.getAllByText('Cleared legacy secret').length).toBeGreaterThanOrEqual(1)
+
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'Brand new prompt' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+
+    expect(sent()).toHaveLength(1)
+    const outgoingContents = sent()[0].messages.map((m) => m.content)
+    expect(outgoingContents).toEqual(['Brand new prompt'])
+    expect(outgoingContents).not.toContain('Cleared legacy secret')
+  })
 })
 
 describe('ChatPanel while a reply is running', () => {
