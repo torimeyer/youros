@@ -1613,6 +1613,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // History (cleared_at > 0) drops legacy cached conversations that have no
   // saved tabId instead of resurrecting them under a fresh random ID.
   const cacheHydratedTabIdsRef = useRef<Set<string>>(new Set())
+  const cacheHydratedMessageIdsRef = useRef<Set<string>>(new Set())
   const sentInSessionTabIdsRef = useRef<Set<string>>(new Set())
   // First paint reads cached messages from localStorage (scoped by Mac origin)
   // so the panel is never blank, then hydrateChatHistory below fetches the
@@ -1648,6 +1649,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       const tabId = savedTabId && savedTabId.trim() ? savedTabId.trim() : genId()
       if (msgs.length > 0) {
         cacheHydratedTabIdsRef.current.add(tabId)
+        for (const msg of msgs) {
+          if (msg.id) {
+            cacheHydratedMessageIdsRef.current.add(msg.id)
+          }
+        }
       }
       const firstTab: ChatTab = { id: tabId, name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
@@ -2249,15 +2255,47 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const rescuedMap = new Map<string, string>()
     const clearedEmptyRescuedIds = new Set<string>()
     const clearedPostClearRescuedIds = new Set<string>()
+    const clearedCacheStrippedIds = new Set<string>()
+    const cachedMsgIdsToStrip = new Set(cacheHydratedMessageIdsRef.current)
     const droppedDeletedIds = new Set<string>()
     for (const tab of localTabs) {
+      const isCacheHydratedSentBeforeClear =
+        historyWasCleared &&
+        cacheHydratedTabIdsRef.current.has(tab.id) &&
+        sentInSessionTabIdsRef.current.has(tab.id)
       const isCacheHydratedCleared =
         historyWasCleared &&
         cacheHydratedTabIdsRef.current.has(tab.id) &&
         !sentInSessionTabIdsRef.current.has(tab.id)
-      if (!(tab.id in serverDeleted) && !isCacheHydratedCleared) continue
+      if (!(tab.id in serverDeleted) && !isCacheHydratedCleared && !isCacheHydratedSentBeforeClear) continue
       if (tab.id in closedTabIdsRef.current) {
         droppedDeletedIds.add(tab.id)
+      } else if (isCacheHydratedSentBeforeClear) {
+        clearedCacheStrippedIds.add(tab.id)
+        let targetId = tab.id
+        if (tab.id in serverDeleted) {
+          const freshId = genId()
+          rescuedMap.set(tab.id, freshId)
+          rekeyTabState(tab.id, freshId)
+          targetId = freshId
+          cacheHydratedTabIdsRef.current.delete(freshId)
+        }
+        cacheHydratedTabIdsRef.current.delete(tab.id)
+        if (targetId in pendingOutgoingPayloadRef.current) {
+          const entry = pendingOutgoingPayloadRef.current[targetId]
+          if (Array.isArray(entry.payload.messages)) {
+            pendingOutgoingPayloadRef.current[targetId] = {
+              ...entry,
+              payload: {
+                ...entry.payload,
+                messages: entry.payload.messages.filter((m: unknown) => {
+                  const id = (m as { id?: unknown })?.id
+                  return typeof id !== 'string' || !cachedMsgIdsToStrip.has(id)
+                }),
+              },
+            }
+          }
+        }
       } else if (historyWasCleared) {
         const hasDraft = tabIds.includes(tab.id) || (writing && tab.id === open)
         const isActiveReply = Boolean(
@@ -2303,6 +2341,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
     const mapRescuedTab = (t: ChatTab): ChatTab => {
       const freshId = rescuedMap.get(t.id)
+      if (clearedCacheStrippedIds.has(t.id)) {
+        const keptMessages = t.messages.filter(m => !cachedMsgIdsToStrip.has(m.id))
+        const nextId = freshId ?? t.id
+        const nextName = renamedHereRef.current.has(nextId) ? t.name : deriveTabName(keptMessages)
+        return { ...t, id: nextId, name: nextName, messages: keptMessages, updatedAt: new Date().toISOString() }
+      }
       if (!freshId) return t
       if (clearedEmptyRescuedIds.has(t.id)) {
         return { id: freshId, name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
@@ -2322,7 +2366,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
 
     if (serverTabs.length === 0) {
-      if (rescuedMap.size === 0 && droppedDeletedIds.size === 0) {
+      if (rescuedMap.size === 0 && droppedDeletedIds.size === 0 && clearedCacheStrippedIds.size === 0) {
         return
       }
       const remaining = localTabs
@@ -2479,6 +2523,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     pendingCancelAcksRef.current.clear()
     usedHereRef.current.clear()
     cacheHydratedTabIdsRef.current.clear()
+    cacheHydratedMessageIdsRef.current.clear()
     sentInSessionTabIdsRef.current.clear()
     pendingOutgoingPayloadRef.current = {}
     autoRetriedReplyIdsRef.current.clear()

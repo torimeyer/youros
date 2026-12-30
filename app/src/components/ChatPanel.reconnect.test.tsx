@@ -1342,6 +1342,56 @@ describe('ChatPanel when the connection drops', () => {
       vi.useRealTimers()
     }
   })
+
+  it('strips pre-clear legacy cached messages while keeping a brand-new message sent before cleared server history loads', async () => {
+    // Legacy bare-array cache format (no saved tabId).
+    localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify([
+        { id: 'legacy-pre-clear-1', role: 'user', content: 'Old legacy secret', timestamp: '2026-01-01T00:00:00.000Z' },
+      ]),
+    )
+    let arrive = (_: unknown) => {}
+    const late = new Promise((resolve) => { arrive = resolve })
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? late : Promise.resolve({}),
+    )
+
+    render(<ChatPanel />)
+    expect(screen.getAllByText('Old legacy secret').length).toBeGreaterThanOrEqual(1)
+
+    // User sends a new message BEFORE server history resolves.
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'Fresh question before history' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    expect(screen.getByText('Fresh question before history')).toBeInTheDocument()
+
+    vi.useFakeTimers()
+    try {
+      mockPut.mockClear()
+      await act(async () => arrive({
+        active_tab_id: '',
+        tabs: [],
+        deleted_tab_ids: { 'some-old-server-tab': '2026-01-02T00:00:00.000Z' },
+        cleared_at: '2026-01-02T00:00:00.000Z',
+      }))
+
+      // Pre-clear legacy message is stripped; only the brand-new message survives.
+      expect(screen.queryByText('Old legacy secret')).toBeNull()
+      expect(screen.getByText('Fresh question before history')).toBeInTheDocument()
+
+      // Debounced save uploads only the new message and never resurrects the legacy message.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(mockPut).toHaveBeenCalled()
+      for (const [, body] of mockPut.mock.calls) {
+        const payload = body as { tabs?: Array<{ messages?: Array<{ content?: string }> }> }
+        const allContents = (payload.tabs ?? []).flatMap((t) => (t.messages ?? []).map((m) => m.content))
+        expect(allContents).not.toContain('Old legacy secret')
+        expect(allContents).toContain('Fresh question before history')
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('ChatPanel while a reply is running', () => {

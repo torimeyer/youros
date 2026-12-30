@@ -275,10 +275,12 @@ def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, lis
         return " ".join(str(event.get("summary") or "").lower().split())
 
     def guest_words(guest: dict, include_company: bool) -> set[str]:
-        name = str(guest.get("displayName") or "")
+        raw_name = str(guest.get("displayName") or "").strip()
+        has_real_name = bool(raw_name and "@" not in raw_name)
+        name_part = raw_name if has_real_name else raw_name.partition("@")[0]
         local_part = str(guest.get("email") or "").partition("@")[0]
-        words = _every_word(f"{name} {local_part}")
-        if include_company:
+        words = _every_word(f"{name_part} {local_part}")
+        if include_company and has_real_name:
             company = _company(guest)
             if company:
                 words |= _every_word(company.rsplit(".", 1)[0])

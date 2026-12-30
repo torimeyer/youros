@@ -156,6 +156,7 @@ export function Layout() {
   type SessionWithWakeInfo = RemoteSessionState & {
     wake_mac?: string | null
     wake_broadcast?: string | null
+    wake_ip?: string | null
   }
 
   const checkMacAvailability = useCallback(
@@ -274,6 +275,7 @@ export function Layout() {
             saveMacWakeInfo(origin, {
               macAddress: data.wake_mac,
               broadcastAddress: data.wake_broadcast ?? null,
+              ipAddress: data.wake_ip ?? null,
             })
             const updated = getMacWakeInfo(origin)
             if (updated) {
@@ -301,7 +303,11 @@ export function Layout() {
       getServerOrigin() || (typeof window !== 'undefined' ? window.location.origin : '')
     const wakeInfo = savedWakeInfo ?? (origin ? getMacWakeInfo(origin) : null)
     if (!wakeInfo?.macAddress) return false
-    return sendWakeOnLan(wakeInfo.macAddress, wakeInfo.broadcastAddress ?? undefined)
+    return sendWakeOnLan(
+      wakeInfo.macAddress,
+      wakeInfo.broadcastAddress ?? undefined,
+      wakeInfo.ipAddress ?? undefined,
+    )
   }, [savedWakeInfo])
 
   const canWakeMac = isNativeIos() && Boolean(savedWakeInfo?.macAddress)

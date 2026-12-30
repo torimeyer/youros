@@ -1,4 +1,4 @@
-"""Detect the Mac's primary LAN hardware MAC and IPv4 broadcast address for Wake-on-LAN.
+"""Detect the Mac's primary LAN hardware MAC, IPv4 address, and broadcast address for Wake-on-LAN.
 
 All subprocess lookups are best-effort, short-timeout, cached, and non-fatal so
 callers in sandboxed, headless, or non-macOS environments receive ``None`` values
@@ -83,9 +83,9 @@ def _is_usable_lan_ip(ip_str: str) -> bool:
 
 
 def parse_ifconfig_output(ifconfig_output: str) -> dict[str, Optional[str]]:
-    """Parse hardware MAC address and directed IPv4 broadcast from ``ifconfig`` output."""
+    """Parse hardware MAC address, LAN IPv4 address, and directed IPv4 broadcast from ``ifconfig`` output."""
     if not ifconfig_output:
-        return {"wake_mac": None, "wake_broadcast": None}
+        return {"wake_mac": None, "wake_broadcast": None, "ip": None}
 
     wake_mac: Optional[str] = None
     ether_match = _ETHER_RE.search(ifconfig_output)
@@ -95,10 +95,12 @@ def parse_ifconfig_output(ifconfig_output: str) -> dict[str, Optional[str]]:
             wake_mac = candidate
 
     wake_broadcast: Optional[str] = None
+    wake_ip: Optional[str] = None
     for inet_match in _INET_RE.finditer(ifconfig_output):
         ip_str, netmask_str, explicit_broadcast = inet_match.groups()
         if not _is_usable_lan_ip(ip_str):
             continue
+        wake_ip = str(ipaddress.IPv4Address(ip_str))
         if explicit_broadcast:
             try:
                 wake_broadcast = str(ipaddress.IPv4Address(explicit_broadcast))
@@ -108,9 +110,9 @@ def parse_ifconfig_output(ifconfig_output: str) -> dict[str, Optional[str]]:
         computed = _compute_broadcast(ip_str, netmask_str)
         if computed:
             wake_broadcast = computed
-            break
+        break
 
-    return {"wake_mac": wake_mac, "wake_broadcast": wake_broadcast}
+    return {"wake_mac": wake_mac, "wake_broadcast": wake_broadcast, "ip": wake_ip}
 
 
 def _run_command(args: list[str]) -> str:
@@ -134,16 +136,16 @@ def _inspect_interface(iface: str) -> tuple[dict[str, Optional[str]], bool]:
     """Run ``ifconfig <iface>`` and return parsed info plus whether status is active."""
     output = _run_command(["/sbin/ifconfig", iface]) or _run_command(["ifconfig", iface])
     if not output:
-        return {"wake_mac": None, "wake_broadcast": None}, False
+        return {"wake_mac": None, "wake_broadcast": None, "ip": None}, False
     parsed = parse_ifconfig_output(output)
     is_active = bool(_STATUS_ACTIVE_RE.search(output))
     return parsed, is_active
 
 
 def _detect_wake_on_lan_info() -> dict[str, Optional[str]]:
-    """Detect primary Mac LAN interface MAC and broadcast address on macOS."""
+    """Detect primary Mac LAN interface MAC, IPv4 address, and broadcast address on macOS."""
     if sys.platform != "darwin":
-        return {"wake_mac": None, "wake_broadcast": None}
+        return {"wake_mac": None, "wake_broadcast": None, "ip": None}
 
     route_out = _run_command(["/sbin/route", "-n", "get", "default"]) or _run_command(
         ["route", "-n", "get", "default"]
@@ -160,16 +162,16 @@ def _detect_wake_on_lan_info() -> dict[str, Optional[str]]:
     best_mac_only: Optional[dict[str, Optional[str]]] = None
     for iface in candidates:
         info, is_active = _inspect_interface(iface)
-        if info["wake_mac"] and info["wake_broadcast"]:
+        if info["wake_mac"] and (info["wake_broadcast"] or info["ip"]):
             return info
         if info["wake_mac"] and best_mac_only is None and (is_active or iface == default_iface):
             best_mac_only = info
 
-    return best_mac_only or {"wake_mac": None, "wake_broadcast": None}
+    return best_mac_only or {"wake_mac": None, "wake_broadcast": None, "ip": None}
 
 
 def get_wake_on_lan_info() -> dict[str, Optional[str]]:
-    """Return cached Mac Wake-on-LAN info (``wake_mac`` and ``wake_broadcast``)."""
+    """Return cached Mac Wake-on-LAN info (``wake_mac``, ``wake_broadcast``, and ``ip``)."""
     global _cached_result, _cached_at
     now = time.monotonic()
     if _cached_result is not None and (now - _cached_at) < _CACHE_TTL_SECONDS:
@@ -178,7 +180,7 @@ def get_wake_on_lan_info() -> dict[str, Optional[str]]:
     try:
         result = _detect_wake_on_lan_info()
     except Exception:
-        result = {"wake_mac": None, "wake_broadcast": None}
+        result = {"wake_mac": None, "wake_broadcast": None, "ip": None}
 
     _cached_result = dict(result)
     _cached_at = now

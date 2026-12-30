@@ -21,7 +21,11 @@ export interface DeviceCheckPlugin {
 }
 
 export interface WakeOnLanPlugin {
-  send(options: { macAddress: string; broadcastAddress?: string }): Promise<{ sent: boolean }>
+  sendMagicPacket(options: {
+    macAddress: string
+    broadcastAddress?: string
+    ipAddress?: string
+  }): Promise<{ sent: boolean }>
 }
 
 export type QrScanErrorCode = 'CAMERA_DENIED' | 'CAMERA_UNAVAILABLE' | 'SCAN_FAILED'
@@ -216,6 +220,7 @@ export async function openExternalUrl(url: string): Promise<void> {
 export async function sendWakeOnLan(
   macAddress: string,
   broadcastAddress?: string,
+  ipAddress?: string,
 ): Promise<boolean> {
   if (!isNativePlatform()) return false
   const trimmedMac = typeof macAddress === 'string' ? macAddress.trim() : ''
@@ -224,10 +229,15 @@ export async function sendWakeOnLan(
     typeof broadcastAddress === 'string' && broadcastAddress.trim().length > 0
       ? broadcastAddress.trim()
       : undefined
+  const trimmedIp =
+    typeof ipAddress === 'string' && ipAddress.trim().length > 0
+      ? ipAddress.trim()
+      : undefined
   try {
-    const result = await WakeOnLan.send({
+    const result = await WakeOnLan.sendMagicPacket({
       macAddress: trimmedMac,
       ...(trimmedBroadcast ? { broadcastAddress: trimmedBroadcast } : {}),
+      ...(trimmedIp ? { ipAddress: trimmedIp } : {}),
     })
     return typeof result?.sent === 'boolean' ? result.sent : true
   } catch {

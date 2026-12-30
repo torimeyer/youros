@@ -6,7 +6,7 @@ import os
 import re
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1216,6 +1216,7 @@ async def clear_chat_history():
 
     _turns_by_reply.clear()
     _running_turns.clear()
+    _SEEN_REPLY_IDS.clear()
     plan_mode_store.clear()
     chat_history_store.clear()
     for path in plan_path("chat", "").parents[1].glob("*/task.md"):
@@ -1832,6 +1833,20 @@ _turns_by_reply: dict[str, _RunningTurn] = {}
 # Every open connection and the questions it has not started yet. One window
 # has one connection, so a second chat's question can wait here.
 _not_started: list[tuple[WebSocket, deque[dict]]] = []
+
+# Bounded map of seen assistant_message_id -> "running" | "done" so reconnect
+# retries or duplicate sends never execute the same turn twice.
+_SEEN_REPLY_IDS_MAX = 500
+_SEEN_REPLY_IDS: OrderedDict[str, str] = OrderedDict()
+
+
+def _set_seen_reply_state(reply_id: str, state: str) -> None:
+    if not reply_id:
+        return
+    _SEEN_REPLY_IDS[reply_id] = state
+    _SEEN_REPLY_IDS.move_to_end(reply_id)
+    while len(_SEEN_REPLY_IDS) > _SEEN_REPLY_IDS_MAX:
+        _SEEN_REPLY_IDS.popitem(last=False)
 
 
 def _wants_a_reply(item: dict) -> bool:
@@ -2759,6 +2774,15 @@ async def chat_websocket(websocket: WebSocket):
                 except Exception:
                     _context_log.debug("Nobody was left to hear a plan's answer end", exc_info=True)
 
+    active_seen_reply_id = ""
+
+    def _finish_seen_reply() -> None:
+        nonlocal active_seen_reply_id
+        if active_seen_reply_id:
+            if active_seen_reply_id in _SEEN_REPLY_IDS:
+                _set_seen_reply_state(active_seen_reply_id, "done")
+            active_seen_reply_id = ""
+
     try:
         while True:
             data = await _next_message()
@@ -2842,6 +2866,41 @@ async def chat_websocket(websocket: WebSocket):
                 ).send_json({"type": "error", "data": "No messages"})
                 continue
 
+            client_assistant_msg_id = (
+                data["assistant_message_id"].strip()
+                if isinstance(data.get("assistant_message_id"), str)
+                else ""
+            )
+            early_tab_id = str(data.get("tab_id") or "")
+            if client_assistant_msg_id:
+                existing_turn = _find_running_turn(early_tab_id, client_assistant_msg_id)
+                is_same_running_turn = (
+                    existing_turn is not None
+                    and not existing_turn.task.done()
+                    and _turn_matches_reply(existing_turn, client_assistant_msg_id)
+                )
+                seen_state = _SEEN_REPLY_IDS.get(client_assistant_msg_id)
+                if is_same_running_turn or seen_state == "running":
+                    if is_same_running_turn:
+                        await _rejoin_turn(websocket, early_tab_id, client_assistant_msg_id)
+                    else:
+                        await websocket.send_json({
+                            "type": "rejoin",
+                            "tab_id": early_tab_id,
+                            "reply_id": client_assistant_msg_id,
+                            "data": {"running": True, "live": False},
+                        })
+                    continue
+                if seen_state == "done":
+                    await websocket.send_json({
+                        "type": "done",
+                        "tab_id": early_tab_id,
+                        "reply_id": client_assistant_msg_id,
+                    })
+                    continue
+                _set_seen_reply_state(client_assistant_msg_id, "running")
+                active_seen_reply_id = client_assistant_msg_id
+
             raw_last_message = (
                 dict(messages[-1])
                 if isinstance(messages[-1], dict) and messages[-1].get("role") == "user"
@@ -2851,7 +2910,7 @@ async def chat_websocket(websocket: WebSocket):
 
             # What answers below without an AI also belongs to the chat it was asked in.
             _asked_in = _TerminalTrackingWS(
-                websocket, tab_id=str(data.get("tab_id") or ""), reply_id=str(data.get("assistant_message_id") or ""),
+                websocket, tab_id=early_tab_id, reply_id=client_assistant_msg_id,
             )
 
             # --- Slash commands: intercept before AI routing ---
@@ -2859,6 +2918,7 @@ async def chat_websocket(websocket: WebSocket):
                 _slash_tab = data.get("tab_id", "")
                 handled = await _handle_slash_command(last_text.strip(), _asked_in, tab_id=_slash_tab)
                 if handled:
+                    _finish_seen_reply()
                     continue
 
             tools_allowed = remote_tools_allowed()
@@ -2868,24 +2928,28 @@ async def chat_websocket(websocket: WebSocket):
                 _remind_tab = data.get("tab_id", "")
                 _remind_handled = await _handle_remind_me(last_text.strip(), _asked_in, tab_id=_remind_tab, data=data)
                 if _remind_handled:
+                    _finish_seen_reply()
                     continue
 
             # --- PR review: detect a GitHub PR URL and trigger a structured review ---
             if tools_allowed and isinstance(last_text, str):
                 _pr_handled = await _handle_pr_review(last_text.strip(), _asked_in)
                 if _pr_handled:
+                    _finish_seen_reply()
                     continue
 
             # --- Add task: intercept "add task: X", "create task: X", etc. ---
             if isinstance(last_text, str):
                 _add_task_handled = await _handle_add_task(last_text.strip(), _asked_in)
                 if _add_task_handled:
+                    _finish_seen_reply()
                     continue
 
             # --- List tasks: intercept "show my tasks", "list tasks", etc. ---
             if isinstance(last_text, str):
                 _list_tasks_handled = await _handle_list_tasks(last_text.strip(), _asked_in)
                 if _list_tasks_handled:
+                    _finish_seen_reply()
                     continue
 
             # --- Memory trigger: detect "remember X", "from now on X", etc. ---
@@ -3155,11 +3219,6 @@ async def chat_websocket(websocket: WebSocket):
             # finished" in the UI on backend reload / subprocess crash.
             # Also inject tab_id into all streaming frames so the frontend
             # can route them to the correct tab.
-            client_assistant_msg_id = (
-                data["assistant_message_id"].strip()
-                if isinstance(data.get("assistant_message_id"), str)
-                else ""
-            )
             tracked_ws = _TerminalTrackingWS(websocket, tab_id=tab_id, reply_id=client_assistant_msg_id)
             turn_state: dict = {
                 "model": mentioned_models[0] if mentioned_models else fallback_model,
@@ -3453,6 +3512,7 @@ async def chat_websocket(websocket: WebSocket):
                 # server-side (covers disconnect mid-turn, cancel after partial
                 # tokens, and multi-model streams).
                 _persist_server_turn(cancelled=turn_was_cancelled)
+                _finish_seen_reply()
                 # Guarantee terminal frame. If the provider reached a
                 # silent exit path (subprocess torn down, cleanup
                 # happened before ``done`` or ``error`` reached the
@@ -3469,6 +3529,7 @@ async def chat_websocket(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
+        _finish_seen_reply()
         if pending_recv is not None and not pending_recv.done():
             pending_recv.cancel()
             try:

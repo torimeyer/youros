@@ -69,9 +69,19 @@ public class WakeOnLanPlugin: CAPPlugin, CAPBridgedPlugin {
         let packet = Self.buildMagicPacket(macBytes: macBytes)
 
         var targets: [String] = []
+        if let rawIp = call.getString("ipAddress") {
+            let trimmedIp = rawIp.trimmingCharacters(in: .whitespacesAndNewlines)
+            if Self.isValidIPv4(trimmedIp)
+                && trimmedIp != Self.globalBroadcastAddress
+                && trimmedIp != "0.0.0.0" {
+                targets.append(trimmedIp)
+            }
+        }
         if let rawBroadcast = call.getString("broadcastAddress") {
             let trimmedBroadcast = rawBroadcast.trimmingCharacters(in: .whitespacesAndNewlines)
-            if Self.isValidIPv4(trimmedBroadcast) && trimmedBroadcast != Self.globalBroadcastAddress {
+            if Self.isValidIPv4(trimmedBroadcast)
+                && trimmedBroadcast != Self.globalBroadcastAddress
+                && !targets.contains(trimmedBroadcast) {
                 targets.append(trimmedBroadcast)
             }
         }
@@ -97,20 +107,16 @@ public class WakeOnLanPlugin: CAPPlugin, CAPBridgedPlugin {
                 Darwin.close(fd)
             }
 
+            // Best-effort broadcast enable: even if broadcast fails without Apple's
+            // multicast entitlement, unicast ipAddress targets can still succeed.
             var broadcastEnable: Int32 = 1
-            let optResult = Darwin.setsockopt(
+            _ = Darwin.setsockopt(
                 fd,
                 SOL_SOCKET,
                 SO_BROADCAST,
                 &broadcastEnable,
                 socklen_t(MemoryLayout<Int32>.size)
             )
-            guard optResult == 0 else {
-                let errCode = errno
-                let errMessage = String(cString: strerror(errCode))
-                call.reject("Failed to enable UDP broadcast: \(errMessage)", "SOCKET_OPTION_ERROR")
-                return
-            }
 
             var sentCount = 0
             var lastErrorCode: Int32 = 0

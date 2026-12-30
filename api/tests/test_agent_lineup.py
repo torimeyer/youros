@@ -955,9 +955,15 @@ def test_distinct_guests_email_local_part_weekday_abbrs_honorifics_and_bare_next
 
     # 2. Email domain never masquerades as a person's name, even when the title matches.
     nameless_bob_at_alex = {"email": "bob@alex.com"}
+    email_named_bob_at_alex = {"displayName": "bob@alex.com", "email": "bob@alex.com"}
+    nameless_bob_at_rowan = {"email": "bob@rowan.com"}
+    email_named_bob_at_rowan = {"displayName": "bob@rowan.com", "email": "bob@rowan.com"}
     bob_chen_at_alex = {"displayName": "Bob Chen", "email": "bob.chen@alex.com"}
     bob_budget = ev(4, 9, 0, "Budget review", [bob_at_alex])
     nameless_bob_budget = ev(4, 9, 30, "Budget review", [nameless_bob_at_alex])
+    email_named_bob_budget = ev(4, 9, 35, "Budget review", [email_named_bob_at_alex])
+    nameless_rowan_budget = ev(4, 9, 40, "Budget review", [nameless_bob_at_rowan])
+    email_named_rowan_budget = ev(4, 9, 42, "Budget review", [email_named_bob_at_rowan])
     bob_chen_budget = ev(4, 9, 45, "Budget review", [bob_chen_at_alex])
     bob_about_alex = ev(4, 10, 0, "Confidential call about Alex", [bob_at_alex])
     real_alex = ev(4, 11, 0, "Roadmap sync", [alex_lee])
@@ -967,8 +973,12 @@ def test_distinct_guests_email_local_part_weekday_abbrs_honorifics_and_bare_next
     assert agent_context._pick("My next meeting with Alex", [bob_budget, bob_about_alex, real_alex])[0]["summary"] == "Roadmap sync"
     assert agent_context._pick("Budget review with Alex", [bob_budget]) == agent_context._NOT_FOUND
     assert agent_context._pick("Budget review with Alex", [nameless_bob_budget]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Budget review with Alex", [email_named_bob_budget]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Budget review with Rowan", [nameless_rowan_budget]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Budget review with Rowan", [email_named_rowan_budget]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Budget review with Bob", [email_named_bob_budget])[0]["summary"] == "Budget review"
     assert agent_context._pick("Budget review with Alex Chen", [bob_chen_budget]) == agent_context._NOT_FOUND
-    assert agent_context._pick("Budget review with Alex", [bob_budget, nameless_bob_budget, real_alex_budget])[0]["summary"] == "Budget review"
+    assert agent_context._pick("Budget review with Alex", [bob_budget, nameless_bob_budget, email_named_bob_budget, real_alex_budget])[0]["summary"] == "Budget review"
     assert agent_context._pick("Budget review with Alex", [bob_budget, real_alex_budget])[1] == [alex_lee]
 
     # 3. Unambiguous weekday abbreviations (mon/tue/tues/wed/thu/thur/thurs/fri) match the real day, not title text.

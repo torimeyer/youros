@@ -369,10 +369,13 @@ async def get_remote_session(request: Request):
         wol_info = await asyncio.to_thread(get_wake_on_lan_info)
         wake_mac = wol_info.get("wake_mac") if isinstance(wol_info, dict) else None
         wake_broadcast = wol_info.get("wake_broadcast") if isinstance(wol_info, dict) else None
+        wake_ip = wol_info.get("ip") if isinstance(wol_info, dict) else None
         if wake_mac:
             payload["wake_mac"] = wake_mac
             if wake_broadcast:
                 payload["wake_broadcast"] = wake_broadcast
+            if wake_ip:
+                payload["wake_ip"] = wake_ip
     except Exception:
         pass
     return payload

@@ -46,6 +46,7 @@ def chat(tmp_path):
     for p in patches:
         p.start()
     router._running_turns.clear()
+    router._SEEN_REPLY_IDS.clear()
     yield router, turn, store
     for p in patches:
         p.stop()
@@ -1451,3 +1452,51 @@ async def test_same_socket_rejoin_updates_save_tab_id_mid_stream_without_disrupt
     assistant_msgs = [m for m in rescued_tabs[0]["messages"] if m["role"] == "assistant"]
     assert len(assistant_msgs) == 1
     assert assistant_msgs[0]["content"] == "Part 1. Part 2."
+
+
+@pytest.mark.asyncio
+async def test_duplicate_assistant_message_id_rejoins_while_running_and_acks_done_after_completion(chat):
+    router, turn, store = chat
+    first_ws = _AsyncFakeWS()
+    first_task = asyncio.create_task(router.chat_websocket(first_ws))
+    await first_ws.inbox.put(_ask(tab="tab-1", reply_id="dup-1", text="run once"))
+    await asyncio.wait_for(turn.started.wait(), 2)
+    assert turn.calls == 1
+
+    # Duplicate send on a second socket while the first turn is still running:
+    # must rejoin the live turn instead of invoking the provider a second time.
+    second_ws = _AsyncFakeWS()
+    second_task = asyncio.create_task(router.chat_websocket(second_ws))
+    await second_ws.inbox.put(_ask(tab="tab-1", reply_id="dup-1", text="run once"))
+    await asyncio.sleep(0.03)
+    assert turn.calls == 1
+    assert second_ws.sent[0]["type"] == "rejoin"
+    assert second_ws.sent[0]["data"]["running"] is True
+    assert second_ws.sent[0]["data"]["live"] is True
+    assert second_ws.sent[0]["data"]["text"] == "Part 1. "
+
+    # Let the single turn finish; both sockets receive the remaining tokens and done.
+    turn.release.set()
+    await asyncio.sleep(0.05)
+    assert turn.calls == 1
+    assert any(f["type"] == "token" and f["data"] == "Part 2." for f in second_ws.sent)
+    assert any(f["type"] == "done" for f in second_ws.sent)
+
+    # Duplicate send AFTER completion: must ack done immediately and never invoke the provider again.
+    third_ws = _AsyncFakeWS()
+    third_task = asyncio.create_task(router.chat_websocket(third_ws))
+    await third_ws.inbox.put(_ask(tab="tab-1", reply_id="dup-1", text="run once"))
+    await third_ws.inbox.put(None)
+    await asyncio.wait_for(third_task, 2)
+    assert turn.calls == 1
+    assert third_ws.sent == [{"type": "done", "tab_id": "tab-1", "reply_id": "dup-1"}]
+
+    for ws in (first_ws, second_ws):
+        await ws.inbox.put(None)
+    await asyncio.wait_for(asyncio.gather(first_task, second_task), 2)
+    assert len(_saved(store)) == 1
+    assert _saved(store)[0]["content"] == "Part 1. Part 2."
+
+    # Clear history clears the seen reply id table as well.
+    await router.clear_chat_history()
+    assert len(router._SEEN_REPLY_IDS) == 0

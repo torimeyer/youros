@@ -10,6 +10,7 @@ const LEGACY_KEYCHAIN_SESSION_TOKEN_KEY = 'youros_session_token'
 export interface MacWakeInfo {
   macAddress: string
   broadcastAddress?: string | null
+  ipAddress?: string | null
 }
 
 export type MacOriginValidationResult =
@@ -419,11 +420,17 @@ export function saveMacWakeInfo(origin: string, info: MacWakeInfo): void {
   const rawBroadcast =
     typeof info?.broadcastAddress === 'string' ? info.broadcastAddress.trim() : ''
   const broadcastAddress = isIpv4Literal(rawBroadcast) ? rawBroadcast : null
+  const rawIp = typeof info?.ipAddress === 'string' ? info.ipAddress.trim() : ''
+  const ipAddress = isIpv4Literal(rawIp) ? rawIp : null
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(
         key,
-        JSON.stringify({ macAddress, broadcastAddress }),
+        JSON.stringify({
+          macAddress,
+          broadcastAddress,
+          ...(ipAddress ? { ipAddress } : {}),
+        }),
       )
     }
   } catch {
@@ -446,7 +453,11 @@ export function getMacWakeInfo(origin: string): MacWakeInfo | null {
     const rawBroadcast =
       typeof parsed.broadcastAddress === 'string' ? parsed.broadcastAddress.trim() : ''
     const broadcastAddress = isIpv4Literal(rawBroadcast) ? rawBroadcast : null
-    return { macAddress, broadcastAddress }
+    const rawIp = typeof parsed.ipAddress === 'string' ? parsed.ipAddress.trim() : ''
+    const ipAddress = isIpv4Literal(rawIp) ? rawIp : null
+    return ipAddress
+      ? { macAddress, broadcastAddress, ipAddress }
+      : { macAddress, broadcastAddress }
   } catch {
     return null
   }
