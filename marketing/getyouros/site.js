@@ -230,6 +230,7 @@
 
     // 1. Chat tab: model pills, quick prompts, approval card, reset
     var activeModel = "Claude";
+    var commitApproved = false;
     var modelBadge = demo.querySelector("[data-phone-active-model]");
     var modelButtons = Array.prototype.slice.call(demo.querySelectorAll("[data-phone-model]"));
     var chatLog = demo.querySelector("[data-phone-chat-log]");
@@ -240,6 +241,11 @@
     var approveBtn = demo.querySelector("[data-phone-approve]");
     var declineBtn = demo.querySelector("[data-phone-decline]");
     var resetBtn = demo.querySelector("[data-phone-reset]");
+    var diffToggle = demo.querySelector("[data-phone-diff-toggle]");
+    var diffView = demo.querySelector("[data-phone-diff-view]");
+    var reviewBadge = demo.querySelector("[data-phone-review-badge]");
+    var reviewCard = demo.querySelector("[data-phone-review-gate]");
+    var initialReviewBadge = reviewBadge ? reviewBadge.textContent : "";
 
     var MODEL_NAMES = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
     var MODEL_NOTES = {
@@ -282,18 +288,21 @@
       chip.addEventListener("click", function () {
         var promptKind = chip.getAttribute("data-phone-prompt");
         if (promptKind === "status") {
+          var reviewLine = commitApproved
+            ? "Codex Review Gate is ready on your computer."
+            : "Review Gate is waiting for commit approval.";
           appendMessage("user", null, "Check agent status");
           appendMessage(
             "ai",
             activeModel,
-            "2 Pine & Peak Cabins worktrees active: booking-calendar (Claude Code, 18/18 tests passing) and booking-tests (Claude Code, checking overlap edge cases). Codex and Gemini have both reviewed the calendar."
+            "2 Pine & Peak Cabins worktrees active: booking-calendar (Claude Code, 6/6 reservation tests pass) and booking-tests (Claude Code, checking overlap edge cases). " + reviewLine
           );
         } else if (promptKind === "codex") {
           appendMessage("user", null, "Ask Codex for a second opinion");
           appendMessage(
             "ai",
             "Codex",
-            "Second opinion: caught an overlapping-date double-booking bug on Cedar Ridge. The updated range check blocks partial and full overlaps cleanly. Ready to confirm in the Agents tab."
+            "Second opinion: caught an overlapping-date double-booking bug on Cedar Ridge. The updated range check blocks partial and full overlaps cleanly. Inspect the diff in Agents, then finish review on your computer."
           );
         }
       });
@@ -301,26 +310,37 @@
 
     if (approveBtn && approvalCard && approvalStatus && approvalActions) {
       approveBtn.addEventListener("click", function () {
+        commitApproved = true;
         approvalCard.classList.remove("is-declined");
         approvalCard.classList.add("is-approved");
         approvalStatus.textContent = "Approved · Commit recorded";
         approvalActions.hidden = true;
+        if (reviewCard && reviewBadge) {
+          reviewCard.classList.add("is-confirmed");
+          reviewBadge.textContent = "Codex review ready · 6/6 reservation tests pass";
+        }
         showToast("An agent finished its work");
       });
     }
 
     if (declineBtn && approvalCard && approvalStatus && approvalActions) {
       declineBtn.addEventListener("click", function () {
+        commitApproved = false;
         approvalCard.classList.remove("is-approved");
         approvalCard.classList.add("is-declined");
         approvalStatus.textContent = "Declined · Waiting for instructions";
         approvalActions.hidden = true;
+        if (reviewCard && reviewBadge) {
+          reviewCard.classList.remove("is-confirmed", "is-merged");
+          reviewBadge.textContent = "Commit declined · Review waiting";
+        }
       });
     }
 
     if (resetBtn) {
       resetBtn.addEventListener("click", function () {
         activeModel = "Claude";
+        commitApproved = false;
         if (modelBadge) modelBadge.textContent = "Claude";
         modelButtons.forEach(function (b) {
           var isClaude = b.getAttribute("data-phone-model") === "claude";
@@ -336,45 +356,26 @@
           approvalStatus.textContent = "Approval required";
           approvalActions.hidden = false;
         }
+        if (reviewCard && reviewBadge) {
+          reviewCard.classList.remove("is-confirmed", "is-merged");
+          reviewBadge.textContent = initialReviewBadge;
+        }
+        if (diffView && diffToggle) {
+          diffView.hidden = true;
+          diffToggle.setAttribute("aria-expanded", "false");
+          diffToggle.textContent = "Inspect diff";
+        }
         if (toastEl) toastEl.hidden = true;
       });
     }
 
-    // 2. Agents tab: Review Gate diff, confirm check, merge
-    var diffToggle = demo.querySelector("[data-phone-diff-toggle]");
-    var diffView = demo.querySelector("[data-phone-diff-view]");
-    var confirmBtn = demo.querySelector("[data-phone-confirm-check]");
-    var mergeBtn = demo.querySelector("[data-phone-merge]");
-    var reviewBadge = demo.querySelector("[data-phone-review-badge]");
-    var reviewCard = demo.querySelector("[data-phone-review-gate]");
-
+    // 2. Agents tab: Review Gate diff viewer (final review decisions stay on desktop)
     if (diffToggle && diffView) {
       diffToggle.addEventListener("click", function () {
         var willOpen = diffView.hidden;
         diffView.hidden = !willOpen;
         diffToggle.setAttribute("aria-expanded", String(willOpen));
         diffToggle.textContent = willOpen ? "Hide diff" : "Inspect diff";
-      });
-    }
-
-    if (confirmBtn && reviewBadge && mergeBtn && reviewCard) {
-      confirmBtn.addEventListener("click", function () {
-        reviewCard.classList.add("is-confirmed");
-        reviewBadge.textContent = "Confirmed by you · Approved";
-        confirmBtn.disabled = true;
-        confirmBtn.textContent = "Confirmed";
-        mergeBtn.disabled = false;
-      });
-    }
-
-    if (mergeBtn && reviewBadge && reviewCard) {
-      mergeBtn.addEventListener("click", function () {
-        if (mergeBtn.disabled) return;
-        reviewCard.classList.add("is-merged");
-        reviewBadge.textContent = "Merged to main";
-        mergeBtn.disabled = true;
-        mergeBtn.textContent = "Merged";
-        showToast("Branch merged cleanly");
       });
     }
 
@@ -479,11 +480,11 @@
     var MORE_COPY = {
       dashboard: {
         title: "Dashboard",
-        body: "Morning summary: Pine & Peak Cabins has 2 active worktrees, 1 Codex review waiting for confirmation, and 2 open P1 tasks."
+        body: "Morning summary: Pine & Peak Cabins has 2 active worktrees, 1 commit waiting for approval, and 2 open P1 tasks."
       },
       specs: {
         title: "Specs",
-        body: "Read Pine & Peak Cabins booking plans and acceptance checklists synced live from your computer's ~/.youros/specs folder."
+        body: "Read Pine & Peak Cabins booking plans and checklists synced live from your computer."
       },
       recall: {
         title: "Older chats",
@@ -491,7 +492,7 @@
       },
       usage: {
         title: "Usage",
-        body: "See flat-rate subscription usage separate from metered API-key estimates, with zero surprise billing."
+        body: "yourOS itself is free and uses the AI subscriptions or API keys you configure."
       },
       memory: {
         title: "Memory",

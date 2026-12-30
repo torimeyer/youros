@@ -20,8 +20,8 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=10">
-<script src="/site.js?v=8" defer></script>
+<link rel="stylesheet" href="/styles.css?v=11">
+<script src="/site.js?v=9" defer></script>
 </head>
 <body>
 
@@ -138,9 +138,9 @@
     <div class="container">
       <div class="phone-demo-grid">
         <div class="phone-demo-copy">
-          <span class="section-eyebrow">iPhone &amp; iPad Companion</span>
-          <h2 class="section-title" id="iphone-demo-title">Try the iPhone app</h2>
-          <p class="section-subtitle">Everything in this phone works. Go ahead and tap.</p>
+          <span class="section-eyebrow">iPhone &amp; iPad Companion · TestFlight</span>
+          <h2 class="section-title" id="iphone-demo-title">Try the iPhone Companion (TestFlight)</h2>
+          <p class="section-subtitle">Tap through this interactive preview to see how the companion app works.</p>
 
           <ul class="phone-demo-highlights">
             <li>
@@ -204,7 +204,7 @@
                     <div class="phone-bubble phone-bubble-user">Continue in Codex and check the Pine &amp; Peak booking calendar before we merge.</div>
                     <div class="phone-bubble phone-bubble-ai">
                       <span class="phone-bubble-meta">Claude</span>
-                      Codex caught an overlapping-date double-booking bug and Gemini flagged mobile tap targets in Pine &amp; Peak Cabins. Both fixes are in and 18/18 reservation tests pass in <code>booking-calendar</code>. Ready to commit when you approve.
+                      Codex caught an overlapping-date double-booking bug in Pine &amp; Peak Cabins. The fix is in and 6/6 reservation tests pass in <code>booking-calendar</code>. Ready to commit when you approve.
                     </div>
                   </div>
 
@@ -213,7 +213,7 @@
                       <span class="phone-approval-tag" data-phone-approval-status>Approval required</span>
                       <span class="phone-approval-tool">git_commit · booking-calendar</span>
                     </div>
-                    <p class="phone-approval-desc">Commit double-booking overlap fix, mobile tap-target polish, and 18 reservation tests for Pine &amp; Peak Cabins on branch <code>booking-calendar</code>.</p>
+                    <p class="phone-approval-desc">Full control: commit double-booking overlap fix and 6/6 reservation tests for Pine &amp; Peak Cabins on branch <code>booking-calendar</code>.</p>
                     <div class="phone-approval-actions" data-phone-approval-actions>
                       <button type="button" class="phone-btn phone-btn-approve" data-phone-approve>Approve</button>
                       <button type="button" class="phone-btn phone-btn-decline" data-phone-decline>Decline</button>
@@ -232,7 +232,7 @@
                       <span class="phone-screen-title">Agents</span>
                       <span class="phone-pill phone-pill-live">2 active</span>
                     </div>
-                    <span class="phone-subtle-meta">Git worktrees</span>
+                    <span class="phone-subtle-meta">Isolated copies</span>
                   </div>
 
                   <div class="phone-agent-list">
@@ -241,7 +241,7 @@
                         <strong>booking-calendar</strong>
                         <span class="phone-status-dot is-green">Passing</span>
                       </div>
-                      <p class="phone-agent-meta">Claude Code · separate worktree · 18/18 tests green</p>
+                      <p class="phone-agent-meta">Claude Code · isolated copy · 6/6 reservation tests</p>
                     </div>
 
                     <div class="phone-agent-card">
@@ -249,14 +249,14 @@
                         <strong>booking-tests</strong>
                         <span class="phone-status-dot is-sky">Running</span>
                       </div>
-                      <p class="phone-agent-meta">Claude Code · separate worktree · overlap edge cases</p>
+                      <p class="phone-agent-meta">Claude Code · isolated copy · overlap edge cases</p>
                     </div>
                   </div>
 
                   <div class="phone-review-card" data-phone-review-gate>
                     <div class="phone-review-head">
                       <span class="phone-review-title">Review Gate</span>
-                      <span class="phone-review-badge" data-phone-review-badge>Reviewed by Codex · 1 check needs confirmation</span>
+                      <span class="phone-review-badge" data-phone-review-badge>Waiting for commit approval in Chat</span>
                     </div>
                     <p class="phone-review-req">Requirement: Block overlapping dates so two guests cannot book the same cabin.</p>
 
@@ -269,8 +269,7 @@
 
                     <div class="phone-review-actions">
                       <button type="button" class="phone-btn phone-btn-ghost" data-phone-diff-toggle aria-expanded="false">Inspect diff</button>
-                      <button type="button" class="phone-btn phone-btn-confirm" data-phone-confirm-check>Confirm check</button>
-                      <button type="button" class="phone-btn phone-btn-merge" data-phone-merge disabled>Merge</button>
+                      <span class="phone-subtle-meta">Final review decisions stay on your computer</span>
                     </div>
                   </div>
                 </div>
@@ -332,7 +331,7 @@
                     <div class="phone-push-preview" data-phone-push-preview>
                       <span class="phone-push-label">Lock screen preview:</span>
                       <strong data-phone-push-text>"An agent needs your approval"</strong>
-                      <span class="phone-push-note">Zero chat text, repo names, or code leaves your Mac.</span>
+                      <span class="phone-push-note">iPhone Companion alerts are generic and never include your messages, task names, or code.</span>
                     </div>
                   </div>
 
@@ -342,7 +341,7 @@
                       <button type="button" class="phone-pin-chip is-pinned" data-phone-pin="Chat" aria-pressed="true">Chat</button>
                       <button type="button" class="phone-pin-chip is-pinned" data-phone-pin="Agents" aria-pressed="true">Agents</button>
                       <button type="button" class="phone-pin-chip is-pinned" data-phone-pin="Tasks" aria-pressed="true">Tasks</button>
-                      <button type="button" class="phone-pin-chip" data-phone-pin="Specs" aria-pressed="false">Specs</button>
+                      <button type="button" class="phone-pin-chip" data-phone-pin="Plans" aria-pressed="false">Plans</button>
                       <button type="button" class="phone-pin-chip" data-phone-pin="Usage" aria-pressed="false">Usage</button>
                     </div>
                     <p class="phone-setting-sub" data-phone-pin-note>Pinned: Chat, Agents, Tasks</p>
@@ -361,7 +360,7 @@
                       <span>Daily focus</span>
                     </button>
                     <button type="button" class="phone-more-tile" data-phone-more-tile="specs">
-                      <strong>Specs</strong>
+                      <strong>Plans</strong>
                       <span>3 active plans</span>
                     </button>
                     <button type="button" class="phone-more-tile" data-phone-more-tile="recall">
@@ -384,7 +383,7 @@
 
                   <div class="phone-more-preview" data-phone-more-preview aria-live="polite">
                     <strong>Dashboard</strong>
-                    <p>Morning summary: Pine &amp; Peak Cabins has 2 active worktrees, 1 Codex review waiting for confirmation, and 2 open P1 tasks.</p>
+                    <p>Morning Briefing: Pine &amp; Peak Cabins has 2 active agents, 1 commit waiting for approval, and 2 open P1 tasks.</p>
                   </div>
                 </div>
               </div>

@@ -17,8 +17,8 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <meta name="theme-color" content="#020617">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=10">
-<script src="/site.js?v=7" defer></script>
+<link rel="stylesheet" href="/styles.css?v=11">
+<script src="/site.js?v=9" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -48,7 +48,7 @@
   "url": "https://getyouros.com/claude-and-gemini-together",
   "image": "https://getyouros.com/assets/share-card.png",
   "datePublished": "2026-12-25",
-  "dateModified": "2026-12-27",
+  "dateModified": "2026-12-29",
   "author": {
     "@type": "Organization",
     "name": "yourOS",
@@ -146,7 +146,7 @@
     <div class="container container-narrow">
       <h2>Check your Gemini and Codex access</h2>
       <p>Google changed Gemini CLI on June 18, 2026. Free access and Google AI Pro and Ultra plans moved to a different tool, Antigravity CLI. Gemini CLI now serves organizations with Gemini Code Assist Standard or Enterprise licenses, plus paid API keys. Google explains this on the <a href="https://github.com/google-gemini/gemini-cli" target="_blank" rel="noopener noreferrer">Gemini CLI page</a>. yourOS supports Antigravity, Gemini CLI, and optional Gemini API keys.</p>
-      <p>Want Codex too? You need a ChatGPT plan, such as Plus or Pro, and the Codex CLI (version 0.180 or newer). Then click <strong>Sign in with ChatGPT</strong> in yourOS Settings. Codex works in chat today. You cannot pick it for background jobs in the app yet.</p>
+      <p>Want Codex too? You need a ChatGPT plan, such as Plus or Pro, and the Codex CLI (version 0.180 or newer). Then click <strong>Sign in with ChatGPT</strong> in yourOS Settings. New background jobs start with Claude Code, and you can continue any job with Codex. Gemini works in chat, planning, and second opinions.</p>
     </div>
   </section>
 
@@ -155,7 +155,7 @@
       <h2>Three patterns that help</h2>
       <ul>
         <li><strong>Plan and review:</strong> Claude writes a plan, and Gemini looks for gaps before any work starts.</li>
-        <li><strong>Build and check:</strong> one model makes the change, and another AI reviews the result without seeing the first one's reasoning. yourOS can do this for you before you keep an agent's work.</li>
+        <li><strong>Build and check:</strong> one model makes the change, and another AI reviews the result without seeing the first one's reasoning. Turn on Review Gate (off by default) to send blockers back for fixes and another review up to a limit you set (0 to 5 rounds, 2 by default), then you decide.</li>
         <li><strong>Ask both:</strong> send the same question to each and compare where they disagree.</li>
       </ul>
       <p>Two models agreeing is not proof. Run your tests and look at the result yourself.</p>
@@ -167,7 +167,7 @@
       <h2>Two ways to switch in yourOS</h2>
       <ul>
         <li><strong>In a chat:</strong> pick Claude, Gemini, Codex, or All below the chat box. The new AI gets your recent messages. With Antigravity, Gemini can answer but can't change files or run commands.</li>
-        <li><strong>On a background job:</strong> click <strong>Continue with another AI</strong> to start a new Claude, Codex, or Gemini agent with the original request and your note. Gemini needs Gemini CLI installed. Stop the first agent before you start, so they don't change the same files.</li>
+        <li><strong>On a background job:</strong> new jobs start with Claude Code. Click <strong>Continue with another AI</strong> to hand off to Claude or Codex (or Gemini CLI where configured) with the original request and your note. Stop the first agent before you start, so they do not change the same files.</li>
       </ul>
       <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/home-phone-v3.webp" width="860" height="1120"><img src="/assets/app/chat-workspace-v4.webp" width="1920" height="1080" loading="lazy" alt="yourOS Chat screen with Claude Code, Codex, and Antigravity sessions, live plan limits, and the side-by-side Workspace pane"></picture></div>
     </div>
@@ -187,7 +187,7 @@
         <li><a href="/parallel-claude-code-agents">Run several Claude Code agents at once</a></li>
         <li><a href="/youros-vs-claude-code">yourOS compared with Claude Code, Codex, and Antigravity</a></li>
       </ul>
-      <p class="page-date">Last checked December 28, 2026.</p>
+      <p class="page-date">Last checked December 29, 2026.</p>
     </div>
   </section>
 </main>

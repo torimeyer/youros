@@ -20,8 +20,8 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card.png">
 <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=10">
-<script src="/site.js?v=7" defer></script>
+<link rel="stylesheet" href="/styles.css?v=11">
+<script src="/site.js?v=9" defer></script>
 </head>
 <body>
 
@@ -153,7 +153,7 @@
             </svg>
           </div>
           <h3>One chat, three AIs</h3>
-          <p>Switch between Claude, Gemini, and Codex mid-conversation, or ask all your connected AIs the same question and compare their answers.</p>
+          <p>Switch between Claude, Gemini, and Codex mid-conversation, or compare their answers side by side. Attach images or use browser voice dictation.</p>
         </article>
         <article class="feature-card feature-plan">
           <div class="feature-art" aria-hidden="true">
@@ -168,7 +168,7 @@
             </svg>
           </div>
           <h3>Turn an idea into a plan</h3>
-          <p>Capture an idea, choose from eight spec templates, and see which tasks need to happen first. Save approved plans from Claude Code, Codex, or Antigravity too.</p>
+          <p>Capture an idea, choose from eight spec templates, or turn on Plan Mode with <code>/plan</code> to Approve, Revise, or Reject before bigger changes (short requests and slash commands can bypass planning). Save approved plans from Claude Code, Codex, or Antigravity too.</p>
         </article>
         <article class="feature-card feature-parallel">
           <div class="feature-art" aria-hidden="true">
@@ -188,7 +188,7 @@
             </svg>
           </div>
           <h3>Run agents in parallel</h3>
-          <p>Give each Claude Code agent its own task and follow its checklist while you do something else. Each works in its own copy of your project, so they don't overwrite each other. Want a different approach? Continue the job with Claude or Gemini.</p>
+          <p>Give each Claude Code agent its own task and follow its checklist. Each works in its own copy of your project, so they don't overwrite each other. Continue the job with Claude or Codex (or Gemini CLI where configured; Gemini is mainly for chat, planning, and second opinions).</p>
         </article>
         <article class="feature-card feature-control">
           <div class="feature-art" aria-hidden="true">
@@ -201,7 +201,7 @@
             </svg>
           </div>
           <h3>Choose what to approve</h3>
-          <p>Choose what agents can do without asking. Before you keep their work, see every change line by line, check test results and preview screenshots, and get an independent AI review. You can undo supported edits too.</p>
+          <p>Choose what agents can do without asking. Before you keep their work, see every change line by line, check test results and preview screenshots, and turn on Review Gate (off by default) for an independent AI review with 0 to 5 fix rounds (2 default) before you decide. You can undo supported edits too.</p>
         </article>
         <article class="feature-card feature-recall">
           <div class="feature-art" aria-hidden="true">
@@ -215,7 +215,7 @@
             </svg>
           </div>
           <h3>Pick up where you left off</h3>
-          <p>Open every AI chat from one chat list, press Continue here to keep going in yourOS, search older chats with Recall, or start your day with a Morning Briefing.</p>
+          <p>Press Continue here to copy recent messages from Claude Code, Codex, Antigravity, or Gemini CLI into a new local chat, leaving the original untouched. Search older chats with Recall, track Plans, Tasks, and shared Memory, and start with a Morning Briefing and upcoming calendar events.</p>
         </article>
         <article class="feature-card feature-tools">
           <div class="feature-art" aria-hidden="true">
@@ -229,7 +229,7 @@
             </svg>
           </div>
           <h3>Bring your own tools</h3>
-          <p>Import your AI settings, write chat rules once, and connect tools like Vercel and PostHog. Other apps can create tasks for you through webhooks. A secret proxy lets agents use services you approve without seeing your keys. Work mode adds Jira, Slack, and Confluence.</p>
+          <p>Import your AI settings, write chat rules once, and connect tools like Vercel and PostHog, plus optional Gmail, Google Calendar, and Google Drive using your own Google Cloud credentials. Other apps can create tasks through webhooks, a secret proxy keeps your keys hidden, and Work mode adds Jira, Slack, and Confluence.</p>
         </article>
       </div>
     </div>
@@ -239,7 +239,7 @@
     <div class="container">
       <div class="section-header">
         <span class="section-eyebrow">Usage &amp; Billing</span>
-        <h2 class="section-title" id="usage-title">Clear estimates, never surprise charges</h2>
+        <h2 class="section-title" id="usage-title">See your usage and estimated costs</h2>
         <p class="section-subtitle">See what your plans cover and what an API key would be charged for. Dollar amounts are estimates, so your provider's bill always has the final number.</p>
       </div>
 
@@ -267,7 +267,7 @@
               <img src="/assets/app/usage-plans.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Plans and Quotas tab showing Claude Max, Gemini Antigravity, and Codex Plus connection status and local quota windows.">
             </picture>
           </div>
-          <p class="showcase-caption">Plans shows what is connected and the latest limits seen on this computer. Paid API use stays off unless you turn it on.</p>
+          <p class="showcase-caption">Plans shows what is connected and the latest limits seen on this computer. yourOS itself is free and uses the AI subscriptions or API keys you configure.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-usage-history" aria-labelledby="tab-usage-history" hidden>
@@ -287,9 +287,9 @@
     <div class="container">
       <div class="banner companion-banner">
         <div class="banner-copy">
-          <span class="section-eyebrow">iPhone &amp; iPad Companion</span>
-          <h2 id="companion-title">Check changes and approve agents away from your desk</h2>
-          <p>Connect your iPhone or iPad with a QR code, or explore first with sample data in Demo Mode. Chat with any of your AIs, approve what agents do, check their changes, and tick off tasks from anywhere.</p>
+          <span class="section-eyebrow">Phone Access &amp; iPhone Companion (TestFlight)</span>
+          <h2 id="companion-title">Check in from your phone while your computer is awake</h2>
+          <p>Use your mobile browser over Tailscale today, or pair the iPhone Companion in TestFlight with a QR code. New phones start with Interact access (chat and tasks); turn on Full control to approve tools. Final review decisions stay on your computer.</p>
           <div class="banner-actions">
             <a class="btn btn-primary btn-lg" href="/demo">Try the interactive demo</a>
             <a class="btn btn-secondary btn-lg" href="/support#pairing">Pairing &amp; Demo Mode guide</a>
