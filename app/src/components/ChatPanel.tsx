@@ -7074,7 +7074,17 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           <div className="flex flex-col items-center justify-center py-12 px-6">
             <Icon name="chat" className="text-5xl text-slate-700 dark:text-slate-400 mb-3" />
             <p className="text-slate-600 dark:text-slate-300 text-sm mb-1">
-              Talking to <span className={MODEL_COLORS[defaultChatModel] ?? 'text-blue-600 dark:text-blue-400'}>{defaultChatModel}</span>.
+              Talking to{' '}
+              {sideBySideEnabled ? (
+                <span className="text-purple-600 dark:text-purple-400">
+                  {allModeLabels.length > 0 ? allModeLabels.join(', ') : 'all models'}
+                </span>
+              ) : (
+                <span className={MODEL_COLORS[defaultChatModel] ?? 'text-blue-600 dark:text-blue-400'}>
+                  {defaultChatModel}
+                </span>
+              )}
+              .
             </p>
             <p className="text-slate-600 dark:text-slate-400 text-xs mb-6">Type / for commands, or just start chatting.</p>
             <div className={`flex flex-wrap justify-center gap-2 ${fullPage ? 'max-w-5xl' : 'max-w-md'}`}>

@@ -623,10 +623,10 @@ export function ChatList({
                         aria-haspopup="menu"
                         aria-expanded={isMenuOpen}
                         title="Chat actions"
-                        className={`inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 hover:text-slate-900 dark:hover:text-white transition-all cursor-pointer ${
+                        className={`inline-flex h-6 items-center justify-center rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 hover:text-slate-900 dark:hover:text-white transition-all cursor-pointer ${
                           isMenuOpen
-                            ? 'opacity-100 bg-slate-200/80 dark:bg-slate-700/80 text-slate-900 dark:text-white'
-                            : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
+                            ? 'w-6 opacity-100 bg-slate-200/80 dark:bg-slate-700/80 text-slate-900 dark:text-white'
+                            : 'w-6 opacity-100 md:w-0 md:overflow-hidden md:opacity-0 md:group-hover:w-6 md:group-hover:opacity-100 md:group-focus-within:w-6 md:group-focus-within:opacity-100'
                         }`}
                       >
                         <Icon name="more_horiz" className="text-base" />
