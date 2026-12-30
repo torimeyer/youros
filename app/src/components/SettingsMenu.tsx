@@ -95,7 +95,9 @@ export default function SettingsMenu({ sections, active, onChange, children }: S
   }
 
   const activeInMatches = flatMatches.some((item) => item.id === active)
-  const selectValue = activeInMatches ? active : (flatMatches[0]?.id ?? '')
+  // Nothing is picked until the person picks it. A list that already shows the
+  // first match would not notice when they choose that one.
+  const selectValue = activeInMatches ? active : ''
   const highlightedId = hasQuery ? flatMatches[Math.min(highlightedIndex, Math.max(flatMatches.length - 1, 0))]?.id : null
 
   return (
@@ -154,10 +156,15 @@ export default function SettingsMenu({ sections, active, onChange, children }: S
                 <span className="sr-only">Settings section</span>
                 <select
                   value={selectValue}
-                  onChange={(e) => onChange(e.target.value)}
+                  onChange={(e) => { if (e.target.value) onChange(e.target.value) }}
                   data-testid="settings-menu-select"
                   className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
                 >
+                  {!activeInMatches && (
+                    <option value="" disabled>
+                      {flatMatches.length === 1 ? '1 match. Choose it here' : `${flatMatches.length} matches. Choose one`}
+                    </option>
+                  )}
                   {filteredSections.map((section) => (
                     <optgroup key={section.heading} label={section.heading}>
                       {section.items.map((item) => (

@@ -3,7 +3,7 @@ import { TodayDigestPanel, type DigestData } from "./TodayDigestPanel";
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import PageShell from "../components/PageShell";
 import Icon from "../components/Icon";
-import TemplateCard from "../components/TemplateCard";
+import TemplateCard, { type TemplateCardProps } from "../components/TemplateCard";
 import { AgentChatThread } from "../components/AgentChatThread";
 import ConfirmModal from "../components/ConfirmModal";
 import { useConfirm } from "../hooks/useConfirm";
@@ -16,14 +16,15 @@ import { onAgentsChange, addDismissed, isDismissed, clearDismissed } from "../li
 import { useRunningAgentsStore } from "../stores/runningAgents";
 import { useGrantsStore } from "../stores/grantsStore";
 import { useLocksStore, type LockSnapshot } from "../stores/locksStore";
-import { useNotificationStore } from "../stores/notifications";
+import { isAgentStatusNotificationEnabled, useNotificationStore, whenSwitchesAreKnown } from "../stores/notifications";
+import { privacyEpoch } from "../lib/privacyEpoch";
 import { useAppStore, type CustomAgentTemplate } from "../stores/app";
-import { AGENT_MARKETPLACE } from "../data/agentMarketplace";
+import { AGENT_GROUPS, AGENT_LINEUP, type AgentQuestion } from "../data/agentLineup";
 import { TimePill } from "../lib/timePill";
 import { type AgentInfo, agentTitleParts, isAgentActive, isUserSpawnedAgent, computeAgentGhostState, isTerminalAgentStatus, formatAgentErrorSummary } from "../lib/agentUtils";
 import { renderMarkdown } from "../lib/markdown";
 import { hasSpeakerPrefixes, parseTranscript } from "../lib/transcript";
-import { Button, EmptyState, Card, PageHeader, PageExplainer, FilterTabs, LoadingState } from "../components/ui";
+import { Button, EmptyState, Card, PageHeader, PageExplainer, FilterTabs, LoadingState, ErrorBanner } from "../components/ui";
 import AgentInsights from "../components/AgentInsights";
 import AgentTemplateFileUpload from "../components/AgentTemplateFileUpload";
 import { RoadmapCards } from "../components/RoadmapCards";
@@ -360,12 +361,27 @@ function TemplateEditorModal({
   // Structured field values for per-template inputs
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const answers = Object.fromEntries(
+    (userInputs ?? []).map((inp) => [inp.key, fieldValues[inp.key] ?? inp.default ?? ""]),
+  );
+  // The question someone tried to skip.
+  const [unanswered, setUnanswered] = useState<string | null>(null);
+  const submit = () => {
+    const skipped = (userInputs ?? []).find((inp) => inp.required && !answers[inp.key].trim());
+    if (skipped) {
+      setUnanswered(skipped.key);
+      document.getElementById(`template-answer-${skipped.key}`)?.focus();
+      return;
+    }
+    onSpawn(current, userInputs && userInputs.length > 0 ? buildMessage(userInputs, answers) : userMessage);
+  };
   // Legacy single textarea for templates without userInputs
   const [userMessage, setUserMessage] = useState("");
 
   // Reset field values when the template changes
   useEffect(() => {
     setFieldValues({});
+    setUnanswered(null);
     setAdvancedOpen(false);
     setUserMessage("");
   }, [initial?.name]);
@@ -676,12 +692,14 @@ function TemplateEditorModal({
                   {/* Main (non-advanced) fields */}
                   {userInputs.filter((inp) => !inp.advanced).map((inp, idx) => (
                     <div key={inp.key} className="mb-3">
-                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-2">
+                      <label htmlFor={`template-answer-${inp.key}`} className="block text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-2">
                         {inp.label}{inp.required && <span className="text-pink-600 dark:text-pink-400 ml-1">*</span>}
                       </label>
                       {inp.type === "textarea" && (
                         <textarea
-                          value={fieldValues[inp.key] ?? ""}
+                          id={`template-answer-${inp.key}`}
+                          aria-invalid={unanswered === inp.key || undefined}
+                          value={answers[inp.key]}
                           onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                           rows={3}
                           placeholder={inp.placeholder ?? ""}
@@ -692,11 +710,13 @@ function TemplateEditorModal({
                       )}
                       {inp.type === "text" && (
                         <input
+                          id={`template-answer-${inp.key}`}
+                          aria-invalid={unanswered === inp.key || undefined}
                           type="text"
-                          value={fieldValues[inp.key] ?? ""}
+                          value={answers[inp.key]}
                           onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") { e.preventDefault(); onSpawn(current, buildMessage(userInputs, fieldValues)); }
+                            if (e.key === "Enter") { e.preventDefault(); submit(); }
                           }}
                           placeholder={inp.placeholder ?? ""}
                           className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
@@ -705,20 +725,25 @@ function TemplateEditorModal({
                         />
                       )}
                       {inp.type === "chips" && (
-                        <ChipsField input={inp} value={fieldValues[inp.key] ?? ""} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} autoFocus={idx === 0} />
+                        <ChipsField input={inp} value={answers[inp.key]} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} autoFocus={idx === 0} />
                       )}
                       {inp.type === "multi_chips" && (
-                        <MultiChipsField input={inp} value={fieldValues[inp.key] ?? ""} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
+                        <MultiChipsField input={inp} value={answers[inp.key]} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
                       )}
                       {inp.type === "select" && (
                         <select
-                          value={fieldValues[inp.key] ?? ""}
+                          value={answers[inp.key]}
                           onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                           className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-blue-500"
                         >
                           <option value="">Select...</option>
                           {(inp.options ?? []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
                         </select>
+                      )}
+                      {unanswered === inp.key && !answers[inp.key].trim() && (
+                        <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
+                          Answer this one first, so the agent knows what to do.
+                        </p>
                       )}
                     </div>
                   ))}
@@ -742,7 +767,7 @@ function TemplateEditorModal({
                               </label>
                               {inp.type === "textarea" && (
                                 <textarea
-                                  value={fieldValues[inp.key] ?? ""}
+                                  value={answers[inp.key]}
                                   onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                                   rows={2}
                                   placeholder={inp.placeholder ?? ""}
@@ -752,17 +777,17 @@ function TemplateEditorModal({
                               {inp.type === "text" && (
                                 <input
                                   type="text"
-                                  value={fieldValues[inp.key] ?? ""}
+                                  value={answers[inp.key]}
                                   onChange={(e) => setFieldValues((v) => ({ ...v, [inp.key]: e.target.value }))}
                                   placeholder={inp.placeholder ?? ""}
                                   className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500"
                                 />
                               )}
                               {inp.type === "chips" && (
-                                <ChipsField input={inp} value={fieldValues[inp.key] ?? ""} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
+                                <ChipsField input={inp} value={answers[inp.key]} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
                               )}
                               {inp.type === "multi_chips" && (
-                                <MultiChipsField input={inp} value={fieldValues[inp.key] ?? ""} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
+                                <MultiChipsField input={inp} value={answers[inp.key]} onChange={(v) => setFieldValues((prev) => ({ ...prev, [inp.key]: v }))} />
                               )}
                             </div>
                           ))}
@@ -780,7 +805,7 @@ function TemplateEditorModal({
                   <textarea
                     value={userMessage}
                     onChange={(e) => setUserMessage(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onSpawn(current, userMessage); } }}
+                    onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
                     rows={3}
                     placeholder="Describe the specific task, provide context, or paste content for the agent to work with... (Enter to spawn, Shift+Enter for newline)"
                     className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none"
@@ -799,12 +824,7 @@ function TemplateEditorModal({
                 Cancel
               </button>
               <button
-                onClick={() => {
-                  const msg = userInputs && userInputs.length > 0
-                    ? buildMessage(userInputs, fieldValues)
-                    : userMessage;
-                  onSpawn(current, msg);
-                }}
+                onClick={submit}
                 className="bg-pink-500 hover:bg-pink-600 text-white rounded-lg px-5 py-2 text-sm font-medium transition-colors"
                 data-testid="template-spawn-button"
               >
@@ -929,7 +949,7 @@ const AGENTS_CACHE_KEY = "myos.agentsCache.v1";
 // state from localStorage lets the cards appear instantly, then the
 // background fetch reconciles any drift.
 const TEMPLATES_CACHE_KEY = "myos.templatesCache.v1";
-const PM_TEMPLATES_CACHE_KEY = "myos.pmTemplatesCache.v1";
+const PM_TEMPLATES_CACHE_KEY = "myos.pmTemplatesCache.v3";
 const USER_TEMPLATES_CACHE_KEY = "myos.userTemplatesCache.v1";
 
 // Persistence key for the Recent tab's "show cancelled" toggle. Default
@@ -1081,81 +1101,26 @@ function writeTemplatesCache<T>(key: string, list: T[]): void {
   }
 }
 
-// Hardcoded seed for the persona-templates list. Used on the very first
-// cold visit when localStorage has no cache yet. Without this, cards like
-// ``Roadmap`` would not appear until the /settings + /persona-templates
-// fetch chain resolved (about 1s on a slow connection). The seed mirrors
-// the PM persona built-ins shipped in
-// ``api/services/agent_templates_store.py`` so the user sees real cards
-// instantly. The background fetch reconciles any drift on the same paint.
-const DEFAULT_PERSONA_TEMPLATES_SEED: PMAgentTemplateSeed[] = [
-  {
-    id: "builtin-pm-competitive-scan",
-    name: "Competitive Scan",
-    description: "Research what competitors are shipping in a product area.",
-    icon: "monitor_heart",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 3.0,
-    builtin: true,
-    source: "marketplace",
-  },
-  {
-    id: "builtin-pm-prd",
-    name: "PRD",
-    description: "Turn a rough idea into a product requirements doc.",
-    icon: "article",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 3.0,
-    builtin: true,
-    source: "marketplace",
-  },
-  {
-    id: "builtin-pm-customer-interviews",
-    name: "Customer Interview Notes",
-    description: "Turn raw interview notes into themes and insights.",
-    icon: "record_voice_over",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 2.0,
-    builtin: true,
-    source: "marketplace",
-  },
-  {
-    id: "builtin-pm-launch-checklist",
-    name: "Launch Checklist",
-    description: "Generate a launch checklist for a new feature.",
-    icon: "checklist",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 2.0,
-    builtin: true,
-    source: "marketplace",
-  },
-  {
-    id: "builtin-pm-roadmap",
-    name: "Roadmap",
-    description: "Draft a multi-year quarterly roadmap from a set of initiatives.",
-    icon: "timeline",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 3.0,
-    builtin: true,
-    source: "marketplace",
-  },
-  {
-    id: "builtin-pm-stakeholder-update",
-    name: "Stakeholder Update",
-    description: "Write a weekly update for your leadership team.",
-    icon: "campaign",
-    prompt_template: "",
-    model: "sonnet",
-    budget: 2.0,
-    builtin: true,
-    source: "marketplace",
-  },
-];
+/** The agents yourOS comes with, without their questions, for before the computer answers. */
+/** The server keeps this many letters of what an agent was asked (spawn_meta). */
+const SAVED_REQUEST_LIMIT = 4000;
+
+/** An agent's name is used in web addresses and file names. "What Did I Miss?" becomes what-did-i-miss. */
+function agentSlug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^-+|-+$/g, "") || "agent";
+}
+
+/** An agent's row may hold the template's name, its id, or its short name. */
+function isNamed(tpl: { id: string; name: string }, name: string): boolean {
+  const short = agentSlug(name).replace(/^builtin-/, "");
+  return short === agentSlug(tpl.name) || short === tpl.id.replace(/^builtin-/, "");
+}
+
+function lineupTemplates(): PMAgentTemplate[] {
+  return AGENT_LINEUP.map((agent) => ({
+    ...agent, prompt_template: agent.description, model: "sonnet", budget: 2, builtin: true, source: "builtin", listed: true,
+  }));
+}
 
 // Read the persona-templates cache, falling back to the hardcoded PM seed
 // so the very first cold visit never paints an empty Templates tab. The
@@ -1164,19 +1129,7 @@ const DEFAULT_PERSONA_TEMPLATES_SEED: PMAgentTemplateSeed[] = [
 function readPersonaTemplatesCacheOrSeed<T>(key: string): T[] {
   const cached = readTemplatesCache<T>(key);
   if (cached.length > 0) return cached;
-  return (DEFAULT_PERSONA_TEMPLATES_SEED as unknown) as T[];
-}
-
-interface PMAgentTemplateSeed {
-  id: string;
-  name: string;
-  description: string;
-  icon: string;
-  prompt_template: string;
-  model: string;
-  budget: number;
-  builtin: boolean;
-  source: "marketplace" | "builtin" | "custom";
+  return lineupTemplates() as unknown as T[];
 }
 
 function formatBytes(bytes: number): string {
@@ -1685,15 +1638,7 @@ interface TemplatesResponse {
   templates: AgentfileTemplate[];
 }
 
-interface UserInput {
-  key: string;
-  label: string;
-  placeholder?: string;
-  type: "text" | "textarea" | "select" | "chips" | "multi_chips";
-  options?: string[];
-  required?: boolean;
-  advanced?: boolean;
-}
+type UserInput = AgentQuestion;
 
 interface FollowOnAction {
   label: string;
@@ -1709,6 +1654,9 @@ interface PMAgentTemplate {
   model: string;
   budget: number;
   builtin: boolean;
+  /** False for recipes yourOS and chat use by themselves. */
+  listed?: boolean;
+  group?: string;
   source?: 'builtin' | 'marketplace' | 'custom' | string;
   user_inputs?: UserInput[];
   attached_files?: string[];
@@ -1848,38 +1796,14 @@ const statusColor = (status: string) => {
   }
 };
 
-export function shouldFireBrowserNotification(
-  status: string,
-  prefs?: Record<string, boolean>,
-): boolean {
-  if (!prefs) return true;
-  if (status === "completed") {
-    if (
-      prefs["Agent Complete"] === false ||
-      prefs["notify_agent_complete"] === false ||
-      prefs["agent_complete"] === false
-    ) {
-      return false;
-    }
-  }
-  if (status === "failed") {
-    if (
-      prefs["Agent Failed"] === false ||
-      prefs["notify_agent_failed"] === false ||
-      prefs["agent_failed"] === false
-    ) {
-      return false;
-    }
-  }
-  return true;
+/** The same rule and the same wait as the pop-ups on the page. */
+export function tryBrowserNotification(agentName: string, status: string) {
+  whenSwitchesAreKnown((prefs) => {
+    if (isAgentStatusNotificationEnabled(status, prefs)) showBrowserNotification(agentName, status);
+  });
 }
 
-function tryBrowserNotification(
-  agentName: string,
-  status: string,
-  prefs?: Record<string, boolean>,
-) {
-  if (!shouldFireBrowserNotification(status, prefs)) return;
+function showBrowserNotification(agentName: string, status: string) {
   if (typeof window === "undefined" || !("Notification" in window)) return;
   const messages: Record<string, string> = {
     completed: "finished successfully",
@@ -1893,9 +1817,10 @@ function tryBrowserNotification(
     if (Notification.permission === "granted") {
       new Notification(`${agentName} ${msg}`, { silent: true });
     } else if (Notification.permission !== "denied") {
+      const from = privacyEpoch();
       Promise.resolve(Notification.requestPermission())
         .then((perm) => {
-          if (perm === "granted") {
+          if (perm === "granted" && privacyEpoch() === from) {
             try {
               new Notification(`${agentName} ${msg}`, { silent: true });
             } catch {
@@ -2254,6 +2179,12 @@ function resolveAgentsTabFromParam(
   return "Active";
 }
 
+/** One entry in the Templates tab, wherever the template comes from. */
+type TemplateListItem = Pick<
+  TemplateCardProps,
+  "name" | "description" | "icon" | "aliases" | "source" | "capabilities" | "parseError" | "testId" | "onDelete"
+> & { onUse: () => void; group: string };
+
 export default function Agents() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialResolvedTab = resolveAgentsTabFromParam(searchParams.get("tab"), BASE_TABS) ?? "Active";
@@ -2333,7 +2264,7 @@ export default function Agents() {
   );
   // persona-aware: persona built-ins come from /agents/persona-templates,
   // user custom templates come from /agents/user-templates (persona-agnostic).
-  const [currentPersona, setCurrentPersona] = useState<string>("");
+  const [, setCurrentPersona] = useState<string>("");
   const [userTemplates, setUserTemplates] = useState<PMAgentTemplate[]>(
     () => readTemplatesCache<PMAgentTemplate>(USER_TEMPLATES_CACHE_KEY),
   );
@@ -2551,7 +2482,6 @@ export default function Agents() {
   const [coordinationConflicts, setCoordinationConflicts] = useState<ConflictEntry[]>([]);
   const [coordinationEvents, setCoordinationEvents] = useState<CoordinationEventEntry[]>([]);
   const [todayDigest, setTodayDigest] = useState<DigestData | null>(null);
-  const notificationPrefsRef = useRef<Record<string, boolean>>({});
   const [sessionEnrichmentMap, setSessionEnrichmentMap] = useState<Record<string, {
     label?: string;
     activity?: string;
@@ -2718,10 +2648,6 @@ export default function Agents() {
   const [editorUserInputs, setEditorUserInputs] = useState<UserInput[] | undefined>(undefined);
   const [editorDeclaredMcps, setEditorDeclaredMcps] = useState<string[] | undefined>(undefined);
   const [editorDeclaredSkills, setEditorDeclaredSkills] = useState<string[] | undefined>(undefined);
-  // Full marketplace catalog: all builtin marketplace templates with user_inputs.
-  // Used to look up user_inputs when spawning a marketplace-installed template
-  // that is not in the current persona's pmTemplates list.
-  const [marketplaceCatalog, setMarketplaceCatalog] = useState<PMAgentTemplate[]>([]);
 
   // MCP servers for the Templates tab
   const [mcpServers, setMcpServers] = useState<MCPServer[]>([]);
@@ -2738,6 +2664,8 @@ export default function Agents() {
   // is only a first paint cache.
   const customTemplates = useAppStore((s) => s.customAgentTemplates);
   const setCustomTemplates = useAppStore((s) => s.setCustomAgentTemplates);
+  const savedFavorites = useAppStore((s) => s.favoriteAgentTemplates);
+  const setFavorites = useAppStore((s) => s.setFavoriteAgentTemplates);
   const chatOpen = useAppStore((s) => s.chatOpen);
   const templateGridCols = chatOpen
     ? "grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-3"
@@ -2794,54 +2722,11 @@ export default function Agents() {
     [customTemplates, setCustomTemplates],
   );
 
-  const isCustomTemplate = useCallback(
-    (name: string) => customTemplates.some((t) => t.name === name),
-    [customTemplates]
-  );
-
-  // Icon map for agentfile-backed templates. Keys are lowercase stems
-  // (from the .agent filename) AND Title Case display names.
-  const templateIcons: Record<string, string> = {
-    // Agentfile stems (lowercase from API)
-    builder: "engineering",
-    diagnose: "bug_report",
-    research: "search",
-    review: "rate_review",
-    test: "science",
-    // Title Case variants
-    Builder: "engineering",
-    Diagnose: "bug_report",
-    Research: "search",
-    Review: "rate_review",
-    Test: "science",
-    // Marketplace templates
-    "Code Review": "code",
-    "Write Tests": "bug_report",
-    Deploy: "rocket_launch",
-    Summarizer: "summarize",
-    "Daily Planner": "today",
-    "Email Drafter": "mail",
-    "Bug Finder": "pest_control",
-    Brainstorm: "psychology",
-    Writer: "edit_note",
-    "Name Generator": "label",
-    PRD: "article",
-  };
 
   // Aliases shown on agentfile cards (from the store's alias lists).
   // Keyed by Title Case template name.
-  const AGENTFILE_ALIASES: Record<string, string[]> = {
-    Builder: ["saa"],
-  };
 
   // Map agentfile template names to their pm-templates store IDs for the alias feature
-  const AGENTFILE_TEMPLATE_IDS: Record<string, string> = {
-    Builder: "builtin-builder",
-    Diagnose: "builtin-diagnose",
-    Research: "builtin-research",
-    Review: "builtin-review",
-    Test: "builtin-test",
-  };
 
   // Convert an agentfile stem name to Title Case.
   // Hyphens in stems become spaces so ``explain-plain`` becomes
@@ -2890,7 +2775,7 @@ export default function Agents() {
             // the store dedupes on (name, status) so the same terminal
             // transition cannot fire twice (bug 2).
             addNotification(agent, prevStatus, newStatus);
-            tryBrowserNotification(agent.name, newStatus, notificationPrefsRef.current);
+            tryBrowserNotification(agent.name, newStatus);
             // Auto-switch from Active to Recent so the row moves without
             // requiring a manual tab click or page reload.
             if (activeTabRef.current === "Active" &&
@@ -2952,21 +2837,8 @@ export default function Agents() {
   const fetchPersonaTemplates = async () => {
     let persona = "";
     try {
-      const settings = await api.get<{
-        persona?: string;
-        notifications?: Record<string, boolean>;
-        notify_agent_complete?: boolean;
-        notify_agent_failed?: boolean;
-      }>("/settings");
+      const settings = await api.get<{ persona?: string }>("/settings");
       persona = (settings.persona || "").trim();
-      const nextPrefs: Record<string, boolean> = { ...(settings.notifications || {}) };
-      if (typeof settings.notify_agent_complete === "boolean") {
-        nextPrefs.notify_agent_complete = settings.notify_agent_complete;
-      }
-      if (typeof settings.notify_agent_failed === "boolean") {
-        nextPrefs.notify_agent_failed = settings.notify_agent_failed;
-      }
-      notificationPrefsRef.current = nextPrefs;
     } catch {
       // keep empty persona, will default to pm
     }
@@ -2995,15 +2867,22 @@ export default function Agents() {
     }
   };
 
-  const fetchMarketplaceCatalog = async () => {
-    try {
-      const data = await api.get<PMTemplatesResponse>("/agents/pm-templates/marketplace");
-      setMarketplaceCatalog(data.templates || []);
-    } catch {
-      // keep empty; displayTemplates handler falls back to undefined
-    }
-  };
 
+
+  /** Open a template the person saved in this app. */
+  const openCustomTemplate = (tpl: CustomTemplate) => {
+    setEditorInitial(tpl);
+    setEditorIsNew(false);
+    setEditorBuiltInName(null);
+    setEditorPromptTemplate(tpl.description || undefined);
+    setEditorTemplateId(undefined);
+    setEditorSource("custom");
+    setEditorAliases([]);
+    setEditorUserInputs(undefined);
+    setEditorDeclaredMcps(undefined);
+    setEditorDeclaredSkills(undefined);
+    setEditorOpen(true);
+  };
 
   const handleUsePmTemplate = (tpl: PMAgentTemplate) => {
     // Open the template detail modal so the user can type a prompt (or
@@ -3039,7 +2918,7 @@ export default function Agents() {
   useEffect(() => {
     const templateId = searchParams.get('template');
     if (!templateId) return;
-    const tpl = [...pmTemplates, ...userTemplates].find((t) => t.id === templateId);
+    const tpl = [...pmTemplates, ...userTemplates].find((t) => t.id === templateId && t.listed !== false);
     if (!tpl) return;
     setSearchParams({}, { replace: true });
     handleUsePmTemplate(tpl);
@@ -3453,7 +3332,6 @@ export default function Agents() {
     fetchTemplates();
     fetchPersonaTemplates();
     fetchUserTemplates();
-    fetchMarketplaceCatalog();
 
     // Safety-net poll: the WS fast path (useEffect below) handles live
     // updates; this catches dropped connections and backend-initiated
@@ -3733,8 +3611,10 @@ export default function Agents() {
     };
   }, []);
 
+  const [spawnError, setSpawnError] = useState<string | null>(null);
   const handleSpawn = async (name: string, prompt?: string, model?: string, budget?: number, tokenLimit?: number | null, template?: string, isolation?: string) => {
     if (!name.trim()) return;
+    setSpawnError(null);
     const cleanName = name.trim();
     const cleanModel = model || "sonnet";
     // Optimistic insert: the row appears the moment the user clicks,
@@ -3802,9 +3682,11 @@ export default function Agents() {
       setNewAgentName("");
       setEditorOpen(false);
       await fetchAgents();
-    } catch {
-      // Spawn failed: drop the placeholder so the user is not lied to.
+    } catch (err) {
+      // Spawn failed: drop the placeholder and say why, instead of the agent
+      // just vanishing from the list.
       setAllAgents((prev) => prev.filter((a) => a.name !== cleanName));
+      setSpawnError(err instanceof ApiError ? err.message : "The agent could not start. Please try again.");
     }
   };
 
@@ -3887,93 +3769,68 @@ export default function Agents() {
     }
   };
 
-  // Default template icons for API templates that don't match known names
-  const getTemplateIcon = (name: string) => {
-    return templateIcons[name] || "smart_toy";
+
+
+  // One list: the person's own templates, then the agents yourOS comes with.
+  // The first one with a name wins, so nothing shows twice.
+  const templateKey = (name: string) => name.toLowerCase().trim();
+  const allTemplates: TemplateListItem[] = [];
+  const addTemplates = (items: TemplateListItem[]) => {
+    const seen = new Set(allTemplates.map((t) => templateKey(t.name)));
+    for (const item of items) {
+      if (seen.has(templateKey(item.name))) continue;
+      seen.add(templateKey(item.name));
+      allTemplates.push(item);
+    }
   };
-
-  // Built-in templates (from API or defaults)
-  type DisplayTemplate = {
-    icon: string;
-    name: string;
-    description: string;
-    model: string;
-    budget: number;
-    isBuiltIn: boolean;
-    source?: string;
-    aliases: string[];
-    capabilities: TemplateCapabilities | null;
-    parseError: string | null;
-    templateId?: string;
+  // Templates the person made come first, so their own version of a name wins.
+  addTemplates(customTemplates.filter((tpl) => tpl.source !== "marketplace").map((tpl) => ({
+    name: tpl.name,
+    description: tpl.description,
+    icon: tpl.icon,
+    source: "custom",
+    group: "yours",
+    testId: `template-card-${tpl.name}`,
+    onUse: () => openCustomTemplate(tpl),
+    onDelete: () => deleteCustomTemplate(tpl.name),
+  })));
+  addTemplates(userTemplates.map((tpl) => ({
+    name: tpl.name,
+    description: tpl.description,
+    icon: tpl.icon,
+    source: "custom",
+    group: "yours",
+    testId: `user-template-card-${tpl.id}`,
+    onUse: () => handleUsePmTemplate(tpl),
+    onDelete: () => handleDeletePmTemplate(tpl.id),
+  })));
+  const listed = pmTemplates.filter((tpl) => tpl.listed !== false);
+  addTemplates((listed.length > 0 ? listed : lineupTemplates()).map((tpl) => ({
+    name: tpl.name,
+    description: tpl.description,
+    icon: tpl.icon,
+    source: tpl.source ?? "builtin",
+    group: tpl.group ?? "other",
+    testId: `pm-template-card-${tpl.id}`,
+    onUse: () => handleUsePmTemplate(tpl),
+  })));
+  const favoriteNames = savedFavorites ?? [];
+  const favoriteKeys = new Set(favoriteNames.map(templateKey));
+  const toggleFavorite = (name: string) => {
+    const key = templateKey(name);
+    setFavorites(favoriteKeys.has(key)
+      ? favoriteNames.filter((n) => templateKey(n) !== key)
+      : [...favoriteNames, name]);
   };
-
-  const builtInTemplates: DisplayTemplate[] =
-    templates.length > 0
-      ? templates
-          // The server filters alias-only agentfiles (saa.agent,
-          // elit.agent) and fleet-member files already. Keep this guard
-          // so older backends still work: strip alias stems by name and
-          // strip fleet member stems that slip through.
-          .filter((t) => {
-            const stem = t.name.toLowerCase();
-            if (stem === "saa" || stem === "elit") return false;
-            // Fleet member stems look like ``fleet-<parent>-<role>``.
-            // The parent card itself (``fleet-build-website``) is shown
-            // in the Fleets panel, not the templates grid, so drop any
-            // ``fleet-*`` stem here.
-            if (stem.startsWith("fleet-")) return false;
-            return true;
-          })
-          .map((t) => {
-            const titleName = toTitleCase(t.name);
-            // Prefer the server-provided aliases list (folded in from
-            // alias-only .agent files). Fall back to the static map for
-            // backward compatibility.
-            const aliases = (t.aliases && t.aliases.length > 0)
-              ? t.aliases
-              : (AGENTFILE_ALIASES[titleName] ?? []);
-            return {
-              icon: getTemplateIcon(t.name),
-              name: titleName,
-              // Never fall back to the raw agentfile body: it starts with a
-              // "#" comment header and a char-count slice truncates mid-word.
-              // Use the structured DESC field, or a friendly placeholder
-              // when the agentfile does not set one. The card itself uses
-              // CSS line-clamp-2 with a hover tooltip for long descriptions.
-              description: t.description || "No description provided",
-              model: "sonnet",
-              budget: 2.0,
-              isBuiltIn: true,
-              aliases,
-              capabilities: t.capabilities ?? null,
-              parseError: t.parse_error ?? null,
-              templateId: AGENTFILE_TEMPLATE_IDS[titleName] ?? `builtin-${titleName.toLowerCase().replace(/\s+/g, '-')}`,
-            };
-          })
-      : [
-          { icon: "search", name: "Research", description: "Search and summarize information", model: "sonnet", budget: 2.0, isBuiltIn: true, aliases: [], capabilities: null, parseError: null, templateId: "builtin-research" },
-          { icon: "engineering", name: "Builder", description: "Build solutions end to end", model: "sonnet", budget: 3.0, isBuiltIn: true, aliases: ["saa"], capabilities: null, parseError: null, templateId: "builtin-builder" },
-          { icon: "bug_report", name: "Diagnose", description: "Find root causes and fix bugs", model: "sonnet", budget: 2.0, isBuiltIn: true, aliases: [], capabilities: null, parseError: null, templateId: "builtin-diagnose" },
-          { icon: "rate_review", name: "Review", description: "Review code for issues and improvements", model: "sonnet", budget: 2.0, isBuiltIn: true, aliases: [], capabilities: null, parseError: null, templateId: "builtin-review" },
-          { icon: "science", name: "Test", description: "Run tests and report results", model: "sonnet", budget: 2.0, isBuiltIn: true, aliases: [], capabilities: null, parseError: null, templateId: "builtin-test" },
-        ];
-
-  // Merge built-in + custom templates. De-duplicate by normalized name
-  // so a marketplace entry that matches a builtin doesn't appear twice.
-  const builtInNames = new Set(builtInTemplates.map((b) => b.name.toLowerCase().trim()));
-  const displayTemplates: DisplayTemplate[] = [
-    ...builtInTemplates,
-    ...customTemplates
-      .filter((ct) => !builtInNames.has(ct.name.toLowerCase().trim()))
-      .map((ct) => ({
-        ...ct,
-        isBuiltIn: false,
-        source: ct.source ?? "custom",
-        aliases: [],
-        capabilities: null,
-        parseError: null,
-      })),
-  ];
+    const templateGroups = [
+    { id: "favorites", heading: "Favorites" },
+    { id: "yours", heading: "Yours" },
+    ...AGENT_GROUPS,
+    { id: "other", heading: "More" },
+  ].map((group) => ({
+    ...group,
+    items: allTemplates.filter((t) => (favoriteKeys.has(templateKey(t.name)) ? "favorites" : t.group) === group.id),
+  })).filter((group) => group.items.length > 0);
 
   return (
     <>
@@ -4006,9 +3863,15 @@ export default function Agents() {
             }
           />
 
+          {spawnError && (
+            <div className="mb-4" data-testid="agent-start-error">
+              <ErrorBanner message={spawnError} action={{ label: "Dismiss", onClick: () => setSpawnError(null) }} />
+            </div>
+          )}
+
           <PageExplainer
             testId="agents-page-subtitle"
-            description="Workers you send off to run jobs. They edit files, run tests, and commit code in the background."
+            description="Give one a job and carry on. It goes and gets what it needs, works in the background, and shows you the result here."
             chatHint="Add them here or tell an AI to in chat."
             className="mb-5"
           />
@@ -5086,7 +4949,15 @@ export default function Agents() {
                           <RecentAgentActions
                             agent={agent}
                             onRunAgain={(name, template) => {
-                              handleSpawn(name, undefined, undefined, undefined, undefined, template);
+                              const words = agent.prompt?.trim();
+                              const picked = pmTemplates.find((t) => t.listed && isNamed(t, template));
+                              // Only the start of a very long request is kept, so ask again
+                              // instead of quietly running part of it.
+                              if (picked && (!words || words.length >= SAVED_REQUEST_LIMIT)) {
+                                handleUsePmTemplate(picked);
+                                return;
+                              }
+                              handleSpawn(name, words, undefined, undefined, undefined, template);
                               navigate('/agents');
                             }}
                             onSaveGem={async (agentName) => {
@@ -5359,113 +5230,26 @@ export default function Agents() {
           </button>
         </div>
         {/* Unified installed templates: agentfile builtins + persona built-ins + user custom */}
-        {!currentPersona && (
-          <p className="text-slate-500 text-xs mb-3" data-testid="persona-hint">
-            Set your role in Settings to see tailored templates.
-          </p>
-        )}
-        {displayTemplates.length === 0 && pmTemplates.length === 0 && userTemplates.length === 0 ? (
-          <div className="border border-dashed border-slate-200 dark:border-slate-700 rounded-xl p-10 text-center mb-8" data-testid="agent-templates-empty">
-            <Icon name="storefront" className="text-4xl text-slate-600 mb-3" />
-            <p className="text-slate-600 dark:text-slate-400 text-sm font-medium">You have no templates yet</p>
-            <p className="text-slate-500 text-xs mt-1">Browse the Agents catalog below to add your first template.</p>
-          </div>
-        ) : (
-          <div className={`${templateGridCols} mb-8`} data-testid="installed-templates-grid">
-            {displayTemplates.map((tpl) => (
-              <TemplateCard
-                key={tpl.name}
-                name={tpl.name}
-                description={tpl.description}
-                icon={tpl.icon}
-                aliases={tpl.aliases}
-                source={tpl.isBuiltIn ? "builtin" : (tpl.source ?? "custom")}
-                installed={true}
-                favorited={true}
-                onAction={tpl.parseError == null ? () => {
-                  const rawContent = tpl.isBuiltIn
-                    ? (templates.find(
-                        (t) => toTitleCase(t.name) === tpl.name || t.name === tpl.name
-                      )?.content ?? "")
-                    : "";
-                  const promptMatch = rawContent.match(/^PROMPT\s+"(.+)"/m);
-                  const extractedPrompt = promptMatch ? promptMatch[1] : tpl.description;
-                  setEditorInitial({ name: tpl.name, description: tpl.description, icon: tpl.icon, model: tpl.model, budget: tpl.budget });
-                  setEditorIsNew(false);
-                  setEditorBuiltInName(tpl.name);
-                  setEditorPromptTemplate(extractedPrompt || undefined);
-                  setEditorTemplateId(tpl.templateId);
-                  setEditorSource(tpl.isBuiltIn ? "builtin" : (tpl.source ?? "custom"));
-                  setEditorAliases(tpl.aliases);
-                  // Look up user_inputs from all known sources: persona templates,
-                  // user templates, and the full marketplace catalog. Marketplace-
-                  // installed templates that fall outside the current persona would
-                  // otherwise always get undefined here, showing the generic textarea.
-                  const allKnown = [...pmTemplates, ...userTemplates, ...marketplaceCatalog];
-                  const matchedTpl = allKnown.find(
-                    (m) => m.name.toLowerCase().trim() === tpl.name.toLowerCase().trim()
-                  );
-                  setEditorUserInputs(matchedTpl?.user_inputs);
-                  setEditorDeclaredMcps(matchedTpl?.declared_mcps);
-                  setEditorDeclaredSkills(matchedTpl?.declared_skills);
-                  setEditorOpen(true);
-                } : undefined}
-                actionLabel="Use"
-                onUnfavorite={!tpl.isBuiltIn ? () => deleteCustomTemplate(tpl.name) : undefined}
-                capabilities={tpl.capabilities ?? null}
-                parseError={tpl.parseError ?? null}
-                testId={`template-card-${tpl.name}`}
-              />
-            ))}
-            {/* Persona-specific built-ins from /agents/persona-templates
-                De-dup: skip any template whose name already appears in displayTemplates */}
-            {pmTemplates
-              .filter((tpl) => !builtInNames.has(tpl.name.toLowerCase().trim()))
-              .map((tpl) => (
-                <TemplateCard
-                  key={`persona-builtin-${tpl.id}`}
-                  name={tpl.name}
-                  description={tpl.description}
-                  icon={tpl.icon}
-                  // /agents/persona-templates only returns builtin or
-                  // marketplace entries. Never label them "custom" even
-                  // if the backend forgets to set source.
-                  source={tpl.source ?? (tpl.builtin ? "builtin" : "marketplace")}
-                  installed={true}
-                  favorited={true}
-                  onAction={() => handleUsePmTemplate(tpl)}
-                  actionLabel="Use"
-                  onUnfavorite={!tpl.builtin ? () => handleDeletePmTemplate(tpl.id) : undefined}
-                  testId={`pm-template-card-${tpl.id}`}
-                />
-              ))}
-            {/* User-created templates from /agents/user-templates (persona-agnostic)
-                De-dup: skip any template whose name already appears in displayTemplates or pmTemplates */}
-            {userTemplates
-              .filter((tpl) => {
-                const key = tpl.name.toLowerCase().trim();
-                return (
-                  !builtInNames.has(key) &&
-                  !pmTemplates.some((p) => p.name.toLowerCase().trim() === key)
-                );
-              })
-              .map((tpl) => (
-                <TemplateCard
-                  key={`user-${tpl.id}`}
-                  name={tpl.name}
-                  description={tpl.description}
-                  icon={tpl.icon}
-                  source="custom"
-                  installed={true}
-                  favorited={true}
-                  onAction={() => handleUsePmTemplate(tpl)}
-                  actionLabel="Use"
-                  onUnfavorite={() => handleDeletePmTemplate(tpl.id)}
-                  testId={`user-template-card-${tpl.id}`}
-                />
-              ))}
-          </div>
-        )}
+        <div className="mb-8 space-y-6" data-testid="templates-list">
+          {templateGroups.map((group) => (
+            <section key={group.id} data-testid={`templates-${group.id}`} aria-label={group.heading}>
+              {templateGroups.length > 1 && (
+                <h3 className="mb-3 text-sm font-medium text-slate-600 dark:text-slate-400">{group.heading}</h3>
+              )}
+              <div className={templateGridCols}>
+                {group.items.map(({ onUse, group: _group, ...tpl }) => (
+                  <TemplateCard
+                    key={tpl.name}
+                    {...tpl}
+                    favorited={group.id === "favorites"}
+                    onToggleFavorite={() => toggleFavorite(tpl.name)}
+                    onAction={tpl.parseError == null ? onUse : undefined}
+                  />
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
 
         {/* Embedded Template Insights (renders directly under installed templates when run history exists) */}
         <AgentInsights embedded />
@@ -5488,41 +5272,6 @@ export default function Agents() {
         )}
 
         {/* Fleets panel removed: fleet launching has been folded into the Plans page template grid. */}
-
-        {/* Agents catalog (always visible) */}
-        <div className="mt-8 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-6" data-testid="marketplace-section">
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-4" data-testid="marketplace-heading">Agents</h2>
-          {AGENT_MARKETPLACE.map((cat) => (
-            <div key={cat.id} className="mb-6 last:mb-0">
-              <h4 className="text-sm text-slate-600 dark:text-slate-400 font-medium mb-3 uppercase tracking-wider">{cat.category}</h4>
-              <div className={templateGridCols}>
-                {cat.templates.flatMap((mt) => {
-                  const alreadyAdded = isCustomTemplate(mt.name) || builtInTemplates.some(
-                    (b) => b.name.toLowerCase().trim() === mt.name.toLowerCase().trim()
-                  ) || pmTemplates.some(
-                    (p) => p.name.toLowerCase().trim() === mt.name.toLowerCase().trim()
-                  ) || userTemplates.some(
-                    (u) => u.name.toLowerCase().trim() === mt.name.toLowerCase().trim()
-                  );
-                  // Skip templates already shown in the installed grid above.
-                  if (alreadyAdded) return [];
-                  return [
-                    <TemplateCard
-                      key={mt.name}
-                      name={mt.name}
-                      description={mt.description}
-                      icon={mt.icon}
-                      source="marketplace"
-                      installed={false}
-                      onAction={() => addCustomTemplate({ ...mt, source: 'marketplace' })}
-                      testId={`marketplace-card-${mt.name}`}
-                    />
-                  ];
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
 
         {/* MCP Servers */}
         <div className="mt-6 bg-white/40 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 rounded-xl p-6" data-testid="mcp-servers-section">
@@ -5786,7 +5535,7 @@ export default function Agents() {
               // fall back to the template description so the agent has context.
               const prompt = userMessage.trim() || t.description;
               handleSpawn(
-                t.name.toLowerCase().replace(/\s+/g, "-"),
+                agentSlug(t.name),
                 prompt,
                 t.model,
                 t.budget,

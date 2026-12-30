@@ -1,3 +1,4 @@
+import { demoStorageGuard } from '../lib/demoMode'
 import { useState } from 'react'
 import { describeModel } from '../lib/chatModels'
 
@@ -5,7 +6,7 @@ const SEEN_KEY = 'youros-switch-notice-seen'
 
 function readSeen(): string[] {
   try {
-    const value = JSON.parse(localStorage.getItem(SEEN_KEY) ?? '[]')
+    const value = JSON.parse(demoStorageGuard.readLocalStorage(SEEN_KEY) ?? '[]')
     return Array.isArray(value) ? value : []
   } catch {
     return []
@@ -34,7 +35,7 @@ export function SwitchNotice({ going, answered, onStartFresh }: Props) {
     const next = [...new Set([...seen, ...fresh])]
     setSeen(next)
     try {
-      localStorage.setItem(SEEN_KEY, JSON.stringify(next))
+      demoStorageGuard.writeLocalStorage(SEEN_KEY, JSON.stringify(next))
     } catch {
       // Private browsing: the notice returns next time, which is fine.
     }

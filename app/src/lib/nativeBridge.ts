@@ -20,6 +20,14 @@ export interface DeviceCheckPlugin {
   getEnvironment?(): Promise<{ environment: 'sandbox' | 'production' }>
 }
 
+export interface WakeOnLanPlugin {
+  sendMagicPacket(options: {
+    macAddress: string
+    broadcastAddress?: string
+    ipAddress?: string
+  }): Promise<{ sent: boolean }>
+}
+
 export type QrScanErrorCode = 'CAMERA_DENIED' | 'CAMERA_UNAVAILABLE' | 'SCAN_FAILED'
 
 export interface QrScanError extends Error {
@@ -29,6 +37,7 @@ export interface QrScanError extends Error {
 export const Keychain = registerPlugin<KeychainPlugin>('Keychain')
 export const QrScanner = registerPlugin<QrScannerPlugin>('QrScanner')
 export const DeviceCheck = registerPlugin<DeviceCheckPlugin>('DeviceCheck')
+export const WakeOnLan = registerPlugin<WakeOnLanPlugin>('WakeOnLan')
 
 export const APNS_TOKEN_KEYCHAIN_KEY = 'youros_apns_token'
 export const APNS_OPT_OUT_KEYCHAIN_KEY = 'youros_apns_opt_out'
@@ -205,6 +214,34 @@ export async function openExternalUrl(url: string): Promise<void> {
 
   if (typeof window !== 'undefined') {
     window.open(trimmed, '_blank', 'noopener,noreferrer')
+  }
+}
+
+export async function sendWakeOnLan(
+  macAddress: string,
+  broadcastAddress?: string,
+  ipAddress?: string,
+): Promise<boolean> {
+  if (!isNativePlatform()) return false
+  const trimmedMac = typeof macAddress === 'string' ? macAddress.trim() : ''
+  if (!trimmedMac) return false
+  const trimmedBroadcast =
+    typeof broadcastAddress === 'string' && broadcastAddress.trim().length > 0
+      ? broadcastAddress.trim()
+      : undefined
+  const trimmedIp =
+    typeof ipAddress === 'string' && ipAddress.trim().length > 0
+      ? ipAddress.trim()
+      : undefined
+  try {
+    const result = await WakeOnLan.sendMagicPacket({
+      macAddress: trimmedMac,
+      ...(trimmedBroadcast ? { broadcastAddress: trimmedBroadcast } : {}),
+      ...(trimmedIp ? { ipAddress: trimmedIp } : {}),
+    })
+    return typeof result?.sent === 'boolean' ? result.sent : true
+  } catch {
+    return false
   }
 }
 

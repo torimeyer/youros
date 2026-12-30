@@ -361,3 +361,20 @@ async def test_spec_ac_fallback_records_origin_plan_id(tmp_path):
     assert [c["task_id"] for c in configs] == ["101", "102"]
     assert real_store.get_task_origin_plan("101", repo_path=proj) == "S077"
     assert real_store.get_task_origin_plan("102", repo_path=proj) == "S077"
+
+
+def test_many_changes_at_once_lose_nothing(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from services.task_source_store import TaskSourceStore
+
+    store = TaskSourceStore(tmp_path / "source.json")
+
+    def change(n):
+        store.set_source(f"s{n}", "slack", f"ref-{n}")
+        store.set_task_origin_plan(f"p{n}", f"plan-{n}", repo_path=tmp_path)
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        list(pool.map(change, range(60)))
+    assert [store.get_source(f"s{n}")["source_ref"] for n in range(60)] == [f"ref-{n}" for n in range(60)]
+    assert [store.get_task_origin_plan(f"p{n}", repo_path=tmp_path) for n in range(60)] == [f"plan-{n}" for n in range(60)]

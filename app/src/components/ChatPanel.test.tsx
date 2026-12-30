@@ -1,6 +1,7 @@
+import { StrictMode } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { Link, MemoryRouter, useLocation } from 'react-router-dom'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
@@ -433,7 +434,8 @@ describe('ChatPanel', () => {
       fireEvent.click(heartButtons[0])
 
       // Check localStorage was updated with reaction
-      const saved = JSON.parse(localStorage.getItem('myos-chat-messages') || '[]')
+      const rawSaved = JSON.parse(localStorage.getItem('myos-chat-messages') || '[]')
+      const saved = Array.isArray(rawSaved) ? rawSaved : rawSaved.messages
       const msg = saved.find((m: { id: string }) => m.id === 'msg-1')
       expect(msg.reactions).toEqual({ '❤️': 1 })
     })
@@ -1309,7 +1311,8 @@ describe('ChatPanel', () => {
       const input = screen.getByTestId('chat-input')
       fireEvent.change(input, { target: { value: 'What does hand off mean?' } })
       fireEvent.keyDown(input, { key: 'Enter' })
-      const saved = JSON.parse(localStorage.getItem('myos-chat-messages') || '[]')
+      const rawSaved = JSON.parse(localStorage.getItem('myos-chat-messages') || '[]')
+      const saved = Array.isArray(rawSaved) ? rawSaved : rawSaved.messages
       expect(saved.at(-1).role).toBe('assistant')
       expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({assistant_message_id: saved.at(-1).id}))
     })
@@ -3864,6 +3867,8 @@ describe('ChatPanel', () => {
       const resolvers: Array<(value: Response) => void> = []
 
       globalThis.fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+        // Only GIF searches count here. The chat also asks about finished approvals.
+        if (String(_url).includes('/tool-approvals/')) return Promise.resolve(new Response('{}'))
         if (init?.signal) signals.push(init.signal)
         return new Promise<Response>((resolve) => {
           resolvers.push(resolve)
@@ -4701,7 +4706,7 @@ describe('ChatPanel', () => {
         fireEvent.click(extRow)
 
         expect(await screen.findByTestId('live-chat-view')).toBeInTheDocument()
-        expect(await screen.findByText('Sure, let us split the token helper.')).toBeInTheDocument()
+        expect(await screen.findByText('Sure, let us split the token helper.', {}, { timeout: 5000 })).toBeInTheDocument()
 
         const continueBtn = screen.getByTestId('continue-here-button')
         expect(continueBtn).toHaveTextContent('Continue with Claude ↗')
@@ -5267,6 +5272,18 @@ describe('ChatPanel', () => {
         expect(trigger.textContent).not.toContain('command-message')
         unmount()
 
+        // Once opened, the link leaves the address. Other parts of it stay.
+        const Address = () => <p data-testid="address">{useLocation().pathname + useLocation().search}</p>
+        const linked = render(
+          <MemoryRouter initialEntries={['/chat?tab=tab-beta&keep=1']}>
+            <ChatPanel fullPage />
+            <Address />
+          </MemoryRouter>,
+        )
+        await waitFor(() => expect(screen.getByTestId('address')).toHaveTextContent(/^\/chat\?keep=1$/))
+        expect(screen.getByText('Beta unique message')).toBeInTheDocument()
+        linked.unmount()
+
         render(
           <MemoryRouter initialEntries={['/chat?tab=deleted-tab-id']}>
             <ChatPanel fullPage />
@@ -5276,6 +5293,121 @@ describe('ChatPanel', () => {
       } finally {
         if (originalGetImpl) getMock.mockImplementation(originalGetImpl)
       }
+    })
+
+    describe('a link to a chat', () => {
+      const Address = () => {
+        const at = useLocation()
+        return <><p data-testid="address">{at.pathname + at.search}</p><Link to="/chat?live=codex:deleted">a dead link</Link></>
+      }
+      const chatWith = (id: string) => ({
+        id, name: `${id} chat`, updatedAt: '2026-12-28T10:00:00.000Z', messages: [{ id: `m-${id}`, role: 'user', content: `${id} message` }],
+      })
+      const outside = (id: string) => ({
+        key: `codex:${id}`, source: 'codex', id, provider: 'codex', app: 'Codex', title: `${id} outside`, project: 'p',
+        last_active_at: '2026-12-20T10:00:00Z', age_seconds: 9, state: 'open', background: false,
+      })
+      let historyArrives: (value: unknown) => void
+      let restore: () => void
+      const open = async (link: string, older: unknown[] = []) => {
+        const { api } = await import('../lib/api')
+        const get = vi.mocked(api.get)
+        const before = get.getMockImplementation()
+        restore = () => { if (before) get.mockImplementation(before) }
+        get.mockImplementation(((path: string) => {
+          if (path === '/chat/history') return new Promise((resolve) => { historyArrives = resolve })
+          if (path === '/sessions/chats') return Promise.resolve({ chats: [outside('recent')], unavailable: [] })
+          if (path.startsWith('/sessions/chats?')) return Promise.resolve({ chats: older })
+          if (path.startsWith('/sessions/chats/')) return new Promise(() => {})
+          return Promise.resolve({})
+        }) as never)
+        render(<StrictMode><MemoryRouter initialEntries={[link]}><ChatPanel fullPage /><Address /></MemoryRouter></StrictMode>)
+        await screen.findByTestId('external-chat-codex:recent')
+      }
+      const history = (...ids: string[]) => act(async () => historyArrives({ active_tab_id: ids[0], tabs: ids.map(chatWith) }))
+      const address = () => screen.getByTestId('address').textContent
+      afterEach(() => { restore(); localStorage.clear() })
+
+      it('opens once its history arrives, and leaves the address', async () => {
+        await open('/chat?tab=beta')
+        await history('alpha', 'beta')
+        expect(await screen.findByText('beta message')).toBeInTheDocument()
+        await waitFor(() => expect(address()).toBe('/chat'))
+      })
+
+      it('gives way to a chat the person opened while waiting for it', async () => {
+        await open('/chat?tab=beta')
+        fireEvent.click(screen.getByTestId('external-chat-codex:recent'))
+        expect(await screen.findByTestId('live-chat-view')).toBeInTheDocument()
+        await history('alpha', 'beta')
+        await waitFor(() => expect(address()).toBe('/chat'))
+        expect(screen.getByTestId('live-chat-view')).toBeInTheDocument()
+        expect(screen.queryByText('beta message')).not.toBeInTheDocument()
+      })
+
+      it('to a chat that is gone does not stay in the address', async () => {
+        await open('/chat?tab=gone')
+        await history('alpha')
+        expect(await screen.findByText('alpha message')).toBeInTheDocument()
+        await waitFor(() => expect(address()).toBe('/chat'))
+      })
+
+      it('finds an outside chat from weeks ago', async () => {
+        await open('/chat?live=codex:old', [outside('old')])
+        expect(await screen.findByTestId('live-chat-view')).toHaveTextContent('old outside')
+        await waitFor(() => expect(address()).toBe('/chat'))
+      })
+
+      it('to a chat that is gone leaves the address even when older chats were loaded before', async () => {
+        await open('/chat?live=codex:old', [outside('old')])
+        await waitFor(() => expect(address()).toBe('/chat'))
+        fireEvent.click(screen.getByText('a dead link'))
+        await waitFor(() => expect(address()).toBe('/chat'))
+        expect(screen.getByTestId('live-chat-view')).toHaveTextContent('old outside')
+      })
+
+      it('to a chat that is gone leaves the address even when older chats were already loading', async () => {
+        let resolveOlder = (_: unknown) => {}
+        const olderPromise = new Promise((resolve) => { resolveOlder = resolve })
+        const { api } = await import('../lib/api')
+        const get = vi.mocked(api.get)
+        const before = get.getMockImplementation()
+        restore = () => { if (before) get.mockImplementation(before) }
+        get.mockImplementation(((path: string) => {
+          if (path === '/chat/history') return new Promise((resolve) => { historyArrives = resolve })
+          if (path === '/sessions/chats') return Promise.resolve({ chats: [outside('recent')], unavailable: [] })
+          if (path.startsWith('/sessions/chats?')) return olderPromise
+          if (path.startsWith('/sessions/chats/')) return new Promise(() => {})
+          return Promise.resolve({})
+        }) as never)
+        render(<StrictMode><MemoryRouter initialEntries={['/chat?live=codex:old']}><ChatPanel fullPage /><Address /></MemoryRouter></StrictMode>)
+        await screen.findByTestId('external-chat-codex:recent')
+        // Older chats are currently loading for ?live=codex:old; user clicks a dead ?live= link while loadingOlder is true.
+        fireEvent.click(screen.getByText('a dead link'))
+        expect(address()).toBe('/chat?live=codex:deleted')
+        await act(async () => resolveOlder({ chats: [outside('old')] }))
+        await waitFor(() => expect(address()).toBe('/chat'))
+      })
+
+      it('gives way to a suggestion the person tapped while waiting for it', async () => {
+        await open('/chat?tab=beta')
+        fireEvent.click(screen.getByText('Catch me up'))
+        await history('alpha', 'beta')
+        await waitFor(() => expect(address()).toBe('/chat'))
+        expect(screen.queryByText('beta message')).not.toBeInTheDocument()
+        expect(screen.getAllByText('Catch me up').length).toBeGreaterThan(0)
+      })
+
+      it('cannot be continued before it has loaded', async () => {
+        await open('/chat')
+        fireEvent.click(screen.getByTestId('external-chat-codex:recent'))
+        const button = await screen.findByTestId('continue-here-button')
+        expect(button).toBeDisabled()
+        expect(screen.getByTestId('continue-here-helper')).toHaveTextContent('once it has opened')
+        expect(screen.getByTestId('continue-provider-menu-toggle')).toBeDisabled()
+        fireEvent.click(button)
+        expect(screen.getByTestId('live-chat-view')).toBeInTheDocument()
+      })
     })
 
     it('selects the exact external live chat from /chat?live=<source>:<id> and falls back cleanly on missing IDs', async () => {

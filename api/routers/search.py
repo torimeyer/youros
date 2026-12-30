@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -26,8 +28,11 @@ async def search(
 async def search_conversations(
     q: str = Query(..., min_length=1, description="Words from a past conversation"),
     limit: int = Query(8, ge=1, le=50, description="Maximum conversations to return"),
+    app: str = Query("", description="Only conversations written in this app: youros or claude"),
+    since: Optional[datetime] = Query(None, description="Not older than this"),
+    until: Optional[datetime] = Query(None, description="Older than this"),
 ):
     """Find past conversations by what was said in them."""
     from routers.transcripts import find_conversations
 
-    return {"hits": await asyncio.to_thread(find_conversations, q, limit), "query": q}
+    return {"hits": await asyncio.to_thread(find_conversations, q, limit, app, since, until), "query": q}

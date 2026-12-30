@@ -1,3 +1,4 @@
+import { AGENT_LINEUP } from '../data/agentLineup'
 import type { AgentInfo } from './agentUtils'
 import type { ChatModel } from './chatModels'
 import type { Task } from './tasks'
@@ -1313,6 +1314,17 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
   }
   if (pathname === '/agents' && method === 'GET') {
     return jsonResponse({ agents: state.agents })
+  }
+  if (pathname === '/agents/persona-templates') {
+    return jsonResponse({
+      persona: 'pm',
+      templates: AGENT_LINEUP.map((agent) => ({
+        ...agent, prompt_template: agent.description, model: 'sonnet', budget: 2, builtin: true, source: 'builtin', listed: true,
+      })),
+    })
+  }
+  if (pathname === '/agents/user-templates' && method === 'GET') {
+    return jsonResponse({ templates: [] })
   }
   if (pathname === '/agents/templates') {
     return jsonResponse({ templates: [] })
@@ -2662,7 +2674,13 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
         title: t.friendly_title,
         snippet: t.friendly_preview,
         date: t.started_at_iso,
+        app: 'claude',
       }))
+      .filter((hit) => {
+        const [app, since, until] = ['app', 'since', 'until'].map((key) => searchParams.get(key))
+        const when = Date.parse(hit.date)
+        return (!app || hit.app === app) && (!since || when >= Date.parse(since)) && (!until || when < Date.parse(until))
+      })
     return jsonResponse({ hits })
   }
   if (pathname === '/docs/recent' && method === 'GET') {
@@ -2824,9 +2842,9 @@ export function createDemoChatTurn(
 
     const chunks = [
       `Demo reply from ${modelLabel}: `,
-      `your sample workspace currently has ${openCount} open tasks `,
-      `and ${runningCount} active agent running. `,
-      'Pair your Mac anytime to chat with your real projects and files.',
+      `your sample workspace currently has ${openCount} open ${openCount === 1 ? 'task' : 'tasks'} `,
+      `and ${runningCount} ${runningCount === 1 ? 'agent' : 'agents'} running. `,
+      'Pair your computer anytime to chat with your real projects and files.',
     ]
     chunks.forEach((chunk, i) => {
       emit(210 + i * 50, { type: 'token', data: chunk })

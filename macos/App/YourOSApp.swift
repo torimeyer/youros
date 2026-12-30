@@ -76,6 +76,7 @@ struct BundledPythonBackupRunner: PreUpdateBackupRunning {
         let cmdArgs = [
             "YOUROS_HOME=\(yourosHome.path)",
             "PYTHONPATH=\(apiDir):\(siteDir)",
+            "PYTHONDONTWRITEBYTECODE=1",
             pythonExec,
             // -B: never leave compiled files inside the signed app, which breaks its signature.
             "-B",

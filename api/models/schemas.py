@@ -100,6 +100,8 @@ class Settings(BaseModel):
     whats_new_last_seen: str = ""
     agents_last_viewed: str = ""
     custom_agent_templates: List[Dict] = []
+    # Names of the agent templates shown first. None until the person picks one.
+    favorite_agent_templates: Optional[List[str]] = None
     auto_template_matching: bool = True
     features: Dict[str, bool] = {
         "Chat": True, "Tasks": True,
@@ -342,6 +344,11 @@ class AgentSpawn(BaseModel):
     # `ostk run` so no process is actually spawned. Safe for integration
     # tests and smoke checks.
     dry_run: bool = False
+    # What a picked agent may use. Set by the server from the template.
+    access: str = ""
+    # What yourOS looked up for it. Never saved with the agent's request, so a
+    # retry cannot hand old email to an agent that may do more.
+    looked_up: str = ""
     # Genuine read-only mode (for example, planning agents that inspect code
     # without editing files). When True, Review Gate keeps isolation="none"
     # and the spawned subagent runs with read-only tool permissions.

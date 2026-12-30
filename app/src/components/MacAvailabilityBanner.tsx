@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from 'react';
+
 export type MacAvailabilityStatus =
   | 'online'
   | 'mac_asleep'
@@ -11,7 +13,12 @@ export interface MacAvailabilityBannerProps {
   lastSeenAt?: string | number | Date | null;
   onRetry?: () => void;
   onReturnToPairing?: () => void;
+  canWakeMac?: boolean;
+  onWakeMac?: () => Promise<boolean | void> | boolean | void;
 }
+
+const WAKE_FIRST_POLL_MS = 2500;
+const WAKE_SECOND_POLL_MS = 5500;
 
 function formatLastSeen(value?: string | number | Date | null): string | null {
   if (value === null || value === undefined || value === '') return null;
@@ -34,12 +41,59 @@ export function MacAvailabilityBanner({
   lastSeenAt = null,
   onRetry,
   onReturnToPairing,
+  canWakeMac = false,
+  onWakeMac,
 }: MacAvailabilityBannerProps) {
+  const [waking, setWaking] = useState(false);
+  const wakeTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const onRetryRef = useRef(onRetry);
+  onRetryRef.current = onRetry;
+
+  const clearWakeTimers = () => {
+    for (const timer of wakeTimersRef.current) {
+      clearTimeout(timer);
+    }
+    wakeTimersRef.current = [];
+  };
+
+  useEffect(() => {
+    if (status !== 'mac_asleep') {
+      clearWakeTimers();
+      setWaking(false);
+    }
+  }, [status]);
+
+  useEffect(() => {
+    return () => {
+      clearWakeTimers();
+    };
+  }, []);
+
   if (status === 'online') {
     return null;
   }
 
+  const handleWakeClick = () => {
+    if (waking) return;
+    clearWakeTimers();
+    setWaking(true);
+    try {
+      void Promise.resolve(onWakeMac?.()).catch(() => {});
+    } catch {
+      // Ignore synchronous bridge errors and still retry availability.
+    }
+    const firstTimer = setTimeout(() => {
+      onRetryRef.current?.();
+    }, WAKE_FIRST_POLL_MS);
+    const secondTimer = setTimeout(() => {
+      onRetryRef.current?.();
+      setWaking(false);
+    }, WAKE_SECOND_POLL_MS);
+    wakeTimersRef.current = [firstTimer, secondTimer];
+  };
+
   const formattedLastSeen = formatLastSeen(lastSeenAt);
+  const showWakeAction = status === 'mac_asleep' && canWakeMac && Boolean(onWakeMac);
 
   let title = '';
   let description = '';
@@ -89,6 +143,9 @@ export function MacAvailabilityBanner({
       <div className="space-y-0.5">
         <p className="text-sm font-semibold">{title}</p>
         <p className="text-xs opacity-90">{description}</p>
+        {showWakeAction && (
+          <p className="text-[11px] opacity-75">Works on home Wi-Fi</p>
+        )}
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
@@ -99,6 +156,17 @@ export function MacAvailabilityBanner({
             className="rounded-lg bg-red-600 hover:bg-red-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer"
           >
             Return to pairing
+          </button>
+        )}
+
+        {showWakeAction && (
+          <button
+            type="button"
+            disabled={waking}
+            onClick={handleWakeClick}
+            className="rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-70 px-3 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer disabled:cursor-default"
+          >
+            {waking ? 'Waking Mac...' : 'Wake Mac'}
           </button>
         )}
 

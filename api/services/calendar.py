@@ -135,8 +135,14 @@ def _clear_cache() -> None:
         EVENTS_CACHE_PATH.unlink(missing_ok=True)
 
 
-def _fetch_events_sync(days: int = 7) -> list[dict]:
+_DETAIL_FIELDS = ",description,recurringEventId,attendees(displayName,email,self,resource,responseStatus)"
+
+
+def _fetch_events_sync(days: int = 7, details: bool = False) -> list[dict]:
     """Synchronous call to the Calendar API.
+
+    ``details`` adds guests and notes. They are left out of the everyday list,
+    which is saved to disk and sent to the phone.
 
     ``time_min`` is the START of TODAY in local time, not ``now``. The
     old code used ``datetime.now(tz=utc).isoformat()`` which, at 9:51
@@ -162,10 +168,10 @@ def _fetch_events_sync(days: int = 7) -> list[dict]:
             calendarId="primary",
             timeMin=time_min,
             timeMax=time_max,
-            maxResults=50,
+            maxResults=250 if details else 50,
             singleEvents=True,
             orderBy="startTime",
-            fields="items(id,summary,start,end,location,htmlLink,hangoutLink,colorId)",
+            fields=f"items(id,summary,start,end,location,htmlLink,hangoutLink,colorId{_DETAIL_FIELDS if details else ''})",
         )
         .execute()
     )
@@ -187,7 +193,7 @@ async def get_upcoming_events(days: int = 7) -> list[dict]:
     _save_cache(events)
     return events
 
-async def fetch_events_uncached(days: int = 7) -> list[dict]:
+async def fetch_events_uncached(days: int = 7, details: bool = False) -> list[dict]:
     """Fetch events for the next *days* days, bypassing the on-disk cache.
 
     The shared cache is keyed by date only, not by window size. Day/Month
@@ -195,7 +201,7 @@ async def fetch_events_uncached(days: int = 7) -> list[dict]:
     back as a 1-day or 30-day result. Cache writes are also skipped here
     so a Day fetch cannot poison the default 7-day cache.
     """
-    events = await run_network(lambda: _fetch_events_sync(days))
+    events = await run_network(lambda: _fetch_events_sync(days, details) if details else _fetch_events_sync(days))
     return [e for e in events if not _is_wfh_event(e)]
 
 

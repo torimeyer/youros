@@ -1,8 +1,26 @@
-import { demoStorageGuard } from './demoMode'
+import { demoStorageGuard, isDemoMode } from './demoMode'
+import { subscribePrivacyEpoch } from './privacyEpoch'
 
 const STORAGE_KEY = 'myos-project-prefs'
 
 export const PROJECT_PREFS_CHANGED_EVENT = 'youros-project-prefs-changed'
+
+// Demo Mode keeps its own choices, in memory only, so they work there and never
+// mix with the real ones.
+let demoSaved: string | null = null
+
+const load = () => (isDemoMode() ? demoSaved : demoStorageGuard.readLocalStorage(STORAGE_KEY))
+
+function save(value: string): void {
+  if (isDemoMode()) demoSaved = value
+  else demoStorageGuard.writeLocalStorage(STORAGE_KEY, value)
+}
+
+subscribePrivacyEpoch(() => {
+  demoSaved = null
+  // Anything on screen reads its own set again.
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(PROJECT_PREFS_CHANGED_EVENT))
+})
 export const MAX_RECENT_PROJECTS = 5
 
 export interface ProjectPrefs {
@@ -56,7 +74,7 @@ function sanitizeNicknames(raw: unknown): Record<string, string> {
 }
 
 function persistProjectPrefs(prefs: ProjectPrefs): void {
-  demoStorageGuard.writeLocalStorage(STORAGE_KEY, JSON.stringify(prefs))
+  save(JSON.stringify(prefs))
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent(PROJECT_PREFS_CHANGED_EVENT, {
@@ -67,7 +85,7 @@ function persistProjectPrefs(prefs: ProjectPrefs): void {
 }
 
 export function getProjectPrefs(): ProjectPrefs {
-  const raw = demoStorageGuard.readLocalStorage(STORAGE_KEY)
+  const raw = load()
   if (!raw) {
     return { pinnedPaths: [], nicknames: {}, recentPaths: [] }
   }

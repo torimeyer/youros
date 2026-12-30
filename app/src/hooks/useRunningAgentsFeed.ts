@@ -9,6 +9,7 @@ import {
 import { api } from '../lib/api'
 import { apiFetch } from '../lib/remoteCsrf'
 import { isDemoMode } from '../lib/demoMode'
+import { privacyEpoch } from '../lib/privacyEpoch'
 import { isNativeIos } from '../lib/serverOrigin'
 import { onAppResume } from '../lib/nativeBridge'
 
@@ -86,6 +87,7 @@ export function useRunningAgentsFeed() {
   // itself comes from the REST endpoint on every agent event.
   const refetchSnapshot = useCallback(async () => {
     const seq = ++reqSeqRef.current
+    const asked = privacyEpoch()
     const useDirectApiFetch = isNativeIos() || isDemoMode()
     try {
       let data: { agents?: RunningAgent[] } | RunningAgent[]
@@ -100,7 +102,7 @@ export function useRunningAgentsFeed() {
           '/agents?user_spawned_only=true',
         )
       }
-      if (!mountedRef.current || seq < lastAppliedSeqRef.current) return
+      if (!mountedRef.current || seq < lastAppliedSeqRef.current || asked !== privacyEpoch()) return
       const list: RunningAgent[] | null = Array.isArray(data)
         ? data
         : data && typeof data === 'object' && Array.isArray((data as { agents?: unknown }).agents)

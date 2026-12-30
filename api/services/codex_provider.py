@@ -34,7 +34,7 @@ from services.runtime_provider import (
     SpawnResult,
     _BaseRuntimeProvider,
 )
-from services.youros_paths import youros_home
+from services.youros_paths import agent_desk, youros_home
 
 logger = logging.getLogger("myos.chat.codex")
 
@@ -748,7 +748,20 @@ def _resolve_codex_exec_model(raw_model: Optional[str]) -> Optional[str]:
     return cleaned
 
 
-def _codex_exec_policy_flags() -> list[str]:
+# Agents that get no commands, and how much of the web each may use. "cached"
+# searches without opening the pages themselves.
+_CODEX_WEB = {"none": "disabled", "search": "cached", "web": "live"}
+
+
+def _codex_exec_policy_flags(access: str = "") -> list[str]:
+    """How far Codex may go. ``access`` limits an agent from the Templates tab."""
+    if access == "read":
+        return ["-s", "read-only", "-c", 'web_search="live"']
+    if access in _CODEX_WEB:
+        return [
+            "-s", "read-only", "--skip-git-repo-check", "-c", "features.shell_tool=false",
+            "-c", f'web_search="{_CODEX_WEB[access]}"',
+        ]
     from services.policy_enforcement import get_isolation_level
 
     level = get_isolation_level()
@@ -819,6 +832,7 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
             raise SpawnNotSupportedError(str(exc)) from exc
 
         extra = dict(req.extra or {})
+        access = str(extra.get("access") or "")
         repo_root = spawn_pipeline.resolve_target_repo(req.repo_path)
 
         reuse_wt_raw = extra.get("reuse_worktree_path")
@@ -883,6 +897,9 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
                 except Exception:
                     pass
 
+        if access in _CODEX_WEB:
+            cwd_path = agent_desk()
+
         cli_model = _resolve_codex_exec_model(req.model)
         resolved_model = cli_model or "codex-default"
 
@@ -920,6 +937,9 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
             else:
                 composed_prompt = user_prompt or recipe_prompt
 
+            if extra.get("looked_up"):
+                composed_prompt = f"{composed_prompt}\n\n{extra['looked_up']}"
+
             if worktree_path is not None:
                 wt_header = (
                     f"[WORKTREE] Your isolated git worktree is: {worktree_path} "
@@ -929,9 +949,9 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
                 composed_prompt = f"{wt_header}\n\n{composed_prompt}".strip()
 
             try:
-                from routers.agents import agent_mailbox_instruction_short
+                from routers.agents import _NO_COMMANDS, agent_mailbox_instruction_short
 
-                mailbox_short = agent_mailbox_instruction_short(req.name, model=resolved_model)
+                mailbox_short = "" if access in _NO_COMMANDS else agent_mailbox_instruction_short(req.name, model=resolved_model)
                 if mailbox_short:
                     composed_prompt = f"{composed_prompt}\n\n{mailbox_short}"
             except Exception:
@@ -943,7 +963,7 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
                 "--json",
                 "-C",
                 str(cwd_path),
-                *_codex_exec_policy_flags(),
+                *_codex_exec_policy_flags(access),
                 *_codex_exec_plan_config_args(),
             ]
             if cli_model is not None:

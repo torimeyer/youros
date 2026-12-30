@@ -1863,6 +1863,7 @@ async def delete_all_tasks(body: TaskDeleteAll = TaskDeleteAll()):
         try:
             await ostk.delete_task(task_id)
             task_labels_store.remove_task(task_id)
+            task_source_store.remove_task(task_id, repo_path=getattr(ostk, "cwd", None))
             threads_store.remove_task_from_all_threads(task_id)
             task_order_store.remove_task(task_id)
             # Tombstone by title and by ID so automations cannot resurrect
@@ -2586,6 +2587,7 @@ async def cleanup_session_duplicates(max_age_hours: int = 1):
             # Tidy associated bookkeeping so dangling label/thread/order
             # entries do not linger.
             task_labels_store.remove_task(task_id)
+            task_source_store.remove_task(task_id, repo_path=getattr(ostk, "cwd", None))
             threads_store.remove_task_from_all_threads(task_id)
             task_order_store.remove_task(task_id)
         except OstkError as e:
@@ -2658,6 +2660,7 @@ async def cleanup_test_artifacts():
             continue
 
         task_labels_store.remove_task(task_id)
+        task_source_store.remove_task(task_id, repo_path=getattr(ostk, "cwd", None))
         threads_store.remove_task_from_all_threads(task_id)
         task_order_store.remove_task(task_id)
         if title:

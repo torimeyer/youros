@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
+import { announceClaudeChoice } from '../lib/claudeChoice'
 import { apiFetch } from '../lib/remoteCsrf'
 import { getSessionEpoch, isNativeIos } from '../lib/serverOrigin'
 import { isDemoMode } from '../lib/demoMode'
@@ -609,6 +610,7 @@ export function ChatModelPicker({
       () => {},
     )
     onSelectClaudePathway(pathway)
+    announceClaudeChoice({ pathway })
   }
 
   const handleGeminiPathwayClick = (pathway: GeminiPathway) => {

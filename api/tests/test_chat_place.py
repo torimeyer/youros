@@ -55,3 +55,22 @@ def test_the_installed_app_runs_commands_in_the_project(tmp_path, monkeypatch):
     monkeypatch.setattr(tool_executor, "WORKSPACE", Path("/Applications/yourOS.app/Contents/Resources"))
     monkeypatch.setattr("config.get_active_repo_path", lambda: tmp_path)
     assert tool_executor._command_folder() == tmp_path
+
+
+def test_the_installed_app_reads_and_writes_in_the_project_never_in_itself(tmp_path, monkeypatch):
+    """A saved file used to land inside the signed app and break its signature."""
+    from services import tool_executor
+
+    app = Path("/Applications/yourOS.app/Contents/Resources")
+    (tmp_path / "README.md").write_text("hi")
+    monkeypatch.setattr("config.PROJECT_ROOT", app)
+    monkeypatch.setattr("config.get_active_repo_path", lambda: tmp_path)
+    here = tmp_path.resolve()
+    assert tool_executor._safe_write_path("notes.txt") == here / "notes.txt"
+    assert tool_executor._safe_read_path("README.md") == here / "README.md"
+    assert tool_executor._safe_path(str(tmp_path / "src")) == here / "src"
+    assert tool_executor._is_safe_readonly_arg(str(tmp_path / "README.md"))
+    for inside_the_app in (app / "notes.txt", app / "api" / "main.py"):
+        with pytest.raises(ValueError):
+            tool_executor._safe_write_path(str(inside_the_app))
+        assert not tool_executor._is_safe_readonly_arg(str(inside_the_app))

@@ -25,6 +25,8 @@ import { normalizeReviewRecord, type ReviewRecord } from "../components/ReviewGa
 import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
 import { downloadAuthenticatedExport } from "../components/ExportButton";
 import { isDemoMode } from "../lib/demoMode";
+import { privacyEpoch } from "../lib/privacyEpoch";
+import { usePrivacyEpoch } from "../hooks/usePrivacyEpoch";
 
 // --- Data types ---
 
@@ -712,8 +714,44 @@ const SPECS_ONBOARDING_KEY = "specs-onboarding-dismissed";
 
 const SPECS_CACHE_KEY = 'myos.specsCache.v1'
 
+const CACHE_PLACE_KEY = 'myos.plansCachePlace.v1'
+
+/** The open project, or null while yourOS does not know it yet. */
+function openProjectName(): string | null {
+  const { activeRepoPath, hydrated } = useAppStore.getState()
+  return activeRepoPath ?? (hydrated ? 'the usual workspace' : null)
+}
+
+/** True only when the saved lists are known to belong to the open project. */
+function cacheIsForThisProject(): boolean {
+  try {
+    const open = openProjectName()
+    return open !== null && window.localStorage.getItem(CACHE_PLACE_KEY) === open
+  } catch { return false }
+}
+
+/**
+ * The two lists share one note of whose they are, so they always change
+ * together. False means whose list this is is not known, so do not save it.
+ */
+function claimCacheForThisProject(): boolean {
+  const open = openProjectName()
+  if (open === null) return false
+  if (!cacheIsForThisProject()) {
+    window.localStorage.removeItem(SPECS_CACHE_KEY)
+    window.localStorage.removeItem(PLANS_CACHE_KEY)
+    window.localStorage.setItem(CACHE_PLACE_KEY, open)
+  }
+  return true
+}
+
+/** Where a list came from. An answer that arrives after a switch is dropped. */
+function currentPlace(): string {
+  return `${privacyEpoch()}|${useAppStore.getState().activeRepoPath ?? ''}`
+}
+
 function readSpecsCache(): Spec[] {
-  if (isDemoMode()) return []
+  if (isDemoMode() || !cacheIsForThisProject()) return []
   try {
     if (typeof window === 'undefined' || !window.localStorage) return []
     const raw = window.localStorage.getItem(SPECS_CACHE_KEY)
@@ -727,11 +765,50 @@ function writeSpecsCache(docs: Spec[]): void {
   if (isDemoMode()) return
   try {
     if (typeof window === 'undefined' || !window.localStorage) return
+    if (!claimCacheForThisProject()) return
     window.localStorage.setItem(SPECS_CACHE_KEY, JSON.stringify(docs))
   } catch { /* quota errors are not fatal */ }
 }
 
-export default function Specs({ embedded }: { embedded?: boolean } = {}) {
+const PLANS_CACHE_KEY = 'myos.planListCache.v1'
+
+/** The last plan list, so the page opens with it at once and then refreshes. */
+function readPlansCache(): PlanCandidate[] {
+  if (isDemoMode() || !cacheIsForThisProject()) return []
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(PLANS_CACHE_KEY) ?? '[]')
+    return Array.isArray(parsed) ? (parsed as PlanCandidate[]) : []
+  } catch { return [] }
+}
+
+function writePlansCache(plans: PlanCandidate[]): void {
+  if (isDemoMode()) return
+  try {
+    // The full text of every plan is far too big to keep here.
+    const list = plans.map(({ body, ...plan }) => ({ ...plan, preview: plan.preview || (body ? specPreviewLine(body) : undefined) }))
+    if (!claimCacheForThisProject()) return
+    window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify(list))
+  } catch { /* quota errors are not fatal */ }
+}
+
+/**
+ * Another project, another computer, or Demo Mode gets a page of its own. Lists,
+ * a plan being edited or imported, and a delete that can still be undone all
+ * belong to where they came from.
+ */
+export default function Specs(props: { embedded?: boolean } = {}) {
+  const epoch = usePrivacyEpoch();
+  const project = useAppStore((s) => s.activeRepoPath);
+  // Learning the project's name for the first time is not a switch.
+  const [place, setPlace] = useState({ epoch, project, page: 0 });
+  if (place.epoch !== epoch || place.project !== project) {
+    const switched = place.epoch !== epoch || place.project !== null;
+    setPlace({ epoch, project, page: place.page + (switched ? 1 : 0) });
+  }
+  return <PlansOfOnePlace key={place.page} {...props} />;
+}
+
+function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const focusParam = searchParams.get("focus");
@@ -743,7 +820,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const [showHistory, setShowHistory] = useState(false);
   const [spawnAgentSpec, setSpawnAgentSpec] = useState<{ path: string; title: string; checks?: ReadinessCheck[] } | null>(null);
   const [docs, setDocs] = useState<Spec[]>(() => readSpecsCache());
-  const [externalPlans, setExternalPlans] = useState<PlanCandidate[]>([]);
+  const [externalPlans, setExternalPlans] = useState<PlanCandidate[]>(readPlansCache);
   const [trackingPlanPath, setTrackingPlanPath] = useState<string | null>(null);
   // Pending specs that were optimistically navigated here from
   // FilePreviewPane's "Make spec" click. The skeleton rows render in the
@@ -841,7 +918,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   const importMenuRef = useRef<HTMLDivElement | null>(null);
   const [openOverflowKey, setOpenOverflowKey] = useState<string | null>(null);
   const [loadingDocs, setLoadingDocs] = useState(() => readSpecsCache().length === 0);
-  const [loadingInitialPlans, setLoadingInitialPlans] = useState(true);
+  const [loadingInitialPlans, setLoadingInitialPlans] = useState(() => readPlansCache().length === 0);
   const [planCountsMeta, setPlanCountsMeta] = useState<{
     total_plans?: number;
     total_local_plans?: number;
@@ -1019,11 +1096,12 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   };
 
   const deleteSpec = (spec: Spec) => {
+    const place = currentPlace();
     // Commit any previous pending delete immediately so the new one
     // can take over the toast slot.
     if (undoDelete) {
       clearTimeout(undoDelete.timer);
-      api
+      if (place === currentPlace()) api
         .delete(`/specs/${encodeDocPath(undoDelete.spec.path)}`)
         .catch(() => {});
       if (pendingDeleteSpecPathsRef.current.delete(undoDelete.spec.path)) {
@@ -1047,6 +1125,13 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     );
 
     const timer = setTimeout(() => {
+      if (place !== currentPlace()) {
+        // The same path could be a different plan there. It was never deleted,
+        // so it is back in its own list.
+        pendingDeleteSpecPathsRef.current.delete(spec.path);
+        window.dispatchEvent(new CustomEvent("myos:pending-spec-delta", { detail: { delta: 1 } }));
+        return;
+      }
       api
         .delete(`/specs/${encodeDocPath(spec.path)}`)
         .catch((e) => reportError('Failed to delete spec', e))
@@ -1078,8 +1163,10 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
   };
 
   const fetchDocs = async () => {
+    const place = currentPlace();
     try {
       const data = await api.get<SpecsResponse>("/specs");
+      if (place !== currentPlace()) return;
       const pending = pendingDeleteSpecPathsRef.current;
       const normalized = (data.docs || [])
         .filter((d) => pending.size === 0 || !pending.has(d.path))
@@ -1092,13 +1179,15 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     } catch {
       // API not available, keep empty state
     } finally {
-      setLoadingDocs(false);
+      if (place === currentPlace()) setLoadingDocs(false);
     }
   };
 
   const fetchPlans = async () => {
+    const place = currentPlace();
     try {
       const data = await api.get<SpecPlansResponse>("/specs/plans?include_all=true");
+      if (place !== currentPlace()) return;
       const regularPlans = Array.isArray(data?.plans) ? data.plans : [];
       const taskPlans = Array.isArray(data?.task_plans)
         ? data.task_plans.map((p) => ({
@@ -1107,6 +1196,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           }))
         : [];
       setExternalPlans([...regularPlans, ...taskPlans]);
+      writePlansCache([...regularPlans, ...taskPlans]);
       setPlanCountsMeta({
         total_plans: typeof data?.total_plans === "number" ? data.total_plans : undefined,
         total_local_plans:
@@ -1115,11 +1205,21 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
           typeof data?.total_task_plans === "number" ? data.total_task_plans : undefined,
       });
     } catch {
-      setExternalPlans([]);
+      // Keep showing the last list rather than an empty page.
     } finally {
-      setLoadingInitialPlans(false);
+      if (place === currentPlace()) setLoadingInitialPlans(false);
     }
   };
+
+  // An answer from before the project's name was known was dropped. Ask again.
+  const openProject = useAppStore((s) => s.activeRepoPath);
+  const askedFor = useRef(openProject);
+  useEffect(() => {
+    if (askedFor.current === openProject) return;
+    askedFor.current = openProject;
+    fetchDocs();
+    fetchPlans();
+  }, [openProject]);
 
   useEffect(() => {
     fetchDocs();
@@ -1763,7 +1863,7 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
     {
       id: "all",
       label: "All",
-      count: !loadingDocs || !loadingInitialPlans ? totalActivePlansCount : undefined,
+      count: !loadingDocs && !loadingInitialPlans ? totalActivePlansCount : undefined,
       testId: "plan-type-filter-all",
     },
     {
@@ -1855,7 +1955,8 @@ export default function Specs({ embedded }: { embedded?: boolean } = {}) {
 
   const isListLoading =
     loading ||
-    (planTypeFilter === "all" && (loadingDocs || loadingInitialPlans)) ||
+    // Show whichever half arrives first. Placeholders are only for an empty page.
+    (planTypeFilter === "all" && (loadingDocs || loadingInitialPlans) && totalActivePlansCount === 0) ||
     (planTypeFilter === "specs" && loadingDocs) ||
     ((planTypeFilter === "task_plans" || planTypeFilter === "local_plans") && loadingInitialPlans);
 

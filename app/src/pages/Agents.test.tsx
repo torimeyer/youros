@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, within, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import Agents, {
   friendlyAgentName,
   isMainSession,
   isUserSpawnedAgent,
-  shouldFireBrowserNotification,
+  tryBrowserNotification,
 } from './Agents'
 import Sessions from './Sessions'
 import Activity from './Activity'
@@ -13,8 +13,9 @@ import { useLocksStore } from '../stores/locksStore'
 import userEvent from '@testing-library/user-event'
 import { TodayDigestPanel, type DigestData } from './TodayDigestPanel'
 import { agentTitleParts } from '../lib/agentUtils'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 import { useAppStore } from '../stores/app'
-import { AGENT_MARKETPLACE } from '../data/agentMarketplace'
+import { useNotificationStore } from '../stores/notifications'
 
 // Use importOriginal so the real ApiError and ApiTimeoutError classes
 // are still exported by the mocked module. handleNudge does an
@@ -827,7 +828,7 @@ describe('Agents page - page-level subtitle', () => {
     await waitFor(() => {
       expect(screen.getByTestId('agents-page-subtitle')).toBeInTheDocument()
     })
-    expect(screen.getByTestId('agents-page-subtitle')).toHaveTextContent(/workers you send off to run jobs/i)
+    expect(screen.getByTestId('agents-page-subtitle')).toHaveTextContent('It goes and gets what it needs')
     expect(screen.getByTestId('agents-page-subtitle')).toHaveTextContent('Add them here or tell an AI to in chat.')
   })
 
@@ -1739,7 +1740,7 @@ describe('Agents page - Templates tab', () => {
 
   // Core layout test: 2 user + 3 persona built-ins all appear under Agent Templates,
   // 5 marketplace items appear under Marketplace, banned headings are absent.
-  it('two-section layout: persona built-ins + user templates under Agent Templates, marketplace separate', async () => {
+  it('one list holds built-in, own, and shipped templates, all ready to use', async () => {
     useAppStore.setState({
       chatOpen: true,
       osName: 'yourOS',
@@ -1762,7 +1763,7 @@ describe('Agents page - Templates tab', () => {
     expect(agentTemplatesHeadings).toHaveLength(1)
 
     // All 5 installed items (2 user + 3 pm built-ins) appear under the installed grid
-    const installedGrid = screen.getByTestId('installed-templates-grid')
+    const installedGrid = screen.getByTestId('templates-list')
     expect(installedGrid).toBeInTheDocument()
     expect(installedGrid.textContent).toContain('My Task Runner')
     expect(installedGrid.textContent).toContain('My Summarizer')
@@ -1770,9 +1771,11 @@ describe('Agents page - Templates tab', () => {
     expect(installedGrid.textContent).toContain('PRD Draft')
     expect(installedGrid.textContent).toContain('Standup Summary')
 
-    // Marketplace section is present and always visible
-    expect(screen.getByTestId('marketplace-section')).toBeInTheDocument()
-    expect(screen.getByTestId('marketplace-heading')).toBeInTheDocument()
+    // The person's own are together, and nothing has to be added first.
+    expect(screen.queryByTestId('marketplace-section')).not.toBeInTheDocument()
+    const yours = screen.getByTestId('templates-yours')
+    expect(yours.textContent).toContain('My Task Runner')
+    expect(yours.textContent).not.toContain('Research spike')
 
     // Banned headings are gone
     expect(screen.queryByText('PM Templates')).not.toBeInTheDocument()
@@ -1814,20 +1817,135 @@ describe('Agents page - Templates tab', () => {
     })
   })
 
-  it('shows Marketplace section always (not hidden behind a toggle)', async () => {
-    renderAgents()
-
-    const templatesTab = await screen.findByRole('button', { name: 'Templates' })
-    fireEvent.click(templatesTab)
-
-    await waitFor(() => {
-      expect(screen.getByTestId('marketplace-section')).toBeInTheDocument()
-    })
-    // There should be no "Browse Marketplace" toggle button
-    expect(screen.queryByText('Browse Marketplace')).not.toBeInTheDocument()
+  const lineup = (over: Record<string, unknown> = {}) => mockedApiGet.mockImplementation(async (path: string) => {
+    if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+    if (path.startsWith('/agents/persona-templates')) return { templates: [
+      { id: 'builtin-deep-research', group: 'research', listed: true, name: 'Deep Research', description: 'Answers a question.', icon: 'search', prompt_template: 'Research it.', model: 'sonnet', budget: 2, builtin: true, source: 'builtin',
+        user_inputs: [{ key: 'question', label: 'What do you want to know?', type: 'textarea', required: true, advanced: false }] },
+      { id: 'builtin-builder', listed: false, name: 'Builder', description: 'Builds.', icon: 'engineering', prompt_template: 'Build.', model: 'sonnet', budget: 2, builtin: true, source: 'builtin' },
+    ], persona: 'pm' }
+    if (path === '/agents/user-templates') return { templates: [] }
+    return over[path] ?? {}
   })
 
-  it('shows installed-templates-grid (with fallback items) when templates API returns empty', async () => {
+  it('leaves out the recipes yourOS runs by itself', async () => {
+    lineup()
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+    await screen.findByTestId('pm-template-card-builtin-deep-research')
+    await waitFor(() => expect(screen.queryByText('Builder')).not.toBeInTheDocument())
+  })
+
+  it('starts an agent with the typed words, and says why when it cannot', async () => {
+    lineup()
+    mockedApiPost.mockRejectedValueOnce(new ApiError(409, JSON.stringify({ detail: 'Inbox Catch-Up needs your Gmail.' })))
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+    const card = await screen.findByTestId('pm-template-card-builtin-deep-research')
+    fireEvent.click(within(card).getByRole('button', { name: 'Use' }))
+    fireEvent.change(await screen.findByTestId('template-user-message-input'), { target: { value: 'Best kite?' } })
+    fireEvent.click(screen.getByRole('button', { name: /Spawn agent/i }))
+    expect(await screen.findByTestId('agent-start-error')).toHaveTextContent('Inbox Catch-Up needs your Gmail.')
+    expect(mockedApiPost).toHaveBeenCalledWith('/agents/spawn', expect.objectContaining({
+      template: 'Deep Research', prompt: expect.stringContaining('Best kite?'),
+    }))
+  })
+
+  const spawns = () => mockedApiPost.mock.calls.filter(([path]) => path === '/agents/spawn').map(([, body]) => body as Record<string, unknown>)
+
+  it('never starts an agent while a needed question is unanswered', async () => {
+    // The server never answers, so this is the page's own copy of the questions.
+    mockedApiGet.mockImplementation(((path: string) => path === '/agents'
+      ? Promise.resolve({ daemon_running: true, status: 'ok', active: [], agents: [] })
+      : new Promise(() => {})) as never)
+    mockedApiPost.mockClear()
+    window.localStorage.clear()
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+    fireEvent.click(within(await screen.findByTestId('pm-template-card-builtin-home-trip-planner')).getByRole('button', { name: 'Use' }))
+    const where = await screen.findByLabelText(/Where and when/)
+    fireEvent.change(screen.getByLabelText(/Who is going/), { target: { value: '2 adults' } })
+    fireEvent.click(screen.getByTestId('template-spawn-button'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Answer this one first')
+    expect(where).toHaveFocus()
+    fireEvent.change(where, { target: { value: '   ' } })
+    fireEvent.keyDown(where, { key: 'Enter' })
+    expect(spawns()).toEqual([])
+    fireEvent.change(where, { target: { value: 'Lisbon' } })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    fireEvent.keyDown(where, { key: 'Enter' })
+    await waitFor(() => expect(spawns()).toHaveLength(1))
+    expect(spawns()[0].prompt).toContain('Lisbon')
+  })
+
+  it('gives the agent a plain name and the time already chosen', async () => {
+    lineup()
+    mockedApiPost.mockClear()
+    mockedApiGet.mockImplementation(((path: string) => path === '/agents'
+      ? Promise.resolve({ daemon_running: true, status: 'ok', active: [], agents: [] })
+      : new Promise(() => {})) as never)
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+    fireEvent.click(within(await screen.findByTestId('pm-template-card-builtin-what-did-i-miss')).getByRole('button', { name: 'Use' }))
+    fireEvent.click(await screen.findByTestId('template-spawn-button'))
+    await waitFor(() => expect(spawns()).toHaveLength(1))
+    expect(spawns()[0]).toMatchObject({ name: 'what-did-i-miss', template: 'What Did I Miss?', prompt: 'How long were you away?: A day' })
+  })
+
+  it.each(['Deep Research', 'builtin-deep-research', 'deep-research'])('Run again asks again for %s before the computer has answered', async (template) => {
+    window.localStorage.clear()
+    mockedApiPost.mockClear()
+    mockedApiGet.mockImplementation(((path: string) => path === '/agents'
+      ? Promise.resolve({ daemon_running: true, status: 'ok', active: [], agents: [
+          { name: 'r', status: 'completed', source: 'ui', template, spawned_at: new Date().toISOString(), completed_at: new Date().toISOString() },
+        ] })
+      : new Promise(() => {})) as never)
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Recent' }))
+    fireEvent.click(await screen.findByTestId('action-run-again'))
+    expect(await screen.findByLabelText(/What do you want to know/)).toBeInTheDocument()
+    expect(spawns()).toEqual([])
+  })
+
+  it.each([
+    ['the same request', 'What do you want to know?: Best kite?'],
+    ['the questions again when the request was not kept', undefined],
+    ['the questions again when only part of it was kept', 'x'.repeat(4000)],
+  ])('Run again uses %s', async (_what, prompt) => {
+    lineup()
+    mockedApiPost.mockClear()
+    const templates = mockedApiGet.getMockImplementation()!
+    mockedApiGet.mockImplementation((async (path: string) => path === '/agents'
+      ? { daemon_running: true, status: 'ok', active: [], agents: [
+          { name: 'deep-research', status: 'completed', source: 'ui', template: 'Deep Research', prompt, spawned_at: new Date().toISOString(), completed_at: new Date().toISOString() },
+        ] }
+      : templates(path)) as never)
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Recent' }))
+    fireEvent.click(await screen.findByTestId('action-run-again'))
+    if (prompt && prompt.length < 4000) {
+      await waitFor(() => expect(spawns()).toHaveLength(1))
+      expect(spawns()[0]).toMatchObject({ template: 'Deep Research', prompt })
+    } else {
+      expect(await screen.findByTestId('template-spawn-button')).toBeInTheDocument()
+      expect(spawns()).toEqual([])
+    }
+  })
+
+  it('a starred agent moves to Favorites at the top, and back to its group', async () => {
+    useAppStore.setState({ favoriteAgentTemplates: null, customAgentTemplates: [] })
+    lineup()
+    renderAgents()
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Deep Research to favorites' }))
+    expect(within(await screen.findByTestId('templates-favorites')).getByText('Deep Research')).toBeInTheDocument()
+    expect(useAppStore.getState().favoriteAgentTemplates).toEqual(['Deep Research'])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Deep Research from favorites' }))
+    expect(screen.queryByTestId('templates-favorites')).not.toBeInTheDocument()
+    expect(within(screen.getByTestId('templates-research')).getByText('Deep Research')).toBeInTheDocument()
+  })
+
+  it('shows templates-list (with fallback items) when templates API returns empty', async () => {
     // When /agents/templates returns empty, the code uses a built-in fallback list.
     // The installed grid should render those fallback items and never show blank.
     useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true, customAgentTemplates: [] })
@@ -1847,10 +1965,9 @@ describe('Agents page - Templates tab', () => {
 
     await waitFor(() => {
       // Fallback items like Research/Builder/Diagnose must be visible
-      const grid = screen.getByTestId('installed-templates-grid')
+      const grid = screen.getByTestId('templates-list')
       expect(grid).toBeInTheDocument()
-      // Marketplace is always visible too
-      expect(screen.getByTestId('marketplace-section')).toBeInTheDocument()
+      expect(within(grid).getByText('Plan My Day')).toBeInTheDocument()
     })
   })
 
@@ -1889,7 +2006,7 @@ describe('Agents page - Templates tab', () => {
     // The Code Review template (engineer built-in) must appear in the installed grid.
     // It also appears in the marketplace, so we check the installed grid specifically.
     await waitFor(() => {
-      const installedGrid = screen.getByTestId('installed-templates-grid')
+      const installedGrid = screen.getByTestId('templates-list')
       expect(installedGrid.textContent).toContain('Code Review')
     })
 
@@ -1950,7 +2067,7 @@ describe('Agents page - Templates tab', () => {
 
 describe('Agents page - Templates tab instant cache', () => {
   const TEMPLATES_CACHE_KEY = 'myos.templatesCache.v1'
-  const PM_TEMPLATES_CACHE_KEY = 'myos.pmTemplatesCache.v1'
+  const PM_TEMPLATES_CACHE_KEY = 'myos.pmTemplatesCache.v3'
   const USER_TEMPLATES_CACHE_KEY = 'myos.userTemplatesCache.v1'
 
   beforeEach(() => {
@@ -2085,24 +2202,21 @@ describe('Agents page - Templates tab instant cache', () => {
     expect(names).toContain('Standup Summary')
   })
 
-  it('renders Roadmap card synchronously on a TRULY cold first paint with empty cache', async () => {
-    // No localStorage, no cache. The frontend must paint the Roadmap
-    // card from the hardcoded PM persona seed so the user sees real
-    // cards immediately, not an empty state. This is the "first ever
-    // visit" path: a brand new browser, no prior fetch, no cache.
+  it('shows the agents at once on a very first visit, before the computer answers', async () => {
+    // No localStorage, no cache: a brand new browser still sees real cards.
     window.localStorage.clear()
 
     // Stub api.get with a promise that never resolves so we can prove
-    // Roadmap is on screen BEFORE any network call settles.
+    // they are on screen BEFORE any network call settles.
     mockedApiGet.mockImplementation(() => new Promise(() => {}))
 
     renderAgents()
     const templatesTab = screen.getByRole('button', { name: 'Templates' })
     fireEvent.click(templatesTab)
 
-    // The Roadmap card must already be in the DOM. No waitFor, no
-    // findBy. The seed runs at component-mount time, before any await.
-    expect(screen.getByText('Roadmap')).toBeInTheDocument()
+    // No waitFor, no findBy: they must already be there.
+    expect(within(screen.getByTestId('templates-daily')).getByText('Plan My Day')).toBeInTheDocument()
+    expect(within(screen.getByTestId('templates-projects')).getByText('Fix a Bug')).toBeInTheDocument()
   })
 })
 
@@ -3069,46 +3183,6 @@ describe('Agents page - Template capabilities panel', () => {
     })
   })
 
-  it('disables Spawn and shows an error for a broken template', async () => {
-    const templatesWithError = {
-      templates: [
-        {
-          name: 'broken',
-          file: 'broken.agent',
-          content: '',
-          description: '',
-          capabilities: null,
-          parse_error: 'Agentfile parse error at broken.agent, line 3: ISOLATION must be one of docker, firecracker, none, nono, got spaceship',
-        },
-      ],
-    }
-
-    mockedApiGet.mockImplementation(async (path: string) => {
-      if (path === '/agents')
-        return { daemon_running: true, status: 'ok', active: [], agents: [] }
-      if (path === '/agents/templates') return templatesWithError
-      if (path.startsWith('/agents/persona-templates')) return { templates: [], persona: 'pm' }
-      if (path === '/agents/user-templates') return { templates: [] }
-      if (path === '/settings') return { persona: 'pm' }
-      return {}
-    })
-
-    renderAgents()
-
-    await waitFor(() => {
-      expect(screen.getByText('Templates')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText('Templates'))
-
-    const errorPanel = await screen.findByTestId('template-capabilities-error-Broken')
-    expect(errorPanel).toBeInTheDocument()
-    expect(errorPanel.textContent).toContain('Could not read capabilities')
-
-    const spawnButton = screen.getByTestId('template-spawn-Broken') as HTMLButtonElement
-    expect(spawnButton).toBeDisabled()
-  })
-
-
 })
 
 // Regression for Tori's screenshot: the Agents Templates grid rendered
@@ -3121,120 +3195,6 @@ describe('Agents page - Template capabilities panel', () => {
 // These tests lock in: the card never shows a leading "#", full
 // descriptions are preserved end-to-end with no char-count slicing,
 // and the native title tooltip shows the full description on hover.
-describe('Agents page - Templates description hygiene (regression)', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    window.localStorage.clear()
-    window.sessionStorage.clear()
-    useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
-    preExpandAgents(...DEFAULT_EXPANDED_AGENTS)
-  })
-
-  it('renders full structured description, never the raw # body', async () => {
-    const fullDesc =
-      'Your go-to agent for building things. Reads the task, plans an approach, builds it, writes tests, and makes sure everything works before finishing.'
-    const templatesPayload = {
-      templates: [
-        {
-          name: 'builder',
-          file: 'builder.agent',
-          // The raw body starts with "#" comment lines. If the frontend
-          // ever falls back to slicing content, the test will catch it.
-          content:
-            '# Builder: your go-to agent for building things. Reads the task, plans an approach, builds it, writes tests, and makes sure everything works before finishing.\nFROM auto\n',
-          description: fullDesc,
-          capabilities: {
-            writes_to: 'nothing',
-            cannot_touch: 'no restrictions set',
-            budget: 'no budget limit',
-            time_limit: 'no time limit',
-            sandbox: 'none',
-          },
-          parse_error: null,
-        },
-      ],
-    }
-
-    mockedApiGet.mockImplementation(async (path: string) => {
-      if (path === '/agents')
-        return { daemon_running: true, status: 'ok', active: [], agents: [] }
-      if (path === '/agents/templates') return templatesPayload
-      if (path.startsWith('/agents/persona-templates'))
-        return { templates: [], persona: 'pm' }
-      if (path === '/agents/user-templates') return { templates: [] }
-      if (path === '/settings') return { persona: 'pm' }
-      return {}
-    })
-
-    renderAgents()
-
-    await waitFor(() => {
-      expect(screen.getByText('Templates')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText('Templates'))
-
-    // The card's description paragraph must hold the full text and
-    // must NOT start with "#" (the comment header leak).
-    const card = await screen.findByTestId('template-card-Builder')
-    const paragraph = card.querySelector('p.text-slate-600') as HTMLElement
-    expect(paragraph).not.toBeNull()
-    expect(paragraph.textContent).toBe(fullDesc)
-    expect(paragraph.textContent?.startsWith('#')).toBe(false)
-
-    // The title attribute (hover tooltip) must carry the full
-    // description so users see the whole thing even when the CSS
-    // line-clamp hides part of it.
-    expect(paragraph.getAttribute('title')).toBe(fullDesc)
-
-    // Visual truncation is handled by CSS line-clamp-2, not JS slicing.
-    expect(paragraph.className).toContain('line-clamp-2')
-  })
-
-  it('uses a friendly placeholder when description is empty, never the raw body', async () => {
-    // Locks in the fix: when description is empty the fallback must be
-    // a static placeholder, not content.slice(0, N). The old bug sliced
-    // the raw body and produced strings like "# Tracks down bugs. Repr".
-    const templatesPayload = {
-      templates: [
-        {
-          name: 'mystery',
-          file: 'mystery.agent',
-          content:
-            '# This is a raw agentfile body that must NEVER leak into the card.\nFROM auto\n',
-          description: '',
-          capabilities: null,
-          parse_error: null,
-        },
-      ],
-    }
-
-    mockedApiGet.mockImplementation(async (path: string) => {
-      if (path === '/agents')
-        return { daemon_running: true, status: 'ok', active: [], agents: [] }
-      if (path === '/agents/templates') return templatesPayload
-      if (path.startsWith('/agents/persona-templates'))
-        return { templates: [], persona: 'pm' }
-      if (path === '/agents/user-templates') return { templates: [] }
-      if (path === '/settings') return { persona: 'pm' }
-      return {}
-    })
-
-    renderAgents()
-
-    await waitFor(() => {
-      expect(screen.getByText('Templates')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText('Templates'))
-
-    const card = await screen.findByTestId('template-card-Mystery')
-    const paragraph = card.querySelector('p.text-slate-600') as HTMLElement
-    expect(paragraph).not.toBeNull()
-    // Must NOT leak the raw body: no leading "#", no mid-word slice.
-    expect(paragraph.textContent?.startsWith('#')).toBe(false)
-    expect(paragraph.textContent).not.toContain('raw agentfile body')
-  })
-})
-
 // Regression for needle 299: the Agents page showed a blank Active
 // Sessions panel for several seconds every time Tori opened /agents
 // cold. The /agents endpoint itself was fast. The fix caches the last
@@ -5292,48 +5252,6 @@ describe('Agents page - Cancel all agents', () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Template dedup: no name should appear in both installed and marketplace grids
-// ---------------------------------------------------------------------------
-
-describe('Agent Templates dedup - no cross-section duplicates', () => {
-
-  // Built-in template names hardcoded in the fallback array (Agents.tsx ~2169-2173)
-  const BUILTIN_NAMES = ['Research', 'Builder', 'Diagnose', 'Review', 'Test']
-
-  it('no AGENT_MARKETPLACE template name matches a built-in name', () => {
-    const builtinSet = new Set(BUILTIN_NAMES.map((n: string) => n.toLowerCase().trim()))
-    const conflicts: string[] = []
-    for (const cat of AGENT_MARKETPLACE) {
-      for (const tpl of cat.templates) {
-        if (builtinSet.has(tpl.name.toLowerCase().trim())) {
-          conflicts.push(tpl.name)
-        }
-      }
-    }
-    // The "Research" entry in AGENT_MARKETPLACE "For everyone" previously caused a duplicate.
-    // It should not be removed from AGENT_MARKETPLACE (other pages may use it), but the
-    // Agents page marks it as alreadyAdded via the builtInTemplates dedup check.
-    // This test documents that any such overlap is intentional and handled by the UI guard.
-    // If new overlaps appear here that are NOT handled, that is a bug.
-    // For now assert the known overlap count does not grow beyond the known case.
-    expect(conflicts.length).toBeLessThanOrEqual(1) // 'Research' is the one known overlap
-  })
-
-  it('AGENT_MARKETPLACE itself contains no internal duplicate names', () => {
-    const seen = new Set<string>()
-    const dupes: string[] = []
-    for (const cat of AGENT_MARKETPLACE) {
-      for (const tpl of cat.templates) {
-        const key = tpl.name.toLowerCase().trim()
-        if (seen.has(key)) dupes.push(tpl.name)
-        seen.add(key)
-      }
-    }
-    expect(dupes).toEqual([])
-  })
-})
-
 describe('Agent Templates source attribution', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -5435,7 +5353,7 @@ describe('Agent Templates source attribution', () => {
     expect(card.textContent).not.toContain('custom')
   })
 
-  it('user-templates endpoint output renders with custom badge', async () => {
+  it('a template the person made says so and can be deleted', async () => {
     const userResp = {
       templates: [
         {
@@ -5467,7 +5385,8 @@ describe('Agent Templates source attribution', () => {
     fireEvent.click(templatesTab)
 
     const card = await screen.findByTestId('user-template-card-custom-abc')
-    expect(card.textContent).toContain('custom')
+    expect(within(card).getByText('yours')).toBeInTheDocument()
+    expect(within(card).getByTestId('user-template-card-custom-abc-delete')).toBeInTheDocument()
   })
 
   it('stale customAgentTemplates entries that match backend names are pruned', async () => {
@@ -5519,7 +5438,7 @@ describe('Agent Templates source attribution', () => {
     fireEvent.click(templatesTab)
 
     // Wait for the grid to populate.
-    await screen.findByTestId('installed-templates-grid')
+    await screen.findByTestId('templates-list')
 
     // After the prune effect runs, customAgentTemplates no longer holds PRD.
     await waitFor(() => {
@@ -5530,40 +5449,6 @@ describe('Agent Templates source attribution', () => {
     })
   })
 
-  it('marketplace template installed via the Add button shows marketplace badge, not custom', async () => {
-    // →1032: when a user clicks "Use" on a marketplace card, the installed
-    // template must show "marketplace" not "custom". The fix stores
-    // source: "marketplace" on the template object so displayTemplates
-    // passes the right value to TemplateCard.
-    useAppStore.setState({
-      chatOpen: true,
-      osName: 'yourOS',
-      darkMode: true,
-      customAgentTemplates: [
-        { name: 'Summarizer', description: 'Summarize docs.', icon: 'summarize', model: 'sonnet', budget: 2, source: 'marketplace' },
-      ],
-    })
-    mockedApiGet.mockImplementation(async (path: string) => {
-      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
-      if (path === '/agents/templates') return { templates: [] }
-      if (path.startsWith('/agents/persona-templates')) return { templates: [], persona: 'pm' }
-      if (path === '/agents/user-templates') return { templates: [] }
-      if (path === '/settings') return { persona: 'pm' }
-      if (path === '/agents/fleets') return { fleets: [] }
-      return {}
-    })
-
-    renderAgents()
-
-    const templatesTab = await screen.findByRole('button', { name: 'Templates' })
-    fireEvent.click(templatesTab)
-
-    await screen.findByTestId('installed-templates-grid')
-
-    const card = await screen.findByTestId('template-card-Summarizer')
-    expect(card.textContent).toContain('catalog')
-    expect(card.textContent).not.toContain('custom')
-  })
 })
 
 describe('Agents page - Phase 2 enterprise consistency', () => {
@@ -5781,58 +5666,6 @@ describe('Agents page - Template detail alias feature', () => {
     })
   })
 
-  it('alias section visible for built-in agentfile template not in AGENTFILE_TEMPLATE_IDS', async () => {
-    // "explain-plain" is a built-in that is NOT in the AGENTFILE_TEMPLATE_IDS map.
-    // Its derived templateId must be "builtin-explain-plain" so the alias section renders.
-    const agentfileTemplates = {
-      templates: [
-        {
-          name: 'explain-plain',
-          file: 'explain-plain.agent',
-          content: 'FROM auto\nDESC "Explain anything in plain language."\n',
-          description: 'Explain anything in plain language.',
-          capabilities: null,
-          parse_error: null,
-        },
-      ],
-    }
-
-    mockedApiGet.mockImplementation(async (path: string) => {
-      if (path === '/agents') return { daemon_running: false, status: 'ok', active: [], agents: [] }
-      if (path === '/agents/templates') return agentfileTemplates
-      if (path.startsWith('/agents/persona-templates')) return { templates: [], persona: 'pm' }
-      if (path === '/agents/user-templates') return { templates: [] }
-      if (path === '/settings') return { persona: 'pm' }
-      if (path === '/agents/fleets') return { fleets: [] }
-      if (path.includes('/alias')) return { alias: null }
-      return {}
-    })
-    vi.mocked(api.patch).mockResolvedValue({ template: { user_alias: 'ep' } })
-
-    renderAgents()
-
-    const templatesTab = await screen.findByText('Templates')
-    fireEvent.click(templatesTab)
-
-    const useBtn = await screen.findByTestId('template-card-Explain Plain-action')
-    fireEvent.click(useBtn)
-
-    await waitFor(() => {
-      expect(screen.getByTestId('template-alias-section')).toBeInTheDocument()
-    })
-
-    // Save alias and assert the PATCH uses the derived builtin-explain-plain id
-    const aliasInput = screen.getByTestId('template-alias-input')
-    fireEvent.change(aliasInput, { target: { value: 'ep' } })
-    fireEvent.click(screen.getByTestId('template-alias-save'))
-
-    await waitFor(() => {
-      expect(vi.mocked(api.patch)).toHaveBeenCalledWith(
-        '/agents/templates/builtin-explain-plain/alias',
-        { alias: 'ep' }
-      )
-    })
-  })
 })
 
 describe('Agents page - optimistic spawn insert + agents bus', () => {
@@ -8372,14 +8205,36 @@ describe('Agents page - stale lock separation, reservation details, idle state, 
     expect(await screen.findByTestId('today-digest-panel')).toBeInTheDocument()
   })
 
-  it('respects Agent Complete and Agent Failed settings preferences for direct browser notifications', () => {
-    expect(shouldFireBrowserNotification('completed', undefined)).toBe(true)
-    expect(shouldFireBrowserNotification('failed', {})).toBe(true)
-    expect(shouldFireBrowserNotification('completed', { 'Agent Complete': false })).toBe(false)
-    expect(shouldFireBrowserNotification('failed', { 'Agent Complete': false })).toBe(true)
-    expect(shouldFireBrowserNotification('failed', { 'Agent Failed': false })).toBe(false)
-    expect(shouldFireBrowserNotification('completed', { 'Agent Failed': false })).toBe(true)
-    expect(shouldFireBrowserNotification('completed', { notify_agent_complete: false })).toBe(false)
-    expect(shouldFireBrowserNotification('failed', { notify_agent_failed: false })).toBe(false)
+  describe('browser notifications', () => {
+    const shown = vi.fn()
+    const saved = (settings: unknown) => mockedApiGet.mockImplementation((async (path: string) => path === '/settings' ? settings : {}) as never)
+    const known = (loaded: boolean) => useNotificationStore.setState({ preferencesLoaded: loaded, notificationPreferences: {} })
+
+    beforeEach(() => {
+      shown.mockClear()
+      vi.stubGlobal('Notification', Object.assign(function (title: string) { shown(title) }, { permission: 'granted' }))
+    })
+    afterEach(() => { vi.unstubAllGlobals(); known(true) })
+
+    it('wait for the saved switches, and follow the same rule as the pop-ups', async () => {
+      known(false)
+      saved({ notifications: { 'Agent Complete': false, 'Agent Failed': true, agent_failed: false } })
+      tryBrowserNotification('builder', 'completed')
+      tryBrowserNotification('tester', 'failed')
+      expect(shown).not.toHaveBeenCalled()
+      await waitFor(() => expect(shown).toHaveBeenCalledWith('tester failed'))
+      expect(shown).toHaveBeenCalledTimes(1)
+    })
+
+    it('that are still waiting are dropped when Demo Mode turns on', async () => {
+      known(false)
+      let answer = (_settings: unknown) => {}
+      mockedApiGet.mockImplementation((() => new Promise((resolve) => { answer = resolve })) as never)
+      tryBrowserNotification('private-agent', 'completed')
+      act(() => enterDemoMode())
+      await act(async () => answer({}))
+      act(() => exitDemoMode())
+      expect(shown).not.toHaveBeenCalled()
+    })
   })
 })

@@ -78,14 +78,14 @@ _NOTIFICATION_TYPE_TO_TOGGLE: dict[str, str] = {
     "approval_required": "approval_needed",
 }
 
-# For each canonical toggle category, check both the snake_case schema key and
-# the Title Case UI label written by Settings.tsx, plus any legacy top-level
-# notify_* aliases.
+# Where each switch may be saved, newest first. Settings writes the Title Case
+# label, so when it is there it decides. The others are from older versions, and
+# nothing turns those back on.
 _NOTIFICATION_TOGGLE_NESTED_KEYS: dict[str, tuple[str, ...]] = {
-    "agent_complete": ("agent_complete", "Agent Complete"),
-    "agent_failed": ("agent_failed", "Agent Failed"),
-    "agent_needs_input": ("agent_needs_input", "Agent Needs Input", "needs_input"),
-    "approval_needed": ("approval_needed", "Approval Needed"),
+    "agent_complete": ("Agent Complete", "agent_complete"),
+    "agent_failed": ("Agent Failed", "agent_failed"),
+    "agent_needs_input": ("Agent Needs Input", "agent_needs_input", "needs_input"),
+    "approval_needed": ("Approval Needed", "approval_needed"),
 }
 
 _NOTIFICATION_TOGGLE_TOP_LEVEL_KEYS: dict[str, tuple[str, ...]] = {
@@ -141,14 +141,12 @@ def is_notification_type_enabled(
     notif_prefs = loaded.get("notifications")
     if isinstance(notif_prefs, dict):
         for key in _NOTIFICATION_TOGGLE_NESTED_KEYS.get(toggle_key, ()):
-            if key in notif_prefs and notif_prefs[key] is not None:
-                if not bool(notif_prefs[key]):
-                    return False
+            if notif_prefs.get(key) is not None:
+                return bool(notif_prefs[key])
 
     for top_key in _NOTIFICATION_TOGGLE_TOP_LEVEL_KEYS.get(toggle_key, ()):
-        if top_key in loaded and loaded[top_key] is not None:
-            if not bool(loaded[top_key]):
-                return False
+        if loaded.get(top_key) is not None:
+            return bool(loaded[top_key])
 
     return True
 

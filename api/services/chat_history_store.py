@@ -159,14 +159,19 @@ def _format_state(state: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         revision = 0
     deleted_tabs = state.get("deleted_tab_ids") if isinstance(state.get("deleted_tab_ids"), dict) else {}
-    if not tabs and not active and revision == 0 and not deleted_tabs:
+    raw_cleared_at = state.get("cleared_at")
+    cleared_at = raw_cleared_at.strip() if isinstance(raw_cleared_at, str) and raw_cleared_at.strip() else ""
+    if not tabs and not active and revision == 0 and not deleted_tabs and not cleared_at:
         return {"tabs": [], "active_tab_id": ""}
-    return {
+    out: dict[str, Any] = {
         "tabs": tabs,
         "active_tab_id": active,
         "revision": revision,
         "deleted_tab_ids": deleted_tabs,
     }
+    if cleared_at:
+        out["cleared_at"] = cleared_at
+    return out
 
 
 class ChatHistoryStore:
@@ -217,12 +222,21 @@ class ChatHistoryStore:
         except (TypeError, ValueError):
             revision = 0
 
-        return {
+        raw_cleared_at = data.get("cleared_at")
+        if not isinstance(raw_cleared_at, str) or not raw_cleared_at.strip():
+            alt_cleared_at = data.get("clearedAt")
+            raw_cleared_at = alt_cleared_at if isinstance(alt_cleared_at, str) else ""
+        cleared_at = raw_cleared_at.strip() if isinstance(raw_cleared_at, str) and raw_cleared_at.strip() else ""
+
+        state: dict[str, Any] = {
             "tabs": tabs,
             "active_tab_id": active,
             "revision": revision,
             "deleted_tab_ids": deleted_tabs,
         }
+        if cleared_at:
+            state["cleared_at"] = cleared_at
+        return state
 
     def load(self) -> dict[str, Any]:
         with self._lock:
@@ -234,6 +248,8 @@ class ChatHistoryStore:
             existing = self._read_normalized_unlocked()
             normalized_in = _normalize_payload_metadata(data)
             merged = merge_chat_history(existing, normalized_in, max_tabs=max_tabs)
+            if existing.get("cleared_at"):
+                merged["cleared_at"] = existing["cleared_at"]
             payload = _format_state(merged)
             atomic_write_json(self._path, payload)
             return payload
@@ -355,6 +371,8 @@ class ChatHistoryStore:
                 {"tabs": [tab_patch], "active_tab_id": active_id},
                 max_tabs=max_tabs,
             )
+            if existing.get("cleared_at"):
+                merged["cleared_at"] = existing["cleared_at"]
             payload = _format_state(merged)
             atomic_write_json(self._path, payload)
             return payload
@@ -378,6 +396,8 @@ class ChatHistoryStore:
                 {"tabs": [], "deleted_tab_ids": {tid: ts}},
                 max_tabs=max_tabs,
             )
+            if existing.get("cleared_at"):
+                merged["cleared_at"] = existing["cleared_at"]
             payload = _format_state(merged)
             atomic_write_json(self._path, payload)
             return payload
@@ -415,6 +435,8 @@ class ChatHistoryStore:
                 {"tabs": [tab_patch]},
                 max_tabs=max_tabs,
             )
+            if existing.get("cleared_at"):
+                merged["cleared_at"] = existing["cleared_at"]
             payload = _format_state(merged)
             atomic_write_json(self._path, payload)
             return payload
@@ -428,9 +450,24 @@ class ChatHistoryStore:
         """
         return []
 
-    def clear(self) -> None:
+    def clear(self) -> dict[str, Any]:
+        """Clear all saved tabs and tombstone every cleared tab so stale devices cannot resurrect them."""
         with self._lock:
-            atomic_write_json(self._path, _default_state())
+            existing = self._read_normalized_unlocked()
+            now_iso = _bump_iso_one_ms(existing["cleared_at"]) if existing.get("cleared_at") else utc_now_iso()
+            new_tombstones: dict[str, str] = {}
+            for tab in existing.get("tabs", []):
+                tid = tab.get("id") if isinstance(tab, dict) else None
+                if isinstance(tid, str) and tid.strip():
+                    new_tombstones[tid.strip()] = now_iso
+            merged = merge_chat_history(
+                existing,
+                {"tabs": [], "active_tab_id": "", "deleted_tab_ids": new_tombstones},
+            )
+            merged["cleared_at"] = now_iso
+            payload = _format_state(merged)
+            atomic_write_json(self._path, payload)
+            return payload
 
 
 chat_history_store = ChatHistoryStore()

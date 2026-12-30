@@ -293,3 +293,23 @@ async def test_endpoints_list_open_and_refuse(home, client):
 def test_only_full_control_phones_can_read_chats(permission, allowed):
     for path in ("/api/sessions/chats", f"/api/sessions/chats/claude/{CLAUDE_ID}"):
         assert is_remote_http_route_allowed("GET", path, permission) is allowed
+
+
+def test_older_chats_show_only_when_asked_for(home):
+    """The everyday list is one day. A longer time reaches every app."""
+    week = 6 * 86400
+    _claude(home, age=week)
+    _codex(home, age=week, day="2026/12/21")
+    assert live_chats.list_chats(NOW)["chats"] == []
+    found = live_chats.list_chats(NOW, window=7 * 86400)["chats"]
+    assert {c["app"] for c in found} == {"Claude Code", "Codex"}
+    assert live_chats.list_chats(NOW, window=5 * 86400)["chats"] == []
+
+
+def test_a_longer_list_never_replaces_the_everyday_one(home):
+    path = _claude(home)
+    week_ago = __import__("time").time() - 6 * 86400
+    os.utime(path, (week_ago, week_ago))
+    assert live_chats.list_chats()["chats"] == []
+    assert len(live_chats.list_chats(window=30 * 86400)["chats"]) == 1
+    assert live_chats.list_chats()["chats"] == []

@@ -398,6 +398,7 @@ async def _delete_builder_task(task_id: str) -> bool:
             "builder-task cleanup: could not delete %s: %s", task_id, exc
         )
         return False
+    task_source_store.remove_task(task_id, repo_path=getattr(ostk, "cwd", None))
     # Clear both local maps so a later delete_spec on the same path does
     # not re-attempt the deletion and log a spurious warning.
     _task_assignments.pop(task_id, None)

@@ -1,3 +1,4 @@
+import { demoStorageGuard } from '../../lib/demoMode'
 import React, { useState } from 'react'
 import { Link } from 'react-router-dom'
 
@@ -17,7 +18,7 @@ export interface PageExplainerProps {
 function readDismissed(key?: string): boolean {
   if (!key) return false
   try {
-    return window.localStorage.getItem(key) === '1'
+    return demoStorageGuard.readLocalStorage(key) === '1'
   } catch {
     return false
   }
@@ -45,7 +46,7 @@ export default function PageExplainer({
     setDismissed(true)
     if (dismissKey) {
       try {
-        window.localStorage.setItem(dismissKey, '1')
+        demoStorageGuard.writeLocalStorage(dismissKey, '1')
       } catch {
         // Ignore storage write failures in restricted environments.
       }

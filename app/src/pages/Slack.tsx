@@ -1,3 +1,4 @@
+import { demoStorageGuard } from '../lib/demoMode'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import Icon from '../components/Icon'
@@ -48,7 +49,7 @@ interface ChannelCacheEntry {
 function readChannelCache(): ChannelCacheEntry | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null
-    const raw = window.localStorage.getItem(SLACK_CHANNELS_CACHE_KEY)
+    const raw = demoStorageGuard.readLocalStorage(SLACK_CHANNELS_CACHE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw)
     if (!parsed || !Array.isArray(parsed.channels)) return null
@@ -61,7 +62,7 @@ function readChannelCache(): ChannelCacheEntry | null {
 function writeChannelCache(team_id: string, channels: SlackChannel[]) {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return
-    window.localStorage.setItem(SLACK_CHANNELS_CACHE_KEY, JSON.stringify({ team_id, channels }))
+    demoStorageGuard.writeLocalStorage(SLACK_CHANNELS_CACHE_KEY, JSON.stringify({ team_id, channels }))
   } catch {
     // not fatal
   }
@@ -70,7 +71,7 @@ function writeChannelCache(team_id: string, channels: SlackChannel[]) {
 function clearChannelCache() {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return
-    window.localStorage.removeItem(SLACK_CHANNELS_CACHE_KEY)
+    demoStorageGuard.removeLocalStorage(SLACK_CHANNELS_CACHE_KEY)
   } catch {
     // not fatal
   }

@@ -6,6 +6,7 @@ import { useNotificationStore } from '../stores/notifications'
 
 beforeEach(() => {
   useNotificationStore.setState({
+    preferencesLoaded: true,
     notifications: [],
     toastIds: [],
     firedKeys: new Set<string>(),

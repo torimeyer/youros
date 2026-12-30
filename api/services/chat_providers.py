@@ -217,9 +217,9 @@ async def _resolve_chat_backend() -> str:
       - ``claude_code``: force the Claude subscription path.
       - ``anthropic_api``: force the API key path.
     """
-    preference = str(settings_store.get("chat_backend_preference", "auto") or "auto").lower()
-    if preference == "claude_code":
+    if _subscription_chosen():
         return "claude_code"
+    preference = str(settings_store.get("chat_backend_preference", "auto") or "auto").lower()
     if preference == "anthropic_api":
         return "anthropic_api"
     # auto
@@ -235,8 +235,34 @@ async def _resolve_chat_backend() -> str:
 
 
 def _subscription_chosen() -> bool:
-    """True when the person picked their Claude subscription in Settings."""
-    return str(settings_store.get("chat_backend_preference", "auto") or "auto").lower() == "claude_code"
+    """True when the person picked their Claude subscription anywhere.
+
+    Settings and the chat's model picker each save a choice. If either says
+    subscription, nothing may use the paid key, whatever the other one says.
+    New changes keep the two in step (see ``claude_choice_updates``).
+    """
+    preference = str(settings_store.get("chat_backend_preference", "auto") or "auto").strip().lower()
+    pathway = str(settings_store.get("claude_pathway", "auto") or "auto").strip().lower()
+    return preference == "claude_code" or pathway == "claude_plan"
+
+
+def claude_choice_updates(changes: dict, current: dict) -> dict:
+    """Extra settings to save so Settings and the chat picker always agree.
+
+    Settings covers all of yourOS. "API key" in the chat picker covers only
+    chats, so it lifts a subscription lock without moving background jobs to
+    the paid key.
+    """
+    if "chat_backend_preference" in changes:
+        same = {"claude_code": "claude_plan", "anthropic_api": "api_key"}
+        return {"claude_pathway": same.get(str(changes["chat_backend_preference"]).strip().lower(), "auto")}
+    if "claude_pathway" in changes:
+        picked = changes["claude_pathway"]
+        if picked == "claude_plan":
+            return {"chat_backend_preference": "claude_code"}
+        if picked == "auto" or current.get("chat_backend_preference") == "claude_code":
+            return {"chat_backend_preference": "auto"}
+    return {}
 
 
 def _paid_fallback_allowed() -> bool:
@@ -259,17 +285,19 @@ async def _reply_on_claude_plan(messages: list[dict], websocket: WebSocket, **kw
     """Run one turn on the person's Claude subscription.
 
     Pictures reach Claude Code through a chat tab's own process. A call with
-    no tab has nowhere to send them, so it gets a throwaway one.
+    no tab has nowhere to send them, so it gets a throwaway one. Only the
+    newest message's pictures are sent, so an old one does not need it.
     """
     once_tab = ""
-    if not kwargs.get("tab_id") and _messages_contain_images(messages):
+    newest = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+    if not kwargs.get("tab_id") and newest and _messages_contain_images([newest]):
         once_tab = f"once-{_uuid.uuid4().hex}"
         kwargs["tab_id"] = once_tab
     try:
         return await claude_code_provider.stream_chat(messages, websocket, **kwargs)
     finally:
         if once_tab:
-            claude_code_provider.evict_warm_proc(once_tab)
+            claude_code_provider.forget_tab(once_tab)
 
 
 async def _send_backend_active(
@@ -279,6 +307,7 @@ async def _send_backend_active(
     provider: str = "",
     model_id: str = "",
     model_label: str = "",
+    reply_id: str = "",
 ) -> None:
     """Notify the chat panel which pathway is powering this response."""
     label = _BACKEND_LABELS.get(backend, _BACKEND_LABEL_ANTHROPIC_API)
@@ -295,6 +324,8 @@ async def _send_backend_active(
     }
     if tab_id:
         payload["tab_id"] = tab_id
+    if reply_id:
+        payload["reply_id"] = reply_id
     try:
         await websocket.send_json(payload)
     except Exception:
@@ -649,13 +680,19 @@ def _sanitize_model_id(raw: Any) -> Optional[str]:
 
 
 def _resolve_claude_pathway(claude_pathway: Optional[str]) -> str:
-    """Resolve an explicit or stored Claude pathway, defaulting to 'auto'."""
-    if isinstance(claude_pathway, str) and claude_pathway.strip() in VALID_CLAUDE_PATHWAYS:
-        return claude_pathway.strip()
-    stored = settings_store.get("claude_pathway", "auto")
-    if isinstance(stored, str) and stored.strip() in VALID_CLAUDE_PATHWAYS:
-        return stored.strip()
-    return "auto"
+    """Resolve an explicit or stored Claude pathway, defaulting to 'auto'.
+
+    A screen that still remembers "API key" from before cannot override a
+    saved choice of the subscription.
+    """
+    picked = "auto"
+    for value in (claude_pathway, settings_store.get("claude_pathway", "auto")):
+        if isinstance(value, str) and value.strip() in VALID_CLAUDE_PATHWAYS:
+            picked = value.strip()
+            break
+    if picked == "api_key" and _subscription_chosen():
+        return "claude_plan"
+    return picked
 
 _ANTIGRAVITY_EXPLICIT_HELP = {
     "needs_sign_in": (
@@ -2038,7 +2075,7 @@ def _system_prompt() -> str:
         "run shell commands, search code, manage tasks, search the web, fetch web pages, "
         "run git operations, spawn background agents, create Google Calendar events, "
         f"send emails via Gmail, delete Gmail messages (move to Trash), and upload files to Google Drive "
-        f"in the workspace at {PROJECT_ROOT}. "
+        f"in the workspace at {_workspace_folder()}. "
         "Read-only workspace tools run directly. For non-read-only shell commands and sending emails, "
         "preview the action first, ask the user to confirm, and only pass confirm=true after they approve. "
         f"Use these tools to help {owner} with whatever they need. "
@@ -2376,6 +2413,13 @@ def _compose_system_prompt(matched_template: Optional[dict], messages: "list[dic
     if not extra:
         return base
     return base + "\n\n---\nACTIVE TEMPLATE: " + str(matched_template.get("name", "")) + "\n" + extra
+
+
+def _workspace_folder() -> Path:
+    """The same folder the file tools use, so the prompt never names another."""
+    from services.tool_executor import _workspace_root
+
+    return _workspace_root()
 
 
 def _resolve_active_repo_root() -> Optional[Path]:
@@ -3561,6 +3605,7 @@ class ChatService:
                     messages=list(messages),
                     tab_id=tab_id,
                     model="claude",
+                    plan=plan_text,
                 )
 
                 await websocket.send_json({
@@ -4981,9 +5026,10 @@ class _MultiAiTurnWebSocket:
     collide inside a single bubble.
     """
 
-    def __init__(self, inner: WebSocket, model_tag: Optional[str] = None):
+    def __init__(self, inner: WebSocket, model_tag: Optional[str] = None, model: str = ""):
         self._inner = inner
         self._model_tag = model_tag
+        self._model = model
         self.collected_text: list[str] = []
         # Serialize writes so parallel tasks sharing the underlying
         # WebSocket never interleave partial JSON frames mid-send.
@@ -5020,6 +5066,9 @@ class _MultiAiTurnWebSocket:
         if isinstance(data, dict) and self._model_tag:
             if "model" not in data:
                 data = {**data, "model": self._model_tag}
+        elif isinstance(data, dict) and msg_type == "token" and self._model:
+            if "model" not in data:
+                data = {**data, "model": self._model}
         if self._write_lock is not None:
             async with self._write_lock:
                 await self._inner.send_json(data)
@@ -5123,7 +5172,7 @@ async def _run_multi_ai_turn(
         "data": {"phase": "speaking", "model": model, "round": round_index},
     })
 
-    proxy = _MultiAiTurnWebSocket(websocket)
+    proxy = _MultiAiTurnWebSocket(websocket, model=model)
     messages = [{"role": "user", "content": prompt}]
     try:
         if os.environ.get("YOUROS_MOCK_LLM"):
@@ -5203,6 +5252,7 @@ async def stream_multi_ai_conversation(
     })
 
     transcript: list[dict] = []
+    cancelled = False
     try:
         for round_index in range(1, rounds + 1):
             for model in models:
@@ -5233,12 +5283,16 @@ async def stream_multi_ai_conversation(
                 )
                 if reply_text.strip():
                     transcript.append({"model": model, "text": reply_text})
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
-        await websocket.send_json({
-            "type": "multi_ai_status",
-            "data": {"phase": "complete"},
-        })
-        await websocket.send_json({"type": "done"})
+        if not cancelled:
+            await websocket.send_json({
+                "type": "multi_ai_status",
+                "data": {"phase": "complete"},
+            })
+            await websocket.send_json({"type": "done"})
 
 
 def _transform_messages_for_provider(
@@ -5419,6 +5473,7 @@ async def stream_group_broadcast(
                 "data": {"model": model, "round": 1},
             })
 
+    cancelled = False
     try:
         # return_exceptions=True so a single raised task never prevents
         # the other from finishing. _run_one already converts exceptions
@@ -5427,8 +5482,12 @@ async def stream_group_broadcast(
             *(_run_one(m) for m in models),
             return_exceptions=True,
         )
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
-        await _safe_send({"type": "done"})
+        if not cancelled:
+            await _safe_send({"type": "done"})
 
 
 chat_service = ChatService()

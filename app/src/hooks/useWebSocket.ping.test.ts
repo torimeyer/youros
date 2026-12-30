@@ -601,6 +601,7 @@ describe('useRunningAgentsFeed stalled heartbeat parity, visibility pause, and r
   })
 
   it('useNotificationStore cross-path toast dedup includes rate_limited terminal status', () => {
+    useNotificationStore.setState({ preferencesLoaded: true })
     const store = useNotificationStore.getState()
     store.addNotification({ name: 'quota-worker', source: 'claude-code' }, 'running', 'rate_limited')
     store.addPersistentToast({

@@ -1032,7 +1032,7 @@ async def test_scan_all_repos_new_branch_after_baseline_and_timeout_resilience(t
 
     def hang_alpha(repo_info, *args, **kwargs):
         if Path(repo_info["canonical_repo_path"]).name == "alpha":
-            time.sleep(0.5)
+            time.sleep(2.5)
         return real_scan(repo_info, *args, **kwargs)
 
     with (
@@ -1044,7 +1044,7 @@ async def test_scan_all_repos_new_branch_after_baseline_and_timeout_resilience(t
             checkpoints_path=checkpoints_path,
             receipts_dir=receipts_dir,
             repo_paths=[repo_a, repo_b],
-            per_repo_timeout_seconds=0.1,
+            per_repo_timeout_seconds=1.0,  # the healthy repo runs real git, so leave it time on a busy computer
             tick_budget_seconds=5.0,
             locks_dir=locks_dir,
         )

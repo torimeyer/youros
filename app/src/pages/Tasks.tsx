@@ -294,6 +294,22 @@ export function getFirstSentence(text: string): string {
 // The invariant, enforced by regression tests in Tasks.test.tsx:
 //   Every page that fetches primary data on mount must paint real rows
 //   within 300ms of render, seeded from localStorage if necessary.
+const TASK_VIEW_KEY = "youros_tasks_view";
+type TaskView = "list" | "board";
+const TASK_VIEWS: { id: TaskView; icon: string; label: string }[] = [
+  { id: "list", icon: "view_list", label: "List" },
+  { id: "board", icon: "view_kanban", label: "Board" },
+];
+
+function readTaskView(): TaskView {
+  if (isDemoMode()) return "list";
+  try {
+    return window.localStorage.getItem(TASK_VIEW_KEY) === "board" ? "board" : "list";
+  } catch {
+    return "list";
+  }
+}
+
 const TASKS_CACHE_KEY = "myos.tasksCache.v1";
 
 function readTasksCache(): Task[] {
@@ -421,7 +437,8 @@ export default function Tasks() {
   const [banner, setBanner] = useState<string | null>(null);
   const [openPriorityDropdown, setOpenPriorityDropdown] = useState<string | null>(null);
   const [openLabelDropdown, setOpenLabelDropdown] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"tasks" | "labels" | "health" | "kanban">("tasks");
+  const [activeTab, setActiveTab] = useState<"tasks" | "labels" | "health">("tasks");
+  const [taskView, setTaskView] = useState<TaskView>(readTaskView);
   const [openLinkDropdown, setOpenLinkDropdown] = useState<string | null>(null);
   const [linkTarget, setLinkTarget] = useState("");
   const [commitTaskId, setCommitTaskId] = useState<string | null>(null);
@@ -602,6 +619,7 @@ export default function Tasks() {
     if (prevDemoModeRef.current === demoMode) return;
     prevDemoModeRef.current = demoMode;
     setTasks(readTasksCache());
+    setTaskView(readTaskView());
     setSelectedTaskId(null);
     setLabels([]);
     void fetchTasks();
@@ -753,17 +771,15 @@ export default function Tasks() {
 
     focusAppliedRef.current = true;
 
-    // Make sure we are on the Tasks tab (not Labels / Health / Groups)
+    // Make sure we are on the Tasks list (not Labels, Health or the board)
     setActiveTab("tasks");
+    setTaskView("list");
 
     // Make sure the task is visible under the current status filter. If the
     // focused task is closed or shelved but the current filter hides it, switch.
     // "all" shows everything, so no switch needed.
-    if (statusFilter !== "all") {
-      if (match.status === "shelved" && statusFilter !== "shelved") {
-        setStatusFilter("shelved");
-      }
-    }
+    // "This week" and "Recurring" can hide it too, so go back to everything.
+    setStatusFilter(match.status === "shelved" ? "shelved" : "all");
     // Always switch to the status that frames the focused task so the user
     // sees the relevant context (e.g. deep-linking a closed task shows the
     // closed view, not everything).
@@ -794,6 +810,14 @@ export default function Tasks() {
     next.delete("focus");
     setSearchParams(next, { replace: true });
   }, [focusParam, tasks, statusFilter, fetchBriefing, fetchTrace, searchParams, setSearchParams]);
+
+  /** A card opens the task in the list, where everything about it can be changed. */
+  const openFromBoard = (id: string) => {
+    focusAppliedRef.current = false;
+    const next = new URLSearchParams(searchParams);
+    next.set("focus", id);
+    setSearchParams(next, { replace: true });
+  };
 
   // Listen for quick-add-task event from TopBar
   useEffect(() => {
@@ -961,6 +985,7 @@ export default function Tasks() {
     );
     if (!match) return;
     setActiveTab("tasks");
+    setTaskView("list");
     if (match.status === "closed" && !selectedStatuses.has("closed") && selectedStatuses.size > 0) {
       setSelectedStatuses(new Set());
     }
@@ -1597,6 +1622,27 @@ export default function Tasks() {
   // Filtering + sorting pipeline. Memoized on its actual inputs (→2982) so
   // unrelated re-renders (typing in the quick-add input, hover state,
   // toggling modals) no longer re-filter and re-sort the entire list.
+  // The board shows every status in its own column, so only the label and
+  // theme filters apply to it.
+  const boardTasks = useMemo(
+    () => tasks.filter((t) =>
+      (!pillarFilter || t.pillar === pillarFilter) &&
+      (!selectedLabelId || (t.label_ids ?? []).includes(selectedLabelId))),
+    [tasks, pillarFilter, selectedLabelId],
+  );
+  const boardColumn = (t: Task) =>
+    runningAgentTaskIds.has(t.id) && t.status !== "closed" ? "in_progress" : t.status;
+
+  const chooseTaskView = (view: TaskView) => {
+    setTaskView(view);
+    if (isDemoMode()) return;
+    try {
+      window.localStorage.setItem(TASK_VIEW_KEY, view);
+    } catch {
+      // Private browsing: the choice lasts until the page closes.
+    }
+  };
+
   const filteredTasks = useMemo(() => {
     let filteredTasks = tasks;
 
@@ -2242,13 +2288,38 @@ export default function Tasks() {
         <FilterTabs
           variant="underline"
           activeId={activeTab}
-          onChange={(id) => setActiveTab(id as "tasks" | "labels" | "health" | "kanban")}
+          onChange={(id) => setActiveTab(id as "tasks" | "labels" | "health")}
           items={[
             { id: "tasks", label: "Tasks" },
             { id: "labels", label: "Labels" },
             { id: "health", label: "Health" },
-            { id: "kanban", label: "Kanban" },
           ]}
+          trailing={activeTab === "tasks" ? (
+            <div
+              role="group"
+              aria-label="Task view"
+              data-testid="task-view-toggle"
+              className="inline-flex shrink-0 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 p-0.5 text-xs border border-slate-200/80 dark:border-slate-700/80"
+            >
+              {TASK_VIEWS.map(({ id, icon, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-label={`${label} view`}
+                  aria-pressed={taskView === id}
+                  onClick={() => chooseTaskView(id)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 pointer-coarse:min-h-11 rounded-md font-medium transition-colors cursor-pointer ${
+                    taskView === id
+                      ? "bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 shadow-sm"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                  }`}
+                >
+                  <Icon name={icon} className="text-base" />
+                  <span>{label}<span className="hidden sm:inline"> view</span></span>
+                </button>
+              ))}
+            </div>
+          ) : undefined}
           className="mb-4"
         />
 
@@ -2261,69 +2332,6 @@ export default function Tasks() {
 
         {activeTab === "health" ? (
           <HealthCheckView />
-        ) : activeTab === "kanban" ? (
-          <div data-testid="kanban-view" className="flex gap-4 overflow-x-auto pb-4">
-            {(["open", "in_progress", "closed"] as const).map((col) => {
-              const colLabel = col === "in_progress" ? "In Progress" : col === "open" ? "Open" : "Closed";
-              const colTasks = tasks.filter((t) => t.status === col);
-              return (
-                <div
-                  key={col}
-                  data-testid={`kanban-column-${col}`}
-                  className="flex-1 min-w-[220px] bg-slate-100 dark:bg-slate-800/60 rounded-xl p-3"
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide">{colLabel}</span>
-                    <span className="text-xs text-slate-500 bg-slate-200 dark:bg-slate-700 rounded-full px-2 py-0.5">{colTasks.length}</span>
-                  </div>
-                  <div className="space-y-2">
-                    {colTasks.map((t) => (
-                      <div
-                        key={t.id}
-                        data-testid={`kanban-card-${t.id}`}
-                        className="bg-white dark:bg-slate-800 rounded-lg px-3 py-2.5 shadow-sm border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 hover:shadow transition-colors"
-                      >
-                        {/* Top row: id chip plus optional priority badge */}
-                        <div className="flex items-center gap-1.5 mb-1.5">
-                          <span
-                            data-testid={`kanban-card-id-${t.id}`}
-                            className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-700/60 rounded px-1.5 py-0.5"
-                          >
-                            {formatTaskNumber(t.id)}
-                          </span>
-                          {t.priority && priorityStyles[t.priority] && (
-                            <span
-                              title={priorityLabels[t.priority] ? `${t.priority} (${priorityLabels[t.priority]})` : t.priority}
-                              className={`text-[10px] font-medium rounded-full px-1.5 py-0.5 ${priorityStyles[t.priority]}`}
-                            >
-                              {t.priority}
-                            </span>
-                          )}
-                        </div>
-                        {/* Title, clamped so cards stay uniform height */}
-                        <div className="text-sm font-medium text-slate-800 dark:text-slate-200 line-clamp-2">
-                          {t.title}
-                        </div>
-                        {/* Optional description, clamped to two lines */}
-                        {t.description && (
-                          <div
-                            data-testid={`kanban-card-desc-${t.id}`}
-                            className="mt-1 flex items-start gap-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2"
-                          >
-                            <Icon name="description" className="text-xs mt-0.5 shrink-0" />
-                            <span className="line-clamp-2">{t.description}</span>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                    {colTasks.length === 0 && (
-                      <div className="text-xs text-slate-400 italic text-center py-2">No tasks</div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
         ) : activeTab === "labels" ? (
           <LabelsView
             onFilterByLabel={(id) => {
@@ -2341,38 +2349,38 @@ export default function Tasks() {
             {/* Quick add input */}
             <div className="flex items-center gap-2 sm:gap-2.5 mb-3 sm:mb-4">
               <div className="flex-1 relative flex items-center">
-                <span className="pointer-events-none absolute left-3 inline-flex items-center text-slate-400 dark:text-slate-500 select-none">
-                  <Icon name="bolt" className="text-base" />
+                <span className="pointer-events-none absolute left-3 inline-flex items-center text-blue-600 dark:text-blue-400 select-none">
+                  <Icon name="add" className="text-xl" />
                 </span>
                 <input
                   ref={inputRef}
                   type="text"
                   data-testid="quick-add-task-input"
-                  aria-label="Quick add task"
+                  aria-label="Add a task"
                   value={newTaskTitle}
                   onChange={(e) => setNewTaskTitle(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder="Quick add: type a title and press Enter..."
-                  className="w-full bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg pl-9 pr-3 py-2 text-sm text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-blue-500/60 transition-colors"
+                  placeholder="Add a task"
+                  className="w-full bg-blue-50/50 dark:bg-blue-500/5 border border-dashed border-blue-300 dark:border-blue-500/40 rounded-lg pl-10 pr-3 py-2 text-sm text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-solid focus:border-blue-500 transition-colors"
                 />
               </div>
               <button
                 onClick={addTask}
                 data-testid="quick-add-task-submit"
-                aria-label="Quick add task"
-                title="Quick add task (Enter)"
-                className={`w-10 h-10 sm:w-9 sm:h-9 flex items-center justify-center rounded-lg shrink-0 transition-colors ${
+                title="Add this task (Enter)"
+                className={`h-10 sm:h-9 px-3.5 flex items-center justify-center rounded-lg shrink-0 text-sm font-medium transition-colors ${
                   newTaskTitle.trim()
                     ? "bg-blue-600 hover:bg-blue-500 text-white"
                     : "bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
                 }`}
               >
-                <Icon name="keyboard_return" className="text-base" />
+                Add
               </button>
             </div>
 
-            {/* Compact single-line filter and sort toolbar */}
-            <div
+            {/* Compact single-line filter and sort toolbar. The board already
+                sorts by status, so it does not need it. */}
+            {taskView === "list" && <div
               data-testid="filter-drawer"
               className="mb-4 flex flex-wrap items-center justify-between gap-2"
             >
@@ -2489,7 +2497,7 @@ export default function Tasks() {
                   />
                 </div>
               </div>
-            </div>
+            </div>}
 
             {/* Active label filter chip */}
             {selectedLabelId && (() => {
@@ -2548,13 +2556,91 @@ export default function Tasks() {
               </div>
             )}
 
+            {taskView === "board" && (
+              <div data-testid="board-view" className="flex gap-4 overflow-x-auto pb-4">
+                {(["open", "in_progress", "closed"] as const).map((col) => {
+                  const colLabel = col === "in_progress" ? "In Progress" : col === "open" ? "Open" : "Closed";
+                  const colTasks = boardTasks.filter((t) => boardColumn(t) === col);
+                  return (
+                    <div
+                      key={col}
+                      data-testid={`board-column-${col}`}
+                      className="flex-1 min-w-[220px] bg-slate-100 dark:bg-slate-800/60 rounded-xl p-3"
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide">{colLabel}</span>
+                        <span className="text-xs text-slate-500 bg-slate-200 dark:bg-slate-700 rounded-full px-2 py-0.5">{colTasks.length}</span>
+                      </div>
+                      <div className="space-y-2">
+                        {colTasks.map((t) => (
+                          <div
+                            key={t.id}
+                            data-testid={`board-card-${t.id}`}
+                            className="bg-white dark:bg-slate-800 rounded-lg px-3 py-2.5 shadow-sm border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 hover:shadow transition-colors"
+                          >
+                            {/* Top row: id chip plus optional priority badge */}
+                            <div className="flex items-center gap-1.5 mb-1.5">
+                              <span
+                                data-testid={`board-card-id-${t.id}`}
+                                className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-700/60 rounded px-1.5 py-0.5"
+                              >
+                                {formatTaskNumber(t.id)}
+                              </span>
+                              {t.priority && priorityStyles[t.priority] && (
+                                <span
+                                  title={priorityLabels[t.priority] ? `${t.priority} (${priorityLabels[t.priority]})` : t.priority}
+                                  className={`text-[10px] font-medium rounded-full px-1.5 py-0.5 ${priorityStyles[t.priority]}`}
+                                >
+                                  {t.priority}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => (t.status === "closed" ? reopenTask(t.id) : closeTask(t.id))}
+                                aria-label={`${t.status === "closed" ? "Reopen" : "Mark done"}: ${t.title}`}
+                                title={t.status === "closed" ? "Reopen" : "Mark done"}
+                                className="relative ml-auto grid h-6 w-6 place-items-center rounded-full text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white after:absolute after:-inset-2.5 lg:after:inset-0"
+                              >
+                                <Icon name={t.status === "closed" ? "undo" : "check_circle"} className="text-base" />
+                              </button>
+                            </div>
+                            {/* Title, clamped so cards stay uniform height */}
+                            <button
+                              type="button"
+                              onClick={() => openFromBoard(t.id)}
+                              className="block w-full min-h-[44px] lg:min-h-0 text-left text-sm font-medium text-slate-800 dark:text-slate-200 line-clamp-2 hover:underline cursor-pointer"
+                            >
+                              {t.title}
+                            </button>
+                            {/* Optional description, clamped to two lines */}
+                            {t.description && (
+                              <div
+                                data-testid={`board-card-desc-${t.id}`}
+                                className="mt-1 flex items-start gap-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2"
+                              >
+                                <Icon name="description" className="text-xs mt-0.5 shrink-0" />
+                                <span className="line-clamp-2">{t.description}</span>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                        {colTasks.length === 0 && (
+                          <div className="text-xs text-slate-400 italic text-center py-2">No tasks</div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Recurring tasks tab */}
-            {statusFilter === "recurring" && (
+            {taskView === "list" && statusFilter === "recurring" && (
               <RecurringTasksSection showSuggestions />
             )}
 
             {/* Task list */}
-            {statusFilter !== "recurring" && <DndContext
+            {taskView === "list" && statusFilter !== "recurring" && <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}
               onDragStart={handleDragStart}

@@ -241,6 +241,7 @@ real = pytest.mark.skipif(not REAL_CODEX, reason="Codex is not installed here")
 
 
 @real
+@pytest.mark.pretend_ai_server
 @pytest.mark.asyncio
 async def test_real_codex_answers_and_sends_pictures(pretend_openai):
     picture = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": (
@@ -255,6 +256,7 @@ async def test_real_codex_answers_and_sends_pictures(pretend_openai):
 
 
 @real
+@pytest.mark.pretend_ai_server
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "call",
@@ -277,6 +279,7 @@ async def test_real_codex_cannot_read_or_write_files_in_chat(pretend_openai, tmp
 
 
 @real
+@pytest.mark.pretend_ai_server
 @pytest.mark.asyncio
 async def test_real_codex_is_not_offered_tools_that_act(pretend_openai):
     await say([user("hi")])
@@ -415,6 +418,7 @@ async def test_readonly_and_tool_enabled_workers_never_reuse_each_other(codex):
 
 
 @real
+@pytest.mark.pretend_ai_server
 @pytest.mark.asyncio
 async def test_real_codex_apply_patch_still_blocked_when_dynamic_tools_enabled(pretend_openai, tmp_path):
     canary = tmp_path / "canary.txt"
@@ -435,6 +439,7 @@ async def test_real_codex_apply_patch_still_blocked_when_dynamic_tools_enabled(p
 
 
 @real
+@pytest.mark.pretend_ai_server
 @pytest.mark.asyncio
 async def test_real_codex_dynamic_tool_roundtrip(pretend_openai):
     pretend_openai.call = {

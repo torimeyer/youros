@@ -15,5 +15,6 @@ class AppViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(KeychainPlugin())
         bridge?.registerPluginInstance(QrScannerPlugin())
         bridge?.registerPluginInstance(DeviceCheckPlugin())
+        bridge?.registerPluginInstance(WakeOnLanPlugin())
     }
 }

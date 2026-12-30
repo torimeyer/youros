@@ -2,9 +2,16 @@ import { Capacitor } from '@capacitor/core'
 import { keychainDelete, keychainGet, keychainSet } from './nativeBridge'
 
 export const KEYCHAIN_PAIRING_KEY = 'youros_native_pairing_v1'
+export const MAC_WAKE_INFO_STORAGE_PREFIX = 'youros_mac_wake_info:'
 const LEGACY_KEYCHAIN_ORIGIN_KEY = 'youros_server_origin'
 const LEGACY_KEYCHAIN_BEARER_TOKEN_KEY = 'youros_bearer_token'
 const LEGACY_KEYCHAIN_SESSION_TOKEN_KEY = 'youros_session_token'
+
+export interface MacWakeInfo {
+  macAddress: string
+  broadcastAddress?: string | null
+  ipAddress?: string | null
+}
 
 export type MacOriginValidationResult =
   | { ok: true; origin: string; host: string; isTailscaleHost: boolean }
@@ -367,6 +374,7 @@ export async function saveNativePairing(origin: string, token: string): Promise<
 }
 
 export async function clearNativePairing(): Promise<void> {
+  const previousOrigin = cachedOrigin
   const results = await Promise.allSettled([
     keychainDelete(KEYCHAIN_PAIRING_KEY),
     keychainDelete(LEGACY_KEYCHAIN_ORIGIN_KEY),
@@ -375,6 +383,8 @@ export async function clearNativePairing(): Promise<void> {
   ])
   cachedOrigin = null
   cachedToken = null
+  clearMacWakeInfo(previousOrigin)
+  clearMacWakeInfo()
   bumpSessionEpoch()
 
   const failures = results.filter(
@@ -390,6 +400,92 @@ export async function clearNativePairing(): Promise<void> {
     throw firstReason instanceof Error ? firstReason : new Error(message)
   }
   lastKeychainError = null
+}
+
+function normalizeWakeOriginKey(origin: string): string | null {
+  if (typeof origin !== 'string') return null
+  const trimmed = origin.trim().replace(/\/+$/, '').toLowerCase()
+  return trimmed ? `${MAC_WAKE_INFO_STORAGE_PREFIX}${trimmed}` : null
+}
+
+function isValidMacAddress(value: string): boolean {
+  return /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value)
+}
+
+export function saveMacWakeInfo(origin: string, info: MacWakeInfo): void {
+  const key = normalizeWakeOriginKey(origin)
+  if (!key) return
+  const macAddress = typeof info?.macAddress === 'string' ? info.macAddress.trim().toLowerCase() : ''
+  if (!isValidMacAddress(macAddress)) return
+  const rawBroadcast =
+    typeof info?.broadcastAddress === 'string' ? info.broadcastAddress.trim() : ''
+  const broadcastAddress = isIpv4Literal(rawBroadcast) ? rawBroadcast : null
+  const rawIp = typeof info?.ipAddress === 'string' ? info.ipAddress.trim() : ''
+  const ipAddress = isIpv4Literal(rawIp) ? rawIp : null
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          macAddress,
+          broadcastAddress,
+          ...(ipAddress ? { ipAddress } : {}),
+        }),
+      )
+    }
+  } catch {
+    // Ignore storage errors in private or restricted contexts.
+  }
+}
+
+export function getMacWakeInfo(origin: string): MacWakeInfo | null {
+  const key = normalizeWakeOriginKey(origin)
+  if (!key) return null
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const macAddress =
+      typeof parsed.macAddress === 'string' ? parsed.macAddress.trim().toLowerCase() : ''
+    if (!isValidMacAddress(macAddress)) return null
+    const rawBroadcast =
+      typeof parsed.broadcastAddress === 'string' ? parsed.broadcastAddress.trim() : ''
+    const broadcastAddress = isIpv4Literal(rawBroadcast) ? rawBroadcast : null
+    const rawIp = typeof parsed.ipAddress === 'string' ? parsed.ipAddress.trim() : ''
+    const ipAddress = isIpv4Literal(rawIp) ? rawIp : null
+    return ipAddress
+      ? { macAddress, broadcastAddress, ipAddress }
+      : { macAddress, broadcastAddress }
+  } catch {
+    return null
+  }
+}
+
+export function clearMacWakeInfo(origin?: string | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    if (origin) {
+      const key = normalizeWakeOriginKey(origin)
+      if (key) {
+        window.localStorage.removeItem(key)
+      }
+      return
+    }
+    const keysToRemove: string[] = []
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i)
+      if (k && k.startsWith(MAC_WAKE_INFO_STORAGE_PREFIX)) {
+        keysToRemove.push(k)
+      }
+    }
+    for (const k of keysToRemove) {
+      window.localStorage.removeItem(k)
+    }
+  } catch {
+    // Ignore storage errors in private or restricted contexts.
+  }
 }
 
 export function resetNativeAuthForTests(): void {

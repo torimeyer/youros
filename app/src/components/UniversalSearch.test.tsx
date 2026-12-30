@@ -64,11 +64,11 @@ describe('UniversalSearch', () => {
     expect(screen.getByTestId('universal-search-input')).toBeInTheDocument()
   })
 
-  it('surfaces matching agent templates (e.g. Roadmap) when searching', async () => {
+  it('finds agents by what they do', async () => {
     renderSearch(true)
     const input = screen.getByTestId('universal-search-input')
-    fireEvent.change(input, { target: { value: 'roadmap' } })
-    expect(await screen.findByTestId('template-item-roadmap')).toBeInTheDocument()
+    fireEvent.change(input, { target: { value: 'nudges' } })
+    expect(await screen.findByText('Follow Up for Me')).toBeInTheDocument()
   })
 
   it('calls onClose when Escape is pressed', () => {

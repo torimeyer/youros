@@ -10,17 +10,19 @@ from contextvars import ContextVar
 import ipaddress
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
 import subprocess
 from pathlib import Path, PurePosixPath
-from typing import Any, Optional
+from typing import Any, Awaitable, Optional
 from urllib.parse import quote_plus, urljoin, urlparse
 
 import httpx
 
 from services.ostk import ostk
+from services.tool_approvals import Worked
 
 from config import PROJECT_ROOT
 from services.youros_paths import youros_home
@@ -28,23 +30,48 @@ from services.youros_paths import youros_home
 WORKSPACE = PROJECT_ROOT
 COMMAND_TIMEOUT = 120  # seconds, for commands nobody had to approve
 APPROVED_COMMAND_TIMEOUT = 45 * 60  # an approved app build can take a while
+_COMMIT_TIMEOUT = 10 * 60  # a project may run its tests before a commit
+_STOP_GRACE = 3  # seconds to tidy up before being stopped for good
 _OUTPUT_HEAD = 6_000
 _OUTPUT_TAIL = 24_000
 
 
-def _command_folder() -> Path:
-    """Where commands run and searches start.
+# Set while an approved action runs: the project it was shown with. Switching
+# projects between asking and approving must not move the action.
+_approved_folder: ContextVar[Optional[Path]] = ContextVar("_approved_folder", default=None)
+
+
+def _project_folder(folder: Path) -> Path:
+    """``folder``, or the active project when ``folder`` is the installed app.
 
     The installed app must never treat its own program folder as the
-    person's project, so it uses the active project instead.
+    person's project. Writing there would also break the app's signature.
     """
     from services.app_paths import is_inside_app_bundle
 
-    if not is_inside_app_bundle(WORKSPACE):
-        return Path(WORKSPACE)
+    approved = _approved_folder.get()
+    if approved is not None:
+        return approved
+    if not is_inside_app_bundle(folder):
+        return Path(folder)
     from config import get_active_repo_path
 
     return Path(get_active_repo_path())
+
+
+def _command_folder() -> Path:
+    """Where commands run and searches start."""
+    return _project_folder(WORKSPACE)
+
+
+def _workspace_root() -> Path:
+    """The folder file tools may read and write.
+
+    Reads config.PROJECT_ROOT at call time so monkeypatching in tests works.
+    """
+    import config as _cfg
+
+    return _project_folder(_cfg.PROJECT_ROOT).resolve()
 
 
 class _BoundedOutput:
@@ -71,17 +98,71 @@ class _BoundedOutput:
         return self.head.decode(errors="replace") + middle + self.tail.decode(errors="replace")
 
 
-def _stop_command(proc: Any) -> None:
-    """Stop a command and everything it started."""
+async def _stop_command(proc: Any) -> None:
+    """Stop a command and everything it started.
+
+    It gets a moment to tidy up first, so git and build tools do not leave
+    lock files behind.
+    """
     import signal
 
-    try:
-        if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
+    def _send(sig: int) -> None:
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    if os.name != "posix":
+        try:
             proc.kill()
-    except (ProcessLookupError, PermissionError):
+        except ProcessLookupError:
+            pass
+        return
+    _send(signal.SIGTERM)
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=_STOP_GRACE)
+    except asyncio.TimeoutError:
         pass
+    finally:
+        # Also reaches anything the command left running behind it.
+        _send(signal.SIGKILL)
+
+
+# Runs after an approved command. pipefail makes "build | tail" report the
+# build's failure. It also makes "log | head" report 141, because head stops
+# reading. Those two are told apart here by looking at every part of the pipe.
+_PIPE_CHECK = """
+
+__youros_code=$? __youros_parts=("${PIPESTATUS[@]}")
+if [ "$__youros_code" -eq 141 ]; then
+  for __youros_part in "${__youros_parts[@]}"; do
+    if [ "$__youros_part" -ne 0 ] && [ "$__youros_part" -ne 141 ]; then exit "$__youros_part"; fi
+  done
+  if [ "$__youros_part" -eq 0 ] && [ "$YOUROS_ONE_PIPE" = 1 ]; then
+    echo "Note: the output was cut short on purpose, so an earlier part of this command may not have finished." >&2
+    exit 0
+  fi
+fi
+exit "$__youros_code"
+"""
+
+
+def _ends_in_its_only_pipe(command: str) -> bool:
+    """True when nothing after the first pipe could have been skipped.
+
+    In "log | head && deploy" a cut-short log skips the deploy, so that must
+    not count as success. The last part must also be one that is known to stop
+    reading early. Anything unclear counts as False.
+    """
+    steps = re.split(r"&&|\|\||[;&\n]", command.strip())
+    if any("|" in step for step in steps[:-1]):
+        return False
+    reader = steps[-1].rsplit("|", 1)[-1].split()
+    if not reader:
+        return False
+    if reader[0] == "head":
+        return True
+    return reader[0] == "grep" and any(re.fullmatch(r"-[a-zA-Z]*[qm]\d*|--quiet|--max-count.*", a) for a in reader[1:])
 
 
 async def _finish_command(proc: Any, timeout: float) -> str:
@@ -102,10 +183,10 @@ async def _finish_command(proc: Any, timeout: float) -> str:
         code = await asyncio.wait_for(_all(), timeout=timeout)
     except asyncio.TimeoutError:
         timed_out = True
-        _stop_command(proc)
+        await _stop_command(proc)
         await proc.wait()
     except asyncio.CancelledError:
-        _stop_command(proc)
+        await _stop_command(proc)
         raise
     parts = [text for text in (out.text(),) if text]
     if errors := err.text():
@@ -113,8 +194,7 @@ async def _finish_command(proc: Any, timeout: float) -> str:
     if timed_out:
         parts.append(f"Command timed out after {int(timeout)} seconds")
     else:
-        # With pipefail, "command | head" ends as 141 when head has enough.
-        parts.append(f"Exit code: {0 if code == 141 else code}")
+        parts.append(f"Exit code: {code}")
     return "\n".join(parts)
 
 # Tools that mutate files, workspace state, external services, background tasks,
@@ -245,10 +325,8 @@ def _safe_path(raw_path: str) -> Path:
     """Resolve a path and ensure it stays within the workspace.
 
     Raises ValueError if the resolved path escapes the workspace.
-    Uses config.PROJECT_ROOT at call time so monkeypatching in tests works.
     """
-    import config as _cfg
-    workspace_resolved = Path(_cfg.PROJECT_ROOT).resolve()
+    workspace_resolved = _workspace_root()
     candidate = Path(raw_path).expanduser()
     if candidate.is_absolute():
         resolved = candidate.resolve()
@@ -286,7 +364,7 @@ def _allowed_read_roots() -> list[Path]:
     import config as _cfg
     home_dir = youros_home().resolve()
     roots = [
-        Path(_cfg.PROJECT_ROOT).resolve(),
+        _workspace_root(),
         (home_dir / "specs").resolve(),
         (home_dir / "drafts").resolve(),
         (home_dir / "files").resolve(),
@@ -311,7 +389,7 @@ def _safe_read_path(raw_path: str) -> Path:
     if not stripped:
         raise ValueError("Path cannot be empty")
 
-    workspace_resolved = Path(_cfg.PROJECT_ROOT).resolve()
+    workspace_resolved = _workspace_root()
     raw_candidate = Path(stripped).expanduser()
     resolved = (
         raw_candidate.resolve()
@@ -344,8 +422,6 @@ def _is_safe_readonly_arg(arg: str) -> bool:
     outside the workspace or at a secret: ~ paths, absolute paths outside the
     workspace, ``..`` escapes, and secret names (also after ``rev:`` in
     ``git show HEAD:.env``)."""
-    import config as _cfg
-
     value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
     if arg.startswith("-") and "=" not in arg:
         return True
@@ -358,7 +434,7 @@ def _is_safe_readonly_arg(arg: str) -> bool:
         return True
     if _is_secret_path(Path(path_part)):
         return False
-    workspace = Path(_cfg.PROJECT_ROOT).resolve()
+    workspace = _workspace_root()
     candidate = Path(path_part)
     resolved = candidate.resolve() if candidate.is_absolute() else (workspace / candidate).resolve()
     if not resolved.is_relative_to(workspace):
@@ -1250,7 +1326,24 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 # ---- Tool execution ----
 
 async def execute_tool(name: str, input_data: dict[str, Any]) -> str:
-    """Execute a tool call and return the result as a string."""
+    """Execute a tool call and return the result as a string.
+
+    An approved action runs in the project it was approved for, even when a
+    different project is open by now.
+    """
+    from services import tool_approvals
+
+    folder = tool_approvals.approved_folder(str(input_data.get("approval_id") or ""))
+    if folder and not Path(folder).is_dir():
+        return f"Error: nothing was changed. The project folder this was approved for is gone: {folder}"
+    token = _approved_folder.set(Path(folder) if folder else None)
+    try:
+        return await _execute_tool(name, input_data)
+    finally:
+        _approved_folder.reset(token)
+
+
+async def _execute_tool(name: str, input_data: dict[str, Any]) -> str:
     from services.remote_access import remote_tools_allowed
 
     if not remote_tools_allowed():
@@ -1481,6 +1574,7 @@ async def _write_file(path: str, content: str, approval_id: str = "") -> str:
                 "write_file",
                 write_args,
                 f"writing {len(content)} characters to `{path}`",
+                folder=_workspace_root(),
             )
         if not tool_approvals.consume(approval_id, "write_file", write_args):
             return (
@@ -1496,7 +1590,7 @@ async def _write_file(path: str, content: str, approval_id: str = "") -> str:
         record_active_write(str(safe), before_text, content)
     except Exception:
         pass
-    return f"Wrote {len(content)} characters to {safe}"
+    return Worked(f"Wrote {len(content)} characters to {safe}")
 
 
 async def _edit_file(
@@ -1519,7 +1613,7 @@ async def _edit_file(
 
         edit_args = {"path": path, "old_text": old_text, "new_text": new_text}
         if not approval_id:
-            return _approval_preview("edit_file", edit_args, f"editing `{path}`")
+            return _approval_preview("edit_file", edit_args, f"editing `{path}`", folder=_workspace_root())
         if not tool_approvals.consume(approval_id, "edit_file", edit_args):
             return (
                 "Error: editing this file was not approved in the app, or the approval expired, was already used, "
@@ -1539,11 +1633,17 @@ async def _edit_file(
         record_active_write(str(safe), content, new_content)
     except Exception:
         pass
-    return f"Edited {safe}"
+    return Worked(f"Edited {safe}")
 
 
-def _approval_preview(tool: str, args: dict[str, Any], summary: str, *, purpose: str = "") -> str:
-    """Register a pending action and return the preview text with its approval id."""
+def _approval_preview(
+    tool: str, args: dict[str, Any], summary: str, *, purpose: str = "", folder: Optional[Path] = None
+) -> str:
+    """Register a pending action and return the preview text with its approval id.
+
+    ``folder`` is the project the action belongs to. It is shown to the person
+    and used when the action runs, whichever project is open by then.
+    """
     from services import tool_approvals
 
     chat_id: str | None = None
@@ -1556,11 +1656,15 @@ def _approval_preview(tool: str, args: dict[str, Any], summary: str, *, purpose:
     except Exception:
         chat_id = None
 
-    approval_id = tool_approvals.request_approval(tool, args, chat_id=chat_id, purpose=purpose)
+    approval_id = tool_approvals.request_approval(
+        tool, args, chat_id=chat_id, purpose=purpose, folder=str(folder or "")
+    )
+    where = f"Project folder: {tool_approvals.folder_label(str(folder))}\n" if folder else ""
     return (
         f"Approval required before {summary}\n"
         f"approval_id: {approval_id}\n"
         f"[approval_required tool={tool} approval_id={approval_id}]\n"
+        f"{where}"
         "The app is showing the user an Approve button for this exact action. "
         f"Only after the user approves it in the app, call {tool} again with the same arguments "
         f"and approval_id={approval_id}. A yes typed in chat is not approval."
@@ -1575,7 +1679,7 @@ async def _run_command(command: str, approval_id: str = "", purpose: str = "") -
     if not readonly:
         if not approval_id:
             return _approval_preview(
-                "run_command", args, f"running shell command: `{command}`", purpose=purpose
+                "run_command", args, f"running shell command: `{command}`", purpose=purpose, folder=_command_folder()
             )
         if not tool_approvals.consume(approval_id, "run_command", args):
             return (
@@ -1583,6 +1687,9 @@ async def _run_command(command: str, approval_id: str = "", purpose: str = "") -
                 "or was for a different command. Call run_command without approval_id to ask again."
             )
     spawn: dict[str, Any] = {
+        # Nobody can type an answer here. A command that asks a question gets
+        # "no answer" at once instead of waiting until it runs out of time.
+        "stdin": asyncio.subprocess.DEVNULL,
         "stdout": asyncio.subprocess.PIPE,
         "stderr": asyncio.subprocess.PIPE,
         "cwd": str(_command_folder()),
@@ -1595,8 +1702,11 @@ async def _run_command(command: str, approval_id: str = "", purpose: str = "") -
         return await _finish_command(proc, COMMAND_TIMEOUT)
     bash = shutil.which("bash") if os.name == "posix" else None
     if bash:
-        # pipefail: "build | tail" must report the build's failure, not tail's success.
-        proc = await asyncio.create_subprocess_exec(bash, "-o", "pipefail", "-c", command, **spawn)
+        one_pipe = "1" if _ends_in_its_only_pipe(command) else "0"
+        proc = await asyncio.create_subprocess_exec(
+            bash, "-o", "pipefail", "-c", command + _PIPE_CHECK, **spawn,
+            env={**os.environ, "YOUROS_ONE_PIPE": one_pipe},
+        )
     else:
         proc = await asyncio.create_subprocess_shell(command, **spawn)
     return await _finish_command(proc, APPROVED_COMMAND_TIMEOUT)
@@ -1675,11 +1785,7 @@ async def _semantic_search(query: str, scope: str = "code", limit: int = 20) -> 
         return raw or f"No semantic search results for: {query}"
     except Exception:
         # ostk unavailable, fall back to literal grep so the tool still works.
-        # Re-read config.PROJECT_ROOT at call time so monkeypatching in tests
-        # (and future runtime root changes) takes effect instead of using the
-        # module-level WORKSPACE constant that was captured at import time.
-        import config as _cfg
-        return await _search_files(query, str(_cfg.PROJECT_ROOT))
+        return await _search_files(query, str(_workspace_root()))
 
 
 async def _list_tasks() -> str:
@@ -2296,35 +2402,100 @@ async def _git_commit(message: str, approval_id: str = "") -> str:
                 "git_commit",
                 commit_args,
                 f"creating git commit: `{message}`",
+                folder=_command_folder(),
             )
         if not tool_approvals.consume(approval_id, "git_commit", commit_args):
             return (
                 "Error: this git commit was not approved in the app, or the approval expired, was already used, "
                 "or was for a different commit message. Call git_commit without approval_id to ask again."
             )
-    try:
-        # Stage all changes
-        add_proc = await asyncio.create_subprocess_exec(
-            "git", "add", "-A",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=str(_command_folder()),
-        )
-        await asyncio.wait_for(add_proc.communicate(), timeout=10)
+    return await _commit_everything(message)
 
-        # Commit
-        proc = await asyncio.create_subprocess_exec(
-            "git", "commit", "-m", message,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=str(_command_folder()),
-        )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
-        result = stdout.decode().strip()
-        if proc.returncode != 0:
-            err = stderr.decode().strip()
+
+async def _git(*args: str, timeout: float) -> tuple[int, str, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "git", *args,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        cwd=str(_command_folder()), start_new_session=os.name == "posix",
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        await _stop_command(proc)
+        raise
+    return proc.returncode or 0, out.decode(errors="replace").strip(), err.decode(errors="replace").strip()
+
+
+def _as_git_saves(message: str) -> str:
+    """Git trims line ends and squeezes empty lines when it saves a message."""
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in message.splitlines())).strip()
+
+
+async def _commit_with(message: str, files: str, since: str) -> str:
+    """The commit of exactly these files with this message, made after ``since``.
+
+    Several agents can commit to one project, even with the same words, so
+    neither a changed history nor the message alone says whose commit it was.
+    """
+    span = f"{since}..HEAD" if since else "HEAD"
+    code, out, _ = await _git("log", span, "--format=%H%x00%T%x00%B%x01", timeout=10)
+    if code != 0:
+        raise RuntimeError("could not read the history")
+    for entry in out.split("\x01"):
+        sha, tree, text = (entry.strip().split("\x00", 2) + ["", ""])[:3]
+        if tree == files and _as_git_saves(text) == _as_git_saves(message):
+            return sha
+    return ""
+
+
+async def _commit_everything(message: str) -> str:
+    """Commit, and say what git really did.
+
+    A project's own checks run around a commit and can take minutes. When that
+    is stopped, or takes too long, the commit may or may not exist, so look.
+    """
+    async def head() -> str:
+        code, sha, _ = await _git("rev-parse", "--verify", "-q", "HEAD", timeout=10)
+        return sha if code == 0 else ""
+
+    try:
+        code, _, err = await _git("add", "-A", timeout=COMMAND_TIMEOUT)
+        if code != 0:
             return f"Commit failed: {err}"
-        return result
+        before = await head()
+        tree_code, tree_out, _ = await _git("write-tree", timeout=COMMAND_TIMEOUT)
+        files = tree_out if tree_code == 0 else ""
+    except asyncio.TimeoutError:
+        return "Commit failed: git took too long to look at the changes. Nothing was committed."
     except Exception as e:
         return f"Git commit failed: {e}"
+    try:
+        code, out, err = await _git("commit", "-m", message, timeout=_COMMIT_TIMEOUT)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as why:
+        stopped = isinstance(why, asyncio.CancelledError)
+        unsure = "Could not confirm whether the commit was made. Look at the project's history before trying again."
+        try:
+            after = await head()
+            mine = await _commit_with(message, files, before) if files and after != before else ""
+        except Exception:
+            after, mine = "unknown", ""
+        if mine:
+            if stopped:
+                await _then_stop(f"The commit was made before you stopped: {message}")
+            return Worked(f"[{mine[:8]}] {message}\nThe commit was made. What the project runs after a commit was stopped.")
+        if after != before:
+            # Something else changed the history meanwhile, such as another agent.
+            if stopped:
+                await _then_stop(unsure)
+            return unsure
+        if stopped:
+            raise
+        return f"Commit failed: the project's checks ran longer than {_COMMIT_TIMEOUT // 60} minutes. Nothing was committed."
+    except Exception as e:
+        return f"Git commit failed: {e}"
+    if code != 0:
+        return f"Commit failed: {err or (out.splitlines() or [''])[-1]}"
+    return Worked(out)
 
 
 async def _check_agents() -> str:
@@ -2471,6 +2642,59 @@ async def _create_calendar_event(
         return f"Could not create the calendar event: {exc}"
 
 
+async def _see_through(work: Awaitable[Any]) -> tuple[Any, Optional[Exception], bool]:
+    """Finish something that cannot be taken back once it started.
+
+    Stop only ends the waiting. The email would still go out, and the person
+    would be told it was stopped and send it again. So wait for what really
+    happened: the result, the error if it failed, and whether Stop was pressed
+    meanwhile. A failure must not hide the Stop, or the next step would start.
+    """
+    task = asyncio.ensure_future(work)
+    stopped = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled():
+                raise
+            stopped = True
+        except Exception:
+            break
+    error = task.exception()
+    if error is not None and not isinstance(error, Exception):
+        raise error
+    return (None if error else task.result()), error, stopped
+
+
+async def _then_stop(said: str) -> None:
+    """Let a Stop that had to wait take effect now.
+
+    Seeing something through swallows the Stop. An approved action on its own
+    just reports what happened. Inside a chat reply there is more to come, so
+    say what was done, where the person will see it, and stop the reply.
+    """
+    from services import tool_approvals
+
+    if tool_approvals.runs_by_itself():
+        return
+    screen = current_ws.get()
+    if screen is not None:
+        try:
+            await screen.send_json({"type": "token", "data": f"\n\n{said}"})
+        except Exception:
+            pass
+    raise asyncio.CancelledError
+
+
+def _surely_not_sent(exc: Exception) -> bool:
+    """True when Gmail said no, or was never reached. A broken connection proves nothing."""
+    status = getattr(getattr(exc, "resp", None), "status", None)
+    return (status is not None and int(status) < 500) or isinstance(exc, (ConnectionRefusedError, socket.gaierror)) or (
+        type(exc).__name__ in ("ServerNotFoundError", "RefreshError")
+    )
+
+
 async def _send_email(to: str, subject: str, body: str, approval_id: str = "") -> str:
     """Preview or send a new email via the user's connected Gmail account."""
     try:
@@ -2527,7 +2751,21 @@ async def _send_email(to: str, subject: str, body: str, approval_id: str = "") -
                 .execute()
             )
 
-        sent = await asyncio.get_event_loop().run_in_executor(None, _send_sync)
+        _, error, stopped = await _see_through(asyncio.get_running_loop().run_in_executor(None, _send_sync))
+        said = f"The email to {to} was sent before you stopped."
+        if error is not None:
+            if _surely_not_sent(error):
+                if stopped:
+                    await _then_stop(f"The email to {to} was not sent.")
+                raise error
+            said = (
+                f"Could not confirm whether the email to {to} was sent. "
+                "Look in your Sent folder before sending it again."
+            )
+        if stopped:
+            await _then_stop(said)
+        if error is not None:
+            return said
 
         # Invalidate inbox cache so the sent message shows up.
         try:
@@ -2536,7 +2774,7 @@ async def _send_email(to: str, subject: str, body: str, approval_id: str = "") -
         except Exception:
             pass
 
-        return f"Email sent to {to} with subject \"{subject}\"."
+        return Worked(f"Email sent to {to} with subject \"{subject}\".")
     except Exception as exc:
         return f"Could not send email: {exc}"
 
@@ -2621,23 +2859,28 @@ async def _delete_emails(
 
         succeeded: list[str] = []
         failed: list[tuple[str, str]] = []
+        stopped = False
         for message_id in clean_ids:
-            try:
-                if permanent:
-                    await gmail_service.permanent_delete_message(message_id)
-                else:
-                    await gmail_service.trash_message(message_id)
+            act = gmail_service.permanent_delete_message if permanent else gmail_service.trash_message
+            _, error, stopped = await _see_through(act(message_id))
+            if error is None:
                 succeeded.append(message_id)
-            except Exception as exc:
-                failed.append((message_id, str(exc)))
+            else:
+                failed.append((message_id, str(error) or type(error).__name__))
+            if stopped:
+                done = len(succeeded) + len(failed)
+                failed.extend((left, "you stopped it") for left in clean_ids[done:])
+                break
 
         verb = "permanently deleted" if permanent else "moved to Trash"
-        parts = [f"{len(succeeded)} messages {verb}."]
-        if failed:
-            parts.append(f"{len(failed)} failed:")
-            for message_id, reason in failed:
-                parts.append(f"- {message_id}: {reason}")
-        return "\n".join(parts)
+        if stopped:
+            await _then_stop(f"{len(succeeded)} of {len(clean_ids)} emails were {verb} before you stopped.")
+        if not failed:
+            return Worked(f"{len(succeeded)} messages {verb}.")
+        return "\n".join([
+            f"{len(succeeded)} of {len(clean_ids)} messages {verb}. {len(failed)} failed:",
+            *(f"- {message_id}: {reason}" for message_id, reason in failed),
+        ])
     except Exception as exc:
         return f"Could not delete emails: {exc}"
 
@@ -2858,6 +3101,7 @@ async def _chat_monitor(input_data: dict[str, Any]) -> str:
             "chat_monitor",
             monitor_args,
             f"running background monitor `{command}` (label: {label}, pattern: `{pattern}`)",
+            folder=_command_folder(),
         )
     if not tool_approvals.consume(approval_id, "chat_monitor", monitor_args):
         return (
@@ -2879,6 +3123,7 @@ async def _chat_monitor(input_data: dict[str, Any]) -> str:
         pattern=pattern,
         timeout_s=timeout_s,
         created_at=now,
+        folder=str(_command_folder()),
     )
     parked_tasks_store.park(task)
 
@@ -3094,7 +3339,7 @@ async def _delegate_to_model(
     if proxy_ws.errors:
         return f"Delegated model error: {'; '.join(proxy_ws.errors)}"
     final_output = (proxy_ws.text or result_text or "").strip()
-    return final_output or f"{normalized_target.capitalize()} returned an empty response."
+    return Worked(final_output) if final_output else f"{normalized_target.capitalize()} returned an empty response."
 
 
 async def _secret_proxy_request(

@@ -43,6 +43,7 @@ class ParkedTask:
     timeout_s: float             # monitor: max wait; default 900
     created_at: float
     cancelled: bool = False
+    folder: str = ""             # monitor: project folder it was approved for
 
 
 class ParkedTasksStore:
@@ -118,6 +119,7 @@ class ParkedTasksStore:
                 task.command or "true",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
+                cwd=task.folder or None,
             )
             while True:
                 remaining = deadline - time.time()

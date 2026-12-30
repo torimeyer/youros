@@ -6,11 +6,15 @@ import os
 import re
 import time
 import uuid
+from collections import OrderedDict, deque
+from contextlib import asynccontextmanager, nullcontext
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 
 from services import ai_models, chat_place, chat_revision
 from services.chat_history_store import chat_history_store
@@ -914,6 +918,7 @@ async def call_model(
     tab_id: str = "",
     claude_tier: str = "",
     plan_mode: bool = False,
+    force_plan_mode: bool = False,
     gemini_pathway: Optional[str] = None,
     claude_pathway: Optional[str] = None,
     model_id: Optional[str] = None,
@@ -999,7 +1004,7 @@ async def call_model(
         elif plan_mode and provider in ("claude", "codex", "gemini"):
             from services.plan_mode_store import extract_plan, is_trivial, plan_mode_store
 
-            if not is_trivial(last_user):
+            if force_plan_mode or not is_trivial(last_user):
                 plan_messages = _append_plan_mode_instruction(messages)
                 plan_ws = _PlanCaptureWS(websocket)
                 if provider == "claude":
@@ -1038,11 +1043,19 @@ async def call_model(
                 raw_plan_text = plan_ws.text or raw_plan_reply or ""
                 plan_text = extract_plan(raw_plan_text) or raw_plan_text.strip()
                 plan_id = str(uuid.uuid4())
+                effective_model_id = (
+                    model_id
+                    if isinstance(model_id, str) and model_id.strip()
+                    else _resolve_ws_model_id(None, provider)
+                )
                 plan_mode_store.store(
                     plan_id=plan_id,
                     messages=original_messages,
                     tab_id=tab_id,
                     model=provider,
+                    plan=plan_text,
+                    model_id=effective_model_id,
+                    claude_tier=claude_tier,
                 )
                 await websocket.send_json({
                     "type": "plan_banner",
@@ -1179,7 +1192,32 @@ async def delete_chat_history_tab(tab_id: str):
 
 @router.delete("/api/chat/history")
 async def clear_chat_history():
-    """Clear all saved chat tabs."""
+    """Clear all saved chat tabs after stopping any in-flight replies."""
+    active_turns: list[_RunningTurn] = []
+    seen_tasks: set[int] = set()
+    for turn in list(_running_turns.values()) + list(_turns_by_reply.values()):
+        tid = id(turn.task)
+        if tid in seen_tasks:
+            continue
+        seen_tasks.add(tid)
+        turn.stop_requested = True
+        turn.skip_persist = True
+        active_turns.append(turn)
+        if not turn.task.done():
+            turn.task.cancel()
+    for _ws, queued in list(_not_started):
+        queued.clear()
+    if active_turns:
+        await asyncio.gather(
+            *(turn.task for turn in active_turns if not turn.task.done()),
+            return_exceptions=True,
+        )
+    from services.plan_mode_store import plan_mode_store
+
+    _turns_by_reply.clear()
+    _running_turns.clear()
+    _SEEN_REPLY_IDS.clear()
+    plan_mode_store.clear()
     chat_history_store.clear()
     for path in plan_path("chat", "").parents[1].glob("*/task.md"):
         path.unlink(missing_ok=True)
@@ -1780,34 +1818,177 @@ class _RunningTurn:
     # Group replies stream several bubbles at once and cannot be replayed as one.
     can_rejoin: bool
     stop_requested: bool = False
+    save_tab_id: str = ""
+    skip_persist: bool = False
 
 
 # tab id -> the reply in progress. A phone that lost its connection finds its
 # reply here again, and Stop works from whichever connection sends it.
 _running_turns: dict[str, _RunningTurn] = {}
 
+# reply id -> the same, and also replies still waiting in line. Stop names the
+# reply it means, so a late one can never stop the reply after it.
+_turns_by_reply: dict[str, _RunningTurn] = {}
+
+# Every open connection and the questions it has not started yet. One window
+# has one connection, so a second chat's question can wait here.
+_not_started: list[tuple[WebSocket, deque[dict]]] = []
+
+# Bounded map of seen assistant_message_id -> "running" | "done" so reconnect
+# retries or duplicate sends never execute the same turn twice.
+_SEEN_REPLY_IDS_MAX = 500
+_SEEN_REPLY_IDS: OrderedDict[str, str] = OrderedDict()
+
+
+def _set_seen_reply_state(reply_id: str, state: str) -> None:
+    if not reply_id:
+        return
+    _SEEN_REPLY_IDS[reply_id] = state
+    _SEEN_REPLY_IDS.move_to_end(reply_id)
+    while len(_SEEN_REPLY_IDS) > _SEEN_REPLY_IDS_MAX:
+        _SEEN_REPLY_IDS.popitem(last=False)
+
+
+def _wants_a_reply(item: dict) -> bool:
+    """True for a question, and for a plan that was approved or sent back."""
+    return bool(item.get("messages")) or item.get("type") in ("plan_confirm", "plan_revise")
+
+
+def _find_not_started(message_id: str) -> Optional[tuple[WebSocket, deque[dict], dict]]:
+    for websocket, queued in _not_started:
+        for item in queued:
+            if _wants_a_reply(item) and item.get("assistant_message_id") == message_id:
+                return websocket, queued, item
+    return None
+
+
+# tab id -> whose turn it is. Replies in one chat run one at a time, in the
+# order they arrived, whichever device they came from.
+_chat_lines: dict[str, tuple[asyncio.Lock, int]] = {}
+
+
+@asynccontextmanager
+async def _next_in_line(tab_id: str):
+    """Wait for this chat's earlier replies to finish."""
+    lock, waiting = _chat_lines.get(tab_id) or (asyncio.Lock(), 0)
+    _chat_lines[tab_id] = (lock, waiting + 1)
+    try:
+        async with lock:
+            yield
+    finally:
+        lock, waiting = _chat_lines[tab_id]
+        if waiting > 1:
+            _chat_lines[tab_id] = (lock, waiting - 1)
+        else:
+            del _chat_lines[tab_id]
+
+
+_HAND_OVER_LIMIT = 10  # seconds for a new connection to take the reply so far
+_WATCHER_LIMIT = 2  # a second screen this slow is dropped, not waited for
+
+
+def _turn_matches_reply(turn: _RunningTurn, message_id: str) -> bool:
+    return bool(
+        turn.message_id
+        and (turn.message_id == message_id or message_id.startswith(f"{turn.message_id}-"))
+    )
+
+
+def _find_running_turn(tab_id: str, message_id: str) -> Optional[_RunningTurn]:
+    """Find a running turn by reply ID even if tab_id changed, falling back to tab_id."""
+    tab_turn = _running_turns.get(tab_id) if tab_id else None
+    if message_id:
+        if tab_turn is not None and _turn_matches_reply(tab_turn, message_id):
+            return tab_turn
+        for turn in _running_turns.values():
+            if _turn_matches_reply(turn, message_id):
+                return turn
+    return tab_turn
+
 
 async def _rejoin_turn(websocket: WebSocket, tab_id: str, message_id: str) -> None:
     """Point a reply in progress at a new connection, or say it is over."""
-    turn = _running_turns.get(tab_id)
+    turn = _find_running_turn(tab_id, message_id)
+    if _find_not_started(message_id) is not None:
+        # Its turn has not come yet, so there is nothing to join. Ask again soon.
+        await websocket.send_json({
+            "type": "rejoin", "tab_id": tab_id, "reply_id": message_id,
+            "data": {"running": True, "live": False},
+        })
+        return
     if turn is None or turn.task.done():
-        await websocket.send_json({"type": "rejoin", "tab_id": tab_id, "data": {"running": False}})
+        from services.plan_mode_store import plan_mode_store
+
+        # It may have ended with a plan that nobody was there to see.
+        plan = plan_mode_store.waiting_from(message_id)
+        await websocket.send_json({
+            "type": "rejoin", "tab_id": tab_id, "reply_id": message_id,
+            "data": {"running": False, **({"plan": plan} if plan else {})},
+        })
         return
-    if turn.message_id != message_id or not turn.can_rejoin:
-        await websocket.send_json({"type": "rejoin", "tab_id": tab_id, "data": {"running": True, "live": False}})
+    if tab_id and tab_id != turn.tab_id:
+        turn.save_tab_id = tab_id
+    # If this exact socket is already receiving the live stream (for example,
+    # the frontend rescued a tombstoned tab onto a fresh tab_id while still
+    # connected), updating turn.save_tab_id above is all that is needed; skip
+    # hand_over so we do not re-send collected_text or disrupt the stream.
+    already_delivering = (
+        (websocket is turn.ws._inner and not turn.ws.client_gone)
+        or any(w is websocket for w in turn.ws._also_watching)
+    )
+    if already_delivering:
         return
-    # Send what was written so far, then switch over. Tokens that arrive while
-    # sending are caught by comparing lengths afterwards.
-    sent = turn.ws.collected_text
-    await websocket.send_json({
-        "type": "rejoin",
-        "tab_id": tab_id,
-        "data": {"running": True, "live": True, "message_id": message_id, "text": sent},
-    })
-    missed = turn.ws.collected_text[len(sent):]
-    turn.ws.move_to(websocket)
-    if missed:
-        await websocket.send_json({"type": "token", "tab_id": tab_id, "data": missed})
+    # Once the ending went out there is nothing live to join. The saved reply
+    # is ready a moment later, when the phone asks again.
+    if turn.message_id != message_id or not turn.can_rejoin or turn.ws.terminal_sent:
+        await websocket.send_json({
+            "type": "rejoin", "tab_id": tab_id, "reply_id": message_id,
+            "data": {
+                "running": True, "live": False,
+                # A group reply shows as several bubbles, "a1", "a1-2" and so on.
+                **({"message_id": turn.message_id} if turn.message_id and message_id.startswith(f"{turn.message_id}-") else {}),
+            },
+        })
+        return
+    await turn.ws.hand_over(websocket, message_id, tab_id=tab_id)
+
+
+async def _stop_reply(websocket: WebSocket, tab_id: str, message_id: str) -> None:
+    """Stop this one reply: running, waiting in line, or not started yet.
+
+    When it already ended there is nothing to stop. Another reply may be
+    running in the same chat by now, and nobody asked to stop that one.
+    """
+    turn = _turns_by_reply.get(message_id) if message_id else None
+    if turn is None:
+        candidate = _find_running_turn(tab_id, message_id)
+        if candidate is not None and (not message_id or _turn_matches_reply(candidate, message_id)):
+            turn = candidate
+    if turn is not None and not turn.task.done():
+        # Its own loop reports the stop, on this connection.
+        turn.ws.move_to(websocket)
+        turn.stop_requested = True
+        turn.task.cancel()
+        return
+    screens = [websocket]
+    waiting = _find_not_started(message_id)
+    if waiting is not None:
+        asked_from, queued, item = waiting
+        queued.remove(item)
+        if asked_from is not websocket:
+            screens.append(asked_from)  # it still shows the question as waiting
+    # When another reply is running here, say which. A screen that did not know
+    # shows it again, with a Stop that works, instead of looking finished.
+    other = _running_turns.get(tab_id)
+    carries_on = other and other.message_id and not other.task.done() and not other.stop_requested
+    running = {"still_running": other.message_id} if carries_on else {}
+    for screen in screens:
+        answer = _TerminalTrackingWS(screen, tab_id=tab_id, reply_id=message_id)
+        try:
+            await answer.send_json({"type": "cancelled"})
+            await answer.send_json({"type": "done", "cancelled": True, **running})
+        except Exception:
+            _context_log.debug("A screen left before it heard about the stop", exc_info=True)
 
 
 class _TerminalTrackingWS:
@@ -1826,9 +2007,20 @@ class _TerminalTrackingWS:
     delegated via ``__getattr__``.
     """
 
-    def __init__(self, inner: WebSocket, tab_id: str = "") -> None:
+    def __init__(self, inner: WebSocket, tab_id: str = "", reply_id: str = "") -> None:
         self._inner = inner
+        # Other screens still showing this same reply.
+        self._also_watching: list[WebSocket] = []
+        # Set while the reply is being handed to another connection.
+        self._handing_over: Optional[asyncio.Event] = None
+        # A group reply writes several bubbles, each saved on its own.
+        self._reply_id = reply_id
+        self.bubbles: list[dict] = []
+        self._active_bubble_id: str = ""
         self.terminal_sent: bool = False
+        # How the reply ended: done, stopped or an error. Kept even when no
+        # screen was there to hear it, for the next one that joins.
+        self._ending: Optional[dict] = None
         self._tab_id = tab_id
         self._plan = TaskStream(tab_id) if tab_id else None
         # Set when the client disconnected mid-turn. The turn keeps running
@@ -1839,15 +2031,133 @@ class _TerminalTrackingWS:
         self.collected_tokens: list[str] = []
         # Distinct provider keys observed running tools or delegated steps in this turn.
         self.execution_providers: list[str] = []
+        # Attached _RunningTurn once registered in _run_cancellable_turn.
+        self.turn: Optional[_RunningTurn] = None
 
     @property
     def collected_text(self) -> str:
         return "".join(self.collected_tokens)
 
     def move_to(self, websocket: WebSocket) -> None:
-        """Continue on a new connection after the old one dropped."""
+        """Continue on another connection. A screen that is still there keeps watching."""
+        before = self._inner
+        if websocket is before:
+            self.client_gone = False
+            return
+        still_there = (
+            not self.client_gone
+            and getattr(before, "client_state", None) != WebSocketState.DISCONNECTED
+        )
+        self._also_watching = [w for w in self._also_watching if w is not websocket]
+        if still_there:
+            self._also_watching.append(before)
         self._inner = websocket
         self.client_gone = False
+
+    async def hand_over(self, websocket: WebSocket, message_id: str, tab_id: str = "") -> None:
+        """Show another connection the reply so far, then continue there.
+
+        Anything written meanwhile waits, so no word is lost, repeated or out
+        of order, and a reply that ends right now still ends on the new screen.
+        """
+        while self._handing_over is not None:
+            await self._handing_over.wait()
+        moved = self._handing_over = asyncio.Event()
+        try:
+            await asyncio.wait_for(
+                websocket.send_json({
+                    "type": "rejoin",
+                    "tab_id": tab_id or self._tab_id,
+                    "reply_id": message_id,
+                    "data": {"running": True, "live": True, "message_id": message_id, "text": self.collected_text},
+                }),
+                timeout=_HAND_OVER_LIMIT,
+            )
+            self.move_to(websocket)
+        finally:
+            self._handing_over = None
+            moved.set()
+        if self._ending is not None:
+            # It ended while this connection waited for its turn.
+            await websocket.send_json(self._ending)
+            self.terminal_sent = True
+
+    async def _deliver(self, how: str, data: Any, *, is_text: bool) -> bool:
+        """Send one frame to every screen on this reply. True when one got it."""
+        while self._handing_over is not None:
+            await self._handing_over.wait()
+        got_it = False
+        inner = self._inner
+        # Who should get these words. A screen that joins while they are on
+        # their way already has them, from the reply so far.
+        watching = list(self._also_watching)
+        reached = [inner]
+        try:
+            await getattr(inner, how)(data)
+            got_it = True
+        except Exception:
+            # The connection died before anyone noticed. The reply keeps
+            # going and is saved; only this connection is given up on.
+            if self._inner is inner:
+                self.client_gone = True
+        for screen in watching if is_text else list(self._also_watching):
+            if any(screen is r for r in reached):
+                continue
+            reached.append(screen)
+            try:
+                await asyncio.wait_for(getattr(screen, how)(data), timeout=_WATCHER_LIMIT)
+                got_it = True
+            except Exception:
+                if screen in self._also_watching:
+                    self._also_watching.remove(screen)
+        while not is_text:
+            # Screens can also join while the others are being told. They have
+            # the words so far, but not this.
+            while self._handing_over is not None:
+                await self._handing_over.wait()
+            joined = next(
+                (w for w in (self._inner, *self._also_watching) if not any(w is r for r in reached)), None
+            )
+            if joined is None:
+                break
+            reached.append(joined)
+            try:
+                await asyncio.wait_for(getattr(joined, how)(data), timeout=_HAND_OVER_LIMIT)
+                got_it = True
+            except Exception:
+                if joined is self._inner:
+                    self.client_gone = True
+                else:
+                    self._also_watching = [w for w in self._also_watching if w is not joined]
+        return got_it
+
+    def _collect(self, data: dict, chunk: str) -> None:
+        self.collected_tokens.append(chunk)
+        model = data.get("model")
+        for bubble in reversed(self.bubbles):
+            if bubble["model"] == model or not model:
+                bubble["text"] += chunk
+                break
+
+    def _bubble_id_for(self, data: dict) -> str:
+        model = data.get("model")
+        for bubble in reversed(self.bubbles):
+            if bubble["model"] == model or not model:
+                return bubble.get("id") or self._active_bubble_id
+        return self._active_bubble_id
+
+    def _open_bubble(self, data: dict) -> dict:
+        """Name a group reply's bubble, so every device and the saved copy agree."""
+        info = data.get("data")
+        if not isinstance(info, dict) or not info.get("model"):
+            return data
+        number = len(self.bubbles) + 1
+        bubble_id = ""
+        if self._reply_id:
+            bubble_id = self._reply_id if number == 1 else f"{self._reply_id}-{number}"
+        self.bubbles.append({"model": info["model"], "id": bubble_id, "text": ""})
+        self._active_bubble_id = bubble_id
+        return {**data, "data": {**info, "message_id": bubble_id}} if bubble_id else data
 
     def _record_execution_provider(self, actor: object) -> None:
         if isinstance(actor, str) and actor.strip():
@@ -1861,20 +2171,31 @@ class _TerminalTrackingWS:
                 update = self._plan.consume(data)
                 if update and data.get("type") == "todo-list":
                     data = update
-                elif update and not self.client_gone:
-                    await self._inner.send_json(update)
+                elif update:
+                    if isinstance(update, dict):
+                        if self._tab_id and "tab_id" not in update:
+                            update = {**update, "tab_id": self._tab_id}
+                        if self._reply_id and "reply_id" not in update:
+                            update = {**update, "reply_id": self._reply_id}
+                    await self._deliver("send_json", update, is_text=False)
             except (OSError, ValueError, TypeError):
                 _context_log.warning("Could not update task checklist", exc_info=True)
         # Inject tab_id into every streaming frame so the frontend can filter by tab
         is_terminal = (
             isinstance(data, dict) and data.get("type") in _TERMINAL_FRAME_TYPES
         )
+        msg_type = data.get("type") if isinstance(data, dict) else None
         if isinstance(data, dict):
-            msg_type = data.get("type")
             if msg_type in ("token", "text"):
                 chunk = data.get("data")
                 if isinstance(chunk, str) and chunk:
-                    self.collected_tokens.append(chunk)
+                    self._collect(data, chunk)
+                if self._active_bubble_id and "message_id" not in data:
+                    bubble_id = self._bubble_id_for(data)
+                    if bubble_id:
+                        data = {**data, "message_id": bubble_id}
+            elif msg_type == "multi_ai_turn_start":
+                data = self._open_bubble(data)
             elif msg_type == "tool_use":
                 inner = data.get("data")
                 actor = inner.get("actor") if isinstance(inner, dict) else data.get("actor")
@@ -1885,6 +2206,13 @@ class _TerminalTrackingWS:
                     self._record_execution_provider(inner.get("actor"))
         if isinstance(data, dict) and self._tab_id and "tab_id" not in data:
             data = {**data, "tab_id": self._tab_id}
+        # Every word says which reply it belongs to, so a screen never has to guess.
+        if isinstance(data, dict) and self._reply_id and "reply_id" not in data:
+            data = {**data, "reply_id": self._reply_id}
+        if isinstance(data, dict) and data.get("type") == "plan_banner" and self._reply_id:
+            from services.plan_mode_store import plan_mode_store
+
+            plan_mode_store.came_with(str((data.get("data") or {}).get("id") or ""), self._reply_id)
         # Send first, then flip terminal_sent. The previous order flipped
         # the flag BEFORE awaiting the inner send. If the inner send
         # raised (socket already half-closed, TLS reset, browser nav
@@ -1894,51 +2222,33 @@ class _TerminalTrackingWS:
         # backup done because it thought the client got one. The client
         # then saw the socket close with no terminal frame and surfaced
         # "Connection dropped before the response finished" (→1290).
-        if self.client_gone:
-            # Client already went away: still try (a half-open socket may
-            # deliver), but never let a failed send kill the running turn.
-            try:
-                await self._inner.send_json(data)
-            except Exception:
-                return
-        else:
-            inner = self._inner
-            try:
-                await inner.send_json(data)
-            except Exception:
-                # The connection died before anyone noticed. The reply keeps
-                # going and is saved; only this connection is given up on.
-                if self._inner is inner:
-                    self.client_gone = True
-                return
+        got_it = await self._deliver("send_json", data, is_text=msg_type in ("token", "text"))
         if is_terminal:
-            self.terminal_sent = True
+            self._ending = self._ending or data
+            self.terminal_sent = self.terminal_sent or got_it
 
     async def send_text(self, data: str) -> None:
         # Best-effort peek at the type field so raw send_text callers are
         # tracked too. If the payload is not JSON or not a dict with a
         # known terminal type, just forward untouched.
-        is_terminal = False
+        is_terminal = is_text = False
         try:
             parsed = _json.loads(data)
-            if isinstance(parsed, dict) and parsed.get("type") in _TERMINAL_FRAME_TYPES:
-                is_terminal = True
+            if isinstance(parsed, dict):
+                is_terminal = parsed.get("type") in _TERMINAL_FRAME_TYPES
+                is_text = parsed.get("type") in ("token", "text")
         except Exception:
             pass
         # Same ordering rule as send_json: flip terminal_sent only after
         # the inner send returns successfully so a failed send does not
         # falsely advertise that the client received a terminal frame.
-        if self.client_gone:
-            # Client already went away: still try (a half-open socket may
-            # deliver), but never let a failed send kill the running turn.
-            try:
-                await self._inner.send_text(data)
-            except Exception:
-                return
-        else:
-            await self._inner.send_text(data)
+        was_gone = self.client_gone
+        got_it = await self._deliver("send_text", data, is_text=is_text)
+        if not got_it and not was_gone:
+            raise RuntimeError("The connection closed before this was sent.")
         if is_terminal:
-            self.terminal_sent = True
+            self._ending = self._ending or parsed
+            self.terminal_sent = self.terminal_sent or got_it
 
     async def receive_json(self) -> dict:
         return await self._inner.receive_json()
@@ -2135,17 +2445,29 @@ def _measure_message_chars(message: dict) -> int:
 
 _OLDER_MESSAGE_CHARS = 400
 _OLDER_TOTAL_CHARS = 8_000
+_FIRST_REQUEST_CHARS = 4_000
+
+
+def _shorten_middle(text: str, limit: int) -> str:
+    """Keep the start and the end. Limits and exceptions often come last."""
+    if len(text) <= limit:
+        return text
+    end = limit // 3
+    return f"{text[:limit - end].rstrip()} ... {text[-end:].lstrip()}"
 
 
 def _shorten_older_messages(older: list[dict]) -> dict:
     """Turn the messages that no longer fit into one short recap.
 
     Written from the messages themselves, so it costs nothing and cannot
-    invent anything. The newest of them get the room first.
+    invent anything. The first request is kept nearly whole, because it often
+    sets the rules for everything after it. Then the newest get the room.
     """
     lines: list[str] = []
     used = 0
-    for msg in reversed(older):
+    first = next((m for m in older if m.get("role") == "user"), None)
+    opening = ""
+    for msg in [*([first] if first else []), *reversed([m for m in older if m is not first])]:
         content = msg.get("content", "")
         if isinstance(content, list):
             content = " ".join(
@@ -2155,16 +2477,19 @@ def _shorten_older_messages(older: list[dict]) -> dict:
         text = " ".join(str(content).split())
         if not text:
             continue
-        if len(text) > _OLDER_MESSAGE_CHARS:
-            text = text[:_OLDER_MESSAGE_CHARS].rstrip() + "..."
-        who = "Person" if msg.get("role") == "user" else str(msg.get("model") or "assistant").capitalize()
+        text = _shorten_middle(text, _FIRST_REQUEST_CHARS if msg is first else _OLDER_MESSAGE_CHARS)
+        role = msg.get("role")
+        who = {"user": "Person", "system": "Note"}.get(role) or str(msg.get("model") or "assistant").capitalize()
         line = f"{who}: {text}"
+        if msg is first:
+            opening = f"[The first request in this chat]\n{line}\n\n"
+            continue
         if used + len(line) > _OLDER_TOTAL_CHARS:
             break
         lines.append(line)
         used += len(line)
     lines.reverse()
-    return {"role": "user", "content": "[Earlier in this chat, shortened]\n" + "\n".join(lines)}
+    return {"role": "user", "content": opening + "[Earlier in this chat, shortened]\n" + "\n".join(lines)}
 
 
 def _trim_chat_history(
@@ -2214,8 +2539,6 @@ def _trim_chat_history(
 
 @router.websocket("/ws/chat")
 async def chat_websocket(websocket: WebSocket):
-    from collections import deque
-    from starlette.websockets import WebSocketState
 
     await websocket.accept()
     # Register this socket in the process-wide active set so the shutdown
@@ -2223,6 +2546,7 @@ async def chat_websocket(websocket: WebSocket):
     _register_active_ws(websocket)
 
     queued_messages: deque[dict] = deque()
+    _not_started.append((websocket, queued_messages))
     pending_recv: Optional[asyncio.Task] = None
     ws_disconnected = False
 
@@ -2250,7 +2574,24 @@ async def chat_websocket(websocket: WebSocket):
         Returns True if cancelled by a client {"type": "cancel"} frame, False otherwise.
         """
         nonlocal pending_recv, ws_disconnected
-        turn_task = asyncio.create_task(coro)
+
+        async def _when_it_is_my_turn() -> None:
+            began = False
+            try:
+                async with _next_in_line(active_tab_id) if active_tab_id else nullcontext():
+                    if active_tab_id:
+                        _running_turns[active_tab_id] = turn
+                    began = True
+                    try:
+                        await coro
+                    finally:
+                        if _running_turns.get(active_tab_id) is turn:
+                            del _running_turns[active_tab_id]
+            finally:
+                if not began:
+                    coro.close()  # stopped while waiting
+
+        turn_task = asyncio.create_task(_when_it_is_my_turn())
         turn = _RunningTurn(
             tab_id=active_tab_id,
             message_id=message_id,
@@ -2258,8 +2599,9 @@ async def chat_websocket(websocket: WebSocket):
             task=turn_task,
             can_rejoin=can_rejoin,
         )
-        if active_tab_id:
-            _running_turns[active_tab_id] = turn
+        tracked_ws.turn = turn
+        if message_id:
+            _turns_by_reply[message_id] = turn
 
         async def _say_stopped() -> None:
             if not tracked_ws.terminal_sent:
@@ -2299,7 +2641,17 @@ async def chat_websocket(websocket: WebSocket):
 
                     if isinstance(incoming, dict) and incoming.get("type") == "cancel":
                         cancel_tab = incoming.get("tab_id", "")
-                        if not cancel_tab or not active_tab_id or cancel_tab == active_tab_id:
+                        cancel_reply = str(incoming.get("assistant_message_id") or "")
+                        if cancel_reply and cancel_reply != message_id:
+                            await _stop_reply(websocket, cancel_tab, cancel_reply)
+                            continue
+                        if (
+                            (cancel_reply and cancel_reply == message_id)
+                            or not cancel_tab
+                            or not active_tab_id
+                            or cancel_tab == active_tab_id
+                        ):
+                            turn.stop_requested = True
                             turn_task.cancel()
                             try:
                                 await turn_task
@@ -2313,6 +2665,14 @@ async def chat_websocket(websocket: WebSocket):
                         queued_messages.append(incoming)
                         continue
 
+                    if isinstance(incoming, dict) and incoming.get("type") == "rejoin":
+                        await _rejoin_turn(
+                            websocket,
+                            str(incoming.get("tab_id") or ""),
+                            str(incoming.get("assistant_message_id") or ""),
+                        )
+                        continue
+
                     queued_messages.append(incoming)
 
             if turn.stop_requested and turn_task.cancelled():
@@ -2320,7 +2680,11 @@ async def chat_websocket(websocket: WebSocket):
                 await _say_stopped()
                 return True
             await turn_task
-            if ws_disconnected and getattr(websocket, "client_state", None) == WebSocketState.DISCONNECTED:
+            if (
+                ws_disconnected
+                and not any(_wants_a_reply(m) for m in queued_messages)
+                and getattr(websocket, "client_state", None) == WebSocketState.DISCONNECTED
+            ):
                 raise WebSocketDisconnect()
             return False
         except asyncio.CancelledError:
@@ -2332,14 +2696,111 @@ async def chat_websocket(websocket: WebSocket):
                     pass
             raise
         finally:
-            if _running_turns.get(active_tab_id) is turn:
-                del _running_turns[active_tab_id]
+            if _turns_by_reply.get(message_id) is turn:
+                del _turns_by_reply[message_id]
+
+    async def _answer_plan(data: dict, plan: dict, *, approved: bool) -> None:
+        """Carry out an approved plan, or write a new one.
+
+        This is a reply like any other: it has a name, can be stopped and
+        joined again, and is saved even when nobody is connected any more.
+        """
+        comment = str(data.get("comment") or "").strip()
+        said = "Plan approved. Please proceed." if approved else (comment or "Please revise the plan.")
+        tab = str(plan.get("tab_id") or "")
+        name = str(data.get("assistant_message_id") or "")
+        provider = str(plan.get("model") or "claude").strip().lower() or "claude"
+        proposed = str(plan.get("plan") or "").strip()
+        turn_messages = list(plan["messages"])
+        if proposed:
+            turn_messages.append({"role": "assistant", "content": f"<plan>\n{proposed}\n</plan>", "model": provider})
+        turn_messages.append({"role": "user", "content": said})
+        tab_token = chat_place.current_tab.set(tab)
+        chat_token = chat_revision.current_chat.set(list(turn_messages))
+        reply = _TerminalTrackingWS(websocket, tab_id=tab, reply_id=name)
+        options: dict[str, Any] = {
+            "label": provider.capitalize(), "use_tools": approved, "tab_id": tab, "plan_mode": not approved,
+        }
+        if not approved and _accepts_kwarg(call_model, "force_plan_mode"):
+            options["force_plan_mode"] = True
+        saved_model_id = (
+            plan["model_id"]
+            if "model_id" in plan
+            else _resolve_ws_model_id(None, provider)
+        )
+        saved_claude_tier = str(plan.get("claude_tier") or "")
+        extras: dict[str, Any] = {
+            "model_id": saved_model_id,
+            "gemini_pathway": _resolve_ws_gemini_pathway(None),
+            "claude_pathway": _resolve_ws_claude_pathway(None),
+        }
+        if saved_claude_tier:
+            extras["claude_tier"] = saved_claude_tier
+        for key, value in extras.items():
+            if _accepts_kwarg(call_model, key) and (key != "model_id" or value is not None):
+                options[key] = value
+        cancelled = False
+        try:
+            cancelled = await _run_cancellable_turn(
+                call_model(provider, turn_messages, reply, **options),
+                reply, tab, message_id=name, can_rejoin=bool(name),
+            )
+        except WebSocketDisconnect:
+            raise
+        except Exception as exc:
+            _context_log.warning("A plan's answer failed", exc_info=True)
+            await reply.send_json({"type": "error", "data": str(exc)})
+        finally:
+            chat_place.current_tab.reset(tab_token)
+            chat_revision.current_chat.reset(chat_token)
+            skip_persist = bool(reply.turn is not None and reply.turn.skip_persist)
+            save_tab = (reply.turn.save_tab_id if reply.turn else "") or tab
+            if not skip_persist and save_tab and name and reply.collected_text.strip():
+                try:
+                    chat_history_store.append_server_turn(
+                        save_tab, None,
+                        {
+                            "role": "assistant", "id": name, "message_id": name, "content": reply.collected_text,
+                            **({"cancelled": True} if cancelled else {}),
+                            **({"execution_providers": list(reply.execution_providers)} if reply.execution_providers else {}),
+                        },
+                        model=provider,
+                    )
+                except Exception:
+                    _context_log.warning("Could not save a plan's answer for chat %s", save_tab, exc_info=True)
+            if not reply.terminal_sent:
+                try:
+                    await reply.send_json(reply._ending or {"type": "done"})
+                except Exception:
+                    _context_log.debug("Nobody was left to hear a plan's answer end", exc_info=True)
+
+    active_seen_reply_id = ""
+
+    def _finish_seen_reply() -> None:
+        nonlocal active_seen_reply_id
+        if active_seen_reply_id:
+            if active_seen_reply_id in _SEEN_REPLY_IDS:
+                _set_seen_reply_state(active_seen_reply_id, "done")
+            active_seen_reply_id = ""
 
     try:
         while True:
             data = await _next_message()
             fallback_model = data.get("model", "@claude").lstrip("@")
             messages = data.get("messages", [])
+            if isinstance(data.get("follow_up_of"), str):
+                from services import tool_approvals
+
+                if not tool_approvals.confirm_follow_up(data["follow_up_of"]):
+                    # Another device already carried the chat on from this.
+                    await _TerminalTrackingWS(
+                        websocket,
+                        tab_id=str(data.get("tab_id") or ""),
+                        reply_id=str(data.get("assistant_message_id") or ""),
+                    ).send_json(
+                        {"type": "done", "cancelled": True}
+                    )
+                    continue
             # Thread-scoped reply support. When replyToId is provided, the
             # message belongs to a thread. thread_id is the id of the root
             # message that started that thread (same as replyToId on the
@@ -2350,6 +2811,9 @@ async def chat_websocket(websocket: WebSocket):
             _msg_type = data.get("type")
             if _msg_type == "cancel":
                 _cancel_tab = data.get("tab_id", "")
+                if data.get("assistant_message_id"):
+                    await _stop_reply(websocket, _cancel_tab, str(data["assistant_message_id"]))
+                    continue
                 _running = _running_turns.get(_cancel_tab)
                 if _running is not None and not _running.task.done():
                     # The reply started on a connection that has since dropped.
@@ -2379,91 +2843,63 @@ async def chat_websocket(websocket: WebSocket):
                 _plan_id = data.get("id", "")
                 _pending = _pms.consume(_plan_id)
 
+                # A plan belongs to the chat that asked for it, whichever is open now.
+                _plan_screen = _TerminalTrackingWS(
+                    websocket, tab_id=str((_pending or {}).get("tab_id") or data.get("tab_id") or ""),
+                    reply_id=str(data.get("assistant_message_id") or ""),
+                )
                 if _msg_type == "plan_cancel":
-                    await websocket.send_json({"type": "token", "data": "Plan cancelled."})
-                    await websocket.send_json({"type": "done"})
-
-                elif _msg_type == "plan_confirm" and _pending:
-                    _resume_messages = list(_pending["messages"]) + [
-                        {"role": "user", "content": "Plan approved. Please proceed."}
-                    ]
-                    _resume_tab = _pending.get("tab_id", tab_id if "tab_id" in dir() else "")
-                    _target_model = str(_pending.get("model") or "claude").strip().lower() or "claude"
-                    _target_model_id = _resolve_ws_model_id(None, _target_model)
-                    _tracked = _TerminalTrackingWS(websocket, tab_id=_resume_tab)
-                    _confirm_kwargs = {
-                        "label": _target_model.capitalize(),
-                        "use_tools": True,
-                        "tab_id": _resume_tab,
-                        "plan_mode": False,
-                    }
-                    if _target_model_id is not None and _accepts_kwarg(call_model, "model_id"):
-                        _confirm_kwargs["model_id"] = _target_model_id
-                    if _accepts_kwarg(call_model, "gemini_pathway"):
-                        _confirm_kwargs["gemini_pathway"] = _resolve_ws_gemini_pathway(None)
-                    if _accepts_kwarg(call_model, "claude_pathway"):
-                        _confirm_kwargs["claude_pathway"] = _resolve_ws_claude_pathway(None)
-                    try:
-                        await _run_cancellable_turn(
-                            call_model(
-                                _target_model,
-                                _resume_messages,
-                                _tracked,
-                                **_confirm_kwargs,
-                            ),
-                            _tracked,
-                            _resume_tab,
-                        )
-                    finally:
-                        if not _tracked.terminal_sent:
-                            await websocket.send_json({"type": "done"})
-
-                elif _msg_type == "plan_revise" and _pending:
-                    _comment = data.get("comment", "")
-                    _revise_messages = list(_pending["messages"]) + [
-                        {"role": "user", "content": _comment or "Please revise the plan."}
-                    ]
-                    _revise_tab = _pending.get("tab_id", "")
-                    _target_model = str(_pending.get("model") or "claude").strip().lower() or "claude"
-                    _target_model_id = _resolve_ws_model_id(None, _target_model)
-                    _tracked = _TerminalTrackingWS(websocket, tab_id=_revise_tab)
-                    _revise_kwargs = {
-                        "label": _target_model.capitalize(),
-                        "use_tools": True,
-                        "tab_id": _revise_tab,
-                        "plan_mode": True,
-                    }
-                    if _target_model_id is not None and _accepts_kwarg(call_model, "model_id"):
-                        _revise_kwargs["model_id"] = _target_model_id
-                    if _accepts_kwarg(call_model, "gemini_pathway"):
-                        _revise_kwargs["gemini_pathway"] = _resolve_ws_gemini_pathway(None)
-                    if _accepts_kwarg(call_model, "claude_pathway"):
-                        _revise_kwargs["claude_pathway"] = _resolve_ws_claude_pathway(None)
-                    try:
-                        await _run_cancellable_turn(
-                            call_model(
-                                _target_model,
-                                _revise_messages,
-                                _tracked,
-                                **_revise_kwargs,
-                            ),
-                            _tracked,
-                            _revise_tab,
-                        )
-                    finally:
-                        if not _tracked.terminal_sent:
-                            await websocket.send_json({"type": "done"})
-
+                    await _plan_screen.send_json({"type": "token", "data": "Plan cancelled."})
+                    await _plan_screen.send_json({"type": "done"})
+                elif _pending:
+                    await _answer_plan(data, _pending, approved=_msg_type == "plan_confirm")
                 else:
                     # Plan not found (expired or double-clicked): just ack
-                    await websocket.send_json({"type": "done"})
+                    await _plan_screen.send_json({"type": "done"})
 
                 continue
             # --- End plan confirmation intercept ---
 
             if not messages:
-                await websocket.send_json({"type": "error", "data": "No messages"})
+                await _TerminalTrackingWS(
+                    websocket, tab_id=str(data.get("tab_id") or ""), reply_id=str(data.get("assistant_message_id") or ""),
+                ).send_json({"type": "error", "data": "No messages"})
                 continue
+
+            client_assistant_msg_id = (
+                data["assistant_message_id"].strip()
+                if isinstance(data.get("assistant_message_id"), str)
+                else ""
+            )
+            early_tab_id = str(data.get("tab_id") or "")
+            if client_assistant_msg_id:
+                existing_turn = _find_running_turn(early_tab_id, client_assistant_msg_id)
+                is_same_running_turn = (
+                    existing_turn is not None
+                    and not existing_turn.task.done()
+                    and _turn_matches_reply(existing_turn, client_assistant_msg_id)
+                )
+                seen_state = _SEEN_REPLY_IDS.get(client_assistant_msg_id)
+                if is_same_running_turn or seen_state == "running":
+                    if is_same_running_turn:
+                        await _rejoin_turn(websocket, early_tab_id, client_assistant_msg_id)
+                    else:
+                        await websocket.send_json({
+                            "type": "rejoin",
+                            "tab_id": early_tab_id,
+                            "reply_id": client_assistant_msg_id,
+                            "data": {"running": True, "live": False},
+                        })
+                    continue
+                if seen_state == "done":
+                    await websocket.send_json({
+                        "type": "done",
+                        "tab_id": early_tab_id,
+                        "reply_id": client_assistant_msg_id,
+                    })
+                    continue
+                _set_seen_reply_state(client_assistant_msg_id, "running")
+                active_seen_reply_id = client_assistant_msg_id
 
             raw_last_message = (
                 dict(messages[-1])
@@ -2472,11 +2908,17 @@ async def chat_websocket(websocket: WebSocket):
             )
             last_text = messages[-1].get("content", "")
 
+            # What answers below without an AI also belongs to the chat it was asked in.
+            _asked_in = _TerminalTrackingWS(
+                websocket, tab_id=early_tab_id, reply_id=client_assistant_msg_id,
+            )
+
             # --- Slash commands: intercept before AI routing ---
             if isinstance(last_text, str) and last_text.strip().startswith("/"):
                 _slash_tab = data.get("tab_id", "")
-                handled = await _handle_slash_command(last_text.strip(), websocket, tab_id=_slash_tab)
+                handled = await _handle_slash_command(last_text.strip(), _asked_in, tab_id=_slash_tab)
                 if handled:
+                    _finish_seen_reply()
                     continue
 
             tools_allowed = remote_tools_allowed()
@@ -2484,26 +2926,30 @@ async def chat_websocket(websocket: WebSocket):
             # --- Remind-me: intercept "remind me to X at TIME" ---
             if tools_allowed and isinstance(last_text, str):
                 _remind_tab = data.get("tab_id", "")
-                _remind_handled = await _handle_remind_me(last_text.strip(), websocket, tab_id=_remind_tab, data=data)
+                _remind_handled = await _handle_remind_me(last_text.strip(), _asked_in, tab_id=_remind_tab, data=data)
                 if _remind_handled:
+                    _finish_seen_reply()
                     continue
 
             # --- PR review: detect a GitHub PR URL and trigger a structured review ---
             if tools_allowed and isinstance(last_text, str):
-                _pr_handled = await _handle_pr_review(last_text.strip(), websocket)
+                _pr_handled = await _handle_pr_review(last_text.strip(), _asked_in)
                 if _pr_handled:
+                    _finish_seen_reply()
                     continue
 
             # --- Add task: intercept "add task: X", "create task: X", etc. ---
             if isinstance(last_text, str):
-                _add_task_handled = await _handle_add_task(last_text.strip(), websocket)
+                _add_task_handled = await _handle_add_task(last_text.strip(), _asked_in)
                 if _add_task_handled:
+                    _finish_seen_reply()
                     continue
 
             # --- List tasks: intercept "show my tasks", "list tasks", etc. ---
             if isinstance(last_text, str):
-                _list_tasks_handled = await _handle_list_tasks(last_text.strip(), websocket)
+                _list_tasks_handled = await _handle_list_tasks(last_text.strip(), _asked_in)
                 if _list_tasks_handled:
+                    _finish_seen_reply()
                     continue
 
             # --- Memory trigger: detect "remember X", "from now on X", etc. ---
@@ -2511,7 +2957,7 @@ async def chat_websocket(websocket: WebSocket):
             # before the model assembles its system prompt for this turn.
             # The message is still forwarded to the model unchanged.
             if tools_allowed and isinstance(last_text, str):
-                await _handle_memory_trigger(last_text.strip(), websocket)
+                await _handle_memory_trigger(last_text.strip(), _asked_in)
 
             # Extract tab_id early so streaming keepalives and backend_active
             # events are tagged with the correct tab.
@@ -2578,9 +3024,11 @@ async def chat_websocket(websocket: WebSocket):
                         mentioned_models = [*mentioned_models, host_key]
 
             # Collective addressing ("you guys", "both of you", "everyone") means
-            # the user wants every AI to respond. Override whatever mentions were
-            # parsed and route to broadcast mode below.
-            collective = is_collective_address(last_text)
+            # the user wants every AI to respond, unless the UI explicitly locked
+            # a single model (side_by_side: False), in which case ordinary phrases
+            # like "once you all agree" must not hijack the selected assistant.
+            explicit_single_model = data.get("side_by_side") is False
+            collective = (not explicit_single_model) and is_collective_address(last_text)
             if collective:
                 mentioned_models = list(ALL_MODELS)
 
@@ -2617,18 +3065,21 @@ async def chat_websocket(websocket: WebSocket):
             )
             _early_broadcast = (collective or side_by_side_flag) and not _early_multi_ai
             _early_provider = mentioned_models[0] if mentioned_models else "claude"
+            _early_reply_id = str(data.get("assistant_message_id") or "")
             try:
                 if _early_multi_ai or _early_broadcast:
-                    await _send_backend_active(websocket, "multi_model", tab_id=tab_id)
+                    await _send_backend_active(websocket, "multi_model", tab_id=tab_id, reply_id=_early_reply_id)
                 elif _early_provider == "claude":
                     _early_backend = await _resolve_chat_backend()
-                    await _send_backend_active(websocket, _early_backend, tab_id=tab_id)
+                    await _send_backend_active(websocket, _early_backend, tab_id=tab_id, reply_id=_early_reply_id)
                 elif _early_provider == "codex":
-                    await _send_backend_active(websocket, "codex", tab_id=tab_id)
+                    await _send_backend_active(websocket, "codex", tab_id=tab_id, reply_id=_early_reply_id)
                 else:
                     hb_frame: dict = {"type": "heartbeat"}
                     if tab_id:
                         hb_frame["tab_id"] = tab_id
+                    if _early_reply_id:
+                        hb_frame["reply_id"] = _early_reply_id
                     await websocket.send_json(hb_frame)
             except Exception:
                 pass
@@ -2768,7 +3219,7 @@ async def chat_websocket(websocket: WebSocket):
             # finished" in the UI on backend reload / subprocess crash.
             # Also inject tab_id into all streaming frames so the frontend
             # can route them to the correct tab.
-            tracked_ws = _TerminalTrackingWS(websocket, tab_id=tab_id)
+            tracked_ws = _TerminalTrackingWS(websocket, tab_id=tab_id, reply_id=client_assistant_msg_id)
             turn_state: dict = {
                 "model": mentioned_models[0] if mentioned_models else fallback_model,
                 "model_id": "",
@@ -2777,16 +3228,43 @@ async def chat_websocket(websocket: WebSocket):
                 "turn_id": None,
                 "persisted": False,
             }
-            client_assistant_msg_id = (
-                data.get("assistant_message_id")
-                if isinstance(data.get("assistant_message_id"), str)
-                else ""
-            )
+            def _persist_bubbles(*, cancelled: bool, target_tab_id: str) -> None:
+                """Save each assistant's part of a group reply as its own message."""
+                question = raw_last_message
+                for place, bubble in enumerate(tracked_ws.bubbles, 1):
+                    if not bubble["text"].strip():
+                        continue
+                    part: dict = {"role": "assistant", "content": bubble["text"], "model": bubble["model"]}
+                    if bubble["id"]:
+                        part["id"] = part["message_id"] = bubble["id"]
+                    if cancelled:
+                        part["cancelled"] = True
+                    if question is None:
+                        # Saved in the same instant as the one before, but shown after it.
+                        later = datetime.now(timezone.utc) + timedelta(milliseconds=place)
+                        part["timestamp"] = later.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                    try:
+                        chat_history_store.append_server_turn(
+                            target_tab_id,
+                            question,
+                            part,
+                            title=data.get("tab_title") if isinstance(data.get("tab_title"), str) else None,
+                        )
+                        question = None
+                        turn_state["persisted"] = True
+                    except Exception:
+                        _context_log.warning("Failed to save a group reply for tab %s", target_tab_id, exc_info=True)
 
             def _persist_server_turn(*, cancelled: bool = False) -> None:
                 if turn_state["persisted"]:
                     return
-                if not isinstance(tab_id, str) or not tab_id.strip():
+                if tracked_ws.turn is not None and tracked_ws.turn.skip_persist:
+                    return
+                save_tab_id = (tracked_ws.turn.save_tab_id if tracked_ws.turn else "") or tab_id
+                if not isinstance(save_tab_id, str) or not save_tab_id.strip():
+                    return
+                if tracked_ws.bubbles:
+                    _persist_bubbles(cancelled=cancelled, target_tab_id=save_tab_id)
                     return
                 raw_reply = turn_state["reply_text"]
                 if not (isinstance(raw_reply, str) and raw_reply.strip()):
@@ -2797,9 +3275,9 @@ async def chat_websocket(websocket: WebSocket):
                     "role": "assistant",
                     "content": raw_reply,
                 }
-                if client_assistant_msg_id.strip():
-                    assistant_msg["id"] = client_assistant_msg_id.strip()
-                    assistant_msg["message_id"] = client_assistant_msg_id.strip()
+                if client_assistant_msg_id:
+                    assistant_msg["id"] = client_assistant_msg_id
+                    assistant_msg["message_id"] = client_assistant_msg_id
                 if turn_state.get("turn_id"):
                     assistant_msg["turn_id"] = turn_state["turn_id"]
                 if turn_state.get("model_id"):
@@ -2812,7 +3290,7 @@ async def chat_websocket(websocket: WebSocket):
                     assistant_msg["cancelled"] = True
                 try:
                     chat_history_store.append_server_turn(
-                        tab_id,
+                        save_tab_id,
                         raw_last_message,
                         assistant_msg,
                         model=turn_state.get("model") or None,
@@ -2820,7 +3298,7 @@ async def chat_websocket(websocket: WebSocket):
                     )
                     turn_state["persisted"] = True
                 except Exception:
-                    _context_log.warning("Failed to persist server chat turn for tab %s", tab_id, exc_info=True)
+                    _context_log.warning("Failed to persist server chat turn for tab %s", save_tab_id, exc_info=True)
 
             async def _execute_turn() -> None:
                 if trigger_multi_ai:
@@ -3008,16 +3486,11 @@ async def chat_websocket(websocket: WebSocket):
 
             turn_was_cancelled = False
             try:
-                earlier_turn = _running_turns.get(tab_id) if isinstance(tab_id, str) else None
-                if earlier_turn is not None and not earlier_turn.task.done():
-                    # One reply at a time per chat. This one waits its turn
-                    # instead of starting a second copy of the work.
-                    await asyncio.wait({earlier_turn.task})
                 turn_was_cancelled = await _run_cancellable_turn(
                     _execute_turn(),
                     tracked_ws,
                     tab_id,
-                    message_id=client_assistant_msg_id.strip(),
+                    message_id=client_assistant_msg_id,
                     can_rejoin=not (trigger_multi_ai or trigger_broadcast),
                 )
             except WebSocketDisconnect:
@@ -3039,6 +3512,7 @@ async def chat_websocket(websocket: WebSocket):
                 # server-side (covers disconnect mid-turn, cancel after partial
                 # tokens, and multi-model streams).
                 _persist_server_turn(cancelled=turn_was_cancelled)
+                _finish_seen_reply()
                 # Guarantee terminal frame. If the provider reached a
                 # silent exit path (subprocess torn down, cleanup
                 # happened before ``done`` or ``error`` reached the
@@ -3048,13 +3522,14 @@ async def chat_websocket(websocket: WebSocket):
                 # seeing "no close frame received or sent".
                 if not tracked_ws.terminal_sent:
                     try:
-                        await tracked_ws.send_json({"type": "done"})
+                        await tracked_ws.send_json(tracked_ws._ending or {"type": "done"})
                     except Exception:
                         pass
 
     except WebSocketDisconnect:
         pass
     finally:
+        _finish_seen_reply()
         if pending_recv is not None and not pending_recv.done():
             pending_recv.cancel()
             try:
@@ -3062,6 +3537,7 @@ async def chat_websocket(websocket: WebSocket):
             except BaseException:
                 pass
         _unregister_active_ws(websocket)
+        _not_started[:] = [entry for entry in _not_started if entry[1] is not queued_messages]
         # Close the WebSocket so the WS close-frame handshake completes
         # cleanly. Without this, if the handler exits due to an unhandled
         # BaseException (e.g. CancelledError from a server reload mid-

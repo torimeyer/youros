@@ -3,7 +3,10 @@ import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import ChatList, { formatDisplayTitle } from './ChatList'
 import type { ChatSessionItem } from './ChatSessionsBar'
+import { api } from '../lib/api'
 import type { LiveChat } from '../lib/liveChats'
+
+vi.mock('../lib/api', () => ({ api: { get: vi.fn().mockResolvedValue({ hits: [] }) } }))
 
 const NOW = new Date('2026-12-28T15:00:00Z')
 
@@ -193,7 +196,8 @@ describe('ChatList', () => {
     expect(toggle).toHaveTextContent('Background chats (1)')
     fireEvent.click(toggle)
     expect(screen.getByText('Auto index job')).toBeInTheDocument()
-    expect(screen.getByText('Gemini CLI')).toBeInTheDocument()
+    // The row says which app it came from, beside the app filter's own entry.
+    expect(screen.getByText('Gemini CLI', { ignore: 'option' })).toBeInTheDocument()
   })
 
   it('uses mobile-safe text-base lg:text-sm on search input and filters both yourOS and external chats', () => {
@@ -387,5 +391,90 @@ describe('ChatList', () => {
     expect(extDot?.className).toContain('bg-cyan-500')
     expect(extDot?.className).toContain('dark:bg-[#22D3EE]')
     expect(extDot?.className).toContain('motion-reduce:animate-none')
+  })
+})
+
+describe('ChatList filters', () => {
+  const pick = (testId: string, value: string) => fireEvent.change(screen.getByTestId(testId), { target: { value } })
+
+  it.each([
+    ['youros', ['Live build', 'Today notes'], ['Review PR', 'Design icon']],
+    ['codex', ['Review PR'], ['Live build', 'Design icon']],
+    ['antigravity', ['Design icon'], ['Live build', 'Review PR']],
+  ])('shows only %s chats', (app, shown, hidden) => {
+    renderList()
+    pick('chat-filter-app', app)
+    for (const title of shown) expect(screen.getByText(title)).toBeInTheDocument()
+    for (const title of hidden) expect(screen.queryByText(title)).not.toBeInTheDocument()
+  })
+
+  it('filters by time and asks for the older chats it needs', () => {
+    const onNeedDays = vi.fn()
+    renderList({ onNeedDays })
+    pick('chat-filter-period', '24h')
+    expect(screen.getByText('Today notes')).toBeInTheDocument()
+    expect(screen.queryByText('Last week chat')).not.toBeInTheDocument()
+    pick('chat-filter-period', '30d')
+    expect(screen.getByText('Last week chat')).toBeInTheDocument()
+    expect(onNeedDays).toHaveBeenLastCalledWith(30)
+  })
+
+  it('takes two dates, and clears everything when nothing matches', () => {
+    renderList()
+    expect(screen.queryByTestId('chat-filter-from')).not.toBeInTheDocument()
+    pick('chat-filter-period', 'dates')
+    pick('chat-filter-from', '2026-12-19')
+    pick('chat-filter-to', '2026-12-21')
+    expect(screen.getByText('Last week chat')).toBeInTheDocument()
+    expect(screen.queryByText('Today notes')).not.toBeInTheDocument()
+    pick('chat-filter-app', 'codex')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByText('Today notes')).toBeInTheDocument()
+    expect(screen.getByTestId('chat-filter-app')).toHaveValue('all')
+  })
+
+  it('closes from its own small arrow', () => {
+    const onCollapse = vi.fn()
+    renderList({ onCollapse })
+    fireEvent.click(screen.getByRole('button', { name: 'Hide chats' }))
+    expect(onCollapse).toHaveBeenCalledOnce()
+  })
+})
+
+describe('ChatList search inside chats', () => {
+  it('finds what was said in a chat, not only its title', async () => {
+    vi.mocked(api.get).mockResolvedValue({ hits: [{ session_id: 's 1', title: 'Old planning chat', snippet: 'we picked the blue kite', date: '' }] })
+    renderList()
+    fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: 'ki' } })
+    fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: 'blue kite' } })
+    const found = await screen.findByTestId('chat-words-found')
+    expect(within(found).getByRole('link')).toHaveAttribute('href', '/transcripts?session=s%201')
+    expect(found).toHaveTextContent('we picked the blue kite')
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledWith('/search/recall?limit=50&q=blue+kite')
+    fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: '' } })
+    expect(screen.queryByTestId('chat-words-found')).not.toBeInTheDocument()
+  })
+
+  it('asks the computer for the chosen app and time, so old matches are not crowded out', async () => {
+    vi.mocked(api.get).mockClear()
+    vi.mocked(api.get).mockResolvedValue({ hits: [{ session_id: 's', title: 'Found', snippet: 'kite', date: '', app: 'claude' }] })
+    renderList()
+    fireEvent.change(screen.getByTestId('chat-list-search'), { target: { value: 'kite' } })
+    await screen.findByTestId('chat-words-found')
+    fireEvent.change(screen.getByTestId('chat-filter-app'), { target: { value: 'claude' } })
+    // What was found for the old filter never shows for the new one.
+    expect(screen.queryByTestId('chat-words-found')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('chat-filter-period'), { target: { value: 'dates' } })
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-01-05' } })
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-01-06' } })
+    await screen.findByTestId('chat-words-found')
+    const params = new URLSearchParams(String(vi.mocked(api.get).mock.lastCall![0]).split('?')[1])
+    expect(params.get('app')).toBe('claude')
+    expect(params.get('since')).toBe(new Date(2026, 0, 5).toISOString())
+    expect(params.get('until')).toBe(new Date(2026, 0, 7).toISOString())
+    fireEvent.change(screen.getByTestId('chat-filter-app'), { target: { value: 'codex' } })
+    expect(screen.queryByTestId('chat-words-found')).not.toBeInTheDocument()
+    expect(screen.getByText(/search covers chat titles only/)).toBeInTheDocument()
   })
 })

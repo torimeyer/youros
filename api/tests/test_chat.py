@@ -2670,6 +2670,42 @@ class TestGroupBroadcastRouting:
             assert set(call_kwargs["models"]) == {"claude", "gemini"}
 
     @pytest.mark.asyncio
+    async def test_explicit_single_model_not_hijacked_by_collective_phrase(self):
+        """When the UI explicitly sends side_by_side=False (single model pill),
+        phrases like 'once you all agree' must stay on the selected model."""
+        from unittest.mock import AsyncMock, patch
+
+        ws = self._make_ws()
+        with patch("routers.chat.stream_group_broadcast", new_callable=AsyncMock) as mock_broadcast, \
+             patch("routers.chat.stream_multi_ai_conversation", new_callable=AsyncMock) as mock_debate, \
+             patch("routers.chat.call_model", new_callable=AsyncMock) as mock_single:
+            ws._recv_queue = [
+                {
+                    "messages": [{"role": "user", "content": "make the updates once you all agree"}],
+                    "model": "@codex",
+                    "side_by_side": False,
+                }
+            ]
+
+            async def fake_receive_json():
+                if ws._recv_queue:
+                    return ws._recv_queue.pop(0)
+                raise Exception("disconnect")
+
+            ws.receive_json = fake_receive_json
+
+            from routers.chat import chat_websocket
+            try:
+                await chat_websocket(ws)
+            except Exception:
+                pass
+
+            mock_single.assert_called_once()
+            mock_broadcast.assert_not_called()
+            mock_debate.assert_not_called()
+            assert mock_single.call_args.args[0] == "codex"
+
+    @pytest.mark.asyncio
     async def test_side_by_side_end_to_end_emits_tagged_frames_for_both_models(self):
         """End-to-end WS: side_by_side=true produces tagged frames for BOTH models.
 

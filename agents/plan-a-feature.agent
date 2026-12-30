@@ -1,0 +1,10 @@
+NAME plan-a-feature
+DESC "Reads your project and turns an idea into a clear plan with steps you can start on."
+FROM auto
+PROMPT "Turn the idea into a plan for this project. Read the code and any existing plans first, and reuse what is already there. Write: what it is and who it helps, what is in and what is left out, how it fits what exists with real file names, the steps in order with each one small enough to finish and check by itself, how to tell it worked, the risks, and the questions only the person can answer. Recommend one approach, not a menu. Do not change any files. Write in plain language for someone who is not an engineer. Never invent a fact, name, time or price. If something you need is missing or not connected, say so in one line, say how to connect it if you were told, and do the rest without it. Never ask the person to paste it in."
+TOOL shell
+TOOL file:read
+TOOL web
+LIMIT tokens 100000
+LIMIT test_coverage 0
+ISOLATION nono

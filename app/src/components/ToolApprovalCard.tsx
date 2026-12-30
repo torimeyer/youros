@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
-import { followApproval, showApprovalInChat, type ApprovalAnswer } from '../lib/approvals'
+import { followApproval, showApprovalInChat, stopApproved, type ApprovalAnswer } from '../lib/approvals'
 
 /** Marker the backend puts in the preview of a risky tool call. */
 const APPROVAL_MARKER = /\[approval_required tool=([A-Za-z0-9_.-]+) approval_id=([A-Za-z0-9_-]+)\]/
@@ -8,13 +8,18 @@ const APPROVAL_MARKER = /\[approval_required tool=([A-Za-z0-9_.-]+) approval_id=
 export interface ApprovalRequest {
   tool: string
   approvalId: string
+  /** The project it will run in, whichever project is open by then. */
+  folder?: string
 }
 
 /** Returns the pending approval described by a tool result, or null. */
 export function parseApprovalRequest(result: string | undefined): ApprovalRequest | null {
   if (typeof result !== 'string') return null
   const m = APPROVAL_MARKER.exec(result)
-  return m ? { tool: m[1], approvalId: m[2] } : null
+  if (!m) return null
+  // Only read past the marker: the command itself is quoted before it.
+  const folder = /^\s*Project folder: (.+)$/m.exec(result.slice(m.index + m[0].length).split('\n').slice(0, 2).join('\n'))
+  return { tool: m[1], approvalId: m[2], ...(folder ? { folder: folder[1] } : {}) }
 }
 
 type Decision = 'pending' | 'working' | 'running' | 'approved' | 'failed' | 'denied' | 'error'
@@ -187,6 +192,9 @@ export function ToolApprovalCard({ request, input, onDecided }: Props) {
     >
       <div className="font-medium text-amber-800 dark:text-amber-300 mb-2">{title}</div>
       {renderDetails()}
+      {request.folder && (
+        <p data-testid="approval-folder" className="mb-3 text-xs text-slate-600 dark:text-slate-300 break-all">In {request.folder}</p>
+      )}
       {!decided && (
         <div className="flex gap-2">
           <button
@@ -207,7 +215,16 @@ export function ToolApprovalCard({ request, input, onDecided }: Props) {
           </button>
         </div>
       )}
-      {state === 'running' && <div role="status" className="text-xs text-slate-600 dark:text-slate-300">Approved. Running it now.</div>}
+      {state === 'running' && <div className="flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+          <span role="status">Approved. Running it now.</span>
+          <button
+            type="button"
+            onClick={() => void stopApproved(request.approvalId)}
+            className="px-3 py-1 pointer-coarse:min-h-11 pointer-coarse:px-5 rounded-md bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 text-xs font-medium"
+          >
+            Stop
+          </button>
+        </div>}
       {state === 'approved' && <div role="status" className="text-xs text-green-700 dark:text-green-400">Done.</div>}
       {state === 'failed' && (
         <div role="alert" className="text-xs text-red-700 dark:text-red-300 break-words">That didn't work. {error}</div>

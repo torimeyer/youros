@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useLiveChats } from './useLiveChats'
 import { api, ApiError } from '../lib/api'
+import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 import type { LiveChat } from '../lib/liveChats'
 
 const makeChat = (over: Partial<LiveChat> = {}): LiveChat => ({
@@ -63,6 +64,18 @@ describe('useLiveChats', () => {
     expect(result.current.chats).toEqual([])
     expect(result.current.loading).toBe(true)
     expect(result.current.error).toBeNull()
+  })
+
+  it('swaps real chats for demo ones at once, and back', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ chats: [makeChat({ title: 'Private chat' })] } as never)
+    const { result } = renderHook(() => useLiveChats())
+    await waitFor(() => expect(result.current.chats).toHaveLength(1))
+    get.mockResolvedValue({ chats: [makeChat({ title: 'Demo chat' })] } as never)
+    act(() => enterDemoMode())
+    expect(result.current.chats).toEqual([])
+    await waitFor(() => expect(result.current.chats.map((c) => c.title)).toEqual(['Demo chat']))
+    act(() => exitDemoMode())
+    expect(result.current.chats).toEqual([])
   })
 
   it('sets forbidden and stops polling on HTTP 403', async () => {

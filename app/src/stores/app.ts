@@ -242,6 +242,9 @@ interface AppState {
   agentsLastViewed: string
   setAgentsLastViewed: (v: string) => void
   customAgentTemplates: CustomAgentTemplate[]
+  /** Names shown first on the Templates tab. Null until one is picked. */
+  favoriteAgentTemplates: string[] | null
+  setFavoriteAgentTemplates: (names: string[]) => void
   setCustomAgentTemplates: (templates: CustomAgentTemplate[]) => void
   dashboardWidgets: string[]
   setDashboardWidgets: (widgets: string[]) => void
@@ -310,6 +313,7 @@ const LS_KEYS = {
   agentsLastViewed: 'myos-agents-last-viewed',
   gmailUnreadAtTop: 'myos-gmail-unread-at-top',
   customAgentTemplates: 'myos-custom-templates',
+  favoriteAgentTemplates: 'myos-favorite-templates',
   dashboardWidgets: 'myos-dashboard-widgets',
   dashboardWidgetSizes: 'myos-dashboard-widget-sizes',
   chatOpen: 'myos-chat-open',
@@ -512,6 +516,15 @@ const initialShowBudgetCaps = lsGet(LS_KEYS.showBudgetCaps) === 'true'
 const initialInstanceMode = (lsGet(LS_KEYS.instanceMode) as InstanceMode) || 'personal'
 const initialOrgName = lsGet(LS_KEYS.orgName) || ''
 const initialTeamAccentColor = lsGet(LS_KEYS.teamAccentColor) || '#6366f1'
+
+function readInitialFavoriteTemplates(): string[] | null {
+  try {
+    const parsed = JSON.parse(lsGet(LS_KEYS.favoriteAgentTemplates) ?? 'null')
+    return Array.isArray(parsed) ? parsed.filter((n): n is string => typeof n === 'string') : null
+  } catch {
+    return null
+  }
+}
 
 function readInitialCustomTemplates(): CustomAgentTemplate[] {
   const raw = lsGet(LS_KEYS.customAgentTemplates)
@@ -944,6 +957,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ agentsLastViewed })
     patchServer({ agents_last_viewed: agentsLastViewed })
   },
+  favoriteAgentTemplates: readInitialFavoriteTemplates(),
+  setFavoriteAgentTemplates: (favoriteAgentTemplates) => {
+    lsSet(LS_KEYS.favoriteAgentTemplates, JSON.stringify(favoriteAgentTemplates))
+    set({ favoriteAgentTemplates })
+    patchServer({ favorite_agent_templates: favoriteAgentTemplates })
+  },
   customAgentTemplates: initialCustomAgentTemplates,
   setCustomAgentTemplates: (customAgentTemplates) => {
     lsSet(LS_KEYS.customAgentTemplates, JSON.stringify(customAgentTemplates))
@@ -1328,6 +1347,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       backfill.agents_last_viewed = state.agentsLastViewed
     }
 
+    // favorite_agent_templates
+    if (Array.isArray(server.favorite_agent_templates) && !fetchedSettingsValueIsStale('favorite_agent_templates', fetchStartedAt)) {
+      const names = (server.favorite_agent_templates as unknown[]).filter((n): n is string => typeof n === 'string')
+      updates.favoriteAgentTemplates = names
+      lsSet(LS_KEYS.favoriteAgentTemplates, JSON.stringify(names))
+    }
+
     // custom_agent_templates
     if (hasValue(server.custom_agent_templates) && Array.isArray(server.custom_agent_templates)) {
       if (!fetchedSettingsValueIsStale('custom_agent_templates', fetchStartedAt)) {
@@ -1518,6 +1544,7 @@ function buildDemoWorkspaceStoreState(): Partial<AppState> {
     whatsNewLastSeen: '',
     agentsLastViewed: '',
     customAgentTemplates: [],
+    favoriteAgentTemplates: null,
     dashboardWidgets: [...FIRST_RUN_DASHBOARD_WIDGETS],
     dashboardWidgetSizes: {},
     navOrder: [],
@@ -1554,6 +1581,7 @@ function buildRestoredStoreStateFromStorage(): Partial<AppState> {
     whatsNewLastSeen: lsGet(LS_KEYS.whatsNewLastSeen) || '',
     agentsLastViewed: lsGet(LS_KEYS.agentsLastViewed) || '',
     customAgentTemplates: readInitialCustomTemplates(),
+    favoriteAgentTemplates: readInitialFavoriteTemplates(),
     dashboardWidgets: readInitialDashboardWidgets(),
     dashboardWidgetSizes: readInitialDashboardWidgetSizes(),
     navOrder: readInitialNavOrder(),
@@ -1593,6 +1621,8 @@ subscribeDemoMode((active) => {
 if (typeof window !== 'undefined') {
   window.addEventListener('youros-session-switch', () => {
     cancelHydrationRetry()
+    // The other computer's plans, saved so the Plans page opens at once.
+    for (const key of ['myos.specsCache.v1', 'myos.planListCache.v1', 'myos.plansCachePlace.v1']) lsRemove(key)
     useAppStore.setState({
       hydrated: false,
       osName: 'yourOS',
@@ -1607,6 +1637,7 @@ if (typeof window !== 'undefined') {
       whatsNewLastSeen: '',
       agentsLastViewed: '',
       customAgentTemplates: [],
+      favoriteAgentTemplates: null,
       chatPrefill: null,
       pendingSpecs: {},
       commandPaletteOpen: false,

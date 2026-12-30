@@ -344,7 +344,7 @@ async def test_draft_reply_calls_anthropic_with_original_text():
     with (
         patch("services.gmail_reply._build_gmail_service", return_value=service),
         patch("services.gmail_reply.get_email", return_value=SELF_EMAIL),
-        patch("services.gmail_reply.settings_store.get", return_value="Tori"),
+        patch("services.gmail_reply.settings_store.get", side_effect=lambda k, d=None: "Tori" if k == "user_name" else d),
         patch(
             "services.gmail_reply._load_retry_helpers",
             return_value=(AsyncMock(return_value="sk-test"), None),
@@ -387,7 +387,7 @@ async def test_draft_reply_returns_text():
     with (
         patch("services.gmail_reply._build_gmail_service", return_value=service),
         patch("services.gmail_reply.get_email", return_value=SELF_EMAIL),
-        patch("services.gmail_reply.settings_store.get", return_value="Tori"),
+        patch("services.gmail_reply.settings_store.get", side_effect=lambda k, d=None: "Tori" if k == "user_name" else d),
         patch(
             "services.gmail_reply._load_retry_helpers",
             return_value=(AsyncMock(return_value="sk-test"), None),

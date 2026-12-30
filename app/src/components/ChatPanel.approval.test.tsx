@@ -8,7 +8,7 @@
  * once, and the chat carries on by itself with the result.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
 
@@ -68,6 +68,7 @@ function previewFor(tool: string, id: string): string {
     'Approval required before running shell command: `rm -rf build`\n' +
     `approval_id: ${id}\n` +
     `[approval_required tool=${tool} approval_id=${id}]\n` +
+    'Project folder: ~/claude/my-app\n' +
     'The app is showing the user an Approve button for this exact action.'
   )
 }
@@ -109,6 +110,7 @@ describe('ChatPanel tool approval card', () => {
 
     const card = screen.getByTestId('tool-approval-card')
     expect(card.textContent).toContain('rm -rf build')
+    expect(screen.getByTestId('approval-folder')).toHaveTextContent('In ~/claude/my-app')
     expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeTruthy()
   })
@@ -197,6 +199,9 @@ describe('ChatPanel tool approval card', () => {
     expect(last.content).toContain('already run once')
     expect(last.content).toContain('Exit code: 0')
     expect(last.content).not.toContain('approval_id=')
+    // What the command printed is fenced off from what the person says.
+    expect(last.content).toMatch(/<(output-\S+)>\nExit code: 0\n<\/\1>/)
+    expect(mockSend.mock.calls[0][0]).toMatchObject({ follow_up_of: 'abc123' })
     // The person sees one short line, not the message written for the assistant.
     expect(screen.getByTestId('chat-note')).toHaveTextContent('Approved: Clear the old build')
     expect(screen.queryByText(/already run once/)).toBeNull()
@@ -207,7 +212,9 @@ describe('ChatPanel tool approval card', () => {
   it('says plainly when an approved action failed, and tells the assistant', async () => {
     const error = "'App.xcworkspace' does not exist."
     mockPost.mockResolvedValue({ ok: true, status: 'failed', succeeded: false, execution_error: error })
-    mockApiFetch.mockResolvedValue(reply(finished({ status: 'failed', succeeded: false, execution_error: error })))
+    mockApiFetch.mockImplementation(async (url: string) => url.endsWith('/follow-up')
+      ? reply(finished({ status: 'failed', succeeded: false, execution_error: error }))
+      : reply({}, 404))
     const { rerender } = render(<ChatPanel />)
     runTurn(rerender, 'run_command', { command: 'build' }, 'abc123')
     mockSend.mockClear()
@@ -216,7 +223,51 @@ describe('ChatPanel tool approval card', () => {
     expect(screen.getByTestId('tool-approval-card')).toHaveTextContent(`That didn't work. ${error}`)
     expect(screen.getByTestId('chat-note')).toHaveTextContent("Approved, but it didn't work")
     const { messages } = mockSend.mock.calls[0][0] as { messages: { content: string }[] }
-    expect(messages[messages.length - 1].content).toContain(`it failed. ${error}`)
+    expect(messages[messages.length - 1].content).toContain('Result: it failed.')
+    expect(messages[messages.length - 1].content).toContain(error)
+  })
+
+  it('carries on when the chat opens, if the action finished while it was closed', async () => {
+    let waiting = ['abc123']
+    mockApiFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/follow-ups?chat_id=')) return reply({ approval_ids: waiting })
+      if (url.endsWith('/follow-up')) {
+        waiting = []
+        return reply(finished())
+      }
+      return reply({}, 404)
+    })
+    render(<ChatPanel />)
+    await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1))
+    expect(mockSend.mock.calls[0][0]).toMatchObject({ follow_up_of: 'abc123' })
+    expect(screen.getByTestId('chat-note')).toHaveTextContent('Approved: Clear the old build')
+  })
+
+  it('does not take a result while a reply is running, then carries on after it', async () => {
+    const { rerender } = render(<ChatPanel />)
+    const box = screen.getByTestId('chat-input')
+    fireEvent.change(box, { target: { value: 'hello' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    mockSend.mockClear()
+    window.dispatchEvent(new CustomEvent('youros:approval-finished', { detail: 'abc123' }))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mockApiFetch.mock.calls.some(([url]) => String(url).endsWith('/follow-up'))).toBe(false)
+
+    mockLastMessage = { type: 'token', data: 'Hi.' }
+    rerender(<ChatPanel />)
+    mockLastMessage = { type: 'done' }
+    rerender(<ChatPanel />)
+    await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1))
+    expect(mockSend.mock.calls[0][0]).toMatchObject({ follow_up_of: 'abc123' })
+  })
+
+  it('offers Stop while an approved action is running', async () => {
+    mockPost.mockResolvedValue({ ok: true, status: 'executing' })
+    const { rerender } = render(<ChatPanel />)
+    runTurn(rerender, 'run_command', { command: 'make' }, 'abc123')
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    fireEvent.click(await within(screen.getByTestId('tool-approval-card')).findByRole('button', { name: 'Stop' }))
+    expect(mockApiFetch).toHaveBeenCalledWith('/api/chat/tool-approvals/abc123/stop', expect.objectContaining({ method: 'POST' }))
   })
 
   it('stays quiet when another device already carried the chat on', async () => {

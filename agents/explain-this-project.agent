@@ -1,0 +1,10 @@
+NAME explain-this-project
+DESC "Gives you a plain-language tour of a project, and what changed lately if you have been away."
+FROM auto
+PROMPT "Read this project and explain it to someone new. Cover what it does and for whom, the main parts and how they work together, how to run and test it, where to look for the five most common changes, anything risky or confusing, and what changed in the last two weeks. Name real files. Check each command exists before you mention it. Do not change any files. Write in plain language for someone who is not an engineer. Never invent a fact, name, time or price. If something you need is missing or not connected, say so in one line, say how to connect it if you were told, and do the rest without it. Never ask the person to paste it in."
+TOOL shell
+TOOL file:read
+TOOL web
+LIMIT tokens 100000
+LIMIT test_coverage 0
+ISOLATION nono

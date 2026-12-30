@@ -128,7 +128,20 @@ def _candidate_agentfile_paths(stem: str) -> list[Path]:
     return paths
 
 
-def _find_any_agentfile(stem: str) -> Optional[Path]:
+def _find_any_agentfile(name: str) -> Optional[Path]:
+    """Find an agent file by its file name, or by the name people see.
+
+    "What Did I Miss?" lives in what-did-i-miss.agent.
+    """
+    found = _find_agentfile_by_stem(name)
+    if found is None:
+        stem = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+        if stem and stem != name:
+            found = _find_agentfile_by_stem(stem)
+    return found
+
+
+def _find_agentfile_by_stem(stem: str) -> Optional[Path]:
     """Return the first existing agentfile for ``stem`` across all known
     agent directories, or ``None`` when no file matches.
     """

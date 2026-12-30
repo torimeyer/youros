@@ -146,10 +146,11 @@ describe('ChatPanel tool_use_delta routing (→900)', () => {
     expect(bodyText).not.toContain(fullRaw)
 
     // --- Assertion (b): the compact tool pill renders with the label. ---
-    // Tool calls render collapsed inside a "Show tool calls (N)" group
-    // (ToolCallGroup, default closed). Expand the group to reveal the
-    // individual pill before asserting on it.
-    fireEvent.click(screen.getByText(/Show tool calls/i))
+    // Tool calls render collapsed inside ToolCallGroup (default closed).
+    // Expand the group to reveal the individual pill before asserting on it.
+    const toggle = screen.getByTestId(/^tool-calls-toggle-/)
+    expect(toggle.textContent).toContain('Used Read file (1)')
+    fireEvent.click(toggle)
     const pill = screen.getByTestId('tool-call-pill')
     expect(pill).toBeTruthy()
     // TOOL_LABELS maps read_file → "Read file".

@@ -1,0 +1,355 @@
+[
+  {
+    "id": "builtin-plan-my-day",
+    "group": "daily",
+    "name": "Plan My Day",
+    "icon": "today",
+    "description": "Looks at your open tasks and calendar and gives you a realistic plan for today.",
+    "user_inputs": [
+      {
+        "key": "focus",
+        "label": "Anything special about today?",
+        "placeholder": "Optional. For example: I have to leave at 3",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      }
+    ]
+  },
+  {
+    "id": "builtin-meeting-prep",
+    "group": "daily",
+    "name": "Meeting Prep",
+    "icon": "groups",
+    "description": "Finds your next meeting, looks up the people and company, and writes a one-page brief.",
+    "user_inputs": [
+      {
+        "key": "meeting",
+        "label": "Which meeting?",
+        "placeholder": "Leave empty for your next one",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      },
+      {
+        "key": "goal",
+        "label": "What do you want out of it?",
+        "placeholder": "Optional",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      }
+    ]
+  },
+  {
+    "id": "builtin-inbox-catch-up",
+    "group": "daily",
+    "name": "Inbox Catch-Up",
+    "icon": "mark_email_read",
+    "description": "Finds the emails that need you, says why, and drafts the replies. It never sends anything.",
+    "user_inputs": [
+      {
+        "key": "focus",
+        "label": "Anyone or anything to look out for?",
+        "placeholder": "Optional. For example: anything from the school",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      }
+    ]
+  },
+  {
+    "id": "builtin-follow-up-for-me",
+    "group": "daily",
+    "name": "Follow Up for Me",
+    "icon": "forward_to_inbox",
+    "description": "Finds people who never answered you and things you said you would do, and drafts the nudges.",
+    "user_inputs": [
+      {
+        "key": "focus",
+        "label": "Anyone in particular?",
+        "placeholder": "Optional. For example: only the contractor",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      }
+    ]
+  },
+  {
+    "id": "builtin-what-did-i-miss",
+    "group": "daily",
+    "name": "What Did I Miss?",
+    "icon": "history",
+    "description": "Catches you up after time away: what changed, what was decided, and what needs you.",
+    "user_inputs": [
+      {
+        "key": "since",
+        "label": "How long were you away?",
+        "placeholder": "",
+        "type": "chips",
+        "required": false,
+        "advanced": false,
+        "options": [
+          "This afternoon",
+          "A day",
+          "A few days",
+          "A week"
+        ],
+        "default": "A day"
+      }
+    ]
+  },
+  {
+    "id": "builtin-weekly-update",
+    "group": "daily",
+    "name": "Weekly Update",
+    "icon": "campaign",
+    "description": "Writes your update from what you really finished in the last 7 days, ready to send.",
+    "user_inputs": [
+      {
+        "key": "audience",
+        "label": "Who is it for?",
+        "placeholder": "",
+        "type": "chips",
+        "required": false,
+        "advanced": false,
+        "options": [
+          "My manager",
+          "My team",
+          "Leadership",
+          "Investors",
+          "Just me"
+        ]
+      },
+      {
+        "key": "add",
+        "label": "Anything to add or leave out?",
+        "placeholder": "Optional",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      }
+    ]
+  },
+  {
+    "id": "builtin-deep-research",
+    "group": "research",
+    "name": "Deep Research",
+    "icon": "travel_explore",
+    "description": "Answers a question from several real sources, with links and what they disagree on.",
+    "user_inputs": [
+      {
+        "key": "question",
+        "label": "What do you want to know?",
+        "placeholder": "Ask it the way you would ask a person",
+        "type": "textarea",
+        "required": true,
+        "advanced": false
+      },
+      {
+        "key": "why",
+        "label": "What is it for?",
+        "placeholder": "Optional. For example: choosing a camera",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      }
+    ]
+  },
+  {
+    "id": "builtin-compare-my-options",
+    "group": "research",
+    "name": "Compare My Options",
+    "icon": "balance",
+    "description": "Checks products, services or vendors against what you need, and picks one.",
+    "user_inputs": [
+      {
+        "key": "what",
+        "label": "What are you choosing?",
+        "placeholder": "For example: a travel stroller, or an email tool for 5 people",
+        "type": "text",
+        "required": true,
+        "advanced": false
+      },
+      {
+        "key": "needs",
+        "label": "What matters most?",
+        "placeholder": "Budget, must-haves, deal breakers",
+        "type": "textarea",
+        "required": false,
+        "advanced": false
+      },
+      {
+        "key": "options",
+        "label": "Already looking at some?",
+        "placeholder": "Optional. Names or links",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      }
+    ]
+  },
+  {
+    "id": "builtin-competitor-check",
+    "group": "research",
+    "name": "Competitor Check",
+    "icon": "monitoring",
+    "description": "Looks up what your competitors changed lately and what it means for you.",
+    "user_inputs": [
+      {
+        "key": "companies",
+        "label": "Which companies?",
+        "placeholder": "Names or websites, separated by commas",
+        "type": "text",
+        "required": true,
+        "advanced": false
+      },
+      {
+        "key": "you",
+        "label": "What do you make?",
+        "placeholder": "One line, so it can say what matters to you",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      },
+      {
+        "key": "period",
+        "label": "How far back?",
+        "placeholder": "",
+        "type": "chips",
+        "required": false,
+        "advanced": false,
+        "options": [
+          "Last week",
+          "Last month",
+          "Last 3 months"
+        ],
+        "default": "Last month"
+      }
+    ]
+  },
+  {
+    "id": "builtin-home-trip-planner",
+    "group": "research",
+    "name": "Trip Planner",
+    "icon": "flight_takeoff",
+    "description": "Plans a trip day by day, with a rough budget and what to book first.",
+    "user_inputs": [
+      {
+        "key": "where",
+        "label": "Where and when?",
+        "placeholder": "For example: Lisbon, May 3 to 8",
+        "type": "text",
+        "required": true,
+        "advanced": false
+      },
+      {
+        "key": "start",
+        "label": "Where are you leaving from?",
+        "placeholder": "Optional. Adds getting there and back to the budget",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      },
+      {
+        "key": "who",
+        "label": "Who is going, and what is the budget?",
+        "placeholder": "For example: 2 adults and a 6 year old, $3,000",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      },
+      {
+        "key": "style",
+        "label": "What kind of trip?",
+        "placeholder": "",
+        "type": "chips",
+        "required": false,
+        "advanced": false,
+        "options": [
+          "Relaxed",
+          "See everything",
+          "Food",
+          "Outdoors",
+          "Kids first"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "builtin-plan-a-feature",
+    "group": "projects",
+    "name": "Plan a Feature",
+    "icon": "architecture",
+    "description": "Reads your project and turns an idea into a clear plan with steps you can start on.",
+    "user_inputs": [
+      {
+        "key": "idea",
+        "label": "What is the idea?",
+        "placeholder": "Rough is fine",
+        "type": "textarea",
+        "required": true,
+        "advanced": false
+      },
+      {
+        "key": "limits",
+        "label": "Anything it must or must not do?",
+        "placeholder": "Optional",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      }
+    ]
+  },
+  {
+    "id": "builtin-fix-a-bug",
+    "group": "projects",
+    "name": "Fix a Bug",
+    "icon": "bug_report",
+    "description": "Finds the real cause, fixes it, and adds a test so it stays fixed.",
+    "user_inputs": [
+      {
+        "key": "problem",
+        "label": "What goes wrong?",
+        "placeholder": "What you did, what happened, and what you expected",
+        "type": "textarea",
+        "required": true,
+        "advanced": false
+      }
+    ]
+  },
+  {
+    "id": "builtin-check-my-changes",
+    "group": "projects",
+    "name": "Check My Changes",
+    "icon": "fact_check",
+    "description": "Reviews the changes you have not shipped yet, runs the tests, and tells you what to fix.",
+    "user_inputs": [
+      {
+        "key": "focus",
+        "label": "Anything you are worried about?",
+        "placeholder": "Optional",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      }
+    ]
+  },
+  {
+    "id": "builtin-explain-project",
+    "group": "projects",
+    "name": "Explain This Project",
+    "icon": "map",
+    "description": "Gives you a plain-language tour of a project, and what changed lately if you have been away.",
+    "user_inputs": [
+      {
+        "key": "focus",
+        "label": "Is there a part you care about most?",
+        "placeholder": "Optional. For example: how sign-in works",
+        "type": "text",
+        "required": false,
+        "advanced": false
+      }
+    ]
+  }
+]

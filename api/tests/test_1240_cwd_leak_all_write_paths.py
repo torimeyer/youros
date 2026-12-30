@@ -271,6 +271,7 @@ def _install_spawn_doubles(
         "fork_called": False,
         "wt_path": None,
         "prompt": None,
+        "_captured": [],
     }
 
     async def _fake_exec(*args, **kwargs):
@@ -285,6 +286,9 @@ def _install_spawn_doubles(
                     calls["wt_path"] = str(wt_arg)
                 return _FakeForkProc(returncode=fork_returncode)
             return _FakeForkProc(returncode=0)
+        if capture_prompt and hasattr(kwargs.get("stdin"), "read"):
+            # What the agent itself reads, however it was written.
+            calls["_captured"].append(kwargs["stdin"].read())
         return _FakeProc()
 
     monkeypatch.setattr(agents_module.asyncio, "create_subprocess_exec", _fake_exec)
@@ -315,20 +319,6 @@ def _install_spawn_doubles(
         return real_create_task(coro, *a, **kw)
 
     monkeypatch.setattr(agents_module.asyncio, "create_task", _maybe_noop_task)
-
-    if capture_prompt:
-        import builtins
-        import os as _os
-        _real_write = _os.write
-        _captured: list[bytes] = []
-
-        def _capturing_write(fd, data):
-            if isinstance(data, bytes):
-                _captured.append(data)
-            return _real_write(fd, data)
-
-        monkeypatch.setattr(_os, "write", _capturing_write)
-        calls["_captured"] = _captured
 
     return calls
 

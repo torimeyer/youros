@@ -51,6 +51,64 @@ async def test_which_claude_sign_in_is_used(available, unclear, seen, allow, exp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("settings_page", ["auto", "claude_code", "anthropic_api"])
+@pytest.mark.parametrize("picker", ["auto", "claude_plan", "api_key"])
+@pytest.mark.parametrize("asked", [None, "auto", "claude_plan", "api_key"])
+@pytest.mark.parametrize("signed_in", [True, False])
+@pytest.mark.parametrize("backup", [True, False])
+async def test_choosing_the_subscription_anywhere_never_costs_money(settings_page, picker, asked, signed_in, backup):
+    """Chat, group replies, background jobs and drafts all honor the one choice."""
+    from services import ai_backend
+
+    if settings_page != "claude_code" and picker != "claude_plan":
+        pytest.skip("the subscription was not chosen")
+    key = AsyncMock(return_value="sk-saved")
+    hello = [{"role": "user", "content": "hi"}]
+    with _settings(
+        chat_backend_preference=settings_page, claude_pathway=picker, allow_paid_fallback=backup
+    ), patch.object(cp.settings_store, "update"), patch.object(cp, "_resolve_api_key", new=key), patch.object(
+        cc, "is_claude_code_available", new=AsyncMock(return_value=signed_in)
+    ), patch.object(cc, "complete", new=AsyncMock(return_value="a draft")), patch.object(
+        cc, "stream_chat", new=AsyncMock(return_value="ok")
+    ), patch("anthropic.AsyncAnthropic", side_effect=AssertionError("used the paid key")):
+        assert (await ai_backend.resolve_ai_backend())["kind"] == "claude_code"
+        await cp.chat_service.stream_anthropic(hello, _ws(), claude_pathway=asked)
+        await cp.chat_service.stream_anthropic(hello, _ws(), claude_pathway=asked, force_api=True, disable_tools=True)
+        await cp.chat_service.agent_anthropic(hello, _ws(), claude_pathway=asked, tab_id="t")
+        try:
+            await ai_backend._draft_claude_readonly("hi", "", 100, allow_paid_fallback=backup)
+        except RuntimeError as problem:
+            assert not signed_in and "not connected" in str(problem)
+    key.assert_not_awaited()
+
+
+@pytest.mark.parametrize("before, change, after", [
+    ({}, {"chat_backend_preference": "claude_code"}, ("claude_code", "claude_plan")),
+    ({"claude_pathway": "api_key"}, {"chat_backend_preference": "claude_code"}, ("claude_code", "claude_plan")),
+    ({"claude_pathway": "claude_plan"}, {"chat_backend_preference": "auto"}, ("auto", "auto")),
+    ({}, {"chat_backend_preference": "anthropic_api"}, ("anthropic_api", "api_key")),
+    ({}, {"claude_pathway": "claude_plan"}, ("claude_code", "claude_plan")),
+    # "API key" in the chat picker is for chats. Background work stays on Auto.
+    ({"chat_backend_preference": "claude_code"}, {"claude_pathway": "api_key"}, ("auto", "api_key")),
+    ({"chat_backend_preference": "anthropic_api"}, {"claude_pathway": "auto"}, ("auto", "auto")),
+    ({"chat_backend_preference": "claude_code"}, {"dark_mode": True}, ("claude_code", "auto")),
+])
+@pytest.mark.parametrize("method", ["patch", "put"])
+def test_settings_and_the_chat_picker_stay_in_step(before, change, after, method):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from routers import settings as settings_router
+
+    app = FastAPI()
+    app.include_router(settings_router.router)
+    cp.settings_store.update({"chat_backend_preference": "auto", "claude_pathway": "auto", **before})
+    assert getattr(TestClient(app), method)("/settings", json=change).status_code == 200
+    saved = cp.settings_store.load()
+    assert (saved["chat_backend_preference"], saved["claude_pathway"]) == after
+
+
+@pytest.mark.asyncio
 async def test_a_working_plan_is_remembered():
     with _settings(), patch.object(cp.settings_store, "update") as update, patch.object(
         cc, "is_claude_code_available", new=AsyncMock(return_value=True)

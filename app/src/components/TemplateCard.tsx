@@ -1,20 +1,6 @@
 /**
- * TemplateCard: single shared card used in both the installed Templates grid
- * and the marketplace browser. Keeps card shape identical across both contexts.
- *
- * Props:
- *   name: display name (Title Case)
- *   description: one-line summary
- *   icon: Material Symbols name
- *   aliases: alternate names shown as chips (e.g. ["saa"])
- *   source: "builtin" | "marketplace" | "custom"
- *   installed: true when the template is already in the user's list
- *   onAction: called when the action button is clicked
- *   actionLabel: label for the action button (default: "Use")
- *   onUnfavorite: optional, makes the star clickable to remove from favorites
- *   capabilities: optional agentfile capability summary shown on hover
- *   parseError: when set, shows an error panel instead of capabilities
- *   testId: data-testid prefix
+ * TemplateCard: one agent template. Every template can be used right away and
+ * starred to keep it at the top. Ones the person made can also be deleted.
  */
 
 import { useState } from 'react'
@@ -34,11 +20,13 @@ export interface TemplateCardProps {
   icon: string
   aliases?: string[]
   source?: 'builtin' | 'marketplace' | 'custom' | string
-  installed?: boolean
+  /** Shown first, with a filled star. */
   favorited?: boolean
+  onToggleFavorite?: () => void
   onAction?: () => void
   actionLabel?: string
-  onUnfavorite?: () => void
+  /** Only for templates the person made. Asks once more before deleting. */
+  onDelete?: () => void
   capabilities?: TemplateCapabilities | null
   parseError?: string | null
   testId?: string
@@ -50,16 +38,18 @@ export default function TemplateCard({
   icon,
   aliases = [],
   source = 'builtin',
-  installed = true,
   favorited = false,
+  onToggleFavorite,
   onAction,
   actionLabel = 'Use',
-  onUnfavorite,
+  onDelete,
   capabilities,
   parseError,
   testId,
 }: TemplateCardProps) {
   const [capHover, setCapHover] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const cardId = testId ?? `template-card-${name}`
 
   const accentColor =
     source === 'builtin'
@@ -69,12 +59,12 @@ export default function TemplateCard({
         : 'text-slate-600 dark:text-slate-400'
 
   const hasParseError = parseError != null
-  const showBadge = source === 'marketplace' || source === 'custom'
+  const showBadge = source === 'custom'
 
   return (
     <div
       className={`bg-white/40 dark:bg-slate-900/40 border rounded-xl p-5 flex flex-col gap-2 hover:border-slate-200 dark:hover:border-slate-700 transition-colors ${favorited ? 'border-amber-500/40' : 'border-slate-200 dark:border-slate-800'}`}
-      data-testid={testId ?? `template-card-${name}`}
+      data-testid={cardId}
     >
       {/* Top row: icon, body, action */}
       <div className="flex items-start gap-3">
@@ -87,27 +77,6 @@ export default function TemplateCard({
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5 flex-wrap">
             <p className="text-slate-900 dark:text-white font-semibold text-lg truncate" title={name}>{name}</p>
-            {(favorited || onUnfavorite) && (
-              onUnfavorite ? (
-                <button
-                  onClick={(e) => { e.stopPropagation(); onUnfavorite(); }}
-                  className="text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300"
-                  title="Remove from favorites"
-                  aria-label="Remove from favorites"
-                  data-testid={`${testId ?? `template-card-${name}`}-star`}
-                >
-                  <Icon name="star" size={14} />
-                </button>
-              ) : source === 'builtin' ? (
-                <span className="text-slate-500" title="Built-in, can't be removed" data-testid={`${testId ?? `template-card-${name}`}-lock`}>
-                  <Icon name="lock" size={13} />
-                </span>
-              ) : (
-                <span className="text-amber-600 dark:text-amber-400" title="Favorited" data-testid={`${testId ?? `template-card-${name}`}-favorited`}>
-                  <Icon name="star" size={14} />
-                </span>
-              )
-            )}
             {aliases.map((a) => (
               <span
                 key={a}
@@ -118,12 +87,8 @@ export default function TemplateCard({
               </span>
             ))}
             {showBadge && (
-              <span className={`text-[10px] px-1.5 py-0.5 rounded ${
-                source === 'marketplace'
-                  ? 'bg-slate-200 text-slate-700 dark:bg-slate-700/60 dark:text-slate-400'
-                  : 'bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-400'
-              }`}>
-                {source === 'marketplace' ? 'catalog' : 'custom'}
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-300">
+                yours
               </span>
             )}
           </div>
@@ -169,32 +134,49 @@ export default function TemplateCard({
 
         {/* Action */}
         <div className="shrink-0 flex flex-col gap-1 items-end">
-          {onAction && !installed && (
-            <button
-              onClick={onAction}
-              className="text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
-              title={`Add ${name} to your templates`}
-              aria-label={`Add ${name} to your templates`}
-              data-testid={testId ? `${testId}-action` : `template-card-${name}-action`}
-            >
-              <Icon name="add_circle" size={22} />
-            </button>
-          )}
-          {onAction && installed && !hasParseError && (
+          {onAction && !hasParseError && (
             <button
               onClick={onAction}
               className="bg-pink-500 hover:bg-pink-600 text-white rounded-lg px-4 py-2 text-sm transition-colors"
-              data-testid={testId ? `${testId}-action` : `template-card-${name}-action`}
+              data-testid={`${cardId}-action`}
             >
               {actionLabel}
             </button>
           )}
-          {!onAction && installed && (
-            <span className="text-green-600 dark:text-green-400" title="Already added">
-              <Icon name="check_circle" size={18} />
-            </span>
-          )}
-
+          <div className="flex items-center gap-1">
+            {onDelete && (
+              <button
+                type="button"
+                onClick={() => (confirmingDelete ? onDelete() : setConfirmingDelete(true))}
+                onBlur={() => setConfirmingDelete(false)}
+                className={`inline-flex h-8 pointer-coarse:h-11 items-center justify-center rounded-lg px-2 text-xs font-medium transition-colors cursor-pointer ${
+                  confirmingDelete
+                    ? 'bg-red-600 text-white hover:bg-red-700'
+                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-red-600 dark:hover:text-red-400'
+                }`}
+                aria-label={confirmingDelete ? `Really delete ${name}` : `Delete ${name}`}
+                title={confirmingDelete ? 'Press again to delete it for good' : 'Delete this template'}
+                data-testid={`${cardId}-delete`}
+              >
+                {confirmingDelete ? 'Delete?' : <Icon name="delete" size={18} />}
+              </button>
+            )}
+            {onToggleFavorite && (
+              <button
+                type="button"
+                onClick={onToggleFavorite}
+                aria-pressed={favorited}
+                aria-label={favorited ? `Remove ${name} from favorites` : `Add ${name} to favorites`}
+                title={favorited ? 'Remove from favorites' : 'Add to favorites'}
+                data-testid={`${cardId}-star`}
+                className={`inline-flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-lg transition-colors cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                  favorited ? 'text-amber-500 dark:text-amber-400' : 'text-slate-400 dark:text-slate-500 hover:text-amber-500'
+                }`}
+              >
+                <Icon name="star" size={20} className={favorited ? 'filled' : ''} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

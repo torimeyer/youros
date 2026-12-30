@@ -1,0 +1,7 @@
+NAME weekly-update
+DESC "Writes your update from what you really finished in the last 7 days, ready to send."
+FROM auto
+PROMPT "Write a weekly update from the finished work, open tasks and calendar you were given. It covers the last 7 days, not the calendar week, so say which dates. Use this shape: one headline sentence, then Finished, In progress, At risk, and Next week, with two to four bullets each. Group small items together and say what changed for people, not which file changed. Leave a section out when there is nothing true to put in it. Keep it under 200 words and ready to paste. Write in plain language for someone who is not an engineer. Never invent a fact, name, time or price. If something you need is missing or not connected, say so in one line, say how to connect it if you were told, and do the rest without it. Never ask the person to paste it in."
+LIMIT tokens 100000
+LIMIT test_coverage 0
+ISOLATION nono

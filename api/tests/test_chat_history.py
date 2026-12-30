@@ -108,7 +108,10 @@ async def test_clear_chat_history(client, chat_history_file):
 
         get_resp = await client.get("/api/chat/history")
 
-    assert get_resp.json() == {"tabs": [], "active_tab_id": ""}
+    data = get_resp.json()
+    assert data["tabs"] == []
+    assert data["active_tab_id"] == ""
+    assert "t" in data.get("deleted_tab_ids", {})
 
 
 @pytest.mark.asyncio

@@ -37,12 +37,14 @@ import { useWebSocket, type WSMessage } from '../hooks/useWebSocket'
 import { apiFetch } from '../lib/remoteCsrf'
 import { getServerOrigin, isNativeIos } from '../lib/serverOrigin'
 import { isDemoMode, useDemoMode } from '../lib/demoMode'
+import { privacyEpoch } from '../lib/privacyEpoch'
 import { createDemoChatTurn } from '../lib/demoFixtures'
 import { renderMarkdown, renderTextWithMarkdown } from '../lib/markdown'
 import { PRReviewCard, type PRReviewData } from './PRReviewCard'
 import { formatTime, formatElapsed, formatTokenCount } from '../lib/time'
 import { api } from '../lib/api'
-import { claimFollowUp, deniedMessage, followUpMessage, onApprovalFinished } from '../lib/approvals'
+import { onClaudeChoice } from '../lib/claudeChoice'
+import { claimFollowUp, deniedMessage, followUpMessage, listFollowUps, onApprovalFinished } from '../lib/approvals'
 import { ToolApprovalCard, parseApprovalRequest, type ApprovalRequest } from './ToolApprovalCard'
 import ChatUsagePill from './ChatUsagePill'
 import ChatWorkspacePane, {
@@ -74,6 +76,7 @@ import { ChatSessionsBar, type ChatSessionItem } from './ChatSessionsBar'
 import { ChatList, formatDisplayTitle } from './ChatList'
 import LiveChatView, { type AntigravityArtifact } from './LiveChatView'
 import { useLiveChats } from '../hooks/useLiveChats'
+import { useOlderChats } from '../hooks/useOlderChats'
 import type { LiveChat, LiveChatMessage, Provider } from '../lib/liveChats'
 import { buildContinuedChatDraft, type ContinuedFromMeta } from '../lib/continueChat'
 import type { ModelLimitsResponse } from '../pages/usage/types'
@@ -270,6 +273,8 @@ function formatConsentCompanyList(providers: AiConsentProviderInfo[]): string {
 interface ChatHistoryPayload {
   tabs: ChatTab[]
   active_tab_id: string
+  deleted_tab_ids?: Record<string, string>
+  cleared_at?: string
 }
 
 const MODEL_COLORS: Record<string, string> = {
@@ -406,6 +411,8 @@ interface Message {
   isError?: boolean
   /** Shown as a small line instead of the full text, for messages the app wrote. */
   note?: string
+  /** What a failed action printed. Shown here, never sent on as something the assistant said. */
+  detail?: string
   /** Set when the backend receipts gate detected a completion claim ("done",
    *  "fixed", etc.) with no supporting evidence. Rendered as a yellow warning
    *  strip pinned below the bubble. */
@@ -457,6 +464,8 @@ export interface ChatTab {
   messages: Message[]
   /** ISO timestamp of the last message or tab creation. Used to prune old tabs. */
   updatedAt?: string
+  /** Server-managed monotonic version used to avoid clobbering newer metadata on another device. */
+  revision?: number
   /** When true, the conversation is hidden from the main list but preserved in history. */
   archived?: boolean
   /** Metadata set when this chat was continued from an outside AI app. */
@@ -571,6 +580,8 @@ function mergeServerHistoryTabs(
   serverTabs: ChatTab[],
   closedTabIds: Record<string, string>,
   streamingByTab: Record<string, boolean>,
+  renamedHere?: Map<string, string>,
+  archivedHere?: Map<string, boolean>,
 ): ChatTab[] {
   const localById = new Map(localTabs.map(t => [t.id, t]))
   const merged: ChatTab[] = []
@@ -587,20 +598,46 @@ function mergeServerHistoryTabs(
       })
       continue
     }
-    if (streamingByTab[srvTab.id]) {
-      // Do not clobber an actively streaming local tab.
-      merged.push(localTab)
-      continue
-    }
-    const mergedMessages = mergeTabMessages(localTab.messages, srvTab.messages ?? [])
     const srvTime = srvTab.updatedAt ? new Date(srvTab.updatedAt).getTime() : 0
     const localTime = localTab.updatedAt ? new Date(localTab.updatedAt).getTime() : 0
     const useLocalMeta = localTime > srvTime
+    const srvHasCustomName = Boolean(srvTab.name?.trim() && srvTab.name.trim() !== 'New Chat')
+    const hasPendingRename = Boolean(renamedHere?.has(srvTab.id))
+    const serverChangedName = hasPendingRename && srvTab.name !== renamedHere!.get(srvTab.id)
+    const mergedName = hasPendingRename
+      ? (useLocalMeta || !serverChangedName ? localTab.name : (srvTab.name || localTab.name))
+      : useLocalMeta
+        ? (!renamedHere ? localTab.name : (srvHasCustomName ? srvTab.name : (localTab.name || srvTab.name)))
+        : (srvTab.name || localTab.name)
+    const hasPendingArchive = Boolean(archivedHere?.has(srvTab.id))
+    const serverChangedArchive = hasPendingArchive && Boolean(srvTab.archived) !== archivedHere!.get(srvTab.id)
+    const mergedArchived = hasPendingArchive
+      ? (useLocalMeta || !serverChangedArchive ? localTab.archived : (srvTab.archived ?? localTab.archived))
+      : useLocalMeta
+        ? (!archivedHere ? localTab.archived : (srvTab.archived ?? localTab.archived))
+        : (srvTab.archived ?? localTab.archived)
+    const mergedRevision =
+      srvTab.revision !== undefined || localTab.revision !== undefined
+        ? Math.max(localTab.revision ?? 0, srvTab.revision ?? 0)
+        : undefined
+    if (streamingByTab[srvTab.id]) {
+      // Do not clobber an actively streaming local tab's messages, while still
+      // preserving a server-side custom rename or archive flag unless changed locally.
+      merged.push({
+        ...localTab,
+        ...(mergedRevision !== undefined ? { revision: mergedRevision } : {}),
+        name: mergedName,
+        archived: mergedArchived,
+      })
+      continue
+    }
+    const mergedMessages = mergeTabMessages(localTab.messages, srvTab.messages ?? [])
     merged.push({
       ...srvTab,
       ...localTab,
-      name: useLocalMeta ? localTab.name : (srvTab.name || localTab.name),
-      archived: useLocalMeta ? localTab.archived : (srvTab.archived ?? localTab.archived),
+      ...(mergedRevision !== undefined ? { revision: mergedRevision } : {}),
+      name: mergedName,
+      archived: mergedArchived,
       updatedAt: useLocalMeta ? localTab.updatedAt : (srvTab.updatedAt ?? localTab.updatedAt),
       messages: mergedMessages,
     })
@@ -735,11 +772,15 @@ function resolveToolInput(call: ToolCall): Record<string, unknown> {
   return call.input ?? {}
 }
 
-function ToolCallBlock({ call }: { call: ToolCall }) {
-  const [expanded, setExpanded] = useState(false)
-  const label = call.isMcp
+function getToolCallLabel(call: ToolCall): string {
+  return call.isMcp
     ? (MCP_TOOL_LABELS[call.tool] ?? `${call.mcpServer}: ${call.tool}`)
     : (TOOL_LABELS[call.tool] ?? call.tool)
+}
+
+function ToolCallBlock({ call }: { call: ToolCall }) {
+  const [expanded, setExpanded] = useState(false)
+  const label = getToolCallLabel(call)
 
   const resolvedInput = resolveToolInput(call)
   let summary = ''
@@ -780,14 +821,16 @@ function ToolCallBlock({ call }: { call: ToolCall }) {
   }
 
   return (
-    <div className="my-1.5 border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-900/50">
+    <div className="rounded-md overflow-hidden">
       <button
+        type="button"
         onClick={() => setExpanded(!expanded)}
-        className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/50 transition-colors"
+        aria-expanded={expanded}
+        className="w-full min-h-[36px] flex items-center gap-2 px-2 py-1.5 text-left text-xs text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 rounded-md transition-colors cursor-pointer"
         data-testid="tool-call-pill"
       >
-        <Icon name={expanded ? 'expand_more' : 'chevron_right'} className="text-sm" />
-        <span className={`font-medium ${labelColor}`}>{label}</span>
+        <Icon name={expanded ? 'expand_more' : 'chevron_right'} className="text-sm shrink-0 text-slate-400 dark:text-slate-500" />
+        <span className={`font-medium shrink-0 ${labelColor}`}>{label}</span>
         {actorKey && (
           <span
             data-testid="tool-call-actor"
@@ -805,17 +848,17 @@ function ToolCallBlock({ call }: { call: ToolCall }) {
           </span>
         )}
         {summary && (
-          <span className="text-slate-500 truncate max-w-[200px]">{summary}</span>
+          <span className="text-slate-500 dark:text-slate-400 min-w-0 flex-1 truncate">{summary}</span>
         )}
         {call.result !== undefined && (
-          <Icon name="check_circle" className="text-green-500 text-sm ml-auto" />
+          <Icon name="check_circle" className="text-green-500 text-sm shrink-0 ml-auto" />
         )}
         {call.result === undefined && (
-          <span className="ml-auto inline-block w-3 h-3 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
+          <span className="ml-auto shrink-0 inline-block w-3 h-3 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" />
         )}
       </button>
       {expanded && (
-        <div className="border-t border-slate-200 dark:border-slate-700 px-3 py-2 max-h-64 overflow-y-auto">
+        <div className="mt-1 mb-1.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-3 py-2 max-h-64 overflow-y-auto">
           {prettyArgs && (
             <div className="mb-2" data-testid="tool-call-args">
               <div className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Arguments</div>
@@ -848,8 +891,17 @@ function ToolCallGroup({
   onApprovalDecided?: (decision: 'approve' | 'deny', request: ApprovalRequest, call: ToolCall) => void
 }) {
   const [open, setOpen] = useState(false)
+  const runningCall = [...calls].reverse().find((c) => c.result === undefined)
+  const firstLabel = calls.length > 0 ? getToolCallLabel(calls[0]) : 'tools'
+  const activeLabel = runningCall ? getToolCallLabel(runningCall) : firstLabel
+  const summaryLabel = runningCall
+    ? `${activeLabel}... (${calls.length})`
+    : calls.length === 1
+      ? `Used ${firstLabel} (1)`
+      : `Used ${firstLabel} and ${calls.length - 1} more (${calls.length})`
+
   return (
-    <div className="mb-2">
+    <div className="mb-2 py-0.5">
       {onApprovalDecided && calls.map((tc) => {
         const request = parseApprovalRequest(tc.result)
         if (!request) return null
@@ -863,15 +915,23 @@ function ToolCallGroup({
         )
       })}
       <button
+        type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         data-testid={`tool-calls-toggle-${msgId}`}
-        className="flex items-center gap-1.5 px-2 py-1 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/50 rounded transition-colors"
+        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-200 transition-colors cursor-pointer max-w-full"
       >
-        <Icon name={open ? 'expand_more' : 'chevron_right'} className="text-sm" />
-        {open ? 'Hide' : 'Show'} tool calls ({calls.length})
+        <Icon name={open ? 'expand_more' : 'chevron_right'} className="text-sm shrink-0 text-slate-400 dark:text-slate-500" />
+        {runningCall && (
+          <span className="inline-block w-3 h-3 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin shrink-0" />
+        )}
+        <span className="truncate">{summaryLabel}</span>
       </button>
-      {open && calls.map((tc) => <ToolCallBlock key={tc.id} call={tc} />)}
+      {open && (
+        <div className="mt-1.5 ml-2 border-l-2 border-slate-200 dark:border-slate-800 pl-3 space-y-1">
+          {calls.map((tc) => <ToolCallBlock key={tc.id} call={tc} />)}
+        </div>
+      )}
     </div>
   )
 }
@@ -1208,64 +1268,106 @@ function ChatFileQueryBridge({
   return null
 }
 
+/**
+ * Opens the chat a link points at, once, and then takes it out of the address.
+ * Left there, it would pull the person back to that chat after a refresh. The
+ * chat can take a while to arrive. Anyone who chose something else meanwhile
+ * keeps their choice.
+ */
 function ChatSelectionQueryBridge({
   tabs,
+  activeTabId,
   historyHydrated,
   externalChats,
+  loadingOlder,
+  picks,
+  openExternalKey,
+  onNeedDays,
   onSelectTab,
   onSelectExternalChat,
 }: {
   tabs: ChatTab[]
+  activeTabId: string
   historyHydrated: boolean
   externalChats: LiveChat[]
+  loadingOlder: boolean
+  /** Counts what the person themselves opened, started or sent. */
+  picks: { current: number }
+  /** The outside chat that is open, so choosing one is noticed right away. */
+  openExternalKey: string | null
+  /** False when those days are here already, so there is nothing to wait for. */
+  onNeedDays: (days: number) => boolean
   onSelectTab: (tabId: string) => void
   onSelectExternalChat: (key: string) => void
 }) {
   const location = useLocation()
-  const appliedRef = useRef<string | null>(null)
+  const navigate = useNavigate()
+  const link = useRef<{ key: string; picks: number; opened: boolean; older: 'not asked' | 'asked' | 'loading' } | null>(null)
 
   useEffect(() => {
     const params = new URLSearchParams(location.search)
     const tabParam = params.get('tab')?.trim()
     const liveParam = params.get('live')?.trim()
-
     if (!tabParam && !liveParam) {
-      appliedRef.current = null
+      link.current = null
       return
     }
+    if (link.current?.key !== location.key) {
+      link.current = { key: location.key, picks: picks.current, opened: false, older: 'not asked' }
+    }
+    const here = link.current
+    const done = () => {
+      params.delete('tab')
+      params.delete('live')
+      const rest = params.toString()
+      navigate({ pathname: location.pathname, search: rest ? `?${rest}` : '' }, { replace: true })
+    }
+    if (picks.current !== here.picks) return done()
 
     if (tabParam) {
-      const token = `${location.key}|${historyHydrated ? 'hydrated' : 'pre'}|tab:${tabParam}`
-      if (appliedRef.current === token) return
       const match = tabs.find((t) => t.id === tabParam)
-      if (!match) return
-      appliedRef.current = token
-      onSelectTab(match.id)
+      // Open it from the chats saved on this device, and once more when the
+      // full history arrives, because that brings its own open chat.
+      if (match && (historyHydrated || !here.opened)) {
+        here.opened = true
+        onSelectTab(match.id)
+      }
+      if (historyHydrated) done()
       return
     }
-
-    if (liveParam) {
-      const token = `${location.key}|live:${liveParam}`
-      if (appliedRef.current === token) return
-      const match = externalChats.find(
-        (c) => c.key === liveParam || `${c.source}:${c.id}` === liveParam,
-      )
-      if (!match) return
-      appliedRef.current = token
+    const match = externalChats.find((c) => c.key === liveParam || `${c.source}:${c.id}` === liveParam)
+    if (match) {
       onSelectExternalChat(match.key)
+      done()
+    } else if (here.older === 'not asked') {
+      here.older = loadingOlder ? 'loading' : 'asked'
+      if (!onNeedDays(LINK_LOOKS_BACK_DAYS)) done()
+    } else if (loadingOlder) {
+      here.older = 'loading'
+    } else if (here.older === 'loading') {
+      done() // looked everywhere, and it is not there
     }
   }, [
     location.key,
+    location.pathname,
     location.search,
     tabs,
+    activeTabId,
     historyHydrated,
     externalChats,
+    loadingOlder,
+    picks,
+    openExternalKey,
+    onNeedDays,
     onSelectTab,
     onSelectExternalChat,
+    navigate,
   ])
 
   return null
 }
+
+const LINK_LOOKS_BACK_DAYS = 30
 
 function ChatExpandButton({
   activeExternalChat,
@@ -1306,6 +1408,8 @@ interface QueuedMessage {
   attachment: AttachmentFile | null
   /** Set for messages the app writes itself, shown as a small note. */
   note?: string
+  /** The approved action this message reports on. */
+  followUpOf?: string
 }
 
 export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
@@ -1508,7 +1612,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     | {
         kind: 'message'
         text: string
-        options?: { modelOverride?: string; forceSingleModel?: boolean }
+        options?: {
+          modelOverride?: string
+          forceSingleModel?: boolean
+          queued?: QueuedMessage
+          note?: string
+          followUpOf?: string
+        }
         providers: AiConsentProviderInfo[]
         fromComposer?: boolean
       }
@@ -1521,6 +1631,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   >(null)
 
   // --- Tab state ---
+  // Tabs hydrated from localStorage cache on mount, and tabs where the user
+  // actually sent a message in this session. Used so a server-side Clear
+  // History (cleared_at > 0) drops legacy cached conversations that have no
+  // saved tabId instead of resurrecting them under a fresh random ID.
+  const cacheHydratedTabIdsRef = useRef<Set<string>>(new Set())
+  const cacheHydratedMessageIdsRef = useRef<Set<string>>(new Set())
+  const legacyCacheTabIdsRef = useRef<Set<string>>(new Set())
+  const sentInSessionTabIdsRef = useRef<Set<string>>(new Set())
   // First paint reads cached messages from localStorage (scoped by Mac origin)
   // so the panel is never blank, then hydrateChatHistory below fetches the
   // authoritative copy from the server and replaces it.
@@ -1533,19 +1651,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       const cacheKey = getChatCacheKeyForOrigin(origin)
       const saved = safeChatLsGet(cacheKey)
       let msgs: Message[] = []
+      let savedTabId: string | null = null
       if (saved) {
         const parsed = JSON.parse(saved)
-        if (origin === 'local') {
-          if (Array.isArray(parsed)) {
-            msgs = normalizeMessages(parsed)
-          } else if (
-            parsed &&
-            typeof parsed === 'object' &&
-            parsed.origin === 'local' &&
-            Array.isArray(parsed.messages)
-          ) {
-            msgs = normalizeMessages(parsed.messages)
-          }
+        if (origin === 'local' && Array.isArray(parsed)) {
+          msgs = normalizeMessages(parsed)
         } else if (
           parsed &&
           typeof parsed === 'object' &&
@@ -1553,11 +1663,26 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           Array.isArray(parsed.messages)
         ) {
           msgs = normalizeMessages(parsed.messages)
+          if (typeof parsed.tabId === 'string' && parsed.tabId.trim()) {
+            savedTabId = parsed.tabId.trim()
+          }
         } else {
           safeChatLsRemove(cacheKey)
         }
       }
-      const firstTab: ChatTab = { id: genId(), name: deriveTabName(msgs), messages: msgs }
+      const tabId = savedTabId && savedTabId.trim() ? savedTabId.trim() : genId()
+      if (msgs.length > 0) {
+        cacheHydratedTabIdsRef.current.add(tabId)
+        if (!savedTabId) {
+          legacyCacheTabIdsRef.current.add(tabId)
+        }
+        for (const msg of msgs) {
+          if (msg.id) {
+            cacheHydratedMessageIdsRef.current.add(msg.id)
+          }
+        }
+      }
+      const firstTab: ChatTab = { id: tabId, name: deriveTabName(msgs), messages: msgs }
       return [firstTab]
     } catch {
       return [{ id: genId(), name: 'New Chat', messages: [] }]
@@ -1575,6 +1700,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   activeTabIdRef.current = activeTabId
   const [historyTrimNoticeByTab, setHistoryTrimNoticeByTab] = useState<Record<string, string>>({})
   const activeHistoryTrimNotice = historyTrimNoticeByTab[activeTabId] ?? null
+  const [clearHistoryError, setClearHistoryError] = useState<string | null>(null)
 
   const setMessages = useCallback((updater: Message[] | ((prev: Message[]) => Message[])) => {
     setTabs(prev => prev.map(tab => {
@@ -1648,6 +1774,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const modelByTabRef = useRef<Record<string, string | null>>({})
   modelByTabRef.current = modelByTab
   const [draftByTab, setDraftByTab] = useState<Record<string, string>>({})
+  const draftByTabRef = useRef<Record<string, string>>({})
+  draftByTabRef.current = draftByTab
 
   const isStreaming = Boolean(streamingByTab[activeTabId])
   const isQueued = Boolean(queuedByTab[activeTabId])
@@ -1655,7 +1783,19 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const stepProgress = progressByTab[activeTabId] ?? null
   const currentModel = modelByTab[activeTabId] ?? null
 
+  // The reply each chat is waiting for. Stop and rejoining use this name, so it
+  // is kept through a lost connection and forgotten when the reply ends.
+  const replyIdByTabRef = useRef<Record<string, string>>({})
+  const rejoinTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  // Last outgoing user-turn payload per tab so a single lost send during a
+  // brief disconnect can be resent automatically once without an error flash.
+  const pendingOutgoingPayloadRef = useRef<
+    Record<string, { assistantMessageId: string; payload: Record<string, unknown> }>
+  >({})
+  const autoRetriedReplyIdsRef = useRef<Set<string>>(new Set())
+
   const setTabStreaming = useCallback((tabId: string, value: boolean) => {
+    if (!value && !queuedByTabRef.current[tabId]) delete replyIdByTabRef.current[tabId]
     setStreamingByTab(prev => {
       if (Boolean(prev[tabId]) === value) return prev
       if (!value) {
@@ -1797,7 +1937,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     multiSelect?: boolean
   } | null>(null)
   const [inlinePrompt, setInlinePrompt] = useState<{ label: string; placeholder: string; prefix: string } | null>(null)
-  const [planBannerPending, setPlanBannerPending] = useState<{ id: string; plan: string } | null>(null)
+  // Each chat's own plan waiting for an answer.
+  const [planToAnswer, setPlanToAnswer] = useState<Record<string, { id: string; plan: string }>>({})
   const [plans, setPlans] = useState<Record<string, TaskPlan>>({})
 
   // Per-provider explicit model selections (persisted to localStorage and /settings).
@@ -1850,6 +1991,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     claudePathwayUserEditedRef.current = true
     setClaudePathway(p)
   }
+  // Settings changes this too.
+  useEffect(() => onClaudeChoice(({ pathway }) => {
+    if (!pathway) return
+    claudePathwayUserEditedRef.current = true
+    setClaudePathway(pathway)
+    safeChatLsSet(CLAUDE_PATHWAY_STORAGE_KEY, pathway)
+  }), [])
 
   // In-chat Gemini pathway selection. Persists via ChatModelPicker to localStorage and /settings.
   const geminiPathwayUserEditedRef = useRef(false)
@@ -1918,39 +2066,68 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
   }, [continueMenuOpen])
 
-  // Id of the assistant bubble currently receiving streaming tokens.
-  // During a single-model reply this stays null so the token handler
-  // falls back to the append-to-last-assistant path. During a multi-AI
-  // exchange this points at the freshly created bubble for the model
-  // that is currently speaking, and is updated on every
-  // multi_ai_turn_start so tokens never leak into the wrong bubble.
-  // Held in a ref so updating it does not re-run the lastMessage
-  // effect, which would otherwise loop on the same event.
-  const currentBubbleIdRef = useRef<string | null>(null)
+  // Per-tab id of the assistant bubble currently receiving streaming tokens.
+  // Kept per chat so switching tabs never wipes a background group reply's
+  // bubble routing.
+  const currentBubbleIdByTabRef = useRef<Record<string, string | null>>({})
   // Turn queue: if a second message is sent while the first is still
   // streaming, it goes here and fires after the done event clears the
   // in-flight flag. Prevents two simultaneous turns from colliding on
-  // the shared currentBubbleIdRef and routing tokens to the wrong bubble.
+  // the shared bubble pointer and routing tokens to the wrong bubble.
   // Kept per chat, so switching chats never throws a waiting message away.
   const turnQueuesRef = useRef<Record<string, QueuedMessage[]>>({})
   const turnInFlightRef = useRef(false)
   // Stable ref to the latest sendMessage so the done-handler drain can
   // call it without capturing a stale closure.
-  const sendMessageRef = useRef<(text: string, options?: { queued?: QueuedMessage; note?: string }) => void>(() => {})
+  const sendMessageRef = useRef<(text: string, options?: { queued?: QueuedMessage; note?: string; followUpOf?: string }) => void>(() => {})
   const tackKeyHandlerRef = useRef<((e: React.KeyboardEvent) => boolean) | null>(null)
-  // Maps model name ("claude", "gemini") to the bubble id currently
-  // receiving that model's tokens. Populated on multi_ai_turn_start and
-  // cleared on multi_ai_turn_end. Used by parallel broadcast fan-out:
-  // when the backend sends a token frame with a `model` field, we route
-  // the text into the bubble that matches, rather than the most recently
-  // opened bubble. Without this map, two parallel streams would collide
-  // inside a single bubble.
-  const bubbleIdByModelRef = useRef<Map<string, string>>(new Map())
-  // State-backed mirror of bubbleIdByModelRef so bubble renders can show
-  // a thinking indicator for every model currently in flight, not just
-  // the most recently opened bubble. Populated on multi_ai_turn_start,
-  // cleared on multi_ai_turn_end. Drives the parallel thinking-dots
-  // render path for the All pill.
+  // Per-tab map from model name ("claude", "gemini") to the bubble id
+  // currently receiving that model's tokens. Populated on multi_ai_turn_start
+  // and cleared on multi_ai_turn_end / turn completion / tab close.
+  const bubbleIdByModelByTabRef = useRef<Record<string, Map<string, string>>>({})
+  const getBubbleMapForTab = (tabId: string): Map<string, string> => {
+    let map = bubbleIdByModelByTabRef.current[tabId]
+    if (!map) {
+      map = new Map()
+      bubbleIdByModelByTabRef.current[tabId] = map
+    }
+    return map
+  }
+  const clearBubbleTrackingForTab = (tabId: string) => {
+    delete currentBubbleIdByTabRef.current[tabId]
+    delete bubbleIdByModelByTabRef.current[tabId]
+  }
+  const findBubbleIndexForTab = (
+    msgs: Message[],
+    tabId: string,
+    model?: string,
+  ): number => {
+    const normalizedModel = model?.trim().toLowerCase()
+    const map = bubbleIdByModelByTabRef.current[tabId]
+    const mappedId =
+      (model && map?.get(model)) ||
+      (normalizedModel && map?.get(normalizedModel)) ||
+      undefined
+    if (mappedId) {
+      const idx = msgs.findIndex(m => m.id === mappedId)
+      if (idx !== -1) return idx
+    }
+    if (normalizedModel) {
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].role === 'assistant' && msgs[i].model?.trim().toLowerCase() === normalizedModel) {
+          return i
+        }
+      }
+    }
+    const currentId = currentBubbleIdByTabRef.current[tabId]
+    if (currentId) {
+      const idx = msgs.findIndex(m => m.id === currentId)
+      if (idx !== -1) return idx
+    }
+    return msgs.length - 1
+  }
+  // State-backed mirror of the active tab's bubbleIdByModelByTabRef so bubble
+  // renders can show a thinking indicator for every model currently in flight.
   const [activeStreamingBubbleIds, setActiveStreamingBubbleIds] = useState<Set<string>>(new Set())
   const [replyingTo, setReplyingTo] = useState<string | null>(null)
   // Set of thread root ids that are currently collapsed.
@@ -1979,6 +2156,416 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const [lastCacheRatio, setLastCacheRatio] = useState<number | null>(null)
   const [showAttachmentPicker, setShowAttachmentPicker] = useState(false)
   const [pendingAttachment, setPendingAttachment] = useState<AttachmentFile | null>(null)
+
+  /** Counts what the person themselves opened, started or sent. */
+  const picksRef = useRef(0)
+  // Chats started or written in since this screen opened, before or after the
+  // saved ones arrived.
+  const usedHereRef = useRef<Set<string>>(new Set())
+  const renamedHereRef = useRef<Map<string, string>>(new Map())
+  const archivedHereRef = useRef<Map<string, boolean>>(new Map())
+  const rejoinReplyRef = useRef<(tabId: string) => void>(() => {})
+  const revOnlyTabsRef = useRef<{ tabs: ChatTab[]; activeTabId: string } | null>(null)
+  // Alias map from an old deleted cached tab ID to its rescued fresh ID so
+  // any in-flight WebSocket frames tagged with the old tab_id still land cleanly.
+  const rekeyedTabIdRef = useRef<Record<string, string>>({})
+  const draftsRef = useRef<{ writing: boolean; tabIds: string[] }>({ writing: false, tabIds: [] })
+  draftsRef.current = { writing: Boolean(input || pendingImage || pendingAttachment), tabIds: Object.keys(draftByTab) }
+
+  /**
+   * Reconciles chats saved on the server with local state for both startup
+   * hydration and live reconnect sync. Respects server-side deleted_tab_ids:
+   * untouched deleted tabs are dropped (even when serverTabs is empty), while
+   * touched ones (draft, unsaved local activity, or active stream) are rescued
+   * onto a fresh ID so the server tombstone never drops them.
+   */
+  const applyServerHistory = useCallback((
+    data: ChatHistoryPayload,
+    options: { initial: boolean; picksBefore?: number },
+  ) => {
+    const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
+    const serverDeleted =
+      data?.deleted_tab_ids && typeof data.deleted_tab_ids === 'object'
+        ? data.deleted_tab_ids
+        : {}
+    const clearedAtMs = data?.cleared_at ? new Date(data.cleared_at).getTime() : 0
+    const historyWasCleared = Number.isFinite(clearedAtMs) && clearedAtMs > 0
+    const { writing, tabIds } = draftsRef.current
+    const open = activeTabIdRef.current
+    const localTabs = tabsRef.current
+
+    const moveRecordKey = <T,>(rec: Record<string, T>, from: string, to: string): Record<string, T> => {
+      if (!(from in rec)) return rec
+      const next = { ...rec, [to]: rec[from] }
+      delete next[from]
+      return next
+    }
+
+    const rekeyTabState = (oldId: string, freshId: string) => {
+      const wasStreaming = Boolean(streamingByTabRef.current[oldId])
+      const hadReplyId = Boolean(replyIdByTabRef.current[oldId])
+      rekeyedTabIdRef.current[oldId] = freshId
+      if (usedHereRef.current.has(oldId)) {
+        usedHereRef.current.delete(oldId)
+        usedHereRef.current.add(freshId)
+      }
+      if (cacheHydratedTabIdsRef.current.has(oldId)) {
+        cacheHydratedTabIdsRef.current.delete(oldId)
+        cacheHydratedTabIdsRef.current.add(freshId)
+      }
+      if (legacyCacheTabIdsRef.current.has(oldId)) {
+        legacyCacheTabIdsRef.current.delete(oldId)
+        legacyCacheTabIdsRef.current.add(freshId)
+      }
+      if (sentInSessionTabIdsRef.current.has(oldId)) {
+        sentInSessionTabIdsRef.current.delete(oldId)
+        sentInSessionTabIdsRef.current.add(freshId)
+      }
+      if (oldId in pendingOutgoingPayloadRef.current) {
+        const entry = pendingOutgoingPayloadRef.current[oldId]
+        delete pendingOutgoingPayloadRef.current[oldId]
+        pendingOutgoingPayloadRef.current[freshId] = {
+          assistantMessageId: entry.assistantMessageId,
+          payload: { ...entry.payload, tab_id: freshId },
+        }
+      }
+      if (renamedHereRef.current.has(oldId)) {
+        const prevName = renamedHereRef.current.get(oldId)!
+        renamedHereRef.current.delete(oldId)
+        renamedHereRef.current.set(freshId, prevName)
+      }
+      if (archivedHereRef.current.has(oldId)) {
+        const prevArchived = archivedHereRef.current.get(oldId)!
+        archivedHereRef.current.delete(oldId)
+        archivedHereRef.current.set(freshId, prevArchived)
+      }
+      draftByTabRef.current = moveRecordKey(draftByTabRef.current, oldId, freshId)
+      setDraftByTab(prev => moveRecordKey(prev, oldId, freshId))
+      streamingByTabRef.current = moveRecordKey(streamingByTabRef.current, oldId, freshId)
+      setStreamingByTab(prev => moveRecordKey(prev, oldId, freshId))
+      queuedByTabRef.current = moveRecordKey(queuedByTabRef.current, oldId, freshId)
+      setQueuedByTab(prev => moveRecordKey(prev, oldId, freshId))
+      awaitingServerByTabRef.current = moveRecordKey(awaitingServerByTabRef.current, oldId, freshId)
+      setAwaitingServerByTab(prev => moveRecordKey(prev, oldId, freshId))
+      setProgressByTab(prev => moveRecordKey(prev, oldId, freshId))
+      modelByTabRef.current = moveRecordKey(modelByTabRef.current, oldId, freshId)
+      setModelByTab(prev => moveRecordKey(prev, oldId, freshId))
+      setBackendByTab(prev => moveRecordKey(prev, oldId, freshId))
+      setHistoryTrimNoticeByTab(prev => moveRecordKey(prev, oldId, freshId))
+      setPlanToAnswer(prev => moveRecordKey(prev, oldId, freshId))
+      replyIdByTabRef.current = moveRecordKey(replyIdByTabRef.current, oldId, freshId)
+      currentBubbleIdByTabRef.current = moveRecordKey(currentBubbleIdByTabRef.current, oldId, freshId)
+      bubbleIdByModelByTabRef.current = moveRecordKey(bubbleIdByModelByTabRef.current, oldId, freshId)
+      turnQueuesRef.current = moveRecordKey(turnQueuesRef.current, oldId, freshId)
+      receivedAnyServerEventByTabRef.current = moveRecordKey(receivedAnyServerEventByTabRef.current, oldId, freshId)
+      if (pendingCancelAcksRef.current.has(oldId)) {
+        pendingCancelAcksRef.current.set(freshId, pendingCancelAcksRef.current.get(oldId)!)
+        pendingCancelAcksRef.current.delete(oldId)
+      }
+      if (wasStreaming && hadReplyId) {
+        rejoinReplyRef.current(freshId)
+      }
+      const hadRejoinTimer = Boolean(rejoinTimersRef.current[oldId])
+      if (hadRejoinTimer) {
+        clearTimeout(rejoinTimersRef.current[oldId])
+        delete rejoinTimersRef.current[oldId]
+        rejoinTimersRef.current[freshId] = setTimeout(() => rejoinReplyRef.current(freshId), 3000)
+      }
+    }
+
+    const isTouched = (tabId: string) =>
+      tabIds.includes(tabId) ||
+      (writing && tabId === open) ||
+      usedHereRef.current.has(tabId) ||
+      Boolean(
+        streamingByTabRef.current[tabId] ||
+        queuedByTabRef.current[tabId] ||
+        awaitingServerByTabRef.current[tabId],
+      )
+
+    const rescuedMap = new Map<string, string>()
+    const clearedEmptyRescuedIds = new Set<string>()
+    const clearedPostClearRescuedIds = new Set<string>()
+    const clearedCacheStrippedIds = new Set<string>()
+    const cachedMsgIdsToStrip = new Set(cacheHydratedMessageIdsRef.current)
+    const droppedDeletedIds = new Set<string>()
+    for (const tab of localTabs) {
+      const isCacheHydratedSentBeforeClear =
+        historyWasCleared &&
+        cacheHydratedTabIdsRef.current.has(tab.id) &&
+        sentInSessionTabIdsRef.current.has(tab.id)
+      const isCacheHydratedCleared =
+        historyWasCleared &&
+        cacheHydratedTabIdsRef.current.has(tab.id) &&
+        !sentInSessionTabIdsRef.current.has(tab.id)
+      if (!(tab.id in serverDeleted) && !isCacheHydratedCleared && !isCacheHydratedSentBeforeClear) continue
+      if (tab.id in closedTabIdsRef.current) {
+        droppedDeletedIds.add(tab.id)
+      } else if (isCacheHydratedSentBeforeClear) {
+        clearedCacheStrippedIds.add(tab.id)
+        let targetId = tab.id
+        if (tab.id in serverDeleted) {
+          const freshId = genId()
+          rescuedMap.set(tab.id, freshId)
+          rekeyTabState(tab.id, freshId)
+          targetId = freshId
+          cacheHydratedTabIdsRef.current.delete(freshId)
+        }
+        cacheHydratedTabIdsRef.current.delete(tab.id)
+        if (targetId in pendingOutgoingPayloadRef.current) {
+          const entry = pendingOutgoingPayloadRef.current[targetId]
+          if (Array.isArray(entry.payload.messages)) {
+            pendingOutgoingPayloadRef.current[targetId] = {
+              ...entry,
+              payload: {
+                ...entry.payload,
+                messages: entry.payload.messages.filter((m: unknown) => {
+                  const id = (m as { id?: unknown })?.id
+                  return typeof id !== 'string' || !cachedMsgIdsToStrip.has(id)
+                }),
+              },
+            }
+          }
+        }
+      } else if (historyWasCleared) {
+        const hasDraft = tabIds.includes(tab.id) || (writing && tab.id === open)
+        const isActiveReply = Boolean(
+          streamingByTabRef.current[tab.id] ||
+          queuedByTabRef.current[tab.id] ||
+          awaitingServerByTabRef.current[tab.id],
+        )
+        const hasPostClearReply =
+          isActiveReply &&
+          tab.messages.some((m) => Boolean(m.timestamp) && new Date(m.timestamp!).getTime() > clearedAtMs)
+        if (hasPostClearReply) {
+          const freshId = genId()
+          rescuedMap.set(tab.id, freshId)
+          clearedPostClearRescuedIds.add(tab.id)
+          rekeyTabState(tab.id, freshId)
+        } else if (hasDraft) {
+          const freshId = genId()
+          rescuedMap.set(tab.id, freshId)
+          clearedEmptyRescuedIds.add(tab.id)
+          draftByTabRef.current = moveRecordKey(draftByTabRef.current, tab.id, freshId)
+          setDraftByTab(prev => moveRecordKey(prev, tab.id, freshId))
+          usedHereRef.current.delete(tab.id)
+          usedHereRef.current.add(freshId)
+          cacheHydratedTabIdsRef.current.delete(tab.id)
+          renamedHereRef.current.delete(tab.id)
+          archivedHereRef.current.delete(tab.id)
+        } else {
+          droppedDeletedIds.add(tab.id)
+          cacheHydratedTabIdsRef.current.delete(tab.id)
+        }
+      } else if (!isTouched(tab.id)) {
+        droppedDeletedIds.add(tab.id)
+        cacheHydratedTabIdsRef.current.delete(tab.id)
+      } else {
+        const freshId = genId()
+        rescuedMap.set(tab.id, freshId)
+        rekeyTabState(tab.id, freshId)
+      }
+    }
+    for (const st of serverTabs) {
+      cacheHydratedTabIdsRef.current.delete(st.id)
+    }
+    legacyCacheTabIdsRef.current.clear()
+
+    const mapRescuedTab = (t: ChatTab): ChatTab => {
+      const freshId = rescuedMap.get(t.id)
+      if (clearedCacheStrippedIds.has(t.id)) {
+        const keptMessages = t.messages.filter(m => !cachedMsgIdsToStrip.has(m.id))
+        const nextId = freshId ?? t.id
+        const nextName = renamedHereRef.current.has(nextId) ? t.name : deriveTabName(keptMessages)
+        return { ...t, id: nextId, name: nextName, messages: keptMessages, updatedAt: new Date().toISOString() }
+      }
+      if (!freshId) return t
+      if (clearedEmptyRescuedIds.has(t.id)) {
+        return { id: freshId, name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+      }
+      if (clearedPostClearRescuedIds.has(t.id)) {
+        const postClearMessages = t.messages.filter(
+          (m) => Boolean(m.timestamp) && new Date(m.timestamp!).getTime() > clearedAtMs,
+        )
+        return { id: freshId, name: 'New Chat', messages: postClearMessages, updatedAt: new Date().toISOString() }
+      }
+      return { ...t, id: freshId }
+    }
+
+    const effectiveOpen = rescuedMap.get(open) ?? open
+    if (effectiveOpen !== open) {
+      activeTabIdRef.current = effectiveOpen
+    }
+
+    if (serverTabs.length === 0) {
+      if (rescuedMap.size === 0 && droppedDeletedIds.size === 0 && clearedCacheStrippedIds.size === 0) {
+        return
+      }
+      const remaining = localTabs
+        .filter(t => !droppedDeletedIds.has(t.id))
+        .map(mapRescuedTab)
+      const fallbackTab: ChatTab | null =
+        remaining.length === 0
+          ? { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+          : null
+      setTabs(prev => {
+        const next = prev
+          .filter(t => !droppedDeletedIds.has(t.id))
+          .map(mapRescuedTab)
+        return next.length > 0
+          ? next
+          : [fallbackTab ?? { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }]
+      })
+      if (fallbackTab) {
+        activeTabIdRef.current = fallbackTab.id
+        setActiveTabId(fallbackTab.id)
+        setInput('')
+        setPendingImage(null)
+        setPendingAttachment(null)
+      } else if (droppedDeletedIds.has(open)) {
+        const nextId = remaining[0].id
+        activeTabIdRef.current = nextId
+        setActiveTabId(nextId)
+        setInput(draftByTabRef.current[nextId] ?? '')
+        setPendingImage(null)
+        setPendingAttachment(null)
+      } else if (effectiveOpen !== open) {
+        setActiveTabId(effectiveOpen)
+      }
+      return
+    }
+
+    const used = new Set([
+      ...usedHereRef.current,
+      ...tabIds.map(id => rescuedMap.get(id) ?? id),
+      ...(writing ? [effectiveOpen] : []),
+      ...rescuedMap.values(),
+    ])
+
+    // On startup, if the opening tab isn't in serverTabs (e.g. legacy cached
+    // bare-array messages with a temporary random ID) and the user only typed a
+    // draft without sending/renaming/archiving, re-point it to the matching
+    // server tab instead of forking a duplicate chat.
+    let matchedCachedServerId: string | null = null
+    if (
+      options.initial &&
+      !rescuedMap.has(open) &&
+      !droppedDeletedIds.has(open) &&
+      !serverTabs.some(t => t.id === open) &&
+      !usedHereRef.current.has(open)
+    ) {
+      const openTab = localTabs.find(t => t.id === open)
+      const cachedMsgIds = new Set((openTab?.messages ?? []).map(m => m.id).filter(Boolean))
+      if (cachedMsgIds.size > 0) {
+        const activeServer = serverTabs.find(t => t.id === data.active_tab_id && t.messages.some(m => cachedMsgIds.has(m.id)))
+        const anyServer = activeServer ?? serverTabs.find(t => t.messages.some(m => cachedMsgIds.has(m.id)))
+        if (anyServer && !(anyServer.id in closedTabIdsRef.current)) {
+          matchedCachedServerId = anyServer.id
+        }
+      }
+    }
+    if (matchedCachedServerId) {
+      used.delete(open)
+      setDraftByTab(prev => moveRecordKey(prev, open, matchedCachedServerId!))
+    }
+
+    setTabs(prev => {
+      const normalizedPrev = prev
+        .filter(t => !droppedDeletedIds.has(t.id))
+        .map(mapRescuedTab)
+      return mergeServerHistoryTabs(
+        options.initial ? normalizedPrev.filter(t => used.has(t.id)) : normalizedPrev,
+        serverTabs,
+        closedTabIdsRef.current,
+        streamingByTabRef.current,
+        renamedHereRef.current,
+        archivedHereRef.current,
+      )
+    })
+
+    if (matchedCachedServerId) {
+      activeTabIdRef.current = matchedCachedServerId
+      setActiveTabId(matchedCachedServerId)
+      return
+    }
+
+    if (options.initial) {
+      const isThere = (id?: string) =>
+        Boolean(id) &&
+        !(id! in closedTabIdsRef.current) &&
+        !droppedDeletedIds.has(id!) &&
+        (used.has(id!) || serverTabs.some(t => t.id === id))
+      if (isThere(effectiveOpen) && (used.has(effectiveOpen) || picksRef.current !== (options.picksBefore ?? picksRef.current))) {
+        if (effectiveOpen !== open) {
+          setActiveTabId(effectiveOpen)
+        }
+        return
+      }
+      const nextActive = isThere(data.active_tab_id)
+        ? data.active_tab_id!
+        : (serverTabs.find(t => isThere(t.id)) ?? serverTabs[0]).id
+      activeTabIdRef.current = nextActive
+      setActiveTabId(nextActive)
+      if (nextActive !== open) {
+        setInput(draftByTabRef.current[nextActive] ?? '')
+        setPendingImage(null)
+        setPendingAttachment(null)
+      }
+      return
+    }
+
+    if (effectiveOpen !== open) {
+      setActiveTabId(effectiveOpen)
+    } else if (droppedDeletedIds.has(open)) {
+      const isAvailable = (id?: string) =>
+        Boolean(id) && !(id! in closedTabIdsRef.current) && !droppedDeletedIds.has(id!)
+      const rawNext =
+        (isAvailable(data.active_tab_id) && serverTabs.some(t => t.id === data.active_tab_id)
+          ? data.active_tab_id
+          : serverTabs.find(t => isAvailable(t.id))?.id) ??
+        localTabs.find(t => isAvailable(t.id))?.id
+      const nextActive = rawNext ? (rescuedMap.get(rawNext) ?? rawNext) : undefined
+      if (nextActive) {
+        activeTabIdRef.current = nextActive
+        setActiveTabId(nextActive)
+        if (nextActive !== open) {
+          setInput(draftByTabRef.current[nextActive] ?? '')
+          setPendingImage(null)
+          setPendingAttachment(null)
+        }
+      }
+    }
+  }, [])
+
+  const takeSavedChats = useCallback(
+    (data: ChatHistoryPayload, picksBefore: number) => {
+      applyServerHistory(data, { initial: true, picksBefore })
+    },
+    [applyServerHistory],
+  )
+
+  /** Nothing that was running or waiting carries over to another computer or the demo. */
+  const forgetReplies = useCallback(() => {
+    Object.values(rejoinTimersRef.current).forEach(clearTimeout)
+    rejoinTimersRef.current = {}
+    replyIdByTabRef.current = {}
+    stoppedRepliesRef.current.clear()
+    currentBubbleIdByTabRef.current = {}
+    bubbleIdByModelByTabRef.current = {}
+    pendingCancelAcksRef.current.clear()
+    usedHereRef.current.clear()
+    cacheHydratedTabIdsRef.current.clear()
+    cacheHydratedMessageIdsRef.current.clear()
+    legacyCacheTabIdsRef.current.clear()
+    sentInSessionTabIdsRef.current.clear()
+    pendingOutgoingPayloadRef.current = {}
+    autoRetriedReplyIdsRef.current.clear()
+    renamedHereRef.current.clear()
+    archivedHereRef.current.clear()
+    rekeyedTabIdRef.current = {}
+    setPlanToAnswer({})
+    setReconnecting(false)
+  }, [])
   const [commandHistory, setCommandHistory] = useState<string[]>([])
   const [historyIndex, setHistoryIndex] = useState(-1)
   const lastEscRef = useRef(0)
@@ -2026,6 +2613,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // Per-tab count of Stop presses whose server ack (done, cancelled:true)
   // has not arrived yet.
   const pendingCancelAcksRef = useRef<Map<string, number>>(new Map())
+  /** Takes one answer to a Stop off the list. False when none was expected. */
+  const heardAboutStop = (tabId: string): boolean => {
+    const pending = pendingCancelAcksRef.current.get(tabId) ?? 0
+    if (pending > 1) pendingCancelAcksRef.current.set(tabId, pending - 1)
+    else pendingCancelAcksRef.current.delete(tabId)
+    return pending > 0
+  }
+  // Replies the person stopped. Their last words may still arrive.
+  const stoppedRepliesRef = useRef<Set<string>>(new Set())
   const processedMessageRef = useRef<unknown>(null)
   // Tracked background agents spawned from chat via the spawn_agent
   // tool. Each entry is polled every ~30s; on a terminal transition
@@ -2059,12 +2655,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const chatModels = useChatModels()
 
   const panelVisible = fullPage || chatOpen
-  const { chats: externalChats, unavailable: externalUnavailable } = useLiveChats({
+  const { chats: recentExternalChats, unavailable: externalUnavailable } = useLiveChats({
     enabled: panelVisible,
   })
+  const { chats: allExternalChats, needDays, loadingOlder } = useOlderChats(recentExternalChats)
   const [selectedExternalChatKey, setSelectedExternalChatKey] = useState<string | null>(null)
   const [resolvedApprovalIds, setResolvedApprovalIds] = useState<Set<string>>(() => new Set())
-  const [externalMessages, setExternalMessages] = useState<LiveChatMessage[]>([])
+  const [externalMessages, setExternalMessages] = useState<LiveChatMessage[] | null>(null) // null until the chat has loaded
   const [modelLimits, setModelLimits] = useState<ModelLimitsResponse | null>(null)
   const modelLimitsFetchedAtRef = useRef<number>(0)
   const [continueConfirmEvict, setContinueConfirmEvict] = useState<{ provider: Provider } | null>(null)
@@ -2072,11 +2669,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const selectedExternalChat = useMemo<LiveChat | null>(() => {
     if (!selectedExternalChatKey) return null
-    return externalChats.find((c) => c.key === selectedExternalChatKey) ?? null
-  }, [externalChats, selectedExternalChatKey])
+    return allExternalChats.find((c) => c.key === selectedExternalChatKey) ?? null
+  }, [allExternalChats, selectedExternalChatKey])
 
   useEffect(() => {
-    setExternalMessages([])
+    setExternalMessages(null)
     setContinueConfirmEvict(null)
   }, [selectedExternalChatKey])
 
@@ -2113,13 +2710,20 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (!selectedExternalChat) return null
     return buildContinuedChatDraft({
       chat: selectedExternalChat,
-      messages: externalMessages,
+      messages: externalMessages ?? [],
       existingTabs: tabs,
       modelLimits,
       availableProviders,
       artifacts: externalAntigravityArtifacts,
     })
   }, [selectedExternalChat, externalMessages, tabs, modelLimits, availableProviders, externalAntigravityArtifacts])
+
+  /** Why Continue has to wait, or null when there is something to carry over. */
+  const continueWait = !continueDraft || continueDraft.kind === 'reopen' ? null
+    : externalMessages === null ? 'You can continue this chat once it has opened.'
+    : continueDraft.kind === 'prefill_draft' && !continueDraft.draftText && externalAntigravityArtifacts.length === 0
+      ? 'There is nothing in this chat to continue yet.'
+      : null
 
   const continueMenuProviders = useMemo<Provider[]>(() => {
     const base: Provider[] =
@@ -2214,17 +2818,51 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
-  const rejoinTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   useEffect(() => () => Object.values(rejoinTimersRef.current).forEach(clearTimeout), [])
+
+  const showPlan = (tabId: string, plan: { id: string; plan: string }) => {
+    setPlanToAnswer(prev => ({ ...prev, [tabId]: plan }))
+    // The plan is the reply, so an empty bubble would only wait for nothing.
+    setMessagesForTab(tabId, prev => {
+      const last = prev.at(-1)
+      return last?.role === 'assistant' && !last.content?.trim() && !last.toolCalls?.length ? prev.slice(0, -1) : prev
+    })
+  }
+
+  /** Answers the plan in the chat that asked for it. The answer is a reply of its own, with its own bubble and name. */
+  const answerPlan = (tabId: string, type: 'plan_confirm' | 'plan_cancel' | 'plan_revise', comment?: string) => {
+    const plan = planToAnswer[tabId]
+    if (!plan) return
+    setPlanToAnswer(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => id !== tabId)))
+    const id = genId()
+    setMessagesForTab(tabId, prev => [...prev, { id, role: 'assistant', content: '', model: '', timestamp: new Date().toISOString() }])
+    setTabStreaming(tabId, true)
+    replyIdByTabRef.current[tabId] = id
+    send({ type, id: plan.id, tab_id: tabId, ...(comment === undefined ? {} : { comment }), assistant_message_id: id })
+  }
 
   const rejoinReply = (tabId: string) => {
     const last = tabsRef.current.find(t => t.id === tabId)?.messages.at(-1)
-    if (last?.role !== 'assistant') return
+    const name = replyIdByTabRef.current[tabId] ?? (last?.role === 'assistant' ? last.id : undefined)
+    if (!name) return
     receivedAnyServerEventByTabRef.current[tabId] = true
-    send({ type: 'rejoin', tab_id: tabId, assistant_message_id: last.id })
+    replyIdByTabRef.current[tabId] = name
+    send({ type: 'rejoin', tab_id: tabId, assistant_message_id: name })
+  }
+  rejoinReplyRef.current = rejoinReply
+
+  const clearRejoinTimer = (tabId: string) => {
+    const existing = rejoinTimersRef.current[tabId]
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      delete rejoinTimersRef.current[tabId]
+    }
   }
 
   const endTurn = (tabId: string) => {
+    clearRejoinTimer(tabId)
+    clearBubbleTrackingForTab(tabId)
+    delete pendingOutgoingPayloadRef.current[tabId]
     setTabStreaming(tabId, false)
     setTabQueued(tabId, false)
     setTabAwaitingServer(tabId, false)
@@ -2235,36 +2873,132 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setLiveElapsedSec(null)
       setMultiAiStatus(null)
       setActiveStreamingBubbleIds(new Set())
-      currentBubbleIdRef.current = null
-      bubbleIdByModelRef.current.clear()
     }
   }
 
   const handleRejoin = (
     tabId: string,
-    reply: { running: boolean; live?: boolean; message_id?: string; text?: string },
+    reply: { running: boolean; live?: boolean; message_id?: string; text?: string; plan?: { id: string; plan: string } },
+    topLevelReplyId?: string,
   ) => {
-    if (!streamingByTabRef.current[tabId]) return
+    if (!reply) return
+    if (!streamingByTabRef.current[tabId] && !queuedByTabRef.current[tabId]) return
+    const rejoinReplyId = topLevelReplyId || reply.message_id
+    if (rejoinReplyId && stoppedRepliesRef.current.has(rejoinReplyId)) return
+    if (reply.message_id && stoppedRepliesRef.current.has(reply.message_id)) return
+    const waitingFor = replyIdByTabRef.current[tabId]
+    if (waitingFor) {
+      if (topLevelReplyId) {
+        if (
+          topLevelReplyId !== waitingFor &&
+          !topLevelReplyId.startsWith(`${waitingFor}-`) &&
+          reply.message_id !== waitingFor
+        ) {
+          return
+        }
+      } else if (reply.message_id) {
+        // Without a top-level reply_id (older servers), allow group-reply name
+        // discovery (running && !live) when the reply wasn't stopped; otherwise
+        // require a match with the reply we are waiting for.
+        if (
+          !(reply.running && !reply.live) &&
+          reply.message_id !== waitingFor &&
+          !reply.message_id.startsWith(`${waitingFor}-`)
+        ) {
+          return
+        }
+      }
+    }
+    // The computer knows the reply's name. A group reply shows it as several bubbles.
+    if (reply.message_id && !stoppedRepliesRef.current.has(reply.message_id)) {
+      replyIdByTabRef.current[tabId] = reply.message_id
+    }
     if (reply.running && reply.live) {
+      delete pendingOutgoingPayloadRef.current[tabId]
+      clearRejoinTimer(tabId)
       // Everything written so far. New words follow as usual.
-      setMessagesForTab(tabId, prev => prev.map(m =>
-        m.id === reply.message_id ? { ...m, content: reply.text ?? m.content, isError: undefined } : m,
-      ))
+      setMessagesForTab(tabId, prev => prev.some(m => m.id === reply.message_id)
+        ? prev.map(m => m.id === reply.message_id ? { ...m, content: reply.text ?? m.content, isError: undefined } : m)
+        : [...prev, { id: reply.message_id ?? genId(), role: 'assistant', content: reply.text ?? '', model: '' }])
       return
     }
     if (reply.running) {
+      delete pendingOutgoingPayloadRef.current[tabId]
       // Several assistants are answering at once. Wait for all of them.
+      clearRejoinTimer(tabId)
       rejoinTimersRef.current[tabId] = setTimeout(() => rejoinReply(tabId), 3000)
+      return
+    }
+    if (reply.plan) {
+      delete pendingOutgoingPayloadRef.current[tabId]
+      // It ended with a plan while this device was away.
+      endTurn(tabId)
+      showPlan(tabId, reply.plan)
       return
     }
     // It finished while this device was away. Show the saved reply.
     const waitingId = tabsRef.current.find(t => t.id === tabId)?.messages.at(-1)?.id
+    const fromEpoch = privacyEpoch()
+    const expectedReply = replyIdByTabRef.current[tabId]
+    const isStaleRejoinFetch = () =>
+      privacyEpoch() !== fromEpoch ||
+      (!streamingByTabRef.current[tabId] && !queuedByTabRef.current[tabId]) ||
+      Boolean(
+        expectedReply &&
+          (stoppedRepliesRef.current.has(expectedReply) || replyIdByTabRef.current[tabId] !== expectedReply),
+      )
     api
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
+        if (isStaleRejoinFetch()) return
         const saved = (Array.isArray(data?.tabs) ? data.tabs : []).filter(t => t.id === tabId)
+        const savedTab = saved[0]
+        const savedWaitingMsg = waitingId
+          ? savedTab?.messages?.find(m => m.id === waitingId)
+          : undefined
+        const serverHasReplyForWaiting = Boolean(
+          (savedWaitingMsg && (savedWaitingMsg.content?.trim() || savedWaitingMsg.toolCalls?.length)) ||
+            (waitingId &&
+              savedTab?.messages?.some(
+                m =>
+                  m.role === 'assistant' &&
+                  m.id.startsWith(`${waitingId}-`) &&
+                  (m.content?.trim() || m.toolCalls?.length),
+              )),
+        )
+        const localWaitingMsg = waitingId
+          ? tabsRef.current.find(t => t.id === tabId)?.messages.find(m => m.id === waitingId)
+          : undefined
+        const localHasReplyForWaiting = Boolean(
+          localWaitingMsg && (localWaitingMsg.content?.trim() || localWaitingMsg.toolCalls?.length),
+        )
+        const placeholderStillEmpty =
+          Boolean(waitingId) && !serverHasReplyForWaiting && !localHasReplyForWaiting
+        const pending = pendingOutgoingPayloadRef.current[tabId]
+        if (
+          placeholderStillEmpty &&
+          waitingId &&
+          pending &&
+          pending.assistantMessageId === waitingId &&
+          !autoRetriedReplyIdsRef.current.has(waitingId) &&
+          !stoppedRepliesRef.current.has(waitingId)
+        ) {
+          // The original send never reached the server. Seamlessly resend it
+          // once while keeping the spinner alive, with zero error flash.
+          autoRetriedReplyIdsRef.current.add(waitingId)
+          receivedAnyServerEventByTabRef.current[tabId] = false
+          send(pending.payload)
+          return
+        }
         endTurn(tabId)
-        setTabs(prev => mergeServerHistoryTabs(prev, [...prev.filter(t => t.id !== tabId), ...saved], closedTabIdsRef.current, {})
+        setTabs(prev => mergeServerHistoryTabs(
+          prev,
+          [...prev.filter(t => t.id !== tabId), ...saved],
+          closedTabIdsRef.current,
+          {},
+          renamedHereRef.current,
+          archivedHereRef.current,
+        )
           .sort((a, b) => prev.findIndex(t => t.id === a.id) - prev.findIndex(t => t.id === b.id))
           .map(t => t.id !== tabId ? t : {
             ...t,
@@ -2274,6 +3008,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           }))
       })
       .catch(() => {
+        if (isStaleRejoinFetch()) return
+        clearRejoinTimer(tabId)
         rejoinTimersRef.current[tabId] = setTimeout(() => rejoinReply(tabId), 3000)
       })
   }
@@ -2308,23 +3044,29 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (lastMessage.type === 'connection_restored') {
       processedMessageRef.current = lastMessage
       setReconnecting(false)
-      for (const [tabId, live] of Object.entries(streamingByTabRef.current)) {
-        if (live) rejoinReply(tabId)
+      // A question that was still waiting is kept too, so ask about it as well.
+      const waiting = new Set([...Object.keys(streamingByTabRef.current), ...Object.keys(queuedByTabRef.current)])
+      for (const tabId of waiting) {
+        if (streamingByTabRef.current[tabId] || queuedByTabRef.current[tabId]) rejoinReply(tabId)
       }
       return
     }
     if (lastMessage.type === 'rejoin') {
       processedMessageRef.current = lastMessage
+      const rawRejoinTabId = lastMessage.tab_id ?? ''
+      const rejoinTabId = rawRejoinTabId ? (rekeyedTabIdRef.current[rawRejoinTabId] ?? rawRejoinTabId) : ''
       handleRejoin(
-        lastMessage.tab_id ?? '',
-        lastMessage.data as unknown as { running: boolean; live?: boolean; message_id?: string; text?: string },
+        rejoinTabId,
+        lastMessage.data as unknown as Parameters<typeof handleRejoin>[1],
+        (lastMessage as unknown as { reply_id?: string }).reply_id,
       )
       return
     }
 
     // Route streaming frames to their owning tab. Frames tagged with a tab_id
     // go to that tab's messages and per-tab state regardless of which tab is visible.
-    const messageTabId = (lastMessage as unknown as { tab_id?: string }).tab_id
+    const rawMessageTabId = (lastMessage as unknown as { tab_id?: string }).tab_id
+    const messageTabId = rawMessageTabId ? (rekeyedTabIdRef.current[rawMessageTabId] ?? rawMessageTabId) : undefined
     const currentActiveTabId = activeTabIdRef.current
     const targetTabId = messageTabId || currentActiveTabId
     const isForActiveTab = !messageTabId || messageTabId === currentActiveTabId
@@ -2335,6 +3077,134 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (lastMessage === processedMessageRef.current) return
     processedMessageRef.current = lastMessage
 
+    // The computer says which reply each frame belongs to. One that was
+    // stopped, or that is not the one this chat waits for, may still finish
+    // its own bubble. It never starts, ends or renames the current reply.
+    const { reply_id: replyId, still_running: stillRunning } = lastMessage as unknown as { reply_id?: string; still_running?: string }
+    const waitingFor = replyIdByTabRef.current[targetTabId]
+    if (replyId && (stoppedRepliesRef.current.has(replyId) || (waitingFor && waitingFor !== replyId))) {
+      const cancelled = (lastMessage as unknown as { cancelled?: boolean }).cancelled === true
+      if (lastMessage.type === 'token') {
+        const tokenModel = (lastMessage as unknown as { model?: string }).model?.trim().toLowerCase()
+        const msgBubbleId = (lastMessage as unknown as { message_id?: string }).message_id
+        setMessagesForTab(targetTabId, prev => {
+          let targetIdx = -1
+          if (msgBubbleId) {
+            targetIdx = prev.findIndex(m => m.id === msgBubbleId)
+          }
+          if (targetIdx === -1 && tokenModel) {
+            for (let i = prev.length - 1; i >= 0; i--) {
+              const m = prev[i]
+              if (
+                m.role === 'assistant' &&
+                (m.id === replyId || m.id.startsWith(`${replyId}-`)) &&
+                m.model?.trim().toLowerCase() === tokenModel
+              ) {
+                targetIdx = i
+                break
+              }
+            }
+          }
+          if (targetIdx === -1) {
+            for (let i = prev.length - 1; i >= 0; i--) {
+              const m = prev[i]
+              if (
+                m.role === 'assistant' &&
+                (m.id === replyId || m.id.startsWith(`${replyId}-`))
+              ) {
+                targetIdx = i
+                break
+              }
+            }
+          }
+          if (targetIdx === -1) return prev
+          return prev.map((m, idx) =>
+            idx === targetIdx
+              ? { ...m, content: (m.isError ? '' : m.content) + (lastMessage.data as string), isError: undefined }
+              : m,
+          )
+        })
+      } else if (lastMessage.type === 'tool_result') {
+        const data = lastMessage.data as unknown as {
+          id: string
+          result: string
+          actor?: string
+          delegated_by?: string
+        }
+        const actor =
+          typeof data?.actor === 'string' && data.actor.trim()
+            ? data.actor.trim().toLowerCase()
+            : undefined
+        const delegatedBy =
+          typeof data?.delegated_by === 'string' && data.delegated_by.trim()
+            ? data.delegated_by.trim().toLowerCase()
+            : undefined
+        let matchedToolName: string | undefined
+        setMessagesForTab(targetTabId, prev => {
+          const ownerIdx = prev.findIndex(
+            m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === data.id),
+          )
+          if (ownerIdx === -1) return prev
+          const updated = [...prev]
+          const target = updated[ownerIdx]
+          const calls = target.toolCalls!.map(tc => {
+            if (tc.id === data.id) {
+              matchedToolName = tc.tool
+              return {
+                ...tc,
+                result: data.result,
+                ...(actor && !tc.actor ? { actor } : {}),
+                ...(delegatedBy && !tc.delegatedBy ? { delegatedBy } : {}),
+              }
+            }
+            return tc
+          })
+          updated[ownerIdx] = {
+            ...target,
+            toolCalls: calls,
+            execution_providers: appendExecutionProvider(target.execution_providers, actor),
+          }
+          return updated
+        })
+        if (
+          matchedToolName === 'create_calendar_event' &&
+          typeof data.result === 'string' &&
+          data.result.startsWith('Created calendar event')
+        ) {
+          bumpCalendar()
+        }
+      } else if (lastMessage.type === 'memory_added') {
+        useMemoryToastStore.getState().trigger(lastMessage.data as string)
+        setMemoryRefreshKey(k => k + 1)
+      } else if (lastMessage.type === 'memory_removed') {
+        useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
+        setMemoryRefreshKey(k => k + 1)
+      } else if (lastMessage.type === 'memory_remove_ambiguous') {
+        useMemoryToastStore.getState().triggerForgotAmbiguous(lastMessage.data as unknown as string[])
+      } else if (lastMessage.type === 'memory_remove_failed') {
+        useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
+      } else if (lastMessage.type === 'done' && cancelled && stillRunning && !waitingFor && !stoppedRepliesRef.current.has(stillRunning)) {
+        // What was stopped had already ended, and another reply is running
+        // here. Show that one, so it can be stopped too.
+        setTabStreaming(targetTabId, true)
+        replyIdByTabRef.current[targetTabId] = stillRunning
+        streamingByTabRef.current = { ...streamingByTabRef.current, [targetTabId]: true }
+        rejoinReply(targetTabId)
+      }
+      if (lastMessage.type === 'done' && cancelled) heardAboutStop(targetTabId)
+      return
+    }
+
+    if (lastMessage.type === 'plan_banner') {
+      if (targetTabId) delete pendingOutgoingPayloadRef.current[targetTabId]
+      const data = lastMessage.data as unknown as { id: string; plan: string }
+      if (data?.id && data?.plan) {
+        endTurn(targetTabId)
+        showPlan(targetTabId, data)
+      }
+      return
+    }
+
     // A done frame with cancelled:true is the server's ack of a Stop the
     // user already pressed. handleStopStreaming reset the UI at click
     // time, so the ack must never touch state: if a newer turn has started
@@ -2343,10 +3213,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       lastMessage.type === 'done' &&
       (lastMessage as unknown as { cancelled?: boolean }).cancelled === true
     ) {
-      const pending = pendingCancelAcksRef.current.get(targetTabId) ?? 0
-      if (pending > 0) {
-        if (pending === 1) pendingCancelAcksRef.current.delete(targetTabId)
-        else pendingCancelAcksRef.current.set(targetTabId, pending - 1)
+      // An older computer does not say which reply it means, so count.
+      if (heardAboutStop(targetTabId)) {
+        if (stillRunning && !waitingFor && !stoppedRepliesRef.current.has(stillRunning)) {
+          setTabStreaming(targetTabId, true)
+          replyIdByTabRef.current[targetTabId] = stillRunning
+          streamingByTabRef.current = { ...streamingByTabRef.current, [targetTabId]: true }
+          rejoinReply(targetTabId)
+        }
         return
       }
     }
@@ -2364,6 +3238,25 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // proves the server is processing this turn and prevents the dead-backend timer.
     if (targetTabId && lastMessage.type !== 'done') {
       receivedAnyServerEventByTabRef.current[targetTabId] = true
+    }
+
+    // As soon as any real server output arrives for this reply, clear the
+    // stored outgoing payload so it can never be auto-resent on a later drop.
+    if (
+      targetTabId &&
+      (lastMessage.type === 'token' ||
+        lastMessage.type === 'thinking' ||
+        lastMessage.type === 'tool_use' ||
+        lastMessage.type === 'mcp_tool_use' ||
+        lastMessage.type === 'tool_use_delta' ||
+        lastMessage.type === 'tool_result' ||
+        lastMessage.type === 'mcp_tool_result' ||
+        lastMessage.type === 'multi_ai_turn_start' ||
+        lastMessage.type === 'multi_ai_status' ||
+        lastMessage.type === 'done' ||
+        lastMessage.type === 'error')
+    ) {
+      delete pendingOutgoingPayloadRef.current[targetTabId]
     }
 
     if (lastMessage.type === 'history_trimmed') {
@@ -2454,10 +3347,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         .toLowerCase()
       setTabModel(targetTabId, normalizedProvider || null)
       const frameModel = (lastMessage as unknown as { model?: string }).model?.toLowerCase()
+      const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
       const routedBubbleId =
-        (frameModel && bubbleIdByModelRef.current.get(frameModel)) ||
-        (normalizedProvider && bubbleIdByModelRef.current.get(normalizedProvider)) ||
-        currentBubbleIdRef.current ||
+        (frameModel && tabBubbleMap?.get(frameModel)) ||
+        (normalizedProvider && tabBubbleMap?.get(normalizedProvider)) ||
+        currentBubbleIdByTabRef.current[targetTabId] ||
         undefined
       setMessages(prev => applyModelLabelUpdate(prev, routedBubbleId))
     } else if (lastMessage.type === 'template_matched') {
@@ -2487,9 +3381,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // opened bubble. Without this, two parallel streams collide
       // inside one bubble and the other bubble stays blank.
       const tokenModel = (lastMessage as unknown as { model?: string }).model
+      const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
       const routedBubbleId =
-        (tokenModel && bubbleIdByModelRef.current.get(tokenModel)) ||
-        currentBubbleIdRef.current
+        (tokenModel && (tabBubbleMap?.get(tokenModel) || tabBubbleMap?.get(tokenModel.trim().toLowerCase()))) ||
+        currentBubbleIdByTabRef.current[targetTabId] ||
+        null
       setMessages(prev => {
         // When a multi-AI turn is active, route the token into the
         // bubble for the speaker so the tokens never bleed into a
@@ -2514,9 +3410,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           })
         }
         const updated = [...prev]
-        const last = updated[updated.length - 1]
+        const targetIdx = findBubbleIndexForTab(updated, targetTabId, tokenModel)
+        const last = updated[targetIdx]
         if (last && last.role === 'assistant') {
-          // Cancel any pending Done. grace timer for the last bubble.
+          // Cancel any pending Done. grace timer for the target bubble.
           const existingTimer = doneGraceTimersRef.current.get(last.id)
           if (existingTimer !== undefined) {
             clearTimeout(existingTimer)
@@ -2529,7 +3426,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           // model DID produce content. Clear the error state and reset
           // content so the real text replaces the error message.
           const baseContent = last.isError ? '' : last.content
-          updated[updated.length - 1] = {
+          updated[targetIdx] = {
             ...last,
             content: baseContent + lastMessage.data,
             isError: undefined,
@@ -2542,7 +3439,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // remove it so the "Done." label disappears and the text shows instead.
       setConfirmedDoneIds(prev => {
         if (prev.size === 0) return prev
-        const bubbleId = currentBubbleIdRef.current
+        const bubbleId = routedBubbleId ?? currentBubbleIdByTabRef.current[targetTabId]
         if (bubbleId) {
           // Multi-AI path: remove the specific bubble.
           if (prev.has(bubbleId)) {
@@ -2600,16 +3497,17 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // would reuse the first model's empty bubble (both model labels
       // get mapped to the same bubble id) and the parallel fan-out
       // collapses to a single bubble that both streams dump into.
-      const data = lastMessage.data as unknown as { model: string; round: number }
+      const data = lastMessage.data as unknown as { model: string; round: number; message_id?: string }
       if (!data?.model) return
       // Optimistic-placeholder reconciliation: in broadcast mode
       // sendMessage pre-creates one bubble per model so thinking dots
       // render side by side from the first commit. If that placeholder
       // already exists, reuse it instead of pushing a new bubble. This
       // keeps the two optimistic bubbles stable while tokens arrive.
-      const existingBubbleId = bubbleIdByModelRef.current.get(data.model)
+      const tabBubbleMap = getBubbleMapForTab(targetTabId)
+      const existingBubbleId = tabBubbleMap.get(data.model)
       if (existingBubbleId) {
-        currentBubbleIdRef.current = existingBubbleId
+        currentBubbleIdByTabRef.current[targetTabId] = existingBubbleId
         setActiveStreamingBubbleIds(prev => {
           if (prev.has(existingBubbleId)) return prev
           const next = new Set(prev)
@@ -2619,14 +3517,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         setIsStreaming(true)
         return
       }
-      const newBubbleId = genId()
+      // The computer saves each part under this id, so both copies stay one.
+      const newBubbleId = data.message_id || genId()
       const normalizedTurnModel = data.model.trim().toLowerCase()
       const turnModelId = isPickerProvider(normalizedTurnModel)
         ? (selectedModels[normalizedTurnModel] || undefined)
         : undefined
       const turnModelLabel =
         resolveModelDisplayLabel(normalizedTurnModel, turnModelId) ?? undefined
-      const canReusePlaceholder = bubbleIdByModelRef.current.size === 0
+      const canReusePlaceholder = tabBubbleMap.size === 0
       setMessages(prev => {
         const last = prev[prev.length - 1]
         if (
@@ -2661,8 +3560,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           },
         ]
       })
-      currentBubbleIdRef.current = newBubbleId
-      bubbleIdByModelRef.current.set(data.model, newBubbleId)
+      currentBubbleIdByTabRef.current[targetTabId] = newBubbleId
+      tabBubbleMap.set(data.model, newBubbleId)
       setActiveStreamingBubbleIds(prev => {
         const next = new Set(prev)
         next.add(newBubbleId)
@@ -2675,8 +3574,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // turn_end is dropped, which is the safe behavior.
       const endData = lastMessage.data as unknown as { model?: string }
       if (endData?.model) {
-        const endedBubbleId = bubbleIdByModelRef.current.get(endData.model)
-        bubbleIdByModelRef.current.delete(endData.model)
+        const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
+        const endedBubbleId = tabBubbleMap?.get(endData.model)
+        tabBubbleMap?.delete(endData.model)
         if (endedBubbleId) {
           setActiveStreamingBubbleIds(prev => {
             if (!prev.has(endedBubbleId)) return prev
@@ -2686,7 +3586,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           })
         }
       }
-      currentBubbleIdRef.current = null
+      currentBubbleIdByTabRef.current[targetTabId] = null
     } else if (lastMessage.type === 'pr_review') {
       const reviewData = lastMessage.data as unknown as PRReviewData
       setIsStreaming(false)
@@ -2776,7 +3676,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // turn_start fired second. Falls back to the last assistant
       // bubble for the single-model path where no model tag is sent.
       const toolModel = (lastMessage as unknown as { model?: string }).model
-      const routedBubbleId = toolModel ? bubbleIdByModelRef.current.get(toolModel) : undefined
+      const routedBubbleId = toolModel ? bubbleIdByModelByTabRef.current[targetTabId]?.get(toolModel) : undefined
       setMessages(prev => {
         const updated = [...prev]
         let idx = updated.length - 1
@@ -2827,7 +3727,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     } else if (lastMessage.type === 'mcp_tool_use') {
       const data = lastMessage.data as unknown as { tool: string; server: string; input: Record<string, unknown>; id: string }
       const toolModel = (lastMessage as unknown as { model?: string }).model
-      const routedBubbleId = toolModel ? bubbleIdByModelRef.current.get(toolModel) : undefined
+      const routedBubbleId = toolModel ? bubbleIdByModelByTabRef.current[targetTabId]?.get(toolModel) : undefined
       setMessages(prev => {
         const updated = [...prev]
         let idx = updated.length - 1
@@ -2960,7 +3860,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           ? data.actor.trim().toLowerCase()
           : undefined
       const frameModel = (lastMessage as unknown as { model?: string }).model
-      const routedBubbleId = frameModel ? bubbleIdByModelRef.current.get(frameModel) : undefined
+      const routedBubbleId = frameModel ? bubbleIdByModelByTabRef.current[targetTabId]?.get(frameModel) : undefined
       if (actor) {
         setMessages(prev => {
           const updated = [...prev]
@@ -3018,13 +3918,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         }
         return [...prev, { id: genId(), role: 'assistant', content: '', model: '' }]
       })
-    } else if (lastMessage.type === 'plan_banner') {
-      const data = lastMessage.data as unknown as { id: string; plan: string }
-      if (data?.id && data?.plan) {
-        setIsStreaming(false)
-        setPlaceholderAwaitingServer(false)
-        setPlanBannerPending({ id: data.id, plan: data.plan })
-      }
     } else if (lastMessage.type === 'todo-list') {
       const data = lastMessage as unknown as TaskPlan
       if (Array.isArray(data.todos)) {
@@ -3140,11 +4033,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // before done, but if the backend ever drops it the pill must
       // still go away when the stream ends.
       setMultiAiStatus(null)
-      currentBubbleIdRef.current = null
-      // Clear per-model tracking so stale thinking indicators from a
-      // stream that did not emit a proper turn_end (e.g. backend
-      // crashed mid-stream) do not leak into the next turn.
-      bubbleIdByModelRef.current.clear()
+      clearBubbleTrackingForTab(targetTabId)
       setActiveStreamingBubbleIds(new Set())
       // Mark the turn as finished. The drain useEffect below picks up
       // any queued messages when both isStreaming and placeholderAwaitingServer
@@ -3215,12 +4104,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // running. Only globally reset when the error is ungrouped
       // (single-model flow) or when it's the last outstanding model.
       const errorModel = (lastMessage as unknown as { model?: string }).model
+      const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
       const targetBubbleId = errorModel
-        ? bubbleIdByModelRef.current.get(errorModel)
+        ? tabBubbleMap?.get(errorModel)
         : undefined
       const hasOtherModelStreaming =
         errorModel &&
-        Array.from(bubbleIdByModelRef.current.keys()).some(m => m !== errorModel)
+        tabBubbleMap &&
+        Array.from(tabBubbleMap.keys()).some(m => m !== errorModel)
 
       if (!hasOtherModelStreaming) {
         setTabStreaming(targetTabId, false)
@@ -3230,7 +4121,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         setTabModel(targetTabId, null)
         setTabProgress(targetTabId, null)
         setMultiAiStatus(null)
-        currentBubbleIdRef.current = null
+        clearBubbleTrackingForTab(targetTabId)
       }
       setMessages(prev => {
         const updated = [...prev]
@@ -3275,7 +4166,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           .trim()
           .toLowerCase()
         setTabModel(targetTabId, normalizedProvider || null)
-        setMessagesForTab(targetTabId, prev => applyModelLabelUpdate(prev))
+        const frameModel = (lastMessage as unknown as { model?: string }).model?.toLowerCase()
+        const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
+        const routedBubbleId =
+          (frameModel && tabBubbleMap?.get(frameModel)) ||
+          (normalizedProvider && tabBubbleMap?.get(normalizedProvider)) ||
+          currentBubbleIdByTabRef.current[targetTabId] ||
+          undefined
+        setMessagesForTab(targetTabId, prev => applyModelLabelUpdate(prev, routedBubbleId))
       } else if (lastMessage.type === 'backend_active') {
         const data = lastMessage.data as unknown as { name: string; label: string }
         if (data?.name) {
@@ -3288,15 +4186,77 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         if (data?.step && data?.max_steps) {
           setTabProgress(targetTabId, { step: data.step, maxSteps: data.max_steps })
         }
+      } else if (lastMessage.type === 'multi_ai_turn_start') {
+        const data = lastMessage.data as unknown as { model: string; round: number; message_id?: string }
+        if (!data?.model) return
+        const tabBubbleMap = getBubbleMapForTab(targetTabId)
+        const existingBubbleId = tabBubbleMap.get(data.model)
+        if (existingBubbleId) {
+          currentBubbleIdByTabRef.current[targetTabId] = existingBubbleId
+          setTabStreaming(targetTabId, true)
+          return
+        }
+        const newBubbleId = data.message_id || genId()
+        const normalizedTurnModel = data.model.trim().toLowerCase()
+        const turnModelId = isPickerProvider(normalizedTurnModel)
+          ? (selectedModels[normalizedTurnModel] || undefined)
+          : undefined
+        const turnModelLabel =
+          resolveModelDisplayLabel(normalizedTurnModel, turnModelId) ?? undefined
+        const canReusePlaceholder = tabBubbleMap.size === 0
+        setMessagesForTab(targetTabId, prev => {
+          const last = prev[prev.length - 1]
+          if (
+            canReusePlaceholder &&
+            last &&
+            last.role === 'assistant' &&
+            !last.content &&
+            !last.toolCalls?.length
+          ) {
+            const reused: Message = {
+              ...last,
+              id: newBubbleId,
+              model: normalizedTurnModel,
+              ...(turnModelId ? { model_id: turnModelId } : {}),
+              ...(turnModelLabel ? { model_label: turnModelLabel } : {}),
+            }
+            return [...prev.slice(0, -1), reused]
+          }
+          const inheritedThreadId = last?.role === 'assistant' ? last?.thread_id : undefined
+          return [
+            ...prev,
+            {
+              id: newBubbleId,
+              role: 'assistant',
+              content: '',
+              model: normalizedTurnModel,
+              ...(turnModelId ? { model_id: turnModelId } : {}),
+              ...(turnModelLabel ? { model_label: turnModelLabel } : {}),
+              thread_id: inheritedThreadId,
+            },
+          ]
+        })
+        currentBubbleIdByTabRef.current[targetTabId] = newBubbleId
+        tabBubbleMap.set(data.model, newBubbleId)
+        setTabStreaming(targetTabId, true)
+      } else if (lastMessage.type === 'multi_ai_turn_end') {
+        const endData = lastMessage.data as unknown as { model?: string }
+        if (endData?.model) {
+          bubbleIdByModelByTabRef.current[targetTabId]?.delete(endData.model)
+        }
+        currentBubbleIdByTabRef.current[targetTabId] = null
       } else if (lastMessage.type === 'token') {
         setTabStreaming(targetTabId, true)
+        const tokenModel = (lastMessage as unknown as { model?: string }).model
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
-          const last = updated[updated.length - 1]
-          if (last && last.role === 'assistant') {
-            const baseContent = last.isError ? '' : last.content
-            updated[updated.length - 1] = {
-              ...last,
+          const targetIdx = findBubbleIndexForTab(updated, targetTabId, tokenModel)
+          const target = updated[targetIdx]
+          if (target && target.role === 'assistant') {
+            bubbleGotTokensRef.current.add(target.id)
+            const baseContent = target.isError ? '' : target.content
+            updated[targetIdx] = {
+              ...target,
               content: baseContent + (lastMessage.data as string),
               isError: undefined,
             }
@@ -3319,9 +4279,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           typeof data?.delegated_by === 'string' && data.delegated_by.trim()
             ? data.delegated_by.trim().toLowerCase()
             : undefined
+        const toolModel = (lastMessage as unknown as { model?: string }).model
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
-          const target = updated[updated.length - 1]
+          const targetIdx = findBubbleIndexForTab(updated, targetTabId, toolModel)
+          const target = updated[targetIdx]
           if (target && target.role === 'assistant') {
             const calls = [...(target.toolCalls ?? [])]
             calls.push({
@@ -3331,7 +4293,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               ...(actor ? { actor } : {}),
               ...(delegatedBy ? { delegatedBy } : {}),
             })
-            updated[updated.length - 1] = {
+            updated[targetIdx] = {
               ...target,
               toolCalls: calls,
               execution_providers: appendExecutionProvider(target.execution_providers, actor),
@@ -3548,10 +4510,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         setTabAwaitingServer(targetTabId, false)
         setTabProgress(targetTabId, null)
         setTabModel(targetTabId, null)
+        clearBubbleTrackingForTab(targetTabId)
       } else if (lastMessage.type === 'error') {
+        const errorModel = (lastMessage as unknown as { model?: string }).model
+        const tabBubbleMap = bubbleIdByModelByTabRef.current[targetTabId]
+        const hasOtherModelStreaming =
+          errorModel &&
+          tabBubbleMap &&
+          Array.from(tabBubbleMap.keys()).some(m => m !== errorModel)
         setMessagesForTab(targetTabId, prev => {
           const updated = [...prev]
-          const target = updated[updated.length - 1]
+          const targetIdx = findBubbleIndexForTab(updated, targetTabId, errorModel)
+          const target = updated[targetIdx]
           if (target && target.role === 'assistant') {
             const hasCategory = Boolean(
               (lastMessage as unknown as { category?: string }).category
@@ -3559,15 +4529,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             const errorContent = hasCategory
               ? String(lastMessage.data)
               : `Connection error${lastMessage.data ? `: ${lastMessage.data}` : ''}`
-            updated[updated.length - 1] = { ...target, content: errorContent, isError: true }
+            updated[targetIdx] = { ...target, content: errorContent, isError: true }
           }
           return updated
         })
-        setTabStreaming(targetTabId, false)
-        setTabQueued(targetTabId, false)
-        setTabAwaitingServer(targetTabId, false)
-        setTabProgress(targetTabId, null)
-        setTabModel(targetTabId, null)
+        if (!hasOtherModelStreaming) {
+          setTabStreaming(targetTabId, false)
+          setTabQueued(targetTabId, false)
+          setTabAwaitingServer(targetTabId, false)
+          setTabProgress(targetTabId, null)
+          setTabModel(targetTabId, null)
+          clearBubbleTrackingForTab(targetTabId)
+        }
       }
     }
   }, [lastMessage, currentModel])
@@ -3650,20 +4623,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     return () => clearInterval(id)
   }, [isStreaming, placeholderAwaitingServer])
 
-  // Drain the turn queue: when a turn finishes for any reason (done,
-  // error, timeout, plan_banner, etc.), isStreaming and
-  // placeholderAwaitingServer both settle to false. This effect fires at
-  // that point and sends the next queued message so callers never need to
-  // think about the queue; they just call sendMessage and it happens.
-  useEffect(() => {
-    if (isStreaming || placeholderAwaitingServer) return
-    turnInFlightRef.current = false
-    const queue = turnQueuesRef.current[activeTabId] ?? []
-    const next = queue.shift()
-    setQueuedMessages([...queue])  // UAT item 11: reflect drain
-    if (next !== undefined) sendMessageRef.current(next.text, { queued: next })
-  }, [isStreaming, placeholderAwaitingServer, activeTabId])
-
   // Reset panel-local overlays when the active tab changes while preserving
   // per-tab streaming, queued, progress, model, backend, and draft state maps.
   useEffect(() => {
@@ -3671,9 +4630,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setMultiAiStatus(null)
     setPeerChatPending(null)
     setInlinePrompt(null)
-    setActiveStreamingBubbleIds(new Set())
-    currentBubbleIdRef.current = null
-    bubbleIdByModelRef.current.clear()
+    const activeMap = bubbleIdByModelByTabRef.current[activeTabId]
+    setActiveStreamingBubbleIds(activeMap ? new Set(activeMap.values()) : new Set())
     setQueuedMessages([...(turnQueuesRef.current[activeTabId] ?? [])])
     turnInFlightRef.current = Boolean(
       streamingByTabRef.current[activeTabId] ||
@@ -3685,6 +4643,22 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     turnDurationHistoryRef.current = []
   }, [activeTabId])
 
+  // Drain the turn queue: when a turn finishes for any reason (done,
+  // error, timeout, plan_banner, etc.), isStreaming and
+  // placeholderAwaitingServer both settle to false. This effect fires at
+  // that point and sends the next queued message so callers never need to
+  // think about the queue; they just call sendMessage and it happens.
+  // Must stay below the reset above: switching to a chat with a waiting message
+  // runs both, and the reset would forget the turn this one just started.
+  useEffect(() => {
+    if (isStreaming || placeholderAwaitingServer) return
+    turnInFlightRef.current = false
+    const queue = turnQueuesRef.current[activeTabId] ?? []
+    const next = queue.shift()
+    setQueuedMessages([...queue])  // UAT item 11: reflect drain
+    if (next !== undefined) sendMessageRef.current(next.text, { queued: next })
+  }, [isStreaming, placeholderAwaitingServer, activeTabId])
+
   // Hydrate chat history from the server on first mount. The server is
   // the source of truth, so anything it returns replaces what was in the
   // localStorage cache. Only mark historyHydrated=true when the server
@@ -3692,18 +4666,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // stale cached local messages to a newly connected Mac.
   useEffect(() => {
     let cancelled = false
+    const fromEpoch = privacyEpoch()
+    const picksBefore = picksRef.current
     api
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
-        if (cancelled) return
-        const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
-        if (serverTabs.length > 0) {
-          setTabs(serverTabs.map(tab => ({ ...tab, messages: normalizeMessages(tab.messages ?? []) })))
-          const activeId = data.active_tab_id && serverTabs.some((t) => t.id === data.active_tab_id)
-            ? data.active_tab_id
-            : serverTabs[0].id
-          setActiveTabId(activeId)
-        }
+        if (cancelled || privacyEpoch() !== fromEpoch) return
+        takeSavedChats(data, picksBefore)
         setHistoryHydrated(true)
       })
       .catch(() => {
@@ -3721,26 +4690,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const prevConnectedRef = useRef(isConnected)
   const prevChatOpenRef = useRef(panelVisible)
   const syncHistoryFromServer = useCallback(() => {
+    const fromEpoch = privacyEpoch()
     api
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
-        const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
-        if (serverTabs.length > 0) {
-          setTabs(prev =>
-            mergeServerHistoryTabs(
-              prev,
-              serverTabs,
-              closedTabIdsRef.current,
-              streamingByTabRef.current,
-            ),
-          )
-        }
+        if (privacyEpoch() !== fromEpoch) return
+        applyServerHistory(data, { initial: false })
         setHistoryHydrated(true)
       })
       .catch(() => {
         // Server unreachable; keep current local tabs.
       })
-  }, [])
+  }, [applyServerHistory])
 
   useEffect(() => {
     const wasConnected = prevConnectedRef.current
@@ -3823,12 +4784,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setDemoLastMessage(null)
     turnInFlightRef.current = false
     turnQueuesRef.current = {}
+    forgetReplies()
+    closedTabIdsRef.current = {}
     setQueuedMessages([])
     setStreamingByTab({})
     setQueuedByTab({})
     setAwaitingServerByTab({})
     setDraftByTab({})
     setInput('')
+    setPendingImage(null)
+    setPendingAttachment(null)
     clearAllDoneGraceTimers()
 
     const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
@@ -3837,18 +4802,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setHistoryHydrated(false)
 
     let cancelled = false
+    const fromEpoch = privacyEpoch()
+    const picksBefore = picksRef.current
     api
       .get<ChatHistoryPayload>('/chat/history')
       .then((data) => {
-        if (cancelled) return
-        const serverTabs = Array.isArray(data?.tabs) ? data.tabs : []
-        if (serverTabs.length > 0) {
-          setTabs(serverTabs.map(tab => ({ ...tab, messages: normalizeMessages(tab.messages ?? []) })))
-          const activeId = data.active_tab_id && serverTabs.some((t) => t.id === data.active_tab_id)
-            ? data.active_tab_id
-            : serverTabs[0].id
-          setActiveTabId(activeId)
-        }
+        if (cancelled || privacyEpoch() !== fromEpoch) return
+        takeSavedChats(data, picksBefore)
         setHistoryHydrated(true)
       })
       .catch(() => {})
@@ -3866,12 +4826,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setDemoLastMessage(null)
       turnInFlightRef.current = false
       turnQueuesRef.current = {}
+      forgetReplies()
+      closedTabIdsRef.current = {}
       setQueuedMessages([])
       setStreamingByTab({})
       setQueuedByTab({})
       setAwaitingServerByTab({})
       setDraftByTab({})
       setInput('')
+      setPendingImage(null)
+      setPendingAttachment(null)
       clearAllDoneGraceTimers()
       clearAllChatCacheKeys()
       const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
@@ -3895,18 +4859,23 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     try {
       const toSave = messages.map((m) => (m.imageUrl ? { ...m, imageUrl: undefined } : m))
       const cacheKey = getChatCacheKeyForOrigin(origin)
-      if (origin === 'local') {
-        safeChatLsSet(cacheKey, JSON.stringify(toSave))
-      } else {
-        safeChatLsSet(cacheKey, JSON.stringify({ origin, messages: toSave }))
-      }
+      safeChatLsSet(cacheKey, JSON.stringify({ origin, tabId: activeTabId, messages: toSave }))
     } catch {
       /* quota exceeded, skip */
     }
-  }, [messages])
+  }, [messages, activeTabId])
 
   useEffect(() => {
     if (!historyHydrated || isDemoMode()) return
+    if (
+      revOnlyTabsRef.current &&
+      revOnlyTabsRef.current.tabs === tabs &&
+      revOnlyTabsRef.current.activeTabId === activeTabId
+    ) {
+      revOnlyTabsRef.current = null
+      return
+    }
+    let cancelled = false
     const handle = setTimeout(() => {
       // Strip base64 images before sending so we never blow past the
       // server payload limit.
@@ -3935,18 +4904,124 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         }
         tabsToSave = kept
       }
+      const savedTabIds = tabsToSave.map((t) => t.id)
+      const submittedMeta = new Map(
+        tabsToSave.map((t) => [t.id, { name: t.name, archived: Boolean(t.archived) }]),
+      )
+      const saveEpoch = privacyEpoch()
       api
-        .put('/chat/history', {
+        .put<ChatHistoryPayload | { ok?: boolean; result?: string; data?: ChatHistoryPayload }>('/chat/history', {
           tabs: tabsToSave,
           active_tab_id: activeTabId,
           deleted_tab_ids: closedTabIdsRef.current,
+        })
+        .then((rawSaved) => {
+          if (cancelled || privacyEpoch() !== saveEpoch) return
+          const saved: ChatHistoryPayload | undefined =
+            rawSaved &&
+            typeof rawSaved === 'object' &&
+            'data' in rawSaved &&
+            rawSaved.data &&
+            typeof rawSaved.data === 'object'
+              ? (rawSaved.data as ChatHistoryPayload)
+              : (rawSaved as ChatHistoryPayload | undefined)
+          if (saved && Array.isArray(saved.tabs)) {
+            const srvById = new Map(saved.tabs.map((t) => [t.id, t]))
+            for (const id of savedTabIds) {
+              if (!srvById.has(id)) continue
+              const srv = srvById.get(id)!
+              const sub = submittedMeta.get(id)
+              if (renamedHereRef.current.has(id)) {
+                const baseline = renamedHereRef.current.get(id)
+                if (srv.name === sub?.name || srv.name !== baseline) {
+                  renamedHereRef.current.delete(id)
+                }
+              }
+              if (archivedHereRef.current.has(id)) {
+                const baseline = archivedHereRef.current.get(id)
+                if (Boolean(srv.archived) === Boolean(sub?.archived) || Boolean(srv.archived) !== baseline) {
+                  archivedHereRef.current.delete(id)
+                }
+              }
+              if (!renamedHereRef.current.has(id) && !archivedHereRef.current.has(id)) {
+                usedHereRef.current.delete(id)
+              }
+            }
+            if (srvById.size > 0) {
+              setTabs((prev) => {
+                let changed = false
+                let needsRetry = false
+                const next = prev.map((tab) => {
+                  const srv = srvById.get(tab.id)
+                  if (!srv) return tab
+                  const prevRev = tab.revision ?? 0
+                  const srvRev = typeof srv.revision === 'number' ? srv.revision : 0
+                  const nextRev = Math.max(prevRev, srvRev)
+                  const revBumped = nextRev > prevRev
+                  const pendingRename = renamedHereRef.current.has(tab.id)
+                  const pendingArchive = archivedHereRef.current.has(tab.id)
+
+                  let nextTab = tab
+                  if (revBumped) {
+                    nextTab = { ...nextTab, revision: nextRev }
+                    changed = true
+                    if (pendingRename || pendingArchive) {
+                      needsRetry = true
+                    }
+                  }
+                  if (!pendingRename && srv.name && srv.name !== nextTab.name) {
+                    nextTab = { ...nextTab, name: srv.name }
+                    changed = true
+                  }
+                  if (!pendingArchive && Boolean(srv.archived) !== Boolean(nextTab.archived)) {
+                    nextTab = { ...nextTab, archived: srv.archived }
+                    changed = true
+                  }
+                  if (!pendingRename && !pendingArchive && srv.updatedAt) {
+                    const srvTime = Date.parse(srv.updatedAt)
+                    const localTime = nextTab.updatedAt ? Date.parse(nextTab.updatedAt) : NaN
+                    if (
+                      !Number.isNaN(srvTime) &&
+                      (Number.isNaN(localTime) || srvTime > localTime) &&
+                      srv.updatedAt !== nextTab.updatedAt
+                    ) {
+                      nextTab = { ...nextTab, updatedAt: srv.updatedAt }
+                      changed = true
+                    }
+                  }
+                  return nextTab
+                })
+                if (!changed) return prev
+                if (!needsRetry) {
+                  revOnlyTabsRef.current = { tabs: next, activeTabId: activeTabIdRef.current }
+                }
+                return next
+              })
+            }
+            const serverDeleted =
+              saved.deleted_tab_ids && typeof saved.deleted_tab_ids === 'object'
+                ? saved.deleted_tab_ids
+                : null
+            if (serverDeleted && savedTabIds.some((id) => id in serverDeleted && !(id in closedTabIdsRef.current))) {
+              applyServerHistory(saved, { initial: false })
+            }
+          } else {
+            for (const id of savedTabIds) {
+              renamedHereRef.current.delete(id)
+              archivedHereRef.current.delete(id)
+              usedHereRef.current.delete(id)
+            }
+          }
         })
         .catch(() => {
           /* network down, will retry on next change */
         })
     }, 500)
-    return () => clearTimeout(handle)
-  }, [tabs, activeTabId, historyHydrated])
+    return () => {
+      cancelled = true
+      clearTimeout(handle)
+    }
+  }, [tabs, activeTabId, historyHydrated, applyServerHistory])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -4206,14 +5281,27 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const handleSwitchTabRef = useRef<(tabId: string) => void>(() => {})
   const selectTabFromQuery = useCallback((tabId: string) => {
+    const before = picksRef.current
     handleSwitchTabRef.current(tabId)
+    picksRef.current = before // opened by the link, not by the person
   }, [])
   const selectExternalChatFromQuery = useCallback((key: string) => {
     setSelectedExternalChatKey(key)
   }, [])
 
-  const carryOnRef = useRef<(approvalId: string) => Promise<void>>(async () => {})
-  useEffect(() => onApprovalFinished((id) => void carryOnRef.current(id)), [])
+  // Approved actions that finished while this screen was watching.
+  const finishedHereRef = useRef<string[]>([])
+  const carryingOnRef = useRef(false)
+  const carryOnRef = useRef<() => Promise<void>>(async () => {})
+  useEffect(() => onApprovalFinished((id) => {
+    finishedHereRef.current.push(id)
+    void carryOnRef.current()
+  }), [])
+  // Also look when a chat opens, a reply ends or the phone comes back, so a
+  // result that finished meanwhile is never forgotten.
+  useEffect(() => {
+    if (isConnected && !isStreaming && !placeholderAwaitingServer) void carryOnRef.current()
+  }, [activeTabId, chatOpen, isConnected, isStreaming, placeholderAwaitingServer])
 
   if (!fullPage && !chatOpen) return null
 
@@ -4224,8 +5312,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         e.preventDefault()
         const file = items[i].getAsFile()
         if (!file) return
+        const targetTab = activeTabIdRef.current
+        const fromEpoch = privacyEpoch()
         const reader = new FileReader()
         reader.onload = () => {
+          if (activeTabIdRef.current !== targetTab || privacyEpoch() !== fromEpoch) return
           setPendingImage(reader.result as string)
         }
         reader.readAsDataURL(file)
@@ -4237,8 +5328,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const handleImageFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
+    const targetTab = activeTabIdRef.current
+    const fromEpoch = privacyEpoch()
     const reader = new FileReader()
-    reader.onload = () => { setPendingImage(reader.result as string) }
+    reader.onload = () => {
+      if (activeTabIdRef.current !== targetTab || privacyEpoch() !== fromEpoch) return
+      setPendingImage(reader.result as string)
+    }
     reader.readAsDataURL(file)
     e.target.value = ''
   }
@@ -4258,6 +5354,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       fromComposer?: boolean
       queued?: QueuedMessage
       note?: string
+      followUpOf?: string
     },
   ): boolean => {
     // Only the composer, or a message that waited, carries a picture or file.
@@ -4265,6 +5362,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const image = queued ? queued.image : options?.note ? null : pendingImage
     const attachment = queued ? queued.attachment : options?.note ? null : pendingAttachment
     const note = queued?.note ?? options?.note
+    const followUpOf = queued?.followUpOf ?? options?.followUpOf
+    if (!queued && !note) picksRef.current += 1 // the person chose this chat
+    usedHereRef.current.add(activeTabId)
     // Handle /giphy command
     if (!isNativeIos() && !demoMode && text.trim().toLowerCase().startsWith('/giphy')) {
       const searchTerm = text.trim().slice(6).trim()
@@ -4320,6 +5420,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           options: {
             modelOverride: options?.modelOverride,
             forceSingleModel: options?.forceSingleModel,
+            queued,
+            note: options?.note,
+            followUpOf: options?.followUpOf,
           },
           providers: unconsented,
           fromComposer: options?.fromComposer,
@@ -4331,7 +5434,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // If a turn is already in flight, hold this message until done fires.
     if (turnInFlightRef.current) {
       const queue = (turnQueuesRef.current[activeTabId] ??= [])
-      queue.push({ text, image, attachment, note })
+      queue.push({ text, image, attachment, note, followUpOf })
       setQueuedMessages([...queue])  // UAT item 11: reflect enqueue
       if (!note) {
         setPendingImage(null)
@@ -4454,7 +5557,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // Build the messages payload. Include the model field on assistant
     // messages so the backend can detect multi-model conversations and
     // include the full history for models that need cross-model context.
-    const apiMessages = updatedMessages.map(m => {
+    // Never include unverified cached messages before /chat/history confirms
+    // whether history was cleared on another device.
+    const omitUnverifiedCache = !historyHydrated
+    const apiSourceMessages = omitUnverifiedCache
+      ? updatedMessages.filter(m => Boolean(m.id) && !cacheHydratedMessageIdsRef.current.has(m.id))
+      : updatedMessages
+    const apiMessages = apiSourceMessages.map(m => {
       const base: Record<string, string> = { role: m.role, content: m.content || '' }
       if (m.model) base.model = m.model
       if (m.imageUrl) { base.content = m.content || '[image]'; (base as any).image = m.imageUrl }
@@ -4492,7 +5601,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return true
     }
 
-    send({
+    sentInSessionTabIdsRef.current.add(activeTabId)
+    clearBubbleTrackingForTab(activeTabId)
+    replyIdByTabRef.current[activeTabId] = assistantMessage.id
+    const outgoingPayload: Record<string, unknown> = {
       model: wsModel,
       messages: apiMessages,
       assistant_message_id: assistantMessage.id,
@@ -4514,7 +5626,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       gemini_pathway: geminiPathway,
       // Plan mode: when on, backend asks model to write a plan first.
       plan_mode: safeChatLsGet('plan_mode') === '1',
-    })
+      ...(followUpOf ? { follow_up_of: followUpOf } : {}),
+    }
+    pendingOutgoingPayloadRef.current[activeTabId] = {
+      assistantMessageId: assistantMessage.id,
+      payload: outgoingPayload,
+    }
+    send(outgoingPayload)
     return true
   }
 
@@ -4535,14 +5653,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const handoffTargets = chatModels.filter(
     (m) => m.state === 'ready' && m.key !== handoffExcludedModel,
   )
+  const hasOnlyUnverifiedCachedMessages =
+    !historyHydrated &&
+    completedAssistantMessages.every((m) => Boolean(m.id) && cacheHydratedMessageIdsRef.current.has(m.id))
   const showHandoffBar =
+    !hasOnlyUnverifiedCachedMessages &&
     !isStreaming &&
     !placeholderAwaitingServer &&
     completedAssistantMessages.length > 0 &&
     handoffTargets.length > 0
 
   const handleHandoff = (target: ChatModel) => {
-    if (isStreaming || placeholderAwaitingServer) return
+    if (hasOnlyUnverifiedCachedMessages || isStreaming || placeholderAwaitingServer) return
     setHandoffMenuOpen(false)
     const summary = buildHandoffSummary(messages, handoffSourceModel, target.label)
     setSideBySideEnabled(false)
@@ -4570,17 +5692,39 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   // Carry on after an approved action finishes. The server hands each result
-  // to one device only, so two open screens never both reply.
-  carryOnRef.current = async (approvalId: string) => {
-    const done = await claimFollowUp(approvalId)
-    if (!done) return
-    setResolvedApprovalIds((prev) => new Set(prev).add(approvalId))
-    const { text, note } = followUpMessage(done)
-    const chatId = done.chat_id || activeTabIdRef.current
-    if (chatId === activeTabIdRef.current) {
-      sendMessageRef.current(text, { note })
-    } else if (tabs.some((t) => t.id === chatId)) {
-      ;(turnQueuesRef.current[chatId] ??= []).push({ text, image: null, attachment: null, note })
+  // to one device only, so two open screens never both reply. Nothing is taken
+  // until this chat is free to send it, so a dropped phone or a reload never
+  // loses one.
+  carryOnRef.current = async () => {
+    const chatId = activeTabIdRef.current
+    const busy = () =>
+      turnInFlightRef.current || streamingByTabRef.current[chatId] || Boolean(turnQueuesRef.current[chatId]?.length)
+    if (demoMode || carryingOnRef.current || busy()) return
+    carryingOnRef.current = true
+    try {
+      const here = finishedHereRef.current
+      finishedHereRef.current = []
+      const ids = [...new Set([...here, ...(await listFollowUps(chatId))])]
+      while (ids.length > 0) {
+        if (busy() || activeTabIdRef.current !== chatId) {
+          finishedHereRef.current.push(...ids.filter((id) => here.includes(id)))
+          return
+        }
+        const id = ids.shift()!
+        const done = await claimFollowUp(id, chatId)
+        if (!done) continue
+        setResolvedApprovalIds((prev) => new Set(prev).add(id))
+        const { text, note } = followUpMessage(done)
+        if (activeTabIdRef.current === chatId) {
+          sendMessageRef.current(text, { note, followUpOf: id })
+        } else {
+          ;(turnQueuesRef.current[chatId] ??= []).push({ text, image: null, attachment: null, note, followUpOf: id })
+        }
+        return
+      }
+    } finally {
+      carryingOnRef.current = false
+      if (finishedHereRef.current.length > 0) void carryOnRef.current()
     }
   }
 
@@ -4681,6 +5825,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const sendGif = (gifUrl: string, options?: { skipConsentCheck?: boolean }) => {
+    picksRef.current += 1
+    usedHereRef.current.add(activeTabId)
     if (isNativeIos() && !options?.skipConsentCheck) {
       const targetProviders = resolveAiConsentProviders({
         text: '',
@@ -4753,14 +5899,21 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setLiveElapsedSec(0)
     setLiveStreamedChars(0)
 
+    const omitUnverifiedCache = !historyHydrated
+    const apiSourceMessages = omitUnverifiedCache
+      ? updatedMessages.filter(m => Boolean(m.id) && !cacheHydratedMessageIdsRef.current.has(m.id))
+      : updatedMessages
     // Send messages with GIF URLs so the AI can see them
-    const apiMessages = updatedMessages.map(m => ({
+    const apiMessages = apiSourceMessages.map(m => ({
       id: m.id,
       role: m.role,
       content: m.gifUrl ? `[gif:${m.gifUrl}]` : (m.content || ''),
     }))
 
-    send({
+    sentInSessionTabIdsRef.current.add(activeTabId)
+    clearBubbleTrackingForTab(activeTabId)
+    replyIdByTabRef.current[activeTabId] = assistantMessage.id
+    const outgoingGifPayload: Record<string, unknown> = {
       model: `@${defaultChatModel}`,
       messages: apiMessages,
       assistant_message_id: assistantMessage.id,
@@ -4773,7 +5926,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       claude_tier: claudeTier,
       claude_pathway: claudePathway,
       gemini_pathway: geminiPathway,
-    })
+    }
+    pendingOutgoingPayloadRef.current[activeTabId] = {
+      assistantMessageId: assistantMessage.id,
+      payload: outgoingGifPayload,
+    }
+    send(outgoingGifPayload)
   }
 
   // --------------- Slash command surface (→1394) ---------------
@@ -4848,6 +6006,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleAiConsentCancel = () => {
+    // A message that was waiting goes back to the box instead of vanishing.
+    const waiting = pendingAiConsent?.kind === 'message' ? pendingAiConsent.options?.queued : undefined
+    if (waiting && !waiting.note && !input.trim()) {
+      setInputForActiveTab(waiting.text)
+      setPendingImage(waiting.image)
+      setPendingAttachment(waiting.attachment)
+    }
     setPendingAiConsent(null)
   }
 
@@ -4876,13 +6041,19 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleStopTab = (tabId: string) => {
+    clearRejoinTimer(tabId)
+    clearBubbleTrackingForTab(tabId)
+    delete pendingOutgoingPayloadRef.current[tabId]
     if (isDemoMode()) {
       demoTurnCancelRef.current?.()
       demoTurnCancelRef.current = null
     } else {
       // Scope the stop to this tab so the server only cancels this tab's turn,
       // and remember that one cancelled-done ack is still on its way.
-      send({ type: 'cancel', tab_id: tabId })
+      const replyId = replyIdByTabRef.current[tabId]
+      if (replyId) stoppedRepliesRef.current.add(replyId)
+      delete replyIdByTabRef.current[tabId]
+      send({ type: 'cancel', tab_id: tabId, ...(replyId ? { assistant_message_id: replyId } : {}) })
       pendingCancelAcksRef.current.set(
         tabId,
         (pendingCancelAcksRef.current.get(tabId) ?? 0) + 1,
@@ -4898,8 +6069,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setMultiAiStatus(null)
       setEtaMs(null)
       setActiveStreamingBubbleIds(new Set())
-      currentBubbleIdRef.current = null
-      bubbleIdByModelRef.current.clear()
       turnInFlightRef.current = false
       clearAllDoneGraceTimers()
     }
@@ -5024,6 +6193,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleNewConversation = () => {
+    picksRef.current += 1
     setSelectedExternalChatKey(null)
     setContinueConfirmEvict(null)
     setContinueMenuOpen(false)
@@ -5038,6 +6208,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return { ...prev, [prevTabId]: input }
     })
     const newTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+    usedHereRef.current.add(newTab.id)
     setTabs(prev => [...prev, newTab])
     setActiveTabId(newTab.id)
     setInput('')
@@ -5045,11 +6216,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setActiveTemplate(null)
     setPeerChatPending(null)
     setActiveStreamingBubbleIds(new Set())
-    currentBubbleIdRef.current = null
-    bubbleIdByModelRef.current.clear()
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
+    setPendingImage(null)
+    setPendingAttachment(null)
   }
 
   const handleClearHistory = async () => {
@@ -5060,10 +6231,28 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       danger: true,
     })
     if (!ok) return
+    setClearHistoryError(null)
+    if (isDemoMode()) {
+      demoTurnCancelRef.current?.()
+      demoTurnCancelRef.current = null
+    } else {
+      try {
+        await api.delete('/chat/history')
+      } catch {
+        setClearHistoryError('Could not clear chat history. Check your connection and try again.')
+        return
+      }
+      for (const tabId of Object.keys(streamingByTabRef.current)) {
+        if (!streamingByTabRef.current[tabId]) continue
+        const replyId = replyIdByTabRef.current[tabId]
+        send({ type: 'cancel', tab_id: tabId, ...(replyId ? { assistant_message_id: replyId } : {}) })
+      }
+    }
     const freshTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
     setPlans({})
     setTabs([freshTab])
     setActiveTabId(freshTab.id)
+    forgetReplies()
     setHistoryTrimNoticeByTab({})
     setStreamingByTab({})
     setQueuedByTab({})
@@ -5074,13 +6263,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setDraftByTab({})
     receivedAnyServerEventByTabRef.current = {}
     setInput('')
+    setPendingImage(null)
+    setPendingAttachment(null)
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
     clearAllChatCacheKeys()
-    api.delete('/chat/history').catch(() => {
-      /* best effort */
-    })
   }
 
   const handleCloseTab = (tabId: string) => {
@@ -5107,6 +6295,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       delete next[tabId]
       return next
     })
+    clearRejoinTimer(tabId)
+    clearBubbleTrackingForTab(tabId)
+    setPlanToAnswer(prev => {
+      if (!(tabId in prev)) return prev
+      const next = { ...prev }
+      delete next[tabId]
+      return next
+    })
     setTabStreaming(tabId, false)
     setTabQueued(tabId, false)
     setTabAwaitingServer(tabId, false)
@@ -5120,14 +6316,17 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return next
     })
     delete receivedAnyServerEventByTabRef.current[tabId]
-    if (nextActiveId !== activeTabId) {
+    if (tabId === activeTabId || nextActiveId !== activeTabId) {
       setReplyingTo(null)
       setShowGiphy(false)
+      setPendingImage(null)
+      setPendingAttachment(null)
       clearAllDoneGraceTimers()
     }
   }
 
   const handleSwitchTab = (tabId: string) => {
+    picksRef.current += 1
     setSelectedExternalChatKey(null)
     setContinueConfirmEvict(null)
     setContinueMenuOpen(false)
@@ -5147,18 +6346,23 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setMultiAiStatus(null)
     setActiveTemplate(null)
     setPeerChatPending(null)
-    setActiveStreamingBubbleIds(new Set())
-    currentBubbleIdRef.current = null
-    bubbleIdByModelRef.current.clear()
+    const nextMap = bubbleIdByModelByTabRef.current[tabId]
+    setActiveStreamingBubbleIds(nextMap ? new Set(nextMap.values()) : new Set())
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
     setPendingImage(null)
+    setPendingAttachment(null)
   }
 
   const handleRenameTab = (tabId: string, newName: string) => {
     const trimmed = newName.trim()
     if (!trimmed) return
+    usedHereRef.current.add(tabId)
+    if (!renamedHereRef.current.has(tabId)) {
+      const currentName = tabsRef.current.find(t => t.id === tabId)?.name ?? ''
+      renamedHereRef.current.set(tabId, currentName)
+    }
     setTabs(prev =>
       prev.map(tab =>
         tab.id === tabId
@@ -5169,6 +6373,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleArchiveTab = (tabId: string, archived: boolean) => {
+    usedHereRef.current.add(tabId)
+    if (!archivedHereRef.current.has(tabId)) {
+      const currentArchived = Boolean(tabsRef.current.find(t => t.id === tabId)?.archived)
+      archivedHereRef.current.set(tabId, currentArchived)
+    }
     if (archived && activeTabId === tabId) {
       const remainingUnarchived = tabs.filter(t => t.id !== tabId && !t.archived)
       if (remainingUnarchived.length > 0) {
@@ -5190,6 +6399,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           messages: [],
           updatedAt: new Date().toISOString(),
         }
+        usedHereRef.current.add(newTab.id)
+        picksRef.current += 1
         setTabs(prev => [
           ...prev.map(t =>
             t.id === tabId ? { ...t, archived: true, updatedAt: new Date().toISOString() } : t,
@@ -5198,6 +6409,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         ])
         setInput('')
         setActiveTabId(newTab.id)
+        setReplyingTo(null)
+        setShowGiphy(false)
+        setPendingImage(null)
+        setPendingAttachment(null)
         return
       }
     }
@@ -5305,7 +6520,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   })
 
   const handleContinueExternalChat = (chosenProvider?: Provider, confirmedEvict = false) => {
-    if (!selectedExternalChat || !continueDraft) return
+    if (!selectedExternalChat || !continueDraft || continueWait) return
     const artifactsToPreserve = externalAntigravityArtifacts
     if (continueDraft.kind === 'reopen') {
       handleSwitchTab(continueDraft.tabId)
@@ -5352,6 +6567,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             continued_from: continueDraft.continued_from,
           }
 
+    usedHereRef.current.add(newTabId)
+    picksRef.current += 1
     setTabs((prev) => [...prev, newTab])
     setActiveTabId(newTabId)
     setDefaultChatModel(targetProvider)
@@ -5364,12 +6581,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setActiveTemplate(null)
     setPeerChatPending(null)
     setActiveStreamingBubbleIds(new Set())
-    currentBubbleIdRef.current = null
-    bubbleIdByModelRef.current.clear()
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
     setPendingImage(null)
+    setPendingAttachment(null)
     if (artifactsToPreserve.length > 0) {
       openAntigravityArtifactsInWorkspace(artifactsToPreserve, { autoOpenDesktop: true })
     }
@@ -5422,8 +6638,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       {fullPage && inRouter && (
         <ChatSelectionQueryBridge
           tabs={tabs}
+          activeTabId={activeTabId}
           historyHydrated={historyHydrated}
-          externalChats={externalChats}
+          externalChats={allExternalChats}
+          loadingOlder={loadingOlder}
+          picks={picksRef}
+          openExternalKey={selectedExternalChatKey}
+          onNeedDays={needDays}
           onSelectTab={selectTabFromQuery}
           onSelectExternalChat={selectExternalChatFromQuery}
         />
@@ -5457,28 +6678,32 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       >
         <div className={`flex items-center justify-between ${fullPage ? 'pl-14 pr-4 lg:px-4' : 'px-4'} py-2 sm:py-3 [@media(max-height:500px)]:py-1.5`}>
           <div className="flex items-center gap-2">
-            {fullPage && (
+            {fullPage && !chatListOpen && (
               <button
                 type="button"
-                onClick={() => setChatListOpen((prev) => !prev)}
-                aria-pressed={chatListOpen}
-                aria-label={chatListOpen ? 'Hide Chats' : 'Open Chats'}
-                title={chatListOpen ? 'Hide Chats list' : 'Open Chats list'}
-                data-testid="chat-list-toggle"
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  chatListOpen
-                    ? 'border-blue-300 dark:border-blue-500/40 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
+                onClick={() => setChatListOpen(true)}
+                aria-label="Show chats"
+                title="Show chats"
+                data-testid="chat-list-open"
+                className="-ml-2 inline-flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white transition-colors cursor-pointer"
               >
-                <Icon name="forum" size={16} />
-                <span>Chats</span>
+                <Icon name="chevron_right" className="text-xl" />
               </button>
             )}
             <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
             <span className="font-bold text-slate-900 dark:text-white">{displayOsName} Chat</span>
-            {isConnected && (
-              <span className="w-1.5 h-1.5 rounded-full bg-green-400" />
+            {isConnected && !reconnecting && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+            )}
+            {reconnecting && (
+              <span
+                role="status"
+                data-testid="chat-header-reconnecting"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400 shrink-0"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                <span>Reconnecting...</span>
+              </span>
             )}
           </div>
           <div className="flex items-center gap-2">
@@ -5544,16 +6769,19 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             <aside
               data-testid="chat-page-sidebar"
               style={{ width: chatListWidth }}
-              className="flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/95 dark:bg-[#101522] min-h-0 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:shadow-2xl"
+              className="flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/95 dark:bg-[#101522] min-h-0 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:w-[min(88vw,340px)]! max-md:shadow-2xl"
             >
               <ChatList
                 tabs={sessionItems}
                 activeTabId={activeTabId}
-                externalChats={externalChats}
+                externalChats={allExternalChats}
+                onNeedDays={needDays}
+                loadingOlder={loadingOlder}
                 activeExternalChatKey={selectedExternalChat?.key ?? null}
                 externalUnavailable={externalUnavailable}
+                onCollapse={() => setChatListOpen(false)}
                 onSelectTab={handleSwitchTab}
-                onSelectExternalChat={(chat) => setSelectedExternalChatKey(chat.key)}
+                onSelectExternalChat={(chat) => { picksRef.current += 1; setSelectedExternalChatKey(chat.key) }}
                 onNewChat={handleNewConversation}
                 onRenameTab={handleRenameTab}
                 onStopTab={handleStopTab}
@@ -5606,11 +6834,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           <ChatSessionsBar
             sessions={sessionItems}
             activeSessionId={activeTabId}
-            externalChats={externalChats}
+            externalChats={recentExternalChats}
             selectedExternalChatId={selectedExternalChat?.key ?? null}
             externalUnavailable={externalUnavailable}
             onSelectSession={handleSwitchTab}
-            onSelectExternalChat={(chat) => setSelectedExternalChatKey(chat.key)}
+            onSelectExternalChat={(chat) => { picksRef.current += 1; setSelectedExternalChatKey(chat.key) }}
             onNewSession={handleNewConversation}
             onRenameSession={handleRenameTab}
             onStopSession={handleStopTab}
@@ -5621,6 +6849,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
           {selectedExternalChat && continueDraft ? (
             <LiveChatView
+              key={selectedExternalChat.key}
               chat={selectedExternalChat}
               headerRight={
                 <ChatUsagePill
@@ -5651,6 +6880,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                               key={alt}
                               type="button"
                               data-testid={`continue-alt-${alt}`}
+                              disabled={continueWait !== null}
                               onClick={() => handleContinueExternalChat(alt)}
                               className="rounded-lg border border-amber-600/30 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                             >
@@ -5714,8 +6944,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                         <button
                           type="button"
                           data-testid="continue-here-button"
+                          disabled={continueWait !== null}
                           onClick={() => handleContinueExternalChat()}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-l-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-l-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <span>Continue with {PROVIDER_SHORT_LABEL[continueDraft.provider]}</span>{' '}
                           <span aria-hidden="true">↗</span>
@@ -5726,8 +6957,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                           aria-label="Choose AI to continue with"
                           aria-haspopup="menu"
                           aria-expanded={continueMenuOpen}
+                          disabled={continueWait !== null}
                           onClick={() => setContinueMenuOpen((open) => !open)}
-                          className="inline-flex min-h-[38px] items-center justify-center rounded-r-lg border-l border-blue-500/60 bg-blue-600 px-2 text-white hover:bg-blue-500 transition-colors cursor-pointer"
+                          className="inline-flex min-h-[38px] items-center justify-center rounded-r-lg border-l border-blue-500/60 bg-blue-600 px-2 text-white hover:bg-blue-500 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <Icon name="expand_more" size={16} />
                         </button>
@@ -5766,7 +6998,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                         data-testid="continue-here-helper"
                         className="text-xs text-slate-600 dark:text-slate-400"
                       >
-                        Starts a new yourOS chat with recent messages. Files, images, and command output stay in the original chat.
+                        {continueWait ?? 'Starts a new yourOS chat with recent messages. Files, images, and command output stay in the original chat.'}
                       </p>
                     </div>
                   )}
@@ -5775,6 +7007,27 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             />
           ) : (
             <>
+      {clearHistoryError && (
+        <div
+          role="alert"
+          data-testid="clear-history-error"
+          className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-900 dark:text-red-200"
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            <Icon name="error" className="text-sm shrink-0 text-red-600 dark:text-red-400" />
+            <span>{clearHistoryError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setClearHistoryError(null)}
+            aria-label="Dismiss error"
+            title="Dismiss error"
+            className="shrink-0 p-0.5 rounded text-red-700 dark:text-red-300 hover:bg-red-500/20 transition-colors"
+          >
+            <Icon name="close" className="text-sm" />
+          </button>
+        </div>
+      )}
       {activeHistoryTrimNotice && (
         <div
           role="status"
@@ -6168,6 +7421,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                     )}
                   </div>
 
+                  {msg.detail && (
+                    <p data-testid="action-error-detail" className="mt-1.5 text-xs text-red-700 dark:text-red-300 break-words">{msg.detail}</p>
+                  )}
+
                   {/* Receipts gate: amber/green pill when the model claims done (->1534). */}
                   {msg.receiptsStatus
                     ? <ReceiptsPill status={msg.receiptsStatus} />
@@ -6395,25 +7652,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             onCancel={() => setInlinePrompt(null)}
           />
         )}
-        {planBannerPending && (
+        {planToAnswer[activeTabId] && (
           <PlanBanner
-            plan={planBannerPending.plan}
-            onConfirm={() => {
-              const { id } = planBannerPending
-              setPlanBannerPending(null)
-              send({ type: 'plan_confirm', id })
-            }}
-            onCancel={() => {
-              const { id } = planBannerPending
-              setPlanBannerPending(null)
-              send({ type: 'plan_cancel', id })
-              setIsStreaming(false)
-            }}
-            onRevise={(comment: string) => {
-              const { id } = planBannerPending
-              setPlanBannerPending(null)
-              send({ type: 'plan_revise', id, comment })
-            }}
+            key={planToAnswer[activeTabId].id}
+            plan={planToAnswer[activeTabId].plan}
+            onConfirm={() => answerPlan(activeTabId, 'plan_confirm')}
+            onCancel={() => answerPlan(activeTabId, 'plan_cancel')}
+            onRevise={(comment: string) => answerPlan(activeTabId, 'plan_revise', comment)}
           />
         )}
         <div ref={messagesEndRef} />

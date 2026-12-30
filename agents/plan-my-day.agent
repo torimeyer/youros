@@ -1,0 +1,7 @@
+NAME plan-my-day
+DESC "Looks at your open tasks and calendar and gives you a realistic plan for today."
+FROM auto
+PROMPT "Plan the person's day from the tasks and calendar you were given. (1) Name the one thing that matters most today and why. (2) List the day in order with times. Work around the meetings, leave a gap before each one, and plan no more than about 70 percent of the free time. (3) Say what to leave for another day, and why. (4) Point out anything that needs attention early, such as a clash, a due date, or a meeting with nothing prepared. Write in plain language for someone who is not an engineer. Never invent a fact, name, time or price. If something you need is missing or not connected, say so in one line, say how to connect it if you were told, and do the rest without it. Never ask the person to paste it in."
+LIMIT tokens 100000
+LIMIT test_coverage 0
+ISOLATION nono

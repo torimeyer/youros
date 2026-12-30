@@ -1277,10 +1277,10 @@ async def get_active_sessions(include_external: Optional[bool] = Query(default=N
 
 
 @router.get("/sessions/chats")
-async def list_live_chats():
-    """Chats used in the last day across Claude Code, Codex, Antigravity, and Gemini CLI."""
+async def list_live_chats(days: int = Query(default=1, ge=1, le=3650)):
+    """Chats used in the last ``days`` across Claude Code, Codex, Antigravity, and Gemini CLI."""
     result, live = await asyncio.gather(
-        asyncio.to_thread(live_chats.list_chats),
+        asyncio.to_thread(live_chats.list_chats, window=days * live_chats.WINDOW_SECONDS),
         discover_external_runtime_sessions(),
     )
     return live_chats.with_live_claude(result, live)

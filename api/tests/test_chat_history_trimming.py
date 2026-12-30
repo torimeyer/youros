@@ -214,9 +214,12 @@ class TestChatWebsocketHistoryTrimmedNotice:
         assert trim_frames == []
         assert len(received_messages) == 3
         recap = received_messages[0]["content"]
-        assert recap.startswith("[Earlier in this chat, shortened]")
+        assert recap.startswith("[The first request in this chat]\nPerson: turn-0:")
+        assert "[Earlier in this chat, shortened]" in recap
         assert all(f"Person: turn-{i}:" in recap for i in range(3))
-        assert len(recap) < 2_000
+        opening, rest = recap.split("[Earlier in this chat, shortened]")
+        assert len(opening) < 4_200
+        assert len(rest) < 1_000
         assert received_messages[-1]["content"].startswith("turn-4:")
 
     @pytest.mark.asyncio
@@ -251,3 +254,20 @@ class TestChatWebsocketHistoryTrimmedNotice:
 
         trim_frames = [m for m in ws.sent if m.get("type") == "history_trimmed"]
         assert trim_frames == []
+
+
+def test_the_recap_keeps_the_first_request_and_how_each_message_ends():
+    """A rule at the end of the first request must survive a long chat."""
+    from routers.chat import _shorten_older_messages
+
+    rule = "Never touch the billing page."
+    first = {"role": "user", "content": "Build me a dashboard. " + "Details. " * 200 + rule}
+    later = [
+        {"role": "user" if n % 2 else "assistant", "content": f"note {n} " + "x " * 600 + f"end {n}"}
+        for n in range(40)
+    ]
+    recap = _shorten_older_messages([first, *later])["content"]
+    assert rule in recap
+    assert recap.count("Build me a dashboard.") == 1
+    assert "note 39" in recap and "end 39" in recap
+    assert len(recap) < 13_000

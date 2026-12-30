@@ -255,6 +255,7 @@ async def test_step_headings_count_too(tmp_path, monkeypatch):
     "Step 2 of 3 is where people get stuck.\n",
     "Plan: Step 9 of 7\n",
     "```\nPlan: Step 5 of 7\n```\n",
+    "Step 4 of 7 is the tricky one.\n",
 ])
 async def test_other_mentions_of_steps_change_nothing(tmp_path, monkeypatch, text):
     monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
@@ -262,3 +263,12 @@ async def test_other_mentions_of_steps_change_nothing(tmp_path, monkeypatch, tex
     steps = "".join(f"- [ ] {n}. Step number {n} (~1m)\n" for n in range(1, 8))
     await ws.send_json({"type": "token", "data": "# Task: TestFlight\n" + steps + text})
     assert {t["status"] for t in read_plan("chat", "t")["todos"]} == {"pending"}
+
+
+@pytest.mark.asyncio
+async def test_a_finished_last_step_stays_finished(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    ws = _TerminalTrackingWS(AsyncMock(), tab_id="t")
+    done = "".join(f"- [x] {n}. Step number {n} (~1m)\n" for n in range(1, 8))
+    await ws.send_json({"type": "token", "data": "# Task: TestFlight\n" + done + "**Plan: Step 7 of 7 (100% done).**\n"})
+    assert {t["status"] for t in read_plan("chat", "t")["todos"]} == {"completed"}

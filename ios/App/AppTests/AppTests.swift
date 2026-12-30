@@ -278,16 +278,17 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(info["CFBundleIdentifier"] as? String, "com.getyouros.companion")
         XCTAssertEqual(info["CFBundleDisplayName"] as? String, "yourOS")
         XCTAssertEqual(info["CFBundleShortVersionString"] as? String, "1.0.0")
-        XCTAssertEqual(info["CFBundleVersion"] as? String, "5")
+        XCTAssertEqual(info["CFBundleVersion"] as? String, "7")
         XCTAssertEqual(info["MinimumOSVersion"] as? String, "16.4")
         XCTAssertEqual(info["ITSAppUsesNonExemptEncryption"] as? Bool, false)
         XCTAssertNotNil(info["NSCameraUsageDescription"] as? String)
         XCTAssertNotNil(info["NSPhotoLibraryUsageDescription"] as? String)
 
-        // v1 deliberately omits custom URL schemes (hijack risk) and local Wi-Fi networking.
+        // v1 deliberately omits custom URL schemes (hijack risk) and arbitrary local HTTP.
+        // Local network usage description is declared for home Wi-Fi Wake-on-LAN packets.
         XCTAssertNil(info["CFBundleURLTypes"])
         XCTAssertNil(info["NSAllowsLocalNetworking"])
-        XCTAssertNil(info["NSLocalNetworkUsageDescription"])
+        XCTAssertNotNil(info["NSLocalNetworkUsageDescription"] as? String)
 
         // Privacy manifest must be bundled inside App.app.
         XCTAssertNotNil(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))

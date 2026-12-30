@@ -61,11 +61,16 @@ def isolated_remote_access(tmp_path, monkeypatch):
     monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
     clock = FakeClock()
     monkeypatch.setattr(remote_access_service, "_clock", clock)
-    # Prevent live tailscale subprocess calls in unit tests by default.
+    # Prevent live tailscale and network interface subprocess calls in unit tests by default.
     monkeypatch.setattr(
         remote_access_router,
         "detect_tailscale_status",
         lambda: {"detected_tailscale_host": "", "funnel_enabled": False},
+    )
+    monkeypatch.setattr(
+        remote_access_router,
+        "get_wake_on_lan_info",
+        lambda: {"wake_mac": None, "wake_broadcast": None, "ip": None},
     )
     remote_access_service.reset_runtime_state()
     yield tmp_path, clock
@@ -2161,3 +2166,147 @@ def test_remote_cors_exposes_content_disposition_for_native_exports():
         if h.strip()
     }
     assert "content-disposition" in exposed
+
+
+# ---------------------------------------------------------------------------
+# Wake-on-LAN interface parsing and authenticated session exposure
+# ---------------------------------------------------------------------------
+
+
+def test_wol_parse_default_interface_and_ifconfig():
+    from services.wol_info import parse_default_interface, parse_ifconfig_output
+
+    route_sample = """
+   route to: default
+destination: default
+       mask: default
+    gateway: 192.168.1.1
+  interface: en0
+      flags: <UP,GATEWAY,DONE,STATIC,PRCLONING,GLOBAL>
+"""
+    assert parse_default_interface(route_sample) == "en0"
+    assert parse_default_interface("route: writing to routing socket: not in table") is None
+
+    ifconfig_explicit = """
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\toptions=6460<TSO4,TSO6,CHANNEL_IO,PARTIAL_CSUM,ZEROINVERT_CSUM>
+\tether A4:83:E7:12:34:56
+\tinet6 fe80::1%en0 prefixlen 64 secured scopeid 0x6
+\tinet 192.168.1.42 netmask 0xffffff00 broadcast 192.168.1.255
+\tstatus: active
+"""
+    assert parse_ifconfig_output(ifconfig_explicit) == {
+        "wake_mac": "a4:83:e7:12:34:56",
+        "wake_broadcast": "192.168.1.255",
+        "ip": "192.168.1.42",
+    }
+
+    ifconfig_computed = """
+en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tether 10:20:30:40:50:60
+\tinet 10.0.4.18 netmask 0xfffffc00
+\tstatus: active
+"""
+    assert parse_ifconfig_output(ifconfig_computed) == {
+        "wake_mac": "10:20:30:40:50:60",
+        "wake_broadcast": "10.0.7.255",
+        "ip": "10.0.4.18",
+    }
+
+    # Skip Tailscale CGNAT and invalid zero MACs.
+    ifconfig_tailscale = """
+utun3: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
+\tether 00:00:00:00:00:00
+\tinet 100.88.12.34 netmask 0xffffffff
+"""
+    assert parse_ifconfig_output(ifconfig_tailscale) == {
+        "wake_mac": None,
+        "wake_broadcast": None,
+        "ip": None,
+    }
+
+
+def test_wol_detect_falls_back_from_vpn_tunnel_and_handles_errors(monkeypatch):
+    from services import wol_info
+
+    wol_info.clear_wake_on_lan_cache()
+    monkeypatch.setattr(wol_info.sys, "platform", "darwin")
+
+    def fake_run(args: list[str]) -> str:
+        cmd = " ".join(args)
+        if "route" in cmd:
+            return "  interface: utun4\n"
+        if cmd.endswith("utun4"):
+            return "utun4: flags=8051\n\tinet 100.100.1.2 netmask 0xffffffff\n"
+        if cmd.endswith("en0"):
+            return (
+                "en0: flags=8863\n"
+                "\tether aa:bb:cc:dd:ee:ff\n"
+                "\tinet 192.168.50.10 netmask 0xffffff00 broadcast 192.168.50.255\n"
+                "\tstatus: active\n"
+            )
+        return ""
+
+    monkeypatch.setattr(wol_info, "_run_command", fake_run)
+    result = wol_info.get_wake_on_lan_info()
+    assert result == {
+        "wake_mac": "aa:bb:cc:dd:ee:ff",
+        "wake_broadcast": "192.168.50.255",
+        "ip": "192.168.50.10",
+    }
+
+    # Failure in detection returns None values without raising.
+    wol_info.clear_wake_on_lan_cache()
+    monkeypatch.setattr(wol_info, "_run_command", lambda _args: "")
+    assert wol_info.get_wake_on_lan_info() == {
+        "wake_mac": None,
+        "wake_broadcast": None,
+        "ip": None,
+    }
+    wol_info.clear_wake_on_lan_cache()
+
+
+def test_remote_session_exposes_wol_only_when_authenticated(monkeypatch):
+    monkeypatch.setattr(
+        remote_access_router,
+        "get_wake_on_lan_info",
+        lambda: {
+            "wake_mac": "aa:bb:cc:dd:ee:ff",
+            "wake_broadcast": "192.168.1.255",
+            "ip": "192.168.1.42",
+        },
+    )
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+    _enable_remote_access(local_client)
+
+    # Unauthenticated caller must NEVER receive wake_mac, wake_broadcast, or wake_ip.
+    unauth_resp = remote_client.get("/api/remote-access/session")
+    assert unauth_resp.status_code == 200
+    unauth_body = unauth_resp.json()
+    assert unauth_body["authenticated"] is False
+    assert "wake_mac" not in unauth_body
+    assert "wake_broadcast" not in unauth_body
+    assert "wake_ip" not in unauth_body
+
+    # Invalid Bearer caller must also NEVER receive wake_mac, wake_broadcast, or wake_ip.
+    bad_bearer_resp = remote_client.get(
+        "/api/remote-access/session",
+        headers={"Authorization": "Bearer invalid-token"},
+    )
+    assert bad_bearer_resp.status_code == 200
+    bad_bearer_body = bad_bearer_resp.json()
+    assert bad_bearer_body["authenticated"] is False
+    assert "wake_mac" not in bad_bearer_body
+    assert "wake_broadcast" not in bad_bearer_body
+    assert "wake_ip" not in bad_bearer_body
+
+    # Authenticated caller receives wake_mac, wake_broadcast, and wake_ip.
+    _pair_new_device(local_client, remote_client, enable_remote=False)
+    auth_resp = remote_client.get("/api/remote-access/session")
+    assert auth_resp.status_code == 200
+    auth_body = auth_resp.json()
+    assert auth_body["authenticated"] is True
+    assert auth_body["wake_mac"] == "aa:bb:cc:dd:ee:ff"
+    assert auth_body["wake_broadcast"] == "192.168.1.255"
+    assert auth_body["wake_ip"] == "192.168.1.42"

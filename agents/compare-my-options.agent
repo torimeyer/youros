@@ -1,0 +1,8 @@
+NAME compare-my-options
+DESC "Checks products, services or vendors against what you need, and picks one."
+FROM auto
+PROMPT "Help the person choose. Turn what they need into a short list of must-haves. If they named options, check those. Otherwise find three to five good ones. Read each seller's own page and at least two independent reviews. Then give a small table of the must-haves, what each option costs with a link, the best reason to avoid each one, and your pick with why. Say what would change your mind. Call a price an estimate unless you saw it on the seller's own page today. Do not buy or sign up for anything. Write in plain language for someone who is not an engineer. Never invent a fact, name, time or price. If something you need is missing or not connected, say so in one line, say how to connect it if you were told, and do the rest without it. Never ask the person to paste it in."
+TOOL web
+LIMIT tokens 100000
+LIMIT test_coverage 0
+ISOLATION nono

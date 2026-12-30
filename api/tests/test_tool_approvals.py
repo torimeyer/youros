@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -372,11 +375,19 @@ def test_tool_executor_approval_preview_passes_chat_id_from_context():
 def notes(monkeypatch):
     from services import chat_history_store
 
-    seen: list[str] = []
-    monkeypatch.setattr(
-        chat_history_store, "append_server_turn",
-        lambda tab_id, user_message, assistant_message, **kw: seen.append(assistant_message["content"]) or {},
-    )
+    class Notes(list):
+        details: list[str] = []
+
+    seen = Notes()
+    seen.details = []
+
+    def save(tab_id, user_message, assistant_message, **kw):
+        seen.append(assistant_message["content"])
+        if "detail" in assistant_message:
+            seen.details.append(assistant_message["detail"])
+        return {}
+
+    monkeypatch.setattr(chat_history_store, "append_server_turn", save)
     return seen
 
 
@@ -392,7 +403,9 @@ async def test_a_failed_command_says_so_even_behind_a_pipe(notes):
     result = await run
     assert result["status"] == "failed" and result["succeeded"] is False
     assert "App.xcworkspace" in result["execution_error"]
-    assert notes == ["That didn't work: Build the app\n\nerror: 'App.xcworkspace' does not exist."]
+    # What it printed is kept apart, so it never reads as the assistant's words.
+    assert notes == ["That didn't work: Build the app"]
+    assert notes.details == ["error: 'App.xcworkspace' does not exist."]
     assert tool_approvals.get_status(aid)["succeeded"] is False
 
 
@@ -467,6 +480,171 @@ def test_the_plain_label_never_replaces_the_real_command():
     assert "rm -rf build" in shown["summary"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command, code", [
+    ("(echo tests failed; exit 7) | yes | head -1", "7"),  # a middle part was cut short, the first really failed
+    ("yes | head -1 && echo deployed", "141"),  # the second half never ran
+    ("yes | head -1 && echo x | cat", "141"),
+    ("sh -c 'kill -PIPE $$'", "141"),  # died by itself, nobody cut it short
+    ("(exit 141) | cat", "141"),  # cat never stops reading early
+    ("echo hi | cat; exit 3", "3"),
+    ("false | cat", "1"),
+])
+async def test_a_cut_short_pipe_never_hides_a_real_failure(notes, command, code):
+    _, run = _approve_command(command)
+    result = await run
+    assert result["succeeded"] is False
+    assert result["execution_result"].endswith(f"Exit code: {code}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "yes | head -1", "cd / && yes | head -1", "true; yes | head -1", "echo done # note", "cat <<'X'\nhi\nX", "echo a \\",
+])
+async def test_ordinary_commands_still_work(notes, command):
+    _, run = _approve_command(command)
+    result = await run
+    assert result["succeeded"] is True, result
+    cut_short = "yes" in command
+    assert ("cut short on purpose" in result["execution_result"]) is cut_short
+
+
+@pytest.mark.asyncio
+async def test_a_command_that_asks_a_question_does_not_hang(notes):
+    _, run = _approve_command("read -r answer; echo \"answer=[$answer]\"")
+    assert "answer=[]" in (await asyncio.wait_for(run, 3))["execution_result"]
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_command_gets_to_tidy_up(notes, tmp_path):
+    lock = tmp_path / "index.lock"
+    aid, run = _approve_command(f"touch {lock}; trap 'rm -f {lock}; exit 1' TERM; sleep 30 & wait", wait=0.3)
+    assert (await run)["status"] == "executing"
+    assert lock.exists()
+    assert await tool_approvals.stop(aid) is True
+    record = tool_approvals.get_status(aid)
+    assert record["status"] == "failed" and record["execution_error"] == "You stopped it."
+    assert not lock.exists()
+    assert await tool_approvals.stop(aid) is False
+
+
+@pytest.mark.asyncio
+async def test_stopping_right_away_still_answers_the_phone(notes):
+    aid, run = _approve_command("sleep 30", wait=5)
+    waiting = asyncio.create_task(run)
+    await asyncio.sleep(0.2)
+    assert await tool_approvals.stop(aid) is True
+    assert (await asyncio.wait_for(waiting, 2))["execution_error"] == "You stopped it."
+
+
+@pytest.mark.asyncio
+async def test_a_second_tap_does_not_lose_the_running_command(notes):
+    aid, first = _approve_command("sleep 0.5; echo built", wait=0.1)
+    assert (await first)["status"] == "executing"
+    assert (await tool_approvals.approve_and_run(aid))["ok"] is False
+    assert aid in tool_approvals._running  # still held, and can still be stopped
+    assert await tool_approvals.stop(aid) is True
+
+
+@pytest.mark.asyncio
+async def test_a_result_waits_for_its_own_chat_and_survives_a_dropped_device(notes, monkeypatch):
+    aid, run = _approve_command("echo hi")
+    await run
+    assert tool_approvals.list_follow_ups("t") == [aid]
+    assert tool_approvals.list_follow_ups("another chat") == []
+    assert tool_approvals.claim_follow_up(aid, "another chat") is None
+    assert tool_approvals.claim_follow_up(aid, "t")["execution_result"].startswith("hi")
+    assert tool_approvals.list_follow_ups("t") == []
+
+    # The phone dropped before sending it. A minute later it can be picked up.
+    later = time.time() + 61
+    monkeypatch.setattr(tool_approvals.time, "time", lambda: later)
+    assert tool_approvals.list_follow_ups("t") == [aid]
+    assert tool_approvals.claim_follow_up(aid, "t")
+    tool_approvals.confirm_follow_up(aid)
+    much_later = later + 600
+    monkeypatch.setattr(tool_approvals.time, "time", lambda: much_later)
+    assert tool_approvals.list_follow_ups("t") == []
+
+
+def test_follow_up_and_stop_routes(client):
+    assert client.get("/api/chat/tool-approvals/follow-ups", params={"chat_id": "t"}).json() == {"approval_ids": []}
+    assert client.post("/api/chat/tool-approvals/nope/stop").status_code == 409
+    assert client.post("/api/chat/tool-approvals/nope/follow-up", json={"chat_id": "t"}).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_an_older_phone_app_still_carries_the_chat_on_only_once(client, notes, monkeypatch):
+    aid, run = _approve_command("echo hi")
+    await run
+    assert client.post(f"/api/chat/tool-approvals/{aid}/follow-up").status_code == 200
+    later = time.time() + 120
+    monkeypatch.setattr(tool_approvals.time, "time", lambda: later)
+    assert tool_approvals.list_follow_ups("t") == []
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_is_accepted_once(notes):
+    aid, run = _approve_command("echo hi")
+    await run
+    assert tool_approvals.confirm_follow_up(aid) is True
+    assert tool_approvals.confirm_follow_up(aid) is False
+
+
+@pytest.fixture
+def two_projects(tmp_path, monkeypatch):
+    """The installed app, with a project open that can be switched."""
+    from pathlib import Path
+
+    from services import tool_executor
+
+    app = Path("/Applications/yourOS.app/Contents/Resources")
+    folders = {n: tmp_path / n for n in ("treehouse", "youros")}
+    for folder in folders.values():
+        folder.mkdir()
+    opened = {"now": folders["treehouse"]}
+    monkeypatch.setattr("config.PROJECT_ROOT", app)
+    monkeypatch.setattr(tool_executor, "WORKSPACE", app)
+    monkeypatch.setattr("config.get_active_repo_path", lambda: opened["now"])
+    monkeypatch.setattr(tool_executor, "_requires_edit_approval", lambda: True)
+    return folders, opened
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, args", [
+    ("run_command", {"command": "echo hi > made.txt"}),
+    ("write_file", {"path": "made.txt", "content": "hi"}),
+])
+async def test_an_approval_stays_with_the_project_it_was_shown_for(two_projects, tool, args):
+    from services import tool_executor
+
+    folders, opened = two_projects
+    preview = await tool_executor.execute_tool(tool, dict(args))
+    aid = tool_approvals.list_pending()[0]["approval_id"]
+    assert f"Project folder: {folders['treehouse'].resolve()}" in preview or f"Project folder: {folders['treehouse']}" in preview
+    assert tool_approvals.list_pending()[0]["folder"].endswith("treehouse")
+
+    opened["now"] = folders["youros"]  # she opens another project, then approves
+    assert (await tool_approvals.approve_and_run(aid))["succeeded"] is True
+    assert (folders["treehouse"] / "made.txt").read_text().strip() == "hi"
+    assert not (folders["youros"] / "made.txt").exists()
+    assert tool_executor._command_folder() == folders["youros"]  # back to normal afterwards
+
+
+@pytest.mark.asyncio
+async def test_an_approval_for_a_folder_that_is_gone_changes_nothing(two_projects):
+    from services import tool_executor
+
+    folders, opened = two_projects
+    await tool_executor.execute_tool("run_command", {"command": "touch made.txt"})
+    aid = tool_approvals.list_pending()[0]["approval_id"]
+    opened["now"] = folders["youros"]
+    folders["treehouse"].rmdir()
+    result = await tool_approvals.approve_and_run(aid)
+    assert result["succeeded"] is False and "is gone" in result["execution_error"]
+    assert not (folders["youros"] / "made.txt").exists()
+
+
 @pytest.mark.parametrize(
     "settings_payload",
     [
@@ -536,3 +714,228 @@ def test_approval_push_sent_when_approval_needed_enabled(monkeypatch, settings_p
     assert dispatched[0]["title"] == "Approval needed"
     assert dispatched[0]["tag"] == f"approval:{aid}"
     assert dispatched[0]["urgent"] is True
+
+
+async def _approve(tool, args, folder):
+    aid = tool_approvals.request_approval(tool, args, chat_id="tab-1", purpose="It", folder=str(folder))
+    return await tool_approvals.approve_and_run(aid)
+
+
+@pytest.mark.asyncio
+async def test_an_action_that_did_nothing_is_never_called_done(notes, tmp_path):
+    """A changed file, a refused commit and a failed email all used to say Done."""
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for key, value in (("user.name", "T"), ("user.email", "t@example.com")):
+        subprocess.run(["git", "-C", str(tmp_path), "config", key, value], check=True)
+    note = tmp_path / "note.txt"
+    write = {"path": str(note), "content": "one"}
+    edit = {"path": str(note), "old_text": "one", "new_text": "two"}
+    for tool, args, worked in (
+        ("write_file", write, True), ("edit_file", edit, True), ("edit_file", edit, False),
+        ("git_commit", {"message": "Add note"}, True), ("git_commit", {"message": "Again"}, False),
+    ):
+        result = await _approve(tool, args, tmp_path)
+        assert result["succeeded"] is worked, (tool, result)
+        assert notes[-1] == ("Done: It" if worked else "That didn't work: It")
+    assert "nothing to commit" in result["execution_error"]
+
+    email = {"to": "a@example.com", "subject": "Hi", "body": "Hello"}
+    with patch("services.google_auth.is_authenticated", return_value=False):
+        assert (await _approve("send_email", email, tmp_path))["succeeded"] is False
+    google = patch("services.google_auth.is_authenticated", return_value=True), patch(
+        "services.google_auth.get_email", return_value="me@example.com"), patch(
+        "services.gmail_reply.has_send_scope", return_value=True)
+    with google[0], google[1], google[2], patch("services.gmail_reply._build_gmail_service") as service:
+        assert (await _approve("send_email", email, tmp_path))["succeeded"] is True
+        service.return_value.users.side_effect = RuntimeError("offline")
+        assert (await _approve("send_email", email, tmp_path))["succeeded"] is False
+    with google[0], patch("services.gmail.trash_message", new=AsyncMock(side_effect=[None, RuntimeError("no"), None])):
+        two = await _approve("delete_emails", {"ids": ["a", "b"], "permanent": False}, tmp_path)
+        one = await _approve("delete_emails", {"ids": ["c"], "permanent": False}, tmp_path)
+    assert two["succeeded"] is False and one["succeeded"] is True
+
+
+@pytest.fixture
+def mailbox(tmp_path):
+    """A Gmail that sends only when told to, and never for real."""
+    import threading
+
+    sending, let_go = threading.Event(), threading.Event()
+    google = MagicMock()
+
+    def send():
+        sending.set()
+        let_go.wait(5)
+        if google.fails:
+            raise google.fails
+        return {"id": "1"}
+
+    google.fails = None
+    google.users().messages().send().execute.side_effect = send
+    with patch("services.google_auth.is_authenticated", return_value=True), patch(
+        "services.google_auth.get_email", return_value="me@example.com"
+    ), patch("services.gmail_reply.has_send_scope", return_value=True), patch(
+        "services.gmail_reply._build_gmail_service", return_value=google
+    ):
+        yield google, sending, let_go
+        let_go.set()
+
+
+EMAIL = {"to": "a@example.com", "subject": "Hi", "body": "Hello"}
+
+
+@pytest.mark.asyncio
+async def test_stop_never_hides_an_email_that_was_sent(notes, mailbox):
+    """It used to say "you stopped it" while the email went out, so people sent it twice."""
+    _google, sending, let_go = mailbox
+    aid = tool_approvals.request_approval("send_email", EMAIL, chat_id="tab-1", purpose="Email Sam")
+    running = asyncio.create_task(tool_approvals.approve_and_run(aid))
+    await asyncio.to_thread(sending.wait, 5)
+    stopping = asyncio.create_task(tool_approvals.stop(aid))
+    await asyncio.sleep(0.05)
+    let_go.set()
+    await stopping
+    assert (await running)["succeeded"] is True
+    assert notes == ["Done: Email Sam"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error, says", [
+    (TimeoutError("read timed out"), "Look in your Sent folder"),
+    (ConnectionRefusedError("refused"), "Could not send email"),
+])
+async def test_an_email_that_may_have_gone_out_says_so(notes, mailbox, error, says):
+    google, _sending, let_go = mailbox
+    google.fails = error
+    let_go.set()
+    aid = tool_approvals.request_approval("send_email", EMAIL, chat_id="tab-1", purpose="Email Sam")
+    result = await tool_approvals.approve_and_run(aid)
+    assert result["succeeded"] is False and says in result["execution_error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("breaks", [False, True])
+async def test_stopping_a_delete_reports_what_was_and_was_not_deleted(notes, breaks):
+    """A delete that failed after Stop used to forget the Stop, and the rest were deleted."""
+    started, let_go, asked = asyncio.Event(), asyncio.Event(), []
+
+    async def trash(message_id):
+        started.set()
+        await let_go.wait()
+        asked.append(message_id)
+        if breaks:
+            raise TimeoutError("lost connection")
+
+    aid = tool_approvals.request_approval("delete_emails", {"ids": ["a", "b", "c"], "permanent": False}, chat_id="tab-1")
+    with patch("services.google_auth.is_authenticated", return_value=True), patch("services.gmail.trash_message", new=trash):
+        running = asyncio.create_task(tool_approvals.approve_and_run(aid))
+        await started.wait()
+        stopping = asyncio.create_task(tool_approvals.stop(aid))
+        await asyncio.sleep(0.02)
+        let_go.set()
+        await stopping
+        result = await running
+    assert asked == ["a"] and result["succeeded"] is False
+    assert f"{0 if breaks else 1} of 3 messages moved to Trash" in result["execution_error"]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_with_odd_letters_in_its_output_still_counts(notes, tmp_path):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for key, value in (("user.name", "T"), ("user.email", "t@example.com")):
+        subprocess.run(["git", "-C", str(tmp_path), "config", key, value], check=True)
+    hook = tmp_path / ".git/hooks/post-commit"
+    hook.write_bytes(b"#!/bin/sh\nprintf '\\377\\376'\nprintf '\\377' >&2\n")
+    hook.chmod(0o755)
+    (tmp_path / "a.txt").write_text("x")
+    assert (await _approve("git_commit", {"message": "Add"}, tmp_path))["succeeded"] is True
+
+
+def test_another_models_answer_is_judged_by_what_happened_not_its_first_word():
+    assert tool_approvals._tool_failed("delegate_to_model", "Gemini returned an empty response.") is True
+    assert tool_approvals._tool_failed("delegate_to_model", tool_approvals.Worked("Error handling is fine.")) is False
+
+
+def _repo(folder, hook="", script=""):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    for key, value in (("user.name", "T"), ("user.email", "t@example.com")):
+        subprocess.run(["git", "-C", str(folder), "config", key, value], check=True)
+    if hook:
+        path = folder / ".git/hooks" / hook
+        path.write_text(f"#!/bin/sh\ntouch {folder}/.git/began\n{script}\n")
+        path.chmod(0o755)
+    (folder / "a.txt").write_text("x")
+    return lambda: subprocess.run(
+        ["git", "-C", str(folder), "log", "--format=%s"], capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends_by", ["time", "stop"])
+@pytest.mark.parametrize("hook, made", [("post-commit", True), ("pre-commit", False)])
+async def test_a_commit_that_is_cut_short_says_what_git_really_did(monkeypatch, notes, tmp_path, hook, made, ends_by):
+    """A slow step after the commit used to be reported as a failed commit."""
+    from services import tool_executor
+
+    log = _repo(tmp_path, hook, "sleep 20")
+    monkeypatch.setattr(tool_executor, "_COMMIT_TIMEOUT", 1 if ends_by == "time" else 60)
+    aid = tool_approvals.request_approval("git_commit", {"message": "Add it"}, chat_id="tab-1", folder=str(tmp_path))
+    running = asyncio.create_task(tool_approvals.approve_and_run(aid, wait=30))
+    if ends_by == "stop":
+        while not (tmp_path / ".git/began").exists():
+            await asyncio.sleep(0.02)
+        await tool_approvals.stop(aid)
+    result = await running
+    assert log() == ("Add it" if made else "")
+    if ends_by == "stop":
+        result = tool_approvals.get_status(aid)
+    assert result["succeeded"] is made, result
+
+
+@pytest.mark.asyncio
+async def test_a_normal_first_commit_still_works(notes, tmp_path):
+    log = _repo(tmp_path)
+    assert (await _approve("git_commit", {"message": "First"}, tmp_path))["succeeded"] is True
+    assert log() == "First"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_words", [False, True])
+async def test_another_agents_commit_is_never_taken_for_this_one(monkeypatch, notes, tmp_path, same_words):
+    import subprocess
+
+    from services import tool_executor
+
+    log = _repo(tmp_path)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "--allow-empty", "-m", "Start"], check=True)
+    # While this commit waits on its checks, another agent commits.
+    hook = tmp_path / ".git/hooks/pre-commit"
+    other = "Add it" if same_words else "Somebody else's work"
+    hook.write_text(
+        f'#!/bin/sh\n[ -n "$OTHER" ] && exit 0\nunset GIT_INDEX_FILE\n'
+        f'tree=$(git rev-parse HEAD^{{tree}}); sha=$(git commit-tree "$tree" -p HEAD -m "{other}")\n'
+        f'git update-ref HEAD "$sha"\nsleep 20\n'
+    )
+    hook.chmod(0o755)
+    monkeypatch.setattr(tool_executor, "_COMMIT_TIMEOUT", 1)
+    result = await _approve("git_commit", {"message": "Add it"}, tmp_path)
+    assert log().splitlines()[0] == other
+    assert "Could not confirm" in result["execution_error"]
+    assert result["succeeded"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_commit_message_git_tidies_up_is_still_ours(monkeypatch, notes, tmp_path):
+    from services import tool_executor
+
+    log = _repo(tmp_path, "post-commit", "sleep 20")
+    monkeypatch.setattr(tool_executor, "_COMMIT_TIMEOUT", 1)
+    result = await _approve("git_commit", {"message": "Add it  \n\n\n\nWhy: it was missing. \n"}, tmp_path)
+    assert log() == "Add it"
+    assert result["succeeded"] is True, result

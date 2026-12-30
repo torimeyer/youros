@@ -195,6 +195,46 @@ class TestAgentAnthropicImageRouting:
         evict.assert_called_once_with(tab)
 
     @pytest.mark.asyncio
+    async def test_an_old_picture_does_not_start_a_throwaway_process(self, websocket):
+        from services import chat_providers
+
+        stream_chat = AsyncMock(return_value="ok")
+        messages = [
+            {"role": "user", "content": [{"type": "image", "source": {}}]},
+            {"role": "assistant", "content": "A cat."},
+            {"role": "user", "content": "Thanks!"},
+        ]
+        with patch("services.chat_providers.claude_code_provider.stream_chat", new=stream_chat):
+            await chat_providers._reply_on_claude_plan(messages, websocket)
+        assert not stream_chat.await_args.kwargs.get("tab_id")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("choice", ["claude_code", "auto"])
+    async def test_a_group_reply_stays_on_the_subscription(self, websocket, choice):
+        """Paid backup being allowed must not beat choosing the subscription."""
+        from services import chat_providers
+
+        settings = {"chat_backend_preference": choice, "allow_paid_fallback": choice == "claude_code"}
+        stream_chat = AsyncMock(return_value="ok")
+        key_lookup = AsyncMock(return_value="sk-test")
+        with (
+            patch.object(chat_providers.settings_store, "get", side_effect=lambda k, d=None: settings.get(k, d)),
+            patch.object(chat_providers.settings_store, "update"),
+            patch("services.claude_code_provider.is_claude_code_available", new=AsyncMock(return_value=True)),
+            patch("services.chat_providers.claude_code_provider.stream_chat", new=stream_chat),
+            patch("services.chat_providers._resolve_api_key", new=key_lookup),
+            patch(
+                "services.chat_providers.anthropic.AsyncAnthropic",
+                side_effect=AssertionError("the paid API must not be used"),
+            ),
+        ):
+            await ChatService().stream_anthropic(
+                [{"role": "user", "content": "hi"}], websocket, disable_tools=True, force_api=True
+            )
+        stream_chat.assert_awaited_once()
+        key_lookup.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_image_without_api_key_stays_on_claude_code(self, websocket):
         from services import chat_providers
 

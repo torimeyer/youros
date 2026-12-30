@@ -35,6 +35,12 @@ logger = logging.getLogger(__name__)
 
 APPROVAL_TTL_SECONDS = 15 * 60
 _TOMBSTONE_TTL_SECONDS = 15 * 60
+# A finished action whose chat has not carried on yet is kept longer, so
+# opening that chat a while later still picks it up.
+_FOLLOW_UP_TTL_SECONDS = 2 * 60 * 60
+# How long a device has to actually send the follow-up it took. After that
+# another device, or the same one after reconnecting, may take it.
+_FOLLOW_UP_LEASE_SECONDS = 60
 _MAX_PENDING = 200
 _MAX_DECIDED = 200
 _SUMMARY_PREVIEW_LIMIT = 120
@@ -47,6 +53,13 @@ _decided: dict[str, dict[str, Any]] = {}
 _active_headless_approval_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "_active_headless_approval_id", default=None
 )
+
+
+
+def runs_by_itself() -> bool:
+    """True while an approved action runs on its own, not as part of a chat reply."""
+    return _active_headless_approval_id.get() is not None
+
 
 NotificationHook = Callable[[dict[str, Any]], Any]
 _notify_hook: NotificationHook | None = None
@@ -247,6 +260,7 @@ def _public_view(entry: dict[str, Any]) -> dict[str, Any]:
         "summary": entry["summary"],
         "full_action": entry.get("full_action") or entry["summary"],
         "purpose": entry.get("purpose") or "",
+        "folder": folder_label(entry.get("folder") or ""),
         "succeeded": entry.get("succeeded"),
         "chat_id": entry.get("chat_id"),
         "run_id": entry.get("run_id"),
@@ -267,6 +281,15 @@ def _store_decided_unlocked(entry: dict[str, Any], now: float) -> None:
     while len(_decided) > _MAX_DECIDED:
         oldest = min(_decided, key=lambda k: _decided[k].get("_decided_stored_at", _decided[k]["created"]))
         _decided.pop(oldest, None)
+
+
+def _needs_follow_up(entry: dict[str, Any]) -> bool:
+    """True when an action finished and its chat has not heard about it."""
+    return (
+        bool(entry.get("_ran_here"))
+        and entry["status"] in ("completed", "failed")
+        and not entry.get("_followed_up")
+    )
 
 
 def _prune(now: float) -> None:
@@ -298,7 +321,8 @@ def _prune(now: float) -> None:
     stale_decided = [
         k
         for k, v in _decided.items()
-        if now - v.get("_decided_stored_at", v["created"]) > _TOMBSTONE_TTL_SECONDS
+        if now - v.get("_decided_stored_at", v["created"])
+        > (_FOLLOW_UP_TTL_SECONDS if _needs_follow_up(v) else _TOMBSTONE_TTL_SECONDS)
     ]
     for k in stale_decided:
         _decided.pop(k, None)
@@ -377,11 +401,22 @@ def _format_execution_result(result: Any) -> Any:
         return text
 
 
+class Worked(str):
+    """What an action returns when it really happened.
+
+    Every other answer from an action in ``_SAYS_WHEN_IT_WORKED`` is a failure,
+    so a new way to fail can never be reported to the person as done.
+    """
+
+
+_SAYS_WHEN_IT_WORKED = frozenset({"write_file", "edit_file", "git_commit", "send_email", "delete_emails", "delegate_to_model"})
 _EXIT_CODE = re.compile(r"(?:^|\n)Exit code: (-?\d+)\s*$")
 
 
 def _tool_failed(tool: str, result: Any) -> bool:
     """True when a tool came back with a failure instead of raising one."""
+    if tool in _SAYS_WHEN_IT_WORKED:
+        return not isinstance(result, Worked)
     if not isinstance(result, str):
         return False
     text = result.strip()
@@ -415,8 +450,9 @@ def _append_chat_outcome(
             content = f"Done: {name}"
         else:
             content = f"That didn't work: {name}"
-            if execution_error:
-                content += f"\n\n{_truncate_line(execution_error, 300)}"
+        # What the command printed is shown to the person, but kept out of the
+        # text, which later goes to the assistant as something it said.
+        detail = {} if succeeded or not execution_error else {"detail": _truncate_line(execution_error, 300)}
 
         chs.append_server_turn(
             tab_id=chat_id,
@@ -426,6 +462,7 @@ def _append_chat_outcome(
                 "message_id": f"approval-{approval_id}",
                 "role": "assistant",
                 "content": content,
+                **detail,
             },
         )
     except Exception as exc:
@@ -440,6 +477,7 @@ def request_approval(
     run_id: str | None = None,
     summary: str | None = None,
     purpose: str = "",
+    folder: str = "",
     on_approve: Callable[[], Awaitable[Any] | Any] | None = None,
 ) -> str:
     """Register a pending action and return its approval id (not yet approved)."""
@@ -464,6 +502,7 @@ def request_approval(
         "full_action": resolved_full_action,
         "purpose": _truncate_line(purpose, 90) if isinstance(purpose, str) and purpose.strip() else "",
         "args": safe_args,
+        "folder": folder,
         "created": now,
         "expires_at": now + APPROVAL_TTL_SECONDS,
         "decided_at": None,
@@ -479,6 +518,19 @@ def request_approval(
 
     _dispatch_approval_notification(public_record)
     return approval_id
+
+
+def folder_label(folder: str) -> str:
+    """A project folder the way a person writes it, such as ~/claude/my-app."""
+    home = os.path.expanduser("~")
+    return "~" + folder[len(home):] if folder == home or folder.startswith(home + os.sep) else folder
+
+
+def approved_folder(approval_id: str) -> str:
+    """The project folder this action was shown with, or empty when it has none."""
+    with _lock:
+        entry = _pending.get(approval_id) or _decided.get(approval_id)
+        return str((entry or {}).get("folder") or "")
 
 
 def approve(approval_id: str) -> bool:
@@ -649,7 +701,8 @@ async def approve_and_continue(
         error = _failure_line(raw_result) if _tool_failed(tool, raw_result) else None
         result = _format_execution_result(raw_result)
     except asyncio.CancelledError:
-        _finish(approval_id, entry, chat_id, None, "yourOS closed before this finished.")
+        why = "You stopped it." if entry.get("_stopped") else "yourOS closed before this finished."
+        _finish(approval_id, entry, chat_id, None, why)
         raise
     except Exception as exc:
         result, error = None, str(exc) or exc.__class__.__name__
@@ -679,6 +732,7 @@ def _finish(
         current["succeeded"] = not error
         current["execution_result"] = result
         current["execution_error"] = error
+        current["_ran_here"] = True
         _store_decided_unlocked(current, time.time())
     _append_chat_outcome(
         chat_id=chat_id,
@@ -711,22 +765,81 @@ async def approve_and_run(approval_id: str, *, wait: float = 5.0) -> dict[str, A
     ``get_status``.
     """
     task = asyncio.create_task(approve_and_continue(approval_id, headless=True))
-    _running[approval_id] = task
-    task.add_done_callback(lambda _t: _running.pop(approval_id, None))
+    # A second tap must not replace the task that is really running.
+    if approval_id not in _running:
+        _running[approval_id] = task
+
+        def _forget(_t: asyncio.Task) -> None:
+            if _running.get(approval_id) is task:
+                del _running[approval_id]
+
+        task.add_done_callback(_forget)
     done, _ = await asyncio.wait({task}, timeout=wait)
+    if task.cancelled():
+        return {"ok": True, **(get_status(approval_id) or {"approval_id": approval_id, "status": "failed"})}
     if done:
         return task.result()
     return {"ok": True, "approval_id": approval_id, "status": "executing", "execution_result": None}
 
 
-def claim_follow_up(approval_id: str) -> dict[str, Any] | None:
-    """Hand the finished result to one device, once, so the chat carries on once."""
+async def stop(approval_id: str) -> bool:
+    """Stop an approved action that is still running, with everything it started."""
+    task = _running.get(approval_id)
+    with _lock:
+        entry = _pending.get(approval_id)
+        if task is None or task.done() or entry is None or entry["status"] != "executing":
+            return False
+        entry["_stopped"] = True
+    task.cancel()
+    await asyncio.wait({task}, timeout=10)
+    return True
+
+
+def _can_be_claimed(entry: dict[str, Any], now: float) -> bool:
+    return _needs_follow_up(entry) and now - entry.get("_claimed_at", 0) > _FOLLOW_UP_LEASE_SECONDS
+
+
+def list_follow_ups(chat_id: str) -> list[str]:
+    """Finished actions this chat has not carried on from, oldest first."""
+    now = time.time()
+    with _lock:
+        _prune(now)
+        found = [e for e in _decided.values() if e.get("chat_id") == chat_id and _can_be_claimed(e, now)]
+    return [e["approval_id"] for e in sorted(found, key=lambda e: e["_decided_stored_at"])]
+
+
+def claim_follow_up(approval_id: str, chat_id: str | None = None) -> dict[str, Any] | None:
+    """Hand the finished result to one device, so the chat carries on once.
+
+    ``chat_id`` is the chat that device has open. A result for another chat
+    stays here until that chat is opened. ``confirm_follow_up`` settles it.
+    """
+    now = time.time()
     with _lock:
         entry = _decided.get(approval_id)
-        if entry is None or entry["status"] not in ("completed", "failed") or entry.get("_followed_up"):
+        if entry is None or not _can_be_claimed(entry, now):
             return None
-        entry["_followed_up"] = True
+        if chat_id and entry.get("chat_id") and entry["chat_id"] != chat_id:
+            return None
+        entry["_claimed_at"] = now
         return _public_view(entry)
+
+
+_accepted_follow_ups: dict[str, None] = {}
+
+
+def confirm_follow_up(approval_id: str) -> bool:
+    """Accept the follow-up for one action. False when it was already accepted."""
+    with _lock:
+        entry = _decided.get(approval_id)
+        if approval_id in _accepted_follow_ups:
+            return False
+        _accepted_follow_ups[approval_id] = None
+        while len(_accepted_follow_ups) > _MAX_DECIDED:
+            del _accepted_follow_ups[next(iter(_accepted_follow_ups))]
+        if entry is not None:
+            entry["_followed_up"] = True
+        return True
 
 
 def list_pending() -> list[dict[str, Any]]:
@@ -759,4 +872,5 @@ def _reset_for_tests() -> None:
     with _lock:
         _pending.clear()
         _decided.clear()
+        _accepted_follow_ups.clear()
     _notify_hook = None

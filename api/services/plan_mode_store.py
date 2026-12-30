@@ -6,7 +6,10 @@ current server process.
 """
 
 import re
-from typing import Optional
+from typing import Any, Optional
+
+
+_UNSET = object()
 
 
 # Action keywords that make a message non-trivial regardless of length.
@@ -62,16 +65,45 @@ class PlanModeStore:
         messages: list[dict],
         tab_id: str,
         model: str,
+        plan: str = "",
+        model_id: Any = _UNSET,
+        claude_tier: str = "",
     ) -> None:
-        self._plans[plan_id] = {
+        # A chat has one plan to answer. A newer one takes the older one's place.
+        if tab_id:
+            self._plans = {k: p for k, p in self._plans.items() if p["tab_id"] != tab_id}
+        entry: dict = {
             "messages": messages,
             "tab_id": tab_id,
             "model": model,
+            "plan": plan,
         }
+        if model_id is not _UNSET:
+            entry["model_id"] = model_id
+        if claude_tier:
+            entry["claude_tier"] = claude_tier
+        self._plans[plan_id] = entry
+
+    def came_with(self, plan_id: str, reply_id: str) -> None:
+        """Remember which reply ended with this plan."""
+        if plan_id in self._plans:
+            self._plans[plan_id]["reply_id"] = reply_id
+
+    def waiting_from(self, reply_id: str) -> Optional[dict]:
+        """The unanswered plan this reply ended with, for a screen that missed it."""
+        return next(
+            ({"id": k, "plan": p["plan"]} for k, p in self._plans.items()
+             if reply_id and p.get("reply_id") == reply_id and p.get("plan")),
+            None,
+        )
 
     def consume(self, plan_id: str) -> Optional[dict]:
         """Remove and return the pending plan, or None if not found."""
         return self._plans.pop(plan_id, None)
+
+    def clear(self) -> None:
+        """Drop all pending plans (e.g. when chat history is cleared)."""
+        self._plans.clear()
 
 
 plan_mode_store = PlanModeStore()

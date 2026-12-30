@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, ApiError } from '../lib/api'
+import { subscribeDemoMode } from '../lib/demoMode'
 import type { LiveChat } from '../lib/liveChats'
 
 const POLL_MS = 5000
@@ -133,6 +134,14 @@ function handleSessionSwitch() {
   scheduleNextPoll()
 }
 
+/** Real chats never stay on screen in Demo Mode, or demo chats after it. */
+function handleDemoSwitch() {
+  handleSessionSwitch()
+  void fetchLiveChats()
+}
+
+let stopListeningForDemo = () => {}
+
 function handleVisibilityChange() {
   if (typeof document === 'undefined') return
   if (document.hidden) {
@@ -146,6 +155,7 @@ function handleVisibilityChange() {
 function attachGlobalListeners() {
   if (windowListenersAttached || typeof window === 'undefined') return
   window.addEventListener('youros-session-switch', handleSessionSwitch)
+  stopListeningForDemo = subscribeDemoMode(handleDemoSwitch)
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibilityChange)
   }
@@ -155,6 +165,7 @@ function attachGlobalListeners() {
 function detachGlobalListeners() {
   if (!windowListenersAttached || typeof window === 'undefined') return
   window.removeEventListener('youros-session-switch', handleSessionSwitch)
+  stopListeningForDemo()
   if (typeof document !== 'undefined') {
     document.removeEventListener('visibilitychange', handleVisibilityChange)
   }

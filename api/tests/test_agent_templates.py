@@ -2154,9 +2154,12 @@ def test_no_thin_prompt_templates():
 
 
 def test_every_template_has_required_user_input():
-    """Every builtin template has at least one required user_inputs entry."""
+    """An agent that is given nothing must ask for something."""
     for t in BUILTIN_AGENT_TEMPLATES:
         inputs = t.get("user_inputs", [])
+        assert inputs, f"{t['name']}: asks nothing"
+        if t.get("needs") or t.get("access") == "read":
+            continue  # it finds what it needs by itself
         assert any(i.get("required") for i in inputs), (
             f"{t['name']}: no required input"
         )
@@ -2279,12 +2282,12 @@ def test_marketplace_listing_count_for_fresh_store(store):
     default, so they are excluded. The 4 builtin-source templates (Builder,
     Diagnose, Brainstorm, Explain Plain) are also excluded, as are the three
     "For everyone" builtins (Summarizer, Daily Planner, Email Drafter). This
-    leaves 31 templates: Test Engineer and Debugger (→1106) were merged into
+    leaves 30 templates (Trip Planner moved to the picked agents): Test Engineer and Debugger (→1106) were merged into
     Write Tests and Diagnose respectively.
     """
     marketplace = store.list_marketplace()
-    assert len(marketplace) == 31, (
-        f"Expected 31 marketplace templates for a fresh store, got {len(marketplace)}. "
+    assert len(marketplace) == 30, (
+        f"Expected 30 marketplace templates for a fresh store, got {len(marketplace)}. "
         f"Names: {sorted(t['name'] for t in marketplace)}"
     )
 
