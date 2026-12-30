@@ -12,8 +12,27 @@ export interface ReleaseGroup {
 const releaseNotes: ReleaseGroup[] = [
   // v5.20.0
   {
+    date: '2026-12-30',
+    label: 'December 30, 2026 (latest)',
+    entries: [
+      {
+        title: 'Claude 5.6, live Gemini Neon default, and Gemini pictures',
+        description: 'Opus 5.6 and Sonnet 5.6 are now available with 5.6 as the Claude default. Gemini now discovers live Antigravity models (including Neon, Carbon, Helium, and Hydrogen) with Gemini Neon as default, and supports pasted or attached images through a guarded per-turn file hook.',
+      },
+      {
+        title: 'Live 3-column All-mode streaming and chat polish',
+        description: 'When All is selected, Claude, Gemini, and Codex now stream side by side as they type instead of waiting until all three finish. Copy buttons moved cleanly to the bottom of each response, and mobile reconnects recover quietly without losing drafts.',
+      },
+      {
+        title: 'Wake Mac and reliability hardening',
+        description: 'Added local Wake Mac support from the iPhone companion, fixed mobile bottom navigation spacing, and hardened Stop, rejoin, Plan Mode revisions, Clear History, and meeting-picker matching.',
+      },
+    ],
+  },
+  // v5.19.2
+  {
     date: '2026-12-28',
-    label: 'December 28, 2026 (latest)',
+    label: 'December 28, 2026',
     entries: [
       {
         title: 'One chat list for every AI, with Continue here and Steps',
