@@ -130,7 +130,68 @@
   <section class="page-hero">
     <div class="container">
       <h1>Try yourOS right in your browser</h1>
-      <p>Tap through the iPhone app, watch the tour, or browse the main screens.</p>
+      <p>Watch the tour, browse the main screens, or tap through the iPhone app.</p>
+    </div>
+  </section>
+
+  <section class="section" id="desktop-tour" aria-labelledby="tour-title">
+    <div class="container">
+      <div class="section-header">
+        <span class="section-eyebrow">Desktop Workspace</span>
+        <h2 class="section-title" id="tour-title">Take a tour</h2>
+        <p class="section-subtitle">See how it fits together on your computer, then step through each screen below.</p>
+      </div>
+
+      <figure class="tour">
+        <video controls muted playsinline preload="none" poster="/assets/app/home-v4.webp" width="1280" height="720" aria-label="A 46 second silent guided tour of yourOS">
+          <source src="/assets/demo/youros-tour-v6.mp4" type="video/mp4">
+        </video>
+      </figure>
+
+      <div class="showcase demo-gallery-wrap" data-tabs>
+        <div class="tab-list" role="tablist" aria-label="yourOS desktop screens">
+          <button type="button" class="tab-btn" role="tab" id="demo-tab-dashboard" aria-selected="true" aria-controls="demo-panel-dashboard" tabindex="0">Dashboard</button>
+          <button type="button" class="tab-btn" role="tab" id="demo-tab-home" aria-selected="false" aria-controls="demo-panel-home" tabindex="-1">Chat &amp; Workspace</button>
+          <button type="button" class="tab-btn" role="tab" id="demo-tab-specs" aria-selected="false" aria-controls="demo-panel-specs" tabindex="-1">Plans</button>
+          <button type="button" class="tab-btn" role="tab" id="demo-tab-tasks" aria-selected="false" aria-controls="demo-panel-tasks" tabindex="-1">Tasks</button>
+          <button type="button" class="tab-btn" role="tab" id="demo-tab-agents" aria-selected="false" aria-controls="demo-panel-agents" tabindex="-1">Agents</button>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="demo-panel-dashboard" aria-labelledby="demo-tab-dashboard">
+          <div class="showcase-frame">
+            <img src="/assets/app/home-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Dashboard showing the Daily Wrap-Up, Today's Focus tasks, running agents, and Recent Plans.">
+          </div>
+          <p class="showcase-caption">Start with your Daily Wrap-Up, open tasks, active agents, and recent plans in one view.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="demo-panel-home" aria-labelledby="demo-tab-home" hidden>
+          <div class="showcase-frame">
+            <img src="/assets/app/chat-workspace-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Chat screen showing Claude Code, Codex, and Antigravity sessions, live plan limits, inline command approval, and the side-by-side Workspace pane rendering a plan.">
+          </div>
+          <p class="showcase-caption">Switch between Claude Code, Codex, and Antigravity in one list, approve actions inline, and read plans side by side in the Workspace pane.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="demo-panel-specs" aria-labelledby="demo-tab-specs" hidden>
+          <div class="showcase-frame">
+            <img src="/assets/app/plans-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Plans screen showing Specs, Task plans, and Local plans with Open in Workspace and Track as Spec actions.">
+          </div>
+          <p class="showcase-caption">Review every Spec, Task plan, and Local project plan in one place, open them in Workspace, or turn them into tracked tasks.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="demo-panel-tasks" aria-labelledby="demo-tab-tasks" hidden>
+          <div class="showcase-frame">
+            <img src="/assets/app/tasks-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Tasks screen with shared project tasks and priority badges beside multi-AI chat.">
+          </div>
+          <p class="showcase-caption">Keep priorities in order across Claude, Gemini, and Codex, and hand tasks straight to background agents.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="demo-panel-agents" aria-labelledby="demo-tab-agents" hidden>
+          <div class="showcase-frame">
+            <img src="/assets/app/agents-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons.">
+          </div>
+          <p class="showcase-caption">See every background agent under Active, Recent, Templates, and Teams, watch shared file locks, or continue work with another AI.</p>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -417,67 +478,6 @@
       </div>
     </div>
   </section>
-
-  <section class="section" id="desktop-tour" aria-labelledby="tour-title">
-    <div class="container">
-      <div class="section-header">
-        <span class="section-eyebrow">Desktop Workspace</span>
-        <h2 class="section-title" id="tour-title">Take a tour</h2>
-        <p class="section-subtitle">See how it fits together on your computer, then step through each screen below.</p>
-      </div>
-
-      <figure class="tour">
-        <video controls muted playsinline preload="none" poster="/assets/app/home-v4.webp" width="1280" height="720" aria-label="A 40 second silent guided tour of yourOS">
-          <source src="/assets/demo/youros-tour-v5.mp4" type="video/mp4">
-        </video>
-      </figure>
-
-      <div class="showcase demo-gallery-wrap" data-tabs>
-        <div class="tab-list" role="tablist" aria-label="yourOS desktop screens">
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-dashboard" aria-selected="true" aria-controls="demo-panel-dashboard" tabindex="0">Dashboard</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-home" aria-selected="false" aria-controls="demo-panel-home" tabindex="-1">Chat &amp; Workspace</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-specs" aria-selected="false" aria-controls="demo-panel-specs" tabindex="-1">Plans</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-tasks" aria-selected="false" aria-controls="demo-panel-tasks" tabindex="-1">Tasks</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-agents" aria-selected="false" aria-controls="demo-panel-agents" tabindex="-1">Agents</button>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-dashboard" aria-labelledby="demo-tab-dashboard">
-          <div class="showcase-frame">
-            <img src="/assets/app/home-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Dashboard showing the Daily Wrap-Up, Today's Focus tasks, running agents, and Recent Plans.">
-          </div>
-          <p class="showcase-caption">Start with your Daily Wrap-Up, open tasks, active agents, and recent plans in one view.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-home" aria-labelledby="demo-tab-home" hidden>
-          <div class="showcase-frame">
-            <img src="/assets/app/chat-workspace-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Chat screen showing Claude Code, Codex, and Antigravity sessions, live plan limits, inline command approval, and the side-by-side Workspace pane rendering a plan.">
-          </div>
-          <p class="showcase-caption">Switch between Claude Code, Codex, and Antigravity in one list, approve actions inline, and read plans side by side in the Workspace pane.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-specs" aria-labelledby="demo-tab-specs" hidden>
-          <div class="showcase-frame">
-            <img src="/assets/app/plans-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Plans screen showing Specs, Task plans, and Local plans with Open in Workspace and Track as Spec actions.">
-          </div>
-          <p class="showcase-caption">Review every Spec, Task plan, and Local project plan in one place, open them in Workspace, or turn them into tracked tasks.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-tasks" aria-labelledby="demo-tab-tasks" hidden>
-          <div class="showcase-frame">
-            <img src="/assets/app/tasks-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Tasks screen with shared project tasks and priority badges beside multi-AI chat.">
-          </div>
-          <p class="showcase-caption">Keep priorities in order across Claude, Gemini, and Codex, and hand tasks straight to background agents.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-agents" aria-labelledby="demo-tab-agents" hidden>
-          <div class="showcase-frame">
-            <img src="/assets/app/agents-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons.">
-          </div>
-          <p class="showcase-caption">See every background agent under Active, Recent, Templates, and Teams, watch shared file locks, or continue work with another AI.</p>
-        </div>
-      </div>
-    </div>
-  </section>
 </main>
 
 <footer class="site-footer">
@@ -508,7 +508,7 @@
   "@type": "WebPage",
   "name": "yourOS interactive demo",
   "url": "https://getyouros.com/demo",
-  "description": "Try the interactive 5-tab yourOS iPhone Companion in your browser, watch the guided workspace tour, and browse the main screens.",
+  "description": "Watch the guided workspace tour, browse the 5 main desktop screens, and try the interactive iPhone Companion in your browser.",
   "isPartOf": {
     "@type": "WebSite",
     "name": "yourOS",
@@ -521,11 +521,11 @@
   "@context": "https://schema.org",
   "@type": "VideoObject",
   "name": "yourOS guided tour",
-  "description": "A 40-second silent guided tour of yourOS: local workspace and Daily Wrap-Up, Steps & Files alongside chat, Continue with another AI, local Plans and memory, one shared Tasks list, parallel Agents with Review Gate, and checking in on live agents from your phone over Tailscale.",
+  "description": "A 46-second silent guided tour of yourOS: local workspace and Daily Wrap-Up, Steps & Files alongside chat, handing off to Codex for a multi-AI review with Claude and Gemini, local Plans and memory, one shared Tasks list, parallel Agents with Review Gate, and seeing the finished review and live deploy from your phone over Tailscale.",
   "thumbnailUrl": "https://getyouros.com/assets/app/home-v4.webp",
   "uploadDate": "2026-12-30T00:00:00Z",
-  "contentUrl": "https://getyouros.com/assets/demo/youros-tour-v5.mp4",
-  "duration": "PT40S"
+  "contentUrl": "https://getyouros.com/assets/demo/youros-tour-v6.mp4",
+  "duration": "PT46S"
 }
 </script>
 

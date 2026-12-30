@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Deterministic 40-second (1200 frames @ 30fps, 1280x720) animated guided tutorial video
+ * Deterministic 46-second (1380 frames @ 30fps, 1280x720) animated guided tutorial video
  * for https://getyouros.com/demo
  *
  * Usage:
- *   node scripts/build-desktop-tour-video.mjs              # render full 40s MP4
- *   node scripts/build-desktop-tour-video.mjs --preview    # render 8 verification PNGs to /tmp/tour-v5-frames/
+ *   node scripts/build-desktop-tour-video.mjs              # render full 46s MP4
+ *   node scripts/build-desktop-tour-video.mjs --preview    # render verification PNGs to /tmp/tour-v6-frames/
  */
 
 import fs from 'node:fs';
@@ -17,16 +17,16 @@ import { chromium } from '/Users/torimeyer/claude/torios/app/node_modules/playwr
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const APP_ASSETS_DIR = path.join(REPO_ROOT, 'marketing/getyouros/assets/app');
-const OUTPUT_MP4 = path.join(REPO_ROOT, 'marketing/getyouros/assets/demo/youros-tour-v5.mp4');
-const PREVIEW_DIR = '/tmp/tour-v5-frames';
+const OUTPUT_MP4 = path.join(REPO_ROOT, 'marketing/getyouros/assets/demo/youros-tour-v6.mp4');
+const PREVIEW_DIR = '/tmp/tour-v6-frames';
 
 const WIDTH = 1280;
 const HEIGHT = 720;
 const FPS = 30;
-const DURATION = 40.0;
-const TOTAL_FRAMES = Math.round(DURATION * FPS); // 1200 frames
+const DURATION = 46.0;
+const TOTAL_FRAMES = Math.round(DURATION * FPS); // 1380 frames
 
-const PREVIEW_TIMES = [3.0, 7.4, 9.2, 13.6, 18.5, 23.8, 29.5, 36.5];
+const PREVIEW_TIMES = [3.0, 7.4, 13.2, 16.4, 18.6, 22.8, 28.0, 34.0, 41.5];
 const IS_PREVIEW = process.argv.includes('--preview');
 
 function loadImageDataUri(filename) {
@@ -190,6 +190,260 @@ function buildHtml(images) {
     white-space: nowrap;
     color: #93c5fd;
     opacity: 0;
+  }
+
+  /* Beat 2c: Real switched Codex chat pane (exact middle column bounds: x 431..907, y 76..720) */
+  #codex-chat-pane {
+    position: absolute;
+    left: 431px;
+    top: 76px;
+    width: 476px;
+    height: 644px;
+    background: #0c0f19;
+    display: flex;
+    flex-direction: column;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 10;
+    overflow: hidden;
+    will-change: opacity, transform;
+  }
+  .cc-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 13px 16px 12px 16px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    background: rgba(12, 15, 25, 0.96);
+    flex-shrink: 0;
+  }
+  .cc-model-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #6ee7b7;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.36);
+    flex-shrink: 0;
+  }
+  .cc-header-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .cc-title {
+    font-size: 14px;
+    font-weight: 650;
+    color: #f8fafc;
+    line-height: 1.25;
+  }
+  .cc-subtitle {
+    font-size: 11.5px;
+    color: #94a3b8;
+    margin-top: 2px;
+  }
+  .cc-body {
+    flex: 1;
+    padding: 14px 16px 10px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow: hidden;
+  }
+  .cc-handoff-banner {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(30, 41, 59, 0.52);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    font-size: 12px;
+    line-height: 1.42;
+    color: #cbd5e1;
+  }
+  .cc-handoff-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 650;
+    color: #fcd34d;
+    margin-bottom: 4px;
+  }
+  .cc-msg-user {
+    align-self: flex-end;
+    max-width: 88%;
+    padding: 11px 14px;
+    border-radius: 14px;
+    background: #172554;
+    border: 1px solid rgba(96, 165, 250, 0.32);
+    color: #f1f5f9;
+    font-size: 13px;
+    line-height: 1.45;
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  .cc-msg-user-label {
+    display: block;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #93c5fd;
+    margin-bottom: 3px;
+  }
+  .cc-msg-codex {
+    align-self: flex-start;
+    max-width: 94%;
+    padding: 2px 2px;
+    color: #e2e8f0;
+    font-size: 13px;
+    line-height: 1.48;
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  .cc-msg-codex-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 650;
+    color: #6ee7b7;
+    margin-bottom: 5px;
+  }
+  .cc-status-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .cc-chip {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    color: #cbd5e1;
+    background: rgba(30, 41, 59, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+  }
+  .cc-composer-wrap {
+    padding: 10px 16px 46px 16px;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
+    background: rgba(12, 15, 25, 0.98);
+    flex-shrink: 0;
+  }
+  .cc-composer {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: #111827;
+    border: 1px solid rgba(59, 130, 246, 0.48);
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.14);
+    min-height: 62px;
+  }
+  .cc-input-text {
+    flex: 1;
+    font-size: 13px;
+    line-height: 1.42;
+    color: #f8fafc;
+    min-height: 38px;
+  }
+  .cc-placeholder {
+    color: #64748b;
+  }
+  .cc-caret {
+    display: inline-block;
+    width: 2px;
+    height: 14px;
+    background: #60a5fa;
+    vertical-align: -2px;
+    margin-left: 1px;
+  }
+  .cc-send-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: #2563eb;
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    font-weight: 700;
+    flex-shrink: 0;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.45);
+  }
+
+  /* Beat 6: Phone completion wrap-up card inside iPhone screen */
+  #phone-handoff-card {
+    position: absolute;
+    left: 14px;
+    right: 14px;
+    top: 96px;
+    padding: 12px 13px;
+    border-radius: 16px;
+    background: rgba(15, 23, 42, 0.97);
+    border: 1.5px solid rgba(52, 211, 153, 0.55);
+    box-shadow:
+      0 18px 36px rgba(0, 0, 0, 0.72),
+      0 0 0 1px rgba(16, 185, 129, 0.22),
+      0 0 24px rgba(16, 185, 129, 0.16);
+    color: #f8fafc;
+    opacity: 0;
+    transform: translateY(-10px);
+    z-index: 6;
+  }
+  .phc-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .phc-sender {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #6ee7b7;
+  }
+  .phc-live-pill {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    color: #ecfdf5;
+    background: #059669;
+  }
+  .phc-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #ffffff;
+    margin-bottom: 4px;
+  }
+  .phc-body {
+    font-size: 12px;
+    line-height: 1.42;
+    color: #cbd5e1;
+  }
+  .phc-pills {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .phc-pill {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2.5px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+    color: #a7f3d0;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.34);
   }
 
   /* Beat 6: Mac-to-Phone Handoff sleek iPhone frame on the right (strictly above y = 615) */
@@ -417,6 +671,42 @@ function buildHtml(images) {
       </div>
     </div>
 
+    <!-- Beat 2c: Real switched Codex chat pane -->
+    <div id="codex-chat-pane">
+      <div class="cc-header">
+        <span class="cc-model-pill"><span class="cm-dot cm-dot-codex"></span>Codex</span>
+        <div class="cc-header-meta">
+          <div class="cc-title">Build cabin booking calendar</div>
+          <div class="cc-subtitle">New chat · Continued from Claude · pine-and-peak</div>
+        </div>
+      </div>
+      <div class="cc-body">
+        <div class="cc-handoff-banner">
+          <div class="cc-handoff-label"><span class="cm-dot cm-dot-claude"></span>Context carried from Claude</div>
+          <div>Built the Pine &amp; Peak cabin booking calendar and availability grid. Next: overlap guard and regression tests.</div>
+        </div>
+        <div class="cc-msg-user" id="cc-msg-user">
+          <span class="cc-msg-user-label">You</span>
+          Finish the overlap guard, have Claude and Gemini review it, fix anything they catch, and deploy.
+        </div>
+        <div class="cc-msg-codex" id="cc-msg-codex">
+          <div class="cc-msg-codex-head"><span class="cm-dot cm-dot-codex"></span>Codex</div>
+          <div id="cc-codex-reply-text">On it. Finishing the overlap guard now, then handing it to Claude and Gemini for review.</div>
+          <div class="cc-status-chips">
+            <span class="cc-chip">Overlap guard</span>
+            <span class="cc-chip">Claude + Gemini review</span>
+            <span class="cc-chip">Auto-fix &amp; deploy</span>
+          </div>
+        </div>
+      </div>
+      <div class="cc-composer-wrap">
+        <div class="cc-composer">
+          <div class="cc-input-text" id="cc-input-text"><span class="cc-placeholder">Message Codex...</span></div>
+          <div class="cc-send-btn" id="cc-send-btn">↑</div>
+        </div>
+      </div>
+    </div>
+
     <!-- Beat 6: Mac-to-Phone sleek iPhone frame -->
     <div id="phone-stage">
       <div class="iphone-shell">
@@ -430,6 +720,19 @@ function buildHtml(images) {
             </div>
           </div>
           <img class="iphone-app-img" src="${images.phone}" alt="" />
+          <div id="phone-handoff-card">
+            <div class="phc-top">
+              <span class="phc-sender"><span class="cm-dot cm-dot-codex"></span>Codex · Pine &amp; Peak</span>
+              <span class="phc-live-pill">Live</span>
+            </div>
+            <div class="phc-title">Booking overlap guard shipped</div>
+            <div class="phc-body">Claude and Gemini reviewed the changes and caught two edge cases. I fixed both, verified the tests, and deployed Pine &amp; Peak live.</div>
+            <div class="phc-pills">
+              <span class="phc-pill">✓ Claude reviewed</span>
+              <span class="phc-pill">✓ Gemini reviewed</span>
+              <span class="phc-pill">✓ Deployed</span>
+            </div>
+          </div>
           <div class="iphone-homebar">
             <div class="iphone-homebar-pill"></div>
           </div>
@@ -602,10 +905,10 @@ function buildHtml(images) {
   // Screen schedule (cross-fade duration 0.32s)
   const screens = [
     { id: 'img-home', start: 0.0, end: 6.0 },
-    { id: 'img-chat', start: 6.0, end: 15.5 },
-    { id: 'img-plans', start: 15.5, end: 21.0 },
-    { id: 'img-tasks', start: 21.0, end: 26.0 },
-    { id: 'img-agents', start: 26.0, end: 40.5 },
+    { id: 'img-chat', start: 6.0, end: 19.8 },
+    { id: 'img-plans', start: 19.8, end: 25.3 },
+    { id: 'img-tasks', start: 25.3, end: 30.3 },
+    { id: 'img-agents', start: 30.3, end: 46.5 },
   ];
 
   // Camera keyframes: [t, scale, fx, fy, dx, dy, liftY]
@@ -624,31 +927,35 @@ function buildHtml(images) {
     [7.4,  1.08, 1060, 175, 1020, 175, 0],
     [10.2, 1.12, 1090, 210, 1035, 200, 0],
 
-    // Beat 2b (10.5s - 15.5s): Glide camera toward Continue with Claude + lift cleanly above y = 615
+    // Beat 2b (10.5s - 13.55s): Glide camera toward Continue with Claude + lift cleanly above y = 615
     [11.7, 1.08, 520, 610, 500, 496, 102],
-    [14.7, 1.10, 540, 595, 510, 484, 108],
-    [15.45,1.00, 640, 360, 640, 360, 0],
+    [13.4, 1.08, 520, 610, 500, 496, 102],
 
-    // Beat 3 (15.5s - 21.0s): Plans & shared memory
-    [15.8, 1.01, 680, 440, 670, 430, 12],
-    [17.0, 1.06, 695, 445, 675, 425, 24],
-    [20.2, 1.08, 715, 438, 685, 420, 28],
-    [20.95,1.00, 640, 360, 640, 360, 0],
+    // Beat 2c (13.55s - 19.8s): Pull cleanly to full switched Codex chat pane (header at y=0, composer above y=605)
+    [14.1, 1.00, 640, 436, 640, 360, 76],
+    [19.1, 1.00, 640, 436, 640, 360, 76],
+    [19.75,1.00, 640, 360, 640, 360, 0],
 
-    // Beat 4 (21.0s - 26.0s): Shared Tasks + live check-off
-    [21.3, 1.01, 680, 420, 670, 415, 0],
-    [22.4, 1.06, 690, 425, 675, 415, 12],
-    [25.2, 1.08, 710, 415, 685, 405, 16],
-    [25.95,1.00, 640, 360, 640, 360, 0],
+    // Beat 3 (19.8s - 25.3s): Plans & shared memory
+    [20.1, 1.01, 680, 440, 670, 430, 12],
+    [21.3, 1.06, 695, 445, 675, 425, 24],
+    [24.5, 1.08, 715, 438, 685, 420, 28],
+    [25.25,1.00, 640, 360, 640, 360, 0],
 
-    // Beat 5 (26.0s - 33.0s): Parallel Agents + Review Gate (lift active agent card cleanly above y = 615)
-    [26.3, 1.01, 720, 560, 700, 502, 52],
-    [27.5, 1.05, 735, 570, 705, 480, 82],
-    [32.1, 1.07, 755, 565, 715, 472, 86],
+    // Beat 4 (25.3s - 30.3s): Shared Tasks + live check-off
+    [25.6, 1.01, 680, 420, 670, 415, 0],
+    [26.7, 1.06, 690, 425, 675, 415, 12],
+    [29.5, 1.08, 710, 415, 685, 405, 16],
+    [30.25,1.00, 640, 360, 640, 360, 0],
 
-    // Beat 6 (33.0s - 40.0s): Mac-to-Phone Handoff Finale (return to 1.0x framing so iPhone sits crisply on right)
-    [33.15,1.00, 640, 360, 640, 360, 0],
-    [40.0, 1.00, 640, 360, 640, 360, 0],
+    // Beat 5 (30.3s - 37.3s): Parallel Agents + Review Gate (lift active agent card cleanly above y = 615)
+    [30.6, 1.01, 720, 560, 700, 502, 52],
+    [31.8, 1.05, 735, 570, 705, 480, 82],
+    [36.4, 1.07, 755, 565, 715, 472, 86],
+
+    // Beat 6 (37.3s - 46.0s): Mac-to-Phone Handoff Finale (return to 1.0x framing so iPhone sits crisply on right)
+    [37.45,1.00, 640, 360, 640, 360, 0],
+    [46.0, 1.00, 640, 360, 640, 360, 0],
   ];
 
   function getCamera(t) {
@@ -692,36 +999,42 @@ function buildHtml(images) {
     [7.85, 9.85, 1186, 50, 1150, 175, 1085, 310, 1035, 395],
     [9.85, 10.50,1035, 395,1035, 395,1035, 395,1035, 395],
 
-    // Beat 2b: Open checklist -> Continue with Claude -> pop menu -> select Continue with Codex -> sidebar Plans
+    // Beat 2b: Open checklist -> Continue with Claude -> pop menu -> click Continue with Codex
     [10.50,12.10,1035, 395, 810, 480, 670, 610, 590, 664],
     [12.10,12.50,590, 664, 590, 664, 590, 664, 590, 664],
     [12.50,13.20,590, 664, 596, 628, 604, 596, 610, 578],
-    [13.20,14.55,610, 578, 616, 578, 622, 578, 626, 578],
-    [14.55,15.40,626, 578, 390, 490, 180, 340, 85,  254],
+    [13.20,13.55,610, 578, 610, 578, 610, 578, 610, 578],
+
+    // Beat 2c: Glide into Codex composer -> click & type prompt -> click Send -> sidebar Plans
+    [13.55,14.10,610, 578, 602, 598, 596, 618, 592, 632],
+    [14.10,17.05,592, 632, 612, 634, 635, 636, 655, 636],
+    [17.05,17.50,655, 636, 725, 636, 800, 637, 863, 638],
+    [17.50,18.95,863, 638, 863, 638, 863, 638, 863, 638],
+    [18.95,19.75,863, 638, 560, 520, 260, 355, 85,  254],
 
     // Beat 3: Sidebar Plans -> top plan row -> gentle hover scan -> sidebar Tasks
-    [15.40,15.80,85,  254, 85,  254, 85,  254, 85,  254],
-    [15.80,16.75,85,  254, 210, 290, 310, 370, 410, 414],
-    [16.75,20.05,410, 414, 445, 414, 485, 414, 520, 414],
-    [20.05,20.90,520, 414, 310, 380, 175, 320, 85,  292],
+    [19.75,20.10,85,  254, 85,  254, 85,  254, 85,  254],
+    [20.10,21.05,85,  254, 210, 290, 310, 370, 410, 414],
+    [21.05,24.35,410, 414, 445, 414, 485, 414, 520, 414],
+    [24.35,25.20,520, 414, 310, 380, 175, 320, 85,  292],
 
     // Beat 4: Sidebar Tasks -> click #T-2 checkbox -> step aside so green check glows -> sidebar Agents
-    [20.90,21.30,85,  292, 85,  292, 85,  292, 85,  292],
-    [21.30,22.20,85,  292, 145, 345, 198, 402, 245, 429],
-    [22.20,22.65,245, 429, 245, 429, 245, 429, 245, 429],
-    [22.65,25.05,245, 429, 290, 429, 345, 428, 395, 428],
-    [25.05,25.90,395, 428, 250, 390, 155, 350, 85,  330],
+    [25.20,25.60,85,  292, 85,  292, 85,  292, 85,  292],
+    [25.60,26.50,85,  292, 145, 345, 198, 402, 245, 429],
+    [26.50,26.95,245, 429, 245, 429, 245, 429, 245, 429],
+    [26.95,29.35,245, 429, 290, 429, 345, 428, 395, 428],
+    [29.35,30.20,395, 428, 250, 390, 155, 350, 85,  330],
 
     // Beat 5: Sidebar Agents -> Active running agent card -> gentle scan across card
-    [25.90,26.35,85,  330, 85,  330, 85,  330, 85,  330],
-    [26.35,27.25,85,  330, 220, 400, 370, 520, 520, 558],
-    [27.25,32.50,520, 558, 600, 556, 680, 552, 748, 550],
+    [30.20,30.65,85,  330, 85,  330, 85,  330, 85,  330],
+    [30.65,31.55,85,  330, 220, 400, 370, 520, 520, 558],
+    [31.55,36.80,520, 558, 600, 556, 680, 552, 748, 550],
 
-    // Beat 6: Glide cleanly onto running agent card inside iPhone frame -> click -> gentle rest
-    [32.50,33.55,748, 550, 748, 500, 760, 440, 780, 410],
-    [33.55,34.55,780, 410, 845, 360, 915, 332, 978, 326],
-    [34.55,35.10,978, 326, 978, 326, 978, 326, 978, 326],
-    [35.10,40.00,978, 326, 1005, 326, 1030, 328, 1052, 328],
+    // Beat 6: Glide cleanly onto finished review card inside iPhone frame -> click -> step to bottom-right edge
+    [36.80,37.85,748, 550, 748, 480, 765, 390, 795, 310],
+    [37.85,38.85,795, 310, 860, 275, 940, 275, 1020, 282],
+    [38.85,39.35,1020, 282, 1020, 282, 1020, 282, 1020, 282],
+    [39.35,46.00,1020, 282, 1075, 286, 1125, 290, 1164, 294],
   ];
 
   function getCursor(t) {
@@ -748,13 +1061,15 @@ function buildHtml(images) {
     [7.10,  1186, 50],  // Steps & Files toggle
     [12.15, 590, 664],  // Continue with Claude menu trigger
     [13.35, 610, 578],  // Pick Continue with Codex
-    [15.45, 85,  254],  // Sidebar Plans
-    [16.80, 410, 414],  // Top plan row
-    [20.95, 85,  292],  // Sidebar Tasks
-    [22.25, 245, 429],  // Task #T-2 checkbox
-    [25.95, 85,  330],  // Sidebar Agents
-    [27.30, 520, 558],  // Running agent card
-    [34.60, 978, 326],  // Running agent card inside iPhone frame
+    [14.15, 592, 632],  // Focus Codex composer
+    [17.55, 863, 638],  // Send multi-AI review prompt
+    [19.75, 85,  254],  // Sidebar Plans
+    [21.10, 410, 414],  // Top plan row
+    [25.25, 85,  292],  // Sidebar Tasks
+    [26.55, 245, 429],  // Task #T-2 checkbox
+    [30.25, 85,  330],  // Sidebar Agents
+    [31.60, 520, 558],  // Running agent card
+    [38.90, 1020, 282],  // Finished review wrap-up inside iPhone frame
   ];
 
   // Tutorial beats: ring (world coords), callout (screen coords), arrow (auto-anchored flush on card edge -> world target)
@@ -788,9 +1103,9 @@ function buildHtml(images) {
     {
       step: '2 / 6',
       title: 'Continue with another AI',
-      body: 'Start a new chat with your recent messages. The original stays put.',
-      ringStart: 12.20, ringDrawEnd: 12.80, fadeOutStart: 14.65, fadeOutEnd: 15.05,
-      cardStart: 12.30, cardInEnd: 12.75,
+      body: 'Hand off to Codex with your recent messages. The original Claude chat stays put.',
+      ringStart: 12.20, ringDrawEnd: 12.75, fadeOutStart: 13.48, fadeOutEnd: 13.78,
+      cardStart: 12.28, cardInEnd: 12.70,
       ring: { x: 443, y: 643, w: 168, h: 41, rx: 10 },
       card: { x: 710, y: 244, w: 468 },
       arrowEdge: 'bottom',
@@ -799,11 +1114,24 @@ function buildHtml(images) {
       arrowBend: { dx: 25, dy: 45 },
     },
     {
+      step: '2 / 6',
+      title: 'Multi-AI review & deploy',
+      body: 'Codex opens with your context ready. Tell it to have Claude and Gemini review, fix what they catch, and deploy.',
+      ringStart: 14.00, ringDrawEnd: 14.60, fadeOutStart: 18.85, fadeOutEnd: 19.25,
+      cardStart: 14.08, cardInEnd: 14.50,
+      ring: { x: 435, y: 80, w: 468, h: 604, rx: 12 },
+      card: { x: 944, y: 126, w: 316 },
+      arrowEdge: 'left',
+      arrowOffsetY: 66,
+      arrowToWorld: { x: 904, y: 268 },
+      arrowBend: { dx: 0, dy: -6 },
+    },
+    {
       step: '3 / 6',
       title: 'Plans and memory that stick',
       body: 'Use /plan to Approve, Revise, or Reject before bigger changes. Plans and memory stay saved locally.',
-      ringStart: 16.85, ringDrawEnd: 17.50, fadeOutStart: 20.20, fadeOutEnd: 20.60,
-      cardStart: 16.95, cardInEnd: 17.40,
+      ringStart: 21.15, ringDrawEnd: 21.80, fadeOutStart: 24.50, fadeOutEnd: 24.90,
+      cardStart: 21.25, cardInEnd: 21.70,
       ring: { x: 222, y: 382, w: 1036, h: 204, rx: 12 },
       card: { x: 716, y: 118, w: 504 },
       arrowEdge: 'bottom',
@@ -815,8 +1143,8 @@ function buildHtml(images) {
       step: '4 / 6',
       title: 'One shared task list',
       body: 'Every chat and agent works from the same local task list on your computer.',
-      ringStart: 22.30, ringDrawEnd: 22.95, fadeOutStart: 25.20, fadeOutEnd: 25.60,
-      cardStart: 22.40, cardInEnd: 22.85,
+      ringStart: 26.60, ringDrawEnd: 27.25, fadeOutStart: 29.50, fadeOutEnd: 29.90,
+      cardStart: 26.70, cardInEnd: 27.15,
       ring: { x: 220, y: 298, w: 1026, h: 266, rx: 12 },
       card: { x: 734, y: 98, w: 486 },
       arrowEdge: 'bottom',
@@ -828,8 +1156,8 @@ function buildHtml(images) {
       step: '5 / 6',
       title: 'Parallel agents + Review Gate',
       body: 'File-editing agents work in their own copy of your project. Turn on Review Gate for a second AI check before merge.',
-      ringStart: 27.35, ringDrawEnd: 28.00, fadeOutStart: 32.10, fadeOutEnd: 32.60,
-      cardStart: 27.45, cardInEnd: 27.90,
+      ringStart: 31.65, ringDrawEnd: 32.30, fadeOutStart: 36.40, fadeOutEnd: 36.90,
+      cardStart: 31.75, cardInEnd: 32.20,
       ring: { x: 220, y: 508, w: 1036, h: 152, rx: 12 },
       card: { x: 714, y: 146, w: 506 },
       arrowEdge: 'bottom',
@@ -840,15 +1168,15 @@ function buildHtml(images) {
     {
       step: '6 / 6',
       title: 'Check in from your phone',
-      body: 'Same live agents and chats over Tailscale (mobile web today, iPhone app in TestFlight). Final review decisions stay on your computer.',
-      ringStart: 34.65, ringDrawEnd: 35.30, fadeOutStart: 39.45, fadeOutEnd: 39.95,
-      cardStart: 34.75, cardInEnd: 35.20,
-      ring: { x: 842, y: 256, w: 358, h: 230, rx: 14 },
+      body: 'See finished reviews, fixes, and live deploys right from your phone over Tailscale (mobile web today, iPhone app in TestFlight).',
+      ringStart: 38.95, ringDrawEnd: 39.60, fadeOutStart: 45.35, fadeOutEnd: 45.90,
+      cardStart: 39.05, cardInEnd: 39.50,
+      ring: { x: 843, y: 147, w: 356, h: 164, rx: 18 },
       card: { x: 72, y: 176, w: 500 },
       arrowEdge: 'right',
-      arrowOffsetY: 94,
-      arrowToWorld: { x: 840, y: 340 },
-      arrowBend: { dx: 0, dy: -28 },
+      arrowOffsetY: 88,
+      arrowToWorld: { x: 840, y: 230 },
+      arrowBend: { dx: 0, dy: -22 },
     },
   ];
 
@@ -861,8 +1189,16 @@ function buildHtml(images) {
   const continueMenu = document.getElementById('continue-menu');
   const cmCodex = document.getElementById('cm-codex');
   const cmCodexTag = document.getElementById('cm-codex-tag');
+  const codexChatPane = document.getElementById('codex-chat-pane');
+  const ccInputText = document.getElementById('cc-input-text');
+  const ccSendBtn = document.getElementById('cc-send-btn');
+  const ccMsgUser = document.getElementById('cc-msg-user');
+  const ccMsgCodex = document.getElementById('cc-msg-codex');
   const phoneStage = document.getElementById('phone-stage');
+  const phoneHandoffCard = document.getElementById('phone-handoff-card');
   const planRowHighlight = document.getElementById('plan-row-highlight');
+
+  const CODEX_PROMPT = 'Finish the overlap guard, have Claude and Gemini review it, fix anything they catch, and deploy.';
   const taskCheckGroup = document.getElementById('task-check-group');
   const taskCheckHalo = document.getElementById('task-check-halo');
   const ringGroup = document.getElementById('ring-group');
@@ -918,7 +1254,7 @@ function buildHtml(images) {
 
     // 2c. Beat 2b: Live "Continue with another AI" dropdown menu above the button
     const menuIn = easeOutBack(invLerp(12.17, 12.49, t));
-    const menuOut = 1 - easeInOutCubic(invLerp(14.60, 14.95, t));
+    const menuOut = 1 - easeInOutCubic(invLerp(13.42, 13.68, t));
     const menuOp = clamp(invLerp(12.17, 12.35, t) * menuOut * chatOp, 0, 1);
     if (menuOp > 0.001) {
       const mScale = lerp(0.92, 1.0, clamp(menuIn, 0, 1.04));
@@ -937,25 +1273,63 @@ function buildHtml(images) {
       continueMenu.style.opacity = '0';
     }
 
+    // 2c-ii. Beat 2c: Real switched Codex chat pane + live typing + send + reply
+    const codexPaneIn = easeOutCubic(invLerp(13.48, 13.92, t));
+    const codexPaneOp = clamp(codexPaneIn * chatOp, 0, 1);
+    if (codexPaneOp > 0.001) {
+      codexChatPane.style.opacity = codexPaneOp.toFixed(4);
+      codexChatPane.style.transform = \`translateY(\${lerp(14, 0, codexPaneIn).toFixed(2)}px)\`;
+
+      const sent = t >= 17.56;
+      if (!sent) {
+        const typeP = invLerp(14.20, 17.10, t);
+        const count = Math.floor(typeP * CODEX_PROMPT.length);
+        const caretOn = Math.floor(t * 2.5) % 2 === 0;
+        const caretHtml = t >= 14.12 && caretOn ? '<span class="cc-caret"></span>' : '';
+        if (count === 0) {
+          ccInputText.innerHTML = (t >= 14.12 ? caretHtml : '') + '<span class="cc-placeholder">Message Codex...</span>';
+        } else {
+          ccInputText.innerHTML = CODEX_PROMPT.slice(0, count) + caretHtml;
+        }
+        const sendHover = easeOutCubic(invLerp(17.18, 17.48, t));
+        ccSendBtn.style.transform = \`scale(\${lerp(1.0, 1.08, sendHover).toFixed(3)})\`;
+        ccSendBtn.style.background = sendHover > 0.4 ? '#3b82f6' : '#2563eb';
+      } else {
+        ccInputText.innerHTML = '<span class="cc-placeholder">Message Codex...</span>';
+        ccSendBtn.style.transform = 'scale(1)';
+        ccSendBtn.style.background = '#2563eb';
+      }
+
+      const userMsgIn = easeOutCubic(invLerp(17.56, 17.90, t));
+      ccMsgUser.style.opacity = userMsgIn.toFixed(4);
+      ccMsgUser.style.transform = \`translateY(\${lerp(12, 0, userMsgIn).toFixed(2)}px)\`;
+
+      const codexMsgIn = easeOutCubic(invLerp(17.98, 18.42, t));
+      ccMsgCodex.style.opacity = codexMsgIn.toFixed(4);
+      ccMsgCodex.style.transform = \`translateY(\${lerp(10, 0, codexMsgIn).toFixed(2)}px)\`;
+    } else {
+      codexChatPane.style.opacity = '0';
+    }
+
     // 2d. Beat 3: Subtle animated row hover/selection highlight on top plan row
     const plansOp = screenOps['img-plans'] || 0;
-    const planHiIn = easeOutCubic(invLerp(16.65, 17.00, t));
-    const planHiOut = 1 - easeInOutCubic(invLerp(20.15, 20.55, t));
+    const planHiIn = easeOutCubic(invLerp(20.95, 21.30, t));
+    const planHiOut = 1 - easeInOutCubic(invLerp(24.45, 24.85, t));
     planRowHighlight.setAttribute('opacity', (plansOp * planHiIn * planHiOut).toFixed(4));
 
     // 2e. Beat 4: Task #T-2 checkbox green check-off + soft glow
     const tasksOp = screenOps['img-tasks'] || 0;
-    const checkIn = easeOutCubic(invLerp(22.25, 22.55, t));
-    const checkOut = 1 - easeInOutCubic(invLerp(25.25, 25.65, t));
+    const checkIn = easeOutCubic(invLerp(26.55, 26.85, t));
+    const checkOut = 1 - easeInOutCubic(invLerp(29.55, 29.95, t));
     const checkOp = clamp(tasksOp * checkIn * checkOut, 0, 1);
     taskCheckGroup.setAttribute('opacity', checkOp.toFixed(4));
     if (checkOp > 0.001) {
-      const haloR = lerp(10, 17, easeOutCubic(invLerp(22.25, 22.75, t))) + 1.2 * Math.sin((t - 22.5) * 4.5);
+      const haloR = lerp(10, 17, easeOutCubic(invLerp(26.55, 27.05, t))) + 1.2 * Math.sin((t - 26.8) * 4.5);
       taskCheckHalo.setAttribute('r', haloR.toFixed(2));
     }
 
-    // 2f. Beat 6: Mac-to-Phone backdrop dim/blur + sleek iPhone slide-in from right
-    const bgDimP = easeInOutCubic(invLerp(32.85, 33.75, t));
+    // 2f. Beat 6: Mac-to-Phone backdrop dim/blur + sleek iPhone slide-in + finished review card
+    const bgDimP = easeInOutCubic(invLerp(37.15, 38.05, t));
     if (bgDimP > 0.001) {
       const blurPx = lerp(0, 4.5, bgDimP);
       const bright = lerp(1.0, 0.44, bgDimP);
@@ -964,14 +1338,20 @@ function buildHtml(images) {
       screensLayer.style.filter = 'none';
     }
 
-    const phoneIn = easeOutCubic(invLerp(33.00, 34.05, t));
-    const phoneOp = clamp(invLerp(33.00, 33.45, t), 0, 1);
+    const phoneIn = easeOutCubic(invLerp(37.30, 38.35, t));
+    const phoneOp = clamp(invLerp(37.30, 37.75, t), 0, 1);
     if (phoneOp > 0.001) {
       const slideX = lerp(490, 0, phoneIn);
       phoneStage.style.opacity = phoneOp.toFixed(4);
       phoneStage.style.transform = \`translateX(\${slideX.toFixed(2)}px)\`;
+
+      const cardSlide = easeOutBack(invLerp(38.45, 39.05, t));
+      const cardOp = clamp(invLerp(38.45, 38.80, t), 0, 1);
+      phoneHandoffCard.style.opacity = cardOp.toFixed(4);
+      phoneHandoffCard.style.transform = \`translateY(\${lerp(-14, 0, clamp(cardSlide, 0, 1.04)).toFixed(2)}px)\`;
     } else {
       phoneStage.style.opacity = '0';
+      phoneHandoffCard.style.opacity = '0';
     }
 
     // 3. Camera transform
