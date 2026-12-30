@@ -1,18 +1,40 @@
+![yourOS: All your AIs, working together](marketing/getyouros/assets/share-card-v2.png)
+
 # yourOS
+
+**All your AIs, working together.**
 
 yourOS is your personal AI workspace for macOS, Linux, and Windows, built on [ostk](https://ostk.ai). Chat, plan, and review work with Claude, Gemini, and Codex in one place, bring your recent messages along when you switch, and run background agents on your own computer with the AI accounts you already have.
 
-Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyouros.com/install) · [Privacy](https://getyouros.com/privacy) · [Support](https://getyouros.com/support)
+[Try the interactive demo](https://getyouros.com/demo) · [Download Mac app (Apple Silicon, v5.19.2)](https://github.com/torimeyer/youros/releases/download/v5.19.2/yourOS-v5.19.2-arm64.dmg) · [Website](https://getyouros.com) · [Install guide](https://getyouros.com/install) · [Privacy](https://getyouros.com/privacy) · [Support](https://getyouros.com/support)
+
+## Try it or download the Mac app
+
+- **Interactive browser demo (no install needed):** Explore the desktop workspace and iPhone companion right in your browser at [getyouros.com/demo](https://getyouros.com/demo).
+- **Mac desktop app (Apple Silicon, v5.19.2):** [Download `yourOS-v5.19.2-arm64.dmg`](https://github.com/torimeyer/youros/releases/download/v5.19.2/yourOS-v5.19.2-arm64.dmg). Signed and notarized by Apple with a standalone engine included, so no Python, Node, or Terminal setup is required. Open the `.dmg`, drag **yourOS** into **Applications**, and launch it.
+- **Intel Mac, Linux, or Windows 10 and 11:** Use the [terminal installer](#install) below.
 
 ## Why yourOS if you already use Claude Code?
 
 Claude Code, Codex, and Antigravity can each remember things and run agents, but each keeps its own history. yourOS gives **Claude**, **Gemini** (via Antigravity, Gemini CLI, or API), and **Codex** a persistent local workspace powered by [ostk](https://ostk.ai):
 
 - **Specs, tasks, and memory that carry across sessions:** Turn rough ideas into structured specs, break specs into dependency-linked tasks, and pick up at the next task after a restart.
-- **Supervise background agents in one place:** Run parallel Claude Code background agents, with separate git worktrees for jobs that edit files (to reduce branch collisions), continue a job with Gemini through Gemini CLI, watch live progress, review permissions, and inspect inline line-by-line diffs, commit and test receipts, optional local UI preview screenshots, and an independent second opinion from another AI before merging.
+- **Supervise background agents in one place:** Run parallel Claude Code background agents, with separate git worktrees for jobs that edit files (to reduce branch collisions), continue a job with Gemini through Gemini CLI or with Codex, watch live progress, review permissions, and inspect inline line-by-line diffs, commit and test receipts, optional local UI preview screenshots, and an independent second opinion from another AI before merging.
 - **Subscription-first with no surprise charges:** Runs your own installed CLIs and connected accounts (Claude Code, Gemini via [Antigravity](https://antigravity.google/download) or Gemini CLI, and optional Codex CLI via Sign in with ChatGPT). API keys are optional and never used as a silent fallback unless you turn that on in Settings.
 - **Switch models mid-conversation:** Start with Claude, ask Gemini or Codex for a second opinion, and switch back. Each model receives your recent messages.
 - **Bring in plans from other tools:** Copy a short rule from **Settings** into Claude Code, Codex, or Antigravity, and it can save approved plans to yourOS. To let an outside tool report finished checks, use **Copy agent handoff** on the saved plan.
+
+## What each AI can do in yourOS
+
+Different tools support different features. Start with whichever account you already have.
+
+| Integration | Chat | Background jobs | Second-opinion reviews | Account needed |
+|---|---|---|---|---|
+| **Claude Code** | Yes, with images and guarded tools | Starts and runs parallel jobs in isolated copies | Yes | Claude subscription (API key optional) |
+| **Antigravity** (Gemini) | Yes, chat and planning | No (chat only) | In chat; Review Gate needs a supported Gemini CLI account | Google AI Pro or Ultra plan |
+| **Gemini CLI** | Yes, chat and planning | Can continue jobs where configured | Yes | Gemini Code Assist Standard or Enterprise |
+| **Gemini API** | Yes, chat, planning, and images | No (chat only) | In chat; Review Gate needs a supported Gemini CLI account | Optional Gemini API key (metered) |
+| **Codex CLI** | Yes, chat, planning, and images | Can continue any job (new jobs start with Claude Code) | Yes | ChatGPT subscription sign-in |
 
 ## How it works
 
@@ -123,9 +145,9 @@ When you spawn Claude Code subagents, yourOS can register them on its **Agents**
 
 All three options point at `~/.youros/hooks/register-agent.sh`, which `install.sh` stages automatically.
 
-### Building the native macOS desktop app locally (Apple Silicon, developer preview)
+### Building the native macOS desktop app locally (Apple Silicon, contributors)
 
-Public notarized `.dmg` downloads are not live yet while clean-Mac VM verification and release sign-off gates are in progress, so `./install.sh` remains the recommended way to install today. Contributors on Apple Silicon (`arm64`) running macOS 14 or newer with Xcode (or the Swift 5.10+ command line toolchain), Node 18+, and [`uv`](https://docs.astral.sh/uv/) can assemble and test the standalone `.app` and `.dmg` locally:
+Ready-to-run signed and notarized `.dmg` releases for Apple Silicon are available on [GitHub Releases](https://github.com/torimeyer/youros/releases/latest) (latest: [v5.19.2](https://github.com/torimeyer/youros/releases/download/v5.19.2/yourOS-v5.19.2-arm64.dmg)). Contributors on Apple Silicon (`arm64`) running macOS 14 or newer with Xcode (or the Swift 5.10+ command line toolchain), Node 18+, and [`uv`](https://docs.astral.sh/uv/) can also assemble and test the standalone `.app` and `.dmg` locally:
 
 ```bash
 # Isolated development build (com.getyouros.desktop.dev on port 18765;
