@@ -841,7 +841,8 @@ def test_per_guest_comma_lists_nameless_guests_teams_and_natural_next_recall():
     alex_lee = {"displayName": "Alex Lee", "email": "alee@acme.com"}
     sam_chen = {"displayName": "Sam Chen", "email": "schen@acme.com"}
     sam_lee = {"displayName": "Sam Lee", "email": "sam@corp.example"}
-    nameless_alex = {"email": "achen@acme.com"}
+    nameless_alex = {"email": "alex@acme.com"}
+    nameless_bob = {"email": "bob@corp.example"}
     jane_smith = {"displayName": "Jane Smith", "email": "jsmith@clinic.example"}
     local_tz = datetime.now().astimezone().tzinfo
 
@@ -860,17 +861,20 @@ def test_per_guest_comma_lists_nameless_guests_teams_and_natural_next_recall():
     assert agent_context._pick("Next meeting with Alex Chen", [split_names]) == agent_context._NOT_FOUND
     assert agent_context._pick("Next meeting with Alex Chen", [split_names, real_alex_chen])[0]["summary"] == "Roadmap sync"
 
-    # Comma-separated guest list: requires both Alex and Sam as actual guests.
+    # Comma, ampersand, and slash guest lists: require both Alex and Sam as actual guests.
     sam_review_only_alex = ev(4, 9, 0, "Sam review", [alex_chen])
     both_alex_and_sam = ev(4, 14, 0, "Project review", [alex_chen, sam_lee])
-    assert agent_context._pick("next meeting with Alex, Sam", [sam_review_only_alex]) == agent_context._NOT_FOUND
-    assert agent_context._pick("next meeting with Alex, Sam", [sam_review_only_alex, both_alex_and_sam])[0]["summary"] == "Project review"
+    for asked in ("next meeting with Alex, Sam", "next meeting with Alex & Sam", "next meeting with Alex/Sam"):
+        assert agent_context._pick(asked, [sam_review_only_alex]) == agent_context._NOT_FOUND
+        assert agent_context._pick(asked, [sam_review_only_alex, both_alex_and_sam])[0]["summary"] == "Project review"
 
-    # Nameless guest fallback: matches title when guest has no displayName, never when named guest differs.
+    # Nameless guests match only their own email words, never leaking title mentions of another person.
     nameless_1on1 = ev(4, 10, 0, "Alex 1:1", [nameless_alex])
     about_alex_named = ev(4, 9, 0, "Confidential call about Alex", [sam_lee])
-    assert agent_context._pick("my next meeting with Alex", [about_alex_named, nameless_1on1])[0]["summary"] == "Alex 1:1"
+    about_alex_nameless = ev(4, 8, 0, "Performance concerns about Alex", [nameless_bob])
+    assert agent_context._pick("my next meeting with Alex", [about_alex_nameless, about_alex_named, nameless_1on1])[0]["summary"] == "Alex 1:1"
     assert agent_context._pick("my next meeting with Alex", [about_alex_named]) == agent_context._NOT_FOUND
+    assert agent_context._pick("My next meeting with Alex", [about_alex_nameless]) == agent_context._NOT_FOUND
 
     # Team/group fallback and honorifics ("Dr. Smith").
     design_team_sync = ev(4, 13, 0, "Design team sync", [alex_chen])
@@ -896,7 +900,23 @@ def test_per_guest_comma_lists_nameless_guests_teams_and_natural_next_recall():
     assert agent_context._pick("my next 3pm", lineup)[0]["summary"] == "Afternoon chat"
     assert agent_context._pick("my next 10:00", lineup)[0]["summary"] == "Product demo"
 
-    # Privacy guardrails remain intact for "One Medical appointment".
+    # Privacy guardrails remain intact for "One Medical appointment" and "Next Steps review".
     private_med = ev(4, 9, 0, "Private medical appointment", [alex_chen])
     assert agent_context._pick("next One Medical appointment", [private_med]) == agent_context._NOT_FOUND
     assert agent_context._pick("my next One Medical appointment", [private_med]) == agent_context._NOT_FOUND
+
+    private_steps = ev(4, 9, 0, "Private steps review", [alex_chen])
+    private_steps_mtg = ev(4, 10, 0, "Private steps meeting", [alex_chen])
+    next_steps_rev = ev(4, 11, 0, "Next Steps review", [alex_chen])
+    assert agent_context._pick("Next Steps review", [private_steps]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Next Steps meeting", [private_steps_mtg]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Next Steps review", [private_steps, next_steps_rev])[0]["summary"] == "Next Steps review"
+
+    # Short weekday abbreviations like "Sun" are not forced into day matching, so "Sun Li" and "Sun Life review" work on weekdays.
+    sun_li = {"displayName": "Sun Li", "email": "sun.li@corp.example"}
+    monday_with_sun = ev(4, 10, 0, "Product sync", [sun_li])  # 2027-01-04 is a Monday
+    monday_about_sun = ev(4, 9, 0, "Notes about Sun Li", [alex_chen])
+    tuesday_sun_life = ev(5, 11, 0, "Sun Life review", [alex_chen])  # 2027-01-05 is a Tuesday
+    assert agent_context._pick("meeting with Sun Li", [monday_about_sun, monday_with_sun])[0]["summary"] == "Product sync"
+    assert agent_context._pick("meeting with Sun Li", [monday_about_sun]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Sun Life review", [tuesday_sun_life])[0]["summary"] == "Sun Life review"

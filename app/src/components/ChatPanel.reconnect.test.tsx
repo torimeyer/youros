@@ -723,12 +723,18 @@ describe('ChatPanel when the connection drops', () => {
       mockPut.mockClear()
       mockPut
         .mockResolvedValueOnce({
-          active_tab_id: 'tab-b',
-          tabs: [{ id: 'tab-b', name: 'Tab B', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm2', role: 'user', content: 'other msg' }] }],
-          deleted_tab_ids: { 'tab-a': '2026-01-02T00:00:00.000Z' },
+          ok: true,
+          data: {
+            active_tab_id: 'tab-b',
+            tabs: [{ id: 'tab-b', name: 'Tab B', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm2', role: 'user', content: 'other msg' }] }],
+            deleted_tab_ids: { 'tab-a': '2026-01-02T00:00:00.000Z' },
+          },
         })
         .mockImplementation((_path: string, body: { tabs: Array<{ id: string; revision?: number }> }) =>
-          Promise.resolve({ active_tab_id: body.tabs[0]?.id ?? '', tabs: body.tabs, deleted_tab_ids: { 'tab-a': '2026-01-02T00:00:00.000Z' } }),
+          Promise.resolve({
+            ok: true,
+            data: { active_tab_id: body.tabs[0]?.id ?? '', tabs: body.tabs, deleted_tab_ids: { 'tab-a': '2026-01-02T00:00:00.000Z' } },
+          }),
         )
 
       fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'important note' } })
@@ -766,12 +772,20 @@ describe('ChatPanel when the connection drops', () => {
       mockPut.mockClear()
       mockPut
         .mockResolvedValueOnce({
-          active_tab_id: 'tab-rev',
-          tabs: [{ id: 'tab-rev', name: 'First Rename', revision: 2, updatedAt: '2026-01-01T00:00:01.000Z', messages: [{ id: 'r1', role: 'user', content: 'hi' }] }],
+          ok: true,
+          data: {
+            active_tab_id: 'tab-rev',
+            tabs: [{ id: 'tab-rev', name: 'First Rename', revision: 2, updatedAt: '2026-01-01T00:00:01.000Z', messages: [{ id: 'r1', role: 'user', content: 'hi' }] }],
+            deleted_tab_ids: {},
+          },
         })
         .mockResolvedValueOnce({
-          active_tab_id: 'tab-rev',
-          tabs: [{ id: 'tab-rev', name: 'Second Rename', revision: 3, updatedAt: '2026-01-01T00:00:02.000Z', messages: [{ id: 'r1', role: 'user', content: 'hi' }] }],
+          ok: true,
+          data: {
+            active_tab_id: 'tab-rev',
+            tabs: [{ id: 'tab-rev', name: 'Second Rename', revision: 3, updatedAt: '2026-01-01T00:00:02.000Z', messages: [{ id: 'r1', role: 'user', content: 'hi' }] }],
+            deleted_tab_ids: {},
+          },
         })
 
       fireEvent.click(screen.getByTestId('session-switcher-trigger'))
@@ -796,6 +810,141 @@ describe('ChatPanel when the connection drops', () => {
       expect(mockPut).toHaveBeenCalledTimes(2)
       const secondPayload = mockPut.mock.calls[1][1] as { tabs: Array<{ id: string; name: string; revision?: number }> }
       expect(secondPayload.tabs[0]).toMatchObject({ id: 'tab-rev', name: 'Second Rename', revision: 2 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('syncs phone rename and archive from PUT /chat/history so a stale Mac never overwrites them on the next save', async () => {
+    mockGet.mockResolvedValue({
+      active_tab_id: 't2',
+      tabs: [
+        { id: 't1', name: 'Original Name', archived: false, revision: 1, updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm1', role: 'user', content: 'first chat' }] },
+        { id: 't2', name: 'Active Chat', archived: false, revision: 1, updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm2', role: 'user', content: 'second chat' }] },
+      ],
+      deleted_tab_ids: {},
+    })
+    render(<ChatPanel />)
+    await screen.findByText('second chat')
+
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    try {
+      mockPut.mockClear()
+      mockPut
+        .mockResolvedValueOnce({
+          ok: true,
+          data: {
+            active_tab_id: 't2',
+            tabs: [
+              { id: 't1', name: 'Renamed on phone', archived: true, revision: 3, updatedAt: '2026-01-02T00:00:00.000Z', messages: [{ id: 'm1', role: 'user', content: 'first chat' }] },
+              { id: 't2', name: 'Active Chat', archived: false, revision: 2, updatedAt: '2026-01-02T00:00:00.000Z', messages: [{ id: 'm2', role: 'user', content: 'second chat' }] },
+            ],
+            deleted_tab_ids: {},
+          },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          data: {
+            active_tab_id: 't2',
+            tabs: [
+              { id: 't1', name: 'Renamed on phone', archived: true, revision: 3, updatedAt: '2026-01-02T00:00:00.000Z', messages: [{ id: 'm1', role: 'user', content: 'first chat' }] },
+              { id: 't2', name: 'Active Chat', archived: false, revision: 3, updatedAt: '2026-01-02T00:00:05.000Z', messages: [{ id: 'm2', role: 'user', content: 'second chat' }] },
+            ],
+            deleted_tab_ids: {},
+          },
+        })
+
+      // Trigger a save in t2 while Mac still has stale metadata for t1.
+      fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello from mac' } })
+      fireEvent.click(screen.getByTestId('chat-send-btn'))
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(550) })
+      // Learning phone metadata from the PUT response must not trigger a redundant PUT loop.
+      await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+      expect(mockPut).toHaveBeenCalledTimes(1)
+
+      // Next save from Mac (e.g. renaming t2) must carry t1's synced phone name, archived flag, and revision.
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      fireEvent.click(screen.getByTestId('chat-row-menu-t2'))
+      fireEvent.click(screen.getByTestId('rename-session-t2'))
+      fireEvent.change(screen.getByTestId('rename-input-t2'), { target: { value: 'Active Chat Renamed' } })
+      fireEvent.keyDown(screen.getByTestId('rename-input-t2'), { key: 'Enter' })
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(550) })
+      expect(mockPut).toHaveBeenCalledTimes(2)
+      const secondPayload = mockPut.mock.calls[1][1] as {
+        tabs: Array<{ id: string; name: string; archived?: boolean; revision?: number }>
+      }
+      const syncedT1 = secondPayload.tabs.find((t) => t.id === 't1')
+      expect(syncedT1).toMatchObject({
+        id: 't1',
+        name: 'Renamed on phone',
+        archived: true,
+        revision: 3,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries a mid-reply rename cleanly when PUT /chat/history refuses it due to a stale revision', async () => {
+    mockGet.mockResolvedValue({
+      active_tab_id: 't1',
+      tabs: [
+        { id: 't1', name: 'Old name', revision: 2, updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm1', role: 'user', content: 'hi' }] },
+      ],
+      deleted_tab_ids: {},
+    })
+    render(<ChatPanel />)
+    await screen.findByText('hi')
+
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    try {
+      mockPut.mockClear()
+      mockPut
+        .mockResolvedValueOnce({
+          ok: true,
+          data: {
+            active_tab_id: 't1',
+            // Server refused 'New name' because a finished reply bumped revision to 3.
+            tabs: [{ id: 't1', name: 'Old name', revision: 3, updatedAt: '2026-01-01T00:00:05.000Z', messages: [{ id: 'm1', role: 'user', content: 'hi' }] }],
+            deleted_tab_ids: {},
+          },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          data: {
+            active_tab_id: 't1',
+            // Retry with revision 3 is accepted.
+            tabs: [{ id: 't1', name: 'New name', revision: 4, updatedAt: '2026-01-01T00:00:06.000Z', messages: [{ id: 'm1', role: 'user', content: 'hi' }] }],
+            deleted_tab_ids: {},
+          },
+        })
+
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      fireEvent.click(screen.getByTestId('chat-row-menu-t1'))
+      fireEvent.click(screen.getByTestId('rename-session-t1'))
+      fireEvent.change(screen.getByTestId('rename-input-t1'), { target: { value: 'New name' } })
+      fireEvent.keyDown(screen.getByTestId('rename-input-t1'), { key: 'Enter' })
+
+      // First PUT sends 'New name' with stale revision 2; server refuses and returns revision 3.
+      await act(async () => { await vi.advanceTimersByTimeAsync(550) })
+      expect(mockPut).toHaveBeenCalledTimes(1)
+      const firstPayload = mockPut.mock.calls[0][1] as { tabs: Array<{ id: string; name: string; revision?: number }> }
+      expect(firstPayload.tabs[0]).toMatchObject({ id: 't1', name: 'New name', revision: 2 })
+
+      // Because the rename was not accepted and revision bumped, debounced save retries with revision 3.
+      await act(async () => { await vi.advanceTimersByTimeAsync(550) })
+      expect(mockPut).toHaveBeenCalledTimes(2)
+      const secondPayload = mockPut.mock.calls[1][1] as { tabs: Array<{ id: string; name: string; revision?: number }> }
+      expect(secondPayload.tabs[0]).toMatchObject({ id: 't1', name: 'New name', revision: 3 })
+
+      // After acceptance, no further PUT loop occurs and UI keeps the new name.
+      await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+      expect(mockPut).toHaveBeenCalledTimes(2)
+      expect(screen.getByTestId('tab-t1')).toHaveTextContent('New name')
     } finally {
       vi.useRealTimers()
     }

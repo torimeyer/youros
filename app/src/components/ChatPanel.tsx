@@ -4664,52 +4664,98 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         tabsToSave = kept
       }
       const savedTabIds = tabsToSave.map((t) => t.id)
+      const submittedMeta = new Map(
+        tabsToSave.map((t) => [t.id, { name: t.name, archived: Boolean(t.archived) }]),
+      )
       const saveEpoch = privacyEpoch()
       api
-        .put<ChatHistoryPayload>('/chat/history', {
+        .put<ChatHistoryPayload | { ok?: boolean; result?: string; data?: ChatHistoryPayload }>('/chat/history', {
           tabs: tabsToSave,
           active_tab_id: activeTabId,
           deleted_tab_ids: closedTabIdsRef.current,
         })
-        .then((saved) => {
+        .then((rawSaved) => {
           if (cancelled || privacyEpoch() !== saveEpoch) return
+          const saved: ChatHistoryPayload | undefined =
+            rawSaved &&
+            typeof rawSaved === 'object' &&
+            'data' in rawSaved &&
+            rawSaved.data &&
+            typeof rawSaved.data === 'object'
+              ? (rawSaved.data as ChatHistoryPayload)
+              : (rawSaved as ChatHistoryPayload | undefined)
           if (saved && Array.isArray(saved.tabs)) {
-            const acceptedIds = new Set<string>()
-            const savedRevById = new Map<string, number>()
-            for (const t of saved.tabs) {
-              acceptedIds.add(t.id)
-              if (typeof t.revision === 'number') {
-                savedRevById.set(t.id, t.revision)
-              }
-            }
-            if (savedRevById.size > 0) {
-              setTabs(prev => {
-                let changed = false
-                const next = prev.map(tab => {
-                  const nextRev = savedRevById.get(tab.id)
-                  if (nextRev !== undefined && nextRev > (tab.revision ?? 0)) {
-                    changed = true
-                    return { ...tab, revision: nextRev }
-                  }
-                  return tab
-                })
-                if (!changed) return prev
-                revOnlyTabsRef.current = { tabs: next, activeTabId: activeTabIdRef.current }
-                return next
-              })
-            }
+            const srvById = new Map(saved.tabs.map((t) => [t.id, t]))
             for (const id of savedTabIds) {
-              if (acceptedIds.has(id)) {
+              if (!srvById.has(id)) continue
+              const srv = srvById.get(id)!
+              const sub = submittedMeta.get(id)
+              if (renamedHereRef.current.has(id) && srv.name === sub?.name) {
                 renamedHereRef.current.delete(id)
+              }
+              if (archivedHereRef.current.has(id) && Boolean(srv.archived) === Boolean(sub?.archived)) {
                 archivedHereRef.current.delete(id)
+              }
+              if (!renamedHereRef.current.has(id) && !archivedHereRef.current.has(id)) {
                 usedHereRef.current.delete(id)
               }
+            }
+            if (srvById.size > 0) {
+              setTabs((prev) => {
+                let changed = false
+                let needsRetry = false
+                const next = prev.map((tab) => {
+                  const srv = srvById.get(tab.id)
+                  if (!srv) return tab
+                  const prevRev = tab.revision ?? 0
+                  const srvRev = typeof srv.revision === 'number' ? srv.revision : 0
+                  const nextRev = Math.max(prevRev, srvRev)
+                  const revBumped = nextRev > prevRev
+                  const pendingRename = renamedHereRef.current.has(tab.id)
+                  const pendingArchive = archivedHereRef.current.has(tab.id)
+
+                  let nextTab = tab
+                  if (revBumped) {
+                    nextTab = { ...nextTab, revision: nextRev }
+                    changed = true
+                    if (pendingRename || pendingArchive) {
+                      needsRetry = true
+                    }
+                  }
+                  if (!pendingRename && srv.name && srv.name !== nextTab.name) {
+                    nextTab = { ...nextTab, name: srv.name }
+                    changed = true
+                  }
+                  if (!pendingArchive && Boolean(srv.archived) !== Boolean(nextTab.archived)) {
+                    nextTab = { ...nextTab, archived: srv.archived }
+                    changed = true
+                  }
+                  if (!pendingRename && !pendingArchive && srv.updatedAt) {
+                    const srvTime = Date.parse(srv.updatedAt)
+                    const localTime = nextTab.updatedAt ? Date.parse(nextTab.updatedAt) : NaN
+                    if (
+                      !Number.isNaN(srvTime) &&
+                      (Number.isNaN(localTime) || srvTime > localTime) &&
+                      srv.updatedAt !== nextTab.updatedAt
+                    ) {
+                      nextTab = { ...nextTab, updatedAt: srv.updatedAt }
+                      changed = true
+                    }
+                  }
+                  return nextTab
+                })
+                if (!changed) return prev
+                if (!needsRetry) {
+                  revOnlyTabsRef.current = { tabs: next, activeTabId: activeTabIdRef.current }
+                }
+                return next
+              })
             }
             const serverDeleted =
               saved.deleted_tab_ids && typeof saved.deleted_tab_ids === 'object'
                 ? saved.deleted_tab_ids
                 : null
-            if (serverDeleted && savedTabIds.some(id => id in serverDeleted && !(id in closedTabIdsRef.current))) {
+            if (serverDeleted && savedTabIds.some((id) => id in serverDeleted && !(id in closedTabIdsRef.current))) {
               applyServerHistory(saved, { initial: false })
             }
           } else {
