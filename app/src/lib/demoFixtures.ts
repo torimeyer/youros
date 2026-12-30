@@ -2219,9 +2219,11 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
     })
 
     const claudeModelLimits: ModelLimitSnapshot[] = [
-      { id: 'claude-opus-5-5', name: 'Opus 5.5', r5: 2, t5: 4200, r7: 9, t7: 28400, used: nowSec - 900 },
+      { id: 'claude-opus-5-6', name: 'Opus 5.6', r5: 2, t5: 4200, r7: 9, t7: 28400, used: nowSec - 900 },
+      { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', r5: 6, t5: 10000, r7: 28, t7: 64200, used: observedSec },
+      { id: 'claude-opus-5-5', name: 'Opus 5.5', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
       { id: 'claude-fable-5-2', name: 'Fable 5.2', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
-      { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', r5: 6, t5: 10000, r7: 28, t7: 64200, used: observedSec },
+      { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
       { id: 'claude-haiku-5-5', name: 'Haiku 5.5', r5: 0, t5: 0, r7: 5, t7: 9100, used: nowSec - 86400 },
       { id: 'claude-opus-4-7', name: 'Opus 4.7', r5: 0, t5: 0, r7: 0, t7: 0, used: null },
       { id: 'claude-opus-4-6', name: 'Opus 4.6', r5: 0, t5: 0, r7: 0, t7: 0, used: null },

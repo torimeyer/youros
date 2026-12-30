@@ -83,7 +83,7 @@ echo "Checking requirements..."
 
 need git    "git"
 need curl   "curl"
-need node   "node (18 or newer)"
+need node   "node (22.12 or newer, or 20.19+)"
 need npm    "npm (ships with node)"
 
 # Resolve a single Python 3.11+ interpreter with the venv module once here
@@ -124,9 +124,19 @@ if [ -z "$PYTHON_BIN" ]; then
 fi
 
 if command -v node &> /dev/null; then
-    NODE_MAJOR=$(node -v | sed 's/v//' | cut -d. -f1)
-    if [ "$NODE_MAJOR" -lt 18 ]; then
-        MISSING+=("node 18 or newer (found $(node -v))")
+    NODE_VER=$(node -v | sed 's/^v//')
+    NODE_MAJOR=$(echo "$NODE_VER" | cut -d. -f1)
+    NODE_MINOR=$(echo "$NODE_VER" | cut -d. -f2)
+    NODE_OK=0
+    if [ "$NODE_MAJOR" -gt 22 ]; then
+        NODE_OK=1
+    elif [ "$NODE_MAJOR" -eq 22 ] && [ "$NODE_MINOR" -ge 12 ]; then
+        NODE_OK=1
+    elif [ "$NODE_MAJOR" -eq 20 ] && [ "$NODE_MINOR" -ge 19 ]; then
+        NODE_OK=1
+    fi
+    if [ "$NODE_OK" -eq 0 ]; then
+        MISSING+=("node 22.12 or newer (or 20.19+; found $(node -v))")
     fi
 fi
 

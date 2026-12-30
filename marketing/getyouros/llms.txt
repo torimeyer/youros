@@ -7,14 +7,14 @@ yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Code
 ## Key facts
 - Price: free, MIT license. Users pay only for the AI they use.
 - Platforms: Apple Silicon Mac desktop app (v5.19.2 .dmg, signed and notarized by Apple), plus terminal installers for macOS, Linux, and Windows 10 and 11 natively (PowerShell installer, no WSL2 required; WSL2 remains supported as an option). Phone browser access works today over Tailscale with HTTPS while your computer is awake. Optional iPhone and iPad companion app (in TestFlight ahead of App Store launch) pairs with your computer over your private network via QR code, supports Demo Mode without a Mac, and offers optional generic push alerts via push.getyouros.com.
-- Needs: Python 3.11 or newer, Node 18 or newer, git, and curl (on Debian/Ubuntu, also python3-venv).
+- Needs: Python 3.11 or newer, Node 22 or newer (22.12+ or 20.19+), git, and curl (on Debian/Ubuntu, also python3-venv).
 - Claude: uses an existing Claude Code sign-in, or an optional Anthropic API key. Runs chat and parallel background agents.
 - Gemini: uses a Google plan through Google's Antigravity program, Gemini CLI with a Gemini Code Assist license, or an optional Gemini API key.
 - Codex: uses a locally installed Codex CLI (0.180 or newer) and Sign in with ChatGPT (ChatGPT plan). Runs guarded chat tools through yourOS's approval-gated tool executor (inside an isolated ~/.youros/codex-home/ folder with Codex's own OS shell, file, and browser tools disabled). Supports chat and continuing background jobs started with Claude Code.
 - yourOS itself is free and uses the AI subscriptions or API keys you configure.
 - Modes: optional solo Work mode turns on Portfolio, Executive Summary, Slack, Jira, and Confluence views; multi-user Team mode is disabled in solo installs.
 - Data: stored on the user's computer in ~/.youros/ (including plans/, specs/, drafts/, reviews/, webhooks.json, secret_proxy_rules.json, logs/secret-proxy.jsonl, usage_ledger.db, and credentials in 0600/0700 permissions). Chats go only to the chosen AI provider. Local UI preview screenshots stay strictly on disk and are never sent to external AI providers. No telemetry.
-- Built on ostk (https://ostk.ai).
+- Built on ostk (https://ostk.ai). yourOS is MIT licensed; ostk is free to use but not open source yet.
 
 ## What it does
 - New paired devices default to Interact. Secret management, trust signing and review decisions require the local Mac.

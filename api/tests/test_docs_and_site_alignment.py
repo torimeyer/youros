@@ -141,9 +141,10 @@ def test_readme_aligns_providers_permissions_license_and_features() -> None:
     assert "one-time confirmation" in lower
     assert "shell" in lower and "email" in lower
 
-    # Licensing clarity: yourOS is MIT; ostk has its own separate open-source license.
+    # Licensing clarity: yourOS is MIT; ostk is free to use under its own separate license (not open source yet).
     assert "mit" in lower
     assert "ostk" in lower and "separate" in lower and "license" in lower
+    assert "not open source" in lower
 
     _check_released_features(lower.split("## what you can do today", 1)[1].split("\n## ", 1)[0])
 
@@ -299,7 +300,7 @@ def test_marketing_install_lists_requirements_and_optional_codex() -> None:
 
     assert "macos" in lower and "linux" in lower and "windows" in lower
     assert "python 3.11" in lower
-    assert "node.js 18" in lower or "node 18" in lower
+    assert "node.js 22" in lower or "node 22" in lower
     assert "claude code" in lower
     assert "gemini" in lower
     assert "codex" in lower

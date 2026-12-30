@@ -38,19 +38,19 @@ Different tools support different features. Start with whichever account you alr
 
 ## How it works
 
-yourOS runs on your own computer with no cloud account, no cloud data storage, and zero telemetry. You open it in your browser at `https://localhost:8000` (`http://localhost:8000` on Windows; protected by Host-header validation to block cross-origin DNS rebinding requests on localhost). Optional iOS push notifications use a minimal stateless push relay (`push.getyouros.com`) that forwards only fixed generic event codes with zero chat text or private details.
+yourOS runs on your own computer with no yourOS account required, no cloud data storage, and zero telemetry. You open it in your browser at `https://localhost:8000` (`http://localhost:8000` on Windows; protected by Host-header validation to block cross-origin DNS rebinding requests on localhost). Optional iOS push notifications use a minimal stateless push relay (`push.getyouros.com`) that forwards only fixed generic event codes with zero chat text or private details.
 
-All of your personal data (settings, chat history, specs, drafts, and local task state) lives in `~/.youros/` (owner-only `0700` directory with `0600` credential files; on Windows, `%USERPROFILE%\.youros` with a Windows access list instead), outside the repository directory. Pulling updates never touches your data. Nothing leaves your machine except messages sent to the AI provider you selected and requests to external tools you explicitly connect and enable. See [PRIVACY.md](PRIVACY.md) for the full breakdown.
+All of your personal data (settings, chat history, specs, drafts, and local task state) lives in `~/.youros/` (owner-only `0700` directory with `0600` credential files; on Windows, `%USERPROFILE%\.youros` with a Windows access list instead), outside the repository directory. Pulling updates never touches your data. Nothing leaves your machine except messages sent to the AI provider you selected, requests to optional external tools you explicitly connect and enable, web searches you trigger, and automatic update checks. See [PRIVACY.md](PRIVACY.md) for the full breakdown.
 
 Icons and UI fonts (Inter and Material Symbols Outlined) are bundled locally inside the app, so startup works offline and makes zero requests to Google Fonts.
 
 ## Install
 
-You need **Python 3.11 or newer**, **Node 18 or newer**, `curl`, and `git`. Installing yourOS does not require Homebrew. yourOS runs on macOS, Linux, and Windows. Native Windows support is new.
+You need **Python 3.11 or newer**, **Node 22 or newer** (22.12+ or 20.19+), `curl`, and `git`. Installing yourOS does not require Homebrew. yourOS runs on macOS, Linux, and Windows. Native Windows support is new, and some sensitive owner-approval actions (credential changes, review approvals, and sensitive settings) currently require macOS.
 
 ### On macOS
 
-Make sure Python 3.11+ ([python.org](https://python.org/downloads)) and Node 18+ ([nodejs.org](https://nodejs.org)) are installed, then run:
+Make sure Python 3.11+ ([python.org](https://python.org/downloads)) and Node 22+ ([nodejs.org](https://nodejs.org)) are installed, then run:
 
 ```bash
 git clone https://github.com/torimeyer/youros.git ~/youros
@@ -91,7 +91,7 @@ cd ~/youros
 ./install.sh
 ```
 
-If your Linux distribution ships a Python older than 3.11 or Node older than 18, install newer versions first (for example with `pyenv` and `nvm`):
+If your Linux distribution ships a Python older than 3.11 or Node older than 22 (or 20.19), install newer versions first (for example with `pyenv` and `nvm`):
 
 ```bash
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
@@ -147,7 +147,7 @@ All three options point at `~/.youros/hooks/register-agent.sh`, which `install.s
 
 ### Building the native macOS desktop app locally (Apple Silicon, contributors)
 
-Ready-to-run signed and notarized `.dmg` releases for Apple Silicon are available on [GitHub Releases](https://github.com/torimeyer/youros/releases/latest) (latest: [v5.19.2](https://github.com/torimeyer/youros/releases/download/v5.19.2/yourOS-v5.19.2-arm64.dmg)). Contributors on Apple Silicon (`arm64`) running macOS 14 or newer with Xcode (or the Swift 5.10+ command line toolchain), Node 18+, and [`uv`](https://docs.astral.sh/uv/) can also assemble and test the standalone `.app` and `.dmg` locally:
+Ready-to-run signed and notarized `.dmg` releases for Apple Silicon are available on [GitHub Releases](https://github.com/torimeyer/youros/releases/latest) (latest: [v5.19.2](https://github.com/torimeyer/youros/releases/download/v5.19.2/yourOS-v5.19.2-arm64.dmg)). Contributors on Apple Silicon (`arm64`) running macOS 14 or newer with Xcode (or the Swift 5.10+ command line toolchain), Node 22+, and [`uv`](https://docs.astral.sh/uv/) can also assemble and test the standalone `.app` and `.dmg` locally:
 
 ```bash
 # Isolated development build (com.getyouros.desktop.dev on port 18765;
@@ -343,7 +343,7 @@ Run natively on macOS, Linux, and Windows 10 and 11, chat with Claude, Gemini, o
 
 ## License
 
-**yourOS** is released under the [MIT License](LICENSE). `ostk` is installed separately under its own open-source license (see [ostk.ai](https://ostk.ai)).
+**yourOS** is MIT licensed (see [LICENSE](LICENSE)). It uses `ostk` ([ostk.ai](https://ostk.ai)), which is free to use under its own separate license, not open source yet.
 
 ## Contributing: why some internal identifiers still say "myos"
 

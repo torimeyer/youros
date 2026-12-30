@@ -16,7 +16,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Install yourOS for macOS, Linux, and Windows">
-  <meta name="twitter:description" content="Install yourOS locally on macOS, Linux, or Windows 10 and 11 with no Homebrew, WSL2, or cloud account required.">
+  <meta name="twitter:description" content="Install yourOS locally on macOS, Linux, or Windows 10 and 11 with no Homebrew, WSL2, or yourOS account required.">
   <meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
   <meta name="theme-color" content="#020617">
   <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
@@ -146,17 +146,18 @@
         <li><strong>Continue with another AI:</strong> Switch models mid-chat or hand off a job and bring your recent messages along.</li>
         <li><strong>Get a second opinion:</strong> Turn on Review Gate in Settings under <strong>Permissions &amp; Safety</strong> so a different AI checks changes before merge.</li>
       </ol>
-      <p><strong>Before you install:</strong> yourOS is free and uses your existing AI subscriptions (API keys are optional for Claude and Gemini, and paid API fallback stays off by default). Apple Silicon Macs do not need Terminal. Background agents run commands without pausing by default; switch to step-by-step confirmation anytime in Settings under <strong>Permissions &amp; Safety</strong>. Your chats, plans, and settings live locally in <code>~/.youros</code>.</p>
+      <p><strong>Before you install:</strong> yourOS is free and uses your existing AI subscriptions (API keys are optional for Claude and Gemini, and paid API fallback stays off by default). Apple Silicon Macs do not need Terminal. Background agents run commands without pausing by default; switch to step-by-step confirmation anytime in Settings under <strong>Permissions &amp; Safety</strong>. Some sensitive owner-approval actions (credential changes, review approvals, and sensitive settings) currently require macOS. Your chats, plans, and settings live locally in <code>~/.youros</code>.</p>
     </section>
 
     <section id="requirements">
       <h2>Terminal installer requirements (Intel Mac, Linux, Windows)</h2>
       <ul class="requirements-list">
         <li><a href="https://www.python.org/downloads/">Python 3.11+</a> with venv and pip</li>
-        <li><a href="https://nodejs.org/">Node.js 18+</a> with npm</li>
+        <li><a href="https://nodejs.org/">Node.js 22+</a> (22.12+ or 20.19+) with npm</li>
         <li>Git</li>
         <li>curl (macOS and Linux) or PowerShell (Windows)</li>
       </ul>
+      <p><strong>Platform note:</strong> Some sensitive owner-approval actions (credential changes, review approvals, and sensitive settings) currently require macOS.</p>
       <details>
         <summary>Linux package commands</summary>
         <div class="code-block">

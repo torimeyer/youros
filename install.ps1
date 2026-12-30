@@ -106,13 +106,19 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
 
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $nodeCmd) {
-    $missing += "Node.js 18 or newer (winget install --id OpenJS.NodeJS.LTS -e)"
+    $missing += "Node.js 22.12 or newer (or 20.19+; winget install --id OpenJS.NodeJS.LTS -e)"
 } else {
     $nodeVer = (& node -v 2>$null) -replace '^v', ''
+    $nodeParts = $nodeVer -split '\.'
     $nodeMajor = 0
-    [void][int]::TryParse(($nodeVer -split '\.')[0], [ref]$nodeMajor)
-    if ($nodeMajor -lt 18) {
-        $missing += "Node.js 18 or newer (found v$nodeVer)"
+    $nodeMinor = 0
+    [void][int]::TryParse($nodeParts[0], [ref]$nodeMajor)
+    if ($nodeParts.Count -ge 2) {
+        [void][int]::TryParse($nodeParts[1], [ref]$nodeMinor)
+    }
+    $nodeOk = ($nodeMajor -gt 22) -or ($nodeMajor -eq 22 -and $nodeMinor -ge 12) -or ($nodeMajor -eq 20 -and $nodeMinor -ge 19)
+    if (-not $nodeOk) {
+        $missing += "Node.js 22.12 or newer (or 20.19+; found v$nodeVer)"
     }
 }
 
