@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Deterministic 46-second (1380 frames @ 30fps, 1280x720) animated guided tutorial video
+ * Deterministic 51-second (1530 frames @ 30fps, 1280x720) animated guided tutorial video
  * for https://getyouros.com/demo
  *
  * Usage:
- *   node scripts/build-desktop-tour-video.mjs              # render full 46s MP4
- *   node scripts/build-desktop-tour-video.mjs --preview    # render verification PNGs to /tmp/tour-v6-frames/
+ *   node scripts/build-desktop-tour-video.mjs              # render full 51s MP4
+ *   node scripts/build-desktop-tour-video.mjs --preview    # render verification PNGs to /tmp/tour-v7-frames/
  */
 
 import fs from 'node:fs';
@@ -17,16 +17,16 @@ import { chromium } from '/Users/torimeyer/claude/torios/app/node_modules/playwr
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const APP_ASSETS_DIR = path.join(REPO_ROOT, 'marketing/getyouros/assets/app');
-const OUTPUT_MP4 = path.join(REPO_ROOT, 'marketing/getyouros/assets/demo/youros-tour-v6.mp4');
-const PREVIEW_DIR = '/tmp/tour-v6-frames';
+const OUTPUT_MP4 = path.join(REPO_ROOT, 'marketing/getyouros/assets/demo/youros-tour-v7.mp4');
+const PREVIEW_DIR = '/tmp/tour-v7-frames';
 
 const WIDTH = 1280;
 const HEIGHT = 720;
 const FPS = 30;
-const DURATION = 46.0;
-const TOTAL_FRAMES = Math.round(DURATION * FPS); // 1380 frames
+const DURATION = 51.0;
+const TOTAL_FRAMES = Math.round(DURATION * FPS); // 1530 frames
 
-const PREVIEW_TIMES = [3.0, 7.4, 13.2, 16.4, 18.6, 22.8, 28.0, 34.0, 41.5];
+const PREVIEW_TIMES = [3.0, 7.4, 13.2, 16.4, 18.6, 22.8, 28.0, 34.0, 40.0, 46.5];
 const IS_PREVIEW = process.argv.includes('--preview');
 
 function loadImageDataUri(filename) {
@@ -649,6 +649,7 @@ function buildHtml(images) {
       <img id="img-plans" class="screen-img" src="${images.plans}" alt="" />
       <img id="img-tasks" class="screen-img" src="${images.tasks}" alt="" />
       <img id="img-agents" class="screen-img" src="${images.agents}" alt="" />
+      <img id="img-usage" class="screen-img" src="${images.usage}" alt="" />
     </div>
 
     <!-- Beat 2a: Steps & Files slide-open mask + sliding right pane -->
@@ -828,7 +829,7 @@ function buildHtml(images) {
   <!-- Floating tutorial callout card -->
   <div id="callout">
     <div class="callout-top">
-      <span class="step-pill" id="callout-step">1 / 6</span>
+      <span class="step-pill" id="callout-step">1 / 7</span>
       <div class="callout-title" id="callout-title"></div>
     </div>
     <div class="callout-body" id="callout-body"></div>
@@ -908,7 +909,8 @@ function buildHtml(images) {
     { id: 'img-chat', start: 6.0, end: 19.8 },
     { id: 'img-plans', start: 19.8, end: 25.3 },
     { id: 'img-tasks', start: 25.3, end: 30.3 },
-    { id: 'img-agents', start: 30.3, end: 46.5 },
+    { id: 'img-agents', start: 30.3, end: 37.3 },
+    { id: 'img-usage', start: 37.3, end: 51.5 },
   ];
 
   // Camera keyframes: [t, scale, fx, fy, dx, dy, liftY]
@@ -952,10 +954,16 @@ function buildHtml(images) {
     [30.6, 1.01, 720, 560, 700, 502, 52],
     [31.8, 1.05, 735, 570, 705, 480, 82],
     [36.4, 1.07, 755, 565, 715, 472, 86],
+    [37.25,1.00, 640, 360, 640, 360, 0],
 
-    // Beat 6 (37.3s - 46.0s): Mac-to-Phone Handoff Finale (return to 1.0x framing so iPhone sits crisply on right)
-    [37.45,1.00, 640, 360, 640, 360, 0],
-    [46.0, 1.00, 640, 360, 640, 360, 0],
+    // Beat 6 (37.3s - 42.3s): Plans & Usage in one place (keep AI Plan Limits card cleanly above y = 615)
+    [37.6, 1.01, 740, 420, 730, 415, 0],
+    [38.7, 1.05, 750, 425, 735, 410, 14],
+    [41.5, 1.06, 765, 420, 745, 405, 16],
+
+    // Beat 7 (42.3s - 51.0s): Mac-to-Phone Handoff Finale (return to 1.0x framing so iPhone sits crisply on right)
+    [42.45,1.00, 640, 360, 640, 360, 0],
+    [51.0, 1.00, 640, 360, 640, 360, 0],
   ];
 
   function getCamera(t) {
@@ -1025,16 +1033,22 @@ function buildHtml(images) {
     [26.95,29.35,245, 429, 290, 429, 345, 428, 395, 428],
     [29.35,30.20,395, 428, 250, 390, 155, 350, 85,  330],
 
-    // Beat 5: Sidebar Agents -> Active running agent card -> gentle scan across card
+    // Beat 5: Sidebar Agents -> Active running agent card -> gentle scan across card -> sidebar Usage
     [30.20,30.65,85,  330, 85,  330, 85,  330, 85,  330],
     [30.65,31.55,85,  330, 220, 400, 370, 520, 520, 558],
-    [31.55,36.80,520, 558, 600, 556, 680, 552, 748, 550],
+    [31.55,36.45,520, 558, 600, 556, 680, 552, 748, 550],
+    [36.45,37.25,748, 550, 520, 550, 260, 550, 85,  550],
 
-    // Beat 6: Glide cleanly onto finished review card inside iPhone frame -> click -> step to bottom-right edge
-    [36.80,37.85,748, 550, 748, 480, 765, 390, 795, 310],
-    [37.85,38.85,795, 310, 860, 275, 940, 275, 1020, 282],
-    [38.85,39.35,1020, 282, 1020, 282, 1020, 282, 1020, 282],
-    [39.35,46.00,1020, 282, 1075, 286, 1125, 290, 1164, 294],
+    // Beat 6: Sidebar Usage -> AI Plan Limits cards -> gentle scan across Claude, Codex, Gemini
+    [37.25,37.60,85,  550, 85,  550, 85,  550, 85,  550],
+    [37.60,38.50,85,  550, 190, 515, 320, 465, 440, 445],
+    [38.50,41.80,440, 445, 550, 445, 670, 445, 780, 445],
+
+    // Beat 7: Glide cleanly onto finished review card inside iPhone frame -> click -> step to bottom-right edge
+    [41.80,42.85,780, 445, 780, 390, 790, 340, 795, 310],
+    [42.85,43.85,795, 310, 860, 275, 940, 275, 1020, 282],
+    [43.85,44.35,1020, 282, 1020, 282, 1020, 282, 1020, 282],
+    [44.35,51.00,1020, 282, 1075, 286, 1125, 290, 1164, 294],
   ];
 
   function getCursor(t) {
@@ -1069,13 +1083,15 @@ function buildHtml(images) {
     [26.55, 245, 429],  // Task #T-2 checkbox
     [30.25, 85,  330],  // Sidebar Agents
     [31.60, 520, 558],  // Running agent card
-    [38.90, 1020, 282],  // Finished review wrap-up inside iPhone frame
+    [37.25, 85,  550],  // Sidebar Usage
+    [38.55, 440, 445],  // AI Plan Limits card
+    [43.90, 1020, 282],  // Finished review wrap-up inside iPhone frame
   ];
 
   // Tutorial beats: ring (world coords), callout (screen coords), arrow (auto-anchored flush on card edge -> world target)
   const beats = [
     {
-      step: '1 / 6',
+      step: '1 / 7',
       title: 'Local workspace, Daily Wrap-Up',
       body: 'Runs on your own computer with your existing AI accounts. See tasks, agents, and plans in one view.',
       ringStart: 1.25, ringDrawEnd: 1.95, fadeOutStart: 5.25, fadeOutEnd: 5.65,
@@ -1088,7 +1104,7 @@ function buildHtml(images) {
       arrowBend: { dx: -35, dy: -12 },
     },
     {
-      step: '2 / 6',
+      step: '2 / 7',
       title: 'Steps & Files',
       body: 'Keep your live plan checklist and files open right beside your chat.',
       ringStart: 7.20, ringDrawEnd: 7.80, fadeOutStart: 10.10, fadeOutEnd: 10.45,
@@ -1101,7 +1117,7 @@ function buildHtml(images) {
       arrowBend: { dx: -65, dy: -105 },
     },
     {
-      step: '2 / 6',
+      step: '2 / 7',
       title: 'Continue with another AI',
       body: 'Hand off to Codex with your recent messages. The original Claude chat stays put.',
       ringStart: 12.20, ringDrawEnd: 12.75, fadeOutStart: 13.48, fadeOutEnd: 13.78,
@@ -1114,7 +1130,7 @@ function buildHtml(images) {
       arrowBend: { dx: 25, dy: 45 },
     },
     {
-      step: '2 / 6',
+      step: '2 / 7',
       title: 'Multi-AI review & deploy',
       body: 'Codex opens with your context ready. Tell it to have Claude and Gemini review, fix what they catch, and deploy.',
       ringStart: 14.00, ringDrawEnd: 14.60, fadeOutStart: 18.85, fadeOutEnd: 19.25,
@@ -1127,7 +1143,7 @@ function buildHtml(images) {
       arrowBend: { dx: 0, dy: -6 },
     },
     {
-      step: '3 / 6',
+      step: '3 / 7',
       title: 'Plans and memory that stick',
       body: 'Use /plan to Approve, Revise, or Reject before bigger changes. Plans and memory stay saved locally.',
       ringStart: 21.15, ringDrawEnd: 21.80, fadeOutStart: 24.50, fadeOutEnd: 24.90,
@@ -1140,7 +1156,7 @@ function buildHtml(images) {
       arrowBend: { dx: -50, dy: 28 },
     },
     {
-      step: '4 / 6',
+      step: '4 / 7',
       title: 'One shared task list',
       body: 'Every chat and agent works from the same local task list on your computer.',
       ringStart: 26.60, ringDrawEnd: 27.25, fadeOutStart: 29.50, fadeOutEnd: 29.90,
@@ -1153,7 +1169,7 @@ function buildHtml(images) {
       arrowBend: { dx: -45, dy: 24 },
     },
     {
-      step: '5 / 6',
+      step: '5 / 7',
       title: 'Parallel agents + Review Gate',
       body: 'File-editing agents work in their own copy of your project. Turn on Review Gate for a second AI check before merge.',
       ringStart: 31.65, ringDrawEnd: 32.30, fadeOutStart: 36.40, fadeOutEnd: 36.90,
@@ -1166,11 +1182,24 @@ function buildHtml(images) {
       arrowBend: { dx: -55, dy: 30 },
     },
     {
-      step: '6 / 6',
+      step: '6 / 7',
+      title: 'See your AI usage',
+      body: 'See Claude and Codex limits, plus usage across all three AIs on your computer, with paid API fallback off by default.',
+      ringStart: 38.60, ringDrawEnd: 39.25, fadeOutStart: 41.55, fadeOutEnd: 41.95,
+      cardStart: 38.70, cardInEnd: 39.15,
+      ring: { x: 252, y: 298, w: 1000, h: 276, rx: 14 },
+      card: { x: 686, y: 88, w: 540 },
+      arrowEdge: 'bottom',
+      arrowOffsetX: 230,
+      arrowToWorld: { x: 840, y: 296 },
+      arrowBend: { dx: -35, dy: 24 },
+    },
+    {
+      step: '7 / 7',
       title: 'Check in from your phone',
       body: 'See finished reviews, fixes, and live deploys right from your phone over Tailscale (mobile web today, iPhone app in TestFlight).',
-      ringStart: 38.95, ringDrawEnd: 39.60, fadeOutStart: 45.35, fadeOutEnd: 45.90,
-      cardStart: 39.05, cardInEnd: 39.50,
+      ringStart: 43.95, ringDrawEnd: 44.60, fadeOutStart: 50.35, fadeOutEnd: 50.90,
+      cardStart: 44.05, cardInEnd: 44.50,
       ring: { x: 843, y: 147, w: 356, h: 164, rx: 18 },
       card: { x: 72, y: 176, w: 500 },
       arrowEdge: 'right',
@@ -1328,8 +1357,8 @@ function buildHtml(images) {
       taskCheckHalo.setAttribute('r', haloR.toFixed(2));
     }
 
-    // 2f. Beat 6: Mac-to-Phone backdrop dim/blur + sleek iPhone slide-in + finished review card
-    const bgDimP = easeInOutCubic(invLerp(37.15, 38.05, t));
+    // 2f. Beat 7: Mac-to-Phone backdrop dim/blur + sleek iPhone slide-in + finished review card
+    const bgDimP = easeInOutCubic(invLerp(42.15, 43.05, t));
     if (bgDimP > 0.001) {
       const blurPx = lerp(0, 4.5, bgDimP);
       const bright = lerp(1.0, 0.44, bgDimP);
@@ -1338,15 +1367,15 @@ function buildHtml(images) {
       screensLayer.style.filter = 'none';
     }
 
-    const phoneIn = easeOutCubic(invLerp(37.30, 38.35, t));
-    const phoneOp = clamp(invLerp(37.30, 37.75, t), 0, 1);
+    const phoneIn = easeOutCubic(invLerp(42.30, 43.35, t));
+    const phoneOp = clamp(invLerp(42.30, 42.75, t), 0, 1);
     if (phoneOp > 0.001) {
       const slideX = lerp(490, 0, phoneIn);
       phoneStage.style.opacity = phoneOp.toFixed(4);
       phoneStage.style.transform = \`translateX(\${slideX.toFixed(2)}px)\`;
 
-      const cardSlide = easeOutBack(invLerp(38.45, 39.05, t));
-      const cardOp = clamp(invLerp(38.45, 38.80, t), 0, 1);
+      const cardSlide = easeOutBack(invLerp(43.45, 44.05, t));
+      const cardOp = clamp(invLerp(43.45, 43.80, t), 0, 1);
       phoneHandoffCard.style.opacity = cardOp.toFixed(4);
       phoneHandoffCard.style.transform = \`translateY(\${lerp(-14, 0, clamp(cardSlide, 0, 1.04)).toFixed(2)}px)\`;
     } else {
@@ -1504,6 +1533,7 @@ async function main() {
     plans: loadImageDataUri('plans-v4.webp'),
     tasks: loadImageDataUri('tasks-v4.webp'),
     agents: loadImageDataUri('agents-v4.webp'),
+    usage: loadImageDataUri('usage-overview-v4.webp'),
     phone: loadImageDataUri('agents-phone-v4.webp'),
   };
 

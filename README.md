@@ -1,6 +1,6 @@
 # yourOS
 
-Your local-first personal AI operating system for macOS, Linux, and Windows, built on [ostk](https://ostk.ai).
+yourOS is your personal AI workspace for macOS, Linux, and Windows, built on [ostk](https://ostk.ai). Chat, plan, and review work with Claude, Gemini, and Codex in one place, bring your recent messages along when you switch, and run background agents on your own computer with the AI accounts you already have.
 
 Website: [getyouros.com](https://getyouros.com) · [Install guide](https://getyouros.com/install) · [Privacy](https://getyouros.com/privacy) · [Support](https://getyouros.com/support)
 

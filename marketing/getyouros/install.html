@@ -137,6 +137,18 @@
       <p>Open <code>yourOS-v5.19.2-arm64.dmg</code>, drag <strong>yourOS</strong> into <strong>Applications</strong>, and launch it. For Intel Macs, Linux, or Windows, use the script installer below.</p>
     </section>
 
+    <section id="first-steps">
+      <h2>Your first steps with yourOS</h2>
+      <ol>
+        <li><strong>Install yourOS:</strong> Open the Apple Silicon Mac app above, or run the script installer for Intel Mac, Linux, or Windows below.</li>
+        <li><strong>Connect one AI account:</strong> Sign in with Claude, Gemini, or Codex using a subscription you already have (you do not need all three to start).</li>
+        <li><strong>Open any project folder:</strong> Start a conversation, draft a plan with <code>/plan</code>, or track tasks right beside your files.</li>
+        <li><strong>Continue with another AI:</strong> Switch models mid-chat or hand off a job and bring your recent messages along.</li>
+        <li><strong>Get a second opinion:</strong> Turn on Review Gate in Settings under <strong>Permissions &amp; Safety</strong> so a different AI checks changes before merge.</li>
+      </ol>
+      <p><strong>Before you install:</strong> yourOS is free and uses your existing AI subscriptions (API keys are optional for Claude and Gemini, and paid API fallback stays off by default). Apple Silicon Macs do not need Terminal. Background agents run commands without pausing by default; switch to step-by-step confirmation anytime in Settings under <strong>Permissions &amp; Safety</strong>. Your chats, plans, and settings live locally in <code>~/.youros</code>.</p>
+    </section>
+
     <section id="requirements">
       <h2>Terminal installer requirements (Intel Mac, Linux, Windows)</h2>
       <ul class="requirements-list">
@@ -300,6 +312,61 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
           <pre><code id="cmd-uninstall">cd ~/youros &amp;&amp; ./uninstall.sh</code></pre>
         </div><p>To also delete your data, ostk, and the local certificate, back up first. Run <code>./uninstall.sh --purge</code> from <code>~/youros</code> (or <code>.\uninstall.ps1 -Purge</code> on Windows) and review the confirmation prompt.</p>
       </details>
+    </section>
+
+    <section id="ai-capabilities">
+      <h2>What each AI can do in yourOS</h2>
+      <p>Different tools support different features. Start with whichever account you already have.</p>
+      <div class="data-table-wrap" tabindex="0" role="region" aria-label="What each AI can do in yourOS">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Integration</th>
+              <th scope="col">Chat</th>
+              <th scope="col">Background jobs</th>
+              <th scope="col">Second-opinion reviews</th>
+              <th scope="col">Account needed</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Claude Code</strong></td>
+              <td>Yes, with images and guarded tools</td>
+              <td>Starts and runs parallel jobs in isolated copies</td>
+              <td>Yes</td>
+              <td>Claude subscription (API key optional)</td>
+            </tr>
+            <tr>
+              <td><strong>Antigravity</strong> (Gemini)</td>
+              <td>Yes, chat and planning</td>
+              <td>No (chat only)</td>
+              <td>In chat; Review Gate needs a supported Gemini CLI account</td>
+              <td>Google AI Pro or Ultra plan</td>
+            </tr>
+            <tr>
+              <td><strong>Gemini CLI</strong></td>
+              <td>Yes, chat and planning</td>
+              <td>Can continue jobs where configured</td>
+              <td>Yes</td>
+              <td>Gemini Code Assist Standard or Enterprise</td>
+            </tr>
+            <tr>
+              <td><strong>Gemini API</strong></td>
+              <td>Yes, chat, planning, and images</td>
+              <td>No (chat only)</td>
+              <td>In chat; Review Gate needs a supported Gemini CLI account</td>
+              <td>Optional Gemini API key (metered)</td>
+            </tr>
+            <tr>
+              <td><strong>Codex CLI</strong></td>
+              <td>Yes, chat, planning, and images</td>
+              <td>Can continue any job (new jobs start with Claude Code)</td>
+              <td>Yes</td>
+              <td>ChatGPT subscription sign-in</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </section>
     <p><a href="/privacy">Privacy and local storage</a> · <a href="/support">Support &amp; troubleshooting</a> · <a href="https://github.com/torimeyer/youros/releases/latest">Release notes</a></p>
   </main>

@@ -1,6 +1,6 @@
 # yourOS
 
-> A free, open source workspace for Claude, Gemini, and Codex. Keep your plans, tasks, and saved memory on your own computer, whichever AI you use.
+> All your AIs, working together. A free, open source personal AI workspace for Claude, Gemini, and Codex. Keep your plans, tasks, and saved memory on your own computer, whichever AI you use.
 
 yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Codex. It is not a replacement for macOS, Linux, or Windows. It opens in a web browser at https://localhost:8000 (or http://localhost:8000 on Windows) and runs on the user's own computer.
 
