@@ -6,12 +6,12 @@
 
 yourOS is your personal AI workspace for macOS, Linux, and Windows, built on [ostk](https://ostk.ai). Chat, plan, and review work with Claude, Gemini, and Codex in one place, bring your recent messages along when you switch, and run background agents on your own computer with the AI accounts you already have.
 
-[Try the interactive demo](https://getyouros.com/demo) · [Download Mac app (Apple Silicon, v5.19.2)](https://github.com/torimeyer/youros/releases/download/v5.19.2/yourOS-v5.19.2-arm64.dmg) · [Website](https://getyouros.com) · [Install guide](https://getyouros.com/install) · [Privacy](https://getyouros.com/privacy) · [Support](https://getyouros.com/support)
+[Try the interactive demo](https://getyouros.com/demo) · [Download Mac app (Apple Silicon, v5.20.0)](https://github.com/torimeyer/youros/releases/download/v5.20.0/yourOS-v5.20.0-arm64.dmg) · [Website](https://getyouros.com) · [Install guide](https://getyouros.com/install) · [Privacy](https://getyouros.com/privacy) · [Support](https://getyouros.com/support)
 
 ## Try it or download the Mac app
 
 - **Interactive browser demo (no install needed):** Explore the desktop workspace and iPhone companion right in your browser at [getyouros.com/demo](https://getyouros.com/demo).
-- **Mac desktop app (Apple Silicon, v5.19.2):** [Download `yourOS-v5.19.2-arm64.dmg`](https://github.com/torimeyer/youros/releases/download/v5.19.2/yourOS-v5.19.2-arm64.dmg). Signed and notarized by Apple with a standalone engine included, so no Python, Node, or Terminal setup is required. Open the `.dmg`, drag **yourOS** into **Applications**, and launch it.
+- **Mac desktop app (Apple Silicon, v5.20.0):** [Download `yourOS-v5.20.0-arm64.dmg`](https://github.com/torimeyer/youros/releases/download/v5.20.0/yourOS-v5.20.0-arm64.dmg). Signed and notarized by Apple with a standalone engine included, so no Python, Node, or Terminal setup is required. Open the `.dmg`, drag **yourOS** into **Applications**, and launch it.
 - **Intel Mac, Linux, or Windows 10 and 11:** Use the [terminal installer](#install) below.
 
 ## Why yourOS if you already use Claude Code?
@@ -147,7 +147,7 @@ All three options point at `~/.youros/hooks/register-agent.sh`, which `install.s
 
 ### Building the native macOS desktop app locally (Apple Silicon, contributors)
 
-Ready-to-run signed and notarized `.dmg` releases for Apple Silicon are available on [GitHub Releases](https://github.com/torimeyer/youros/releases/latest) (latest: [v5.19.2](https://github.com/torimeyer/youros/releases/download/v5.19.2/yourOS-v5.19.2-arm64.dmg)). Contributors on Apple Silicon (`arm64`) running macOS 14 or newer with Xcode (or the Swift 5.10+ command line toolchain), Node 22+, and [`uv`](https://docs.astral.sh/uv/) can also assemble and test the standalone `.app` and `.dmg` locally:
+Ready-to-run signed and notarized `.dmg` releases for Apple Silicon are available on [GitHub Releases](https://github.com/torimeyer/youros/releases/latest) (latest: [v5.20.0](https://github.com/torimeyer/youros/releases/download/v5.20.0/yourOS-v5.20.0-arm64.dmg)). Contributors on Apple Silicon (`arm64`) running macOS 14 or newer with Xcode (or the Swift 5.10+ command line toolchain), Node 22+, and [`uv`](https://docs.astral.sh/uv/) can also assemble and test the standalone `.app` and `.dmg` locally:
 
 ```bash
 # Isolated development build (com.getyouros.desktop.dev on port 18765;
