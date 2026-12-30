@@ -969,3 +969,260 @@ async def test_ws_chat_never_sends_cross_provider_model_id_across_single_multi_a
     assert len(codex_calls) == 2
     assert codex_calls[0].get("model_id") == "o3-mini"
     assert codex_calls[1].get("model_id") == "gpt-6.3-astra"
+
+
+@pytest.mark.asyncio
+async def test_stream_gemini_routes_neon_explicit_and_default_when_antigravity_available():
+    """Explicit gemini-4-neon-high and default Antigravity routing both forward gemini-4-neon-high."""
+    from services import gemini_models
+
+    ag_stream = AsyncMock(return_value="neon-ok")
+    with (
+        _settings(),
+        patch.object(cp.antigravity_provider, "status", new=AsyncMock(return_value="ready")),
+        patch.object(cp.antigravity_provider, "stream_chat", new=ag_stream),
+        patch.object(
+            gemini_models,
+            "discover_antigravity_gemini_models",
+            new=AsyncMock(
+                return_value=[
+                    {"id": "gemini-4-neon-high", "label": "Gemini Neon (High)", "tier": "plan"},
+                    {"id": "gemini-4-hydrogen-low", "label": "Gemini Hydrogen (Low)", "tier": "plan"},
+                ]
+            ),
+        ),
+    ):
+        out_explicit = await cp.chat_service.stream_gemini(
+            [{"role": "user", "content": "hi"}],
+            _ws(),
+            system_instruction="sys",
+            tab_id="t-neon-1",
+            gemini_pathway="antigravity",
+            model_id="gemini-4-neon-high",
+        )
+        assert out_explicit == "neon-ok"
+        assert ag_stream.await_args.kwargs.get("model") == "gemini-4-neon-high"
+
+        out_default = await cp.chat_service.stream_gemini(
+            [{"role": "user", "content": "hi"}],
+            _ws(),
+            system_instruction="sys",
+            tab_id="t-neon-2",
+            gemini_pathway="auto",
+            model_id=None,
+        )
+        assert out_default == "neon-ok"
+        assert ag_stream.await_args.kwargs.get("model") == "gemini-4-neon-high"
+
+
+@pytest.mark.asyncio
+async def test_claude_code_provider_passes_selected_5_6_model_flag():
+    """Explicit model=claude-opus-5-6 must override --model in the spawned CLI argv."""
+    captured_argv: list[list[str]] = []
+
+    class _FakeProc:
+        returncode = 0
+        stdin = MagicMock()
+        stdout = AsyncMock()
+        stderr = AsyncMock()
+
+        def __init__(self):
+            self._lines = [
+                json.dumps({"type": "result", "result": "ok", "is_error": False}).encode() + b"\n",
+                b"",
+            ]
+            self.stdout.readline = AsyncMock(side_effect=self._lines)
+            self.stderr.read = AsyncMock(return_value=b"")
+
+        async def wait(self):
+            return 0
+
+    async def _fake_exec(*cmd, **kwargs):
+        captured_argv.append(list(cmd))
+        return _FakeProc()
+
+    with (
+        patch.object(cc, "_find_claude_binary", return_value="/usr/local/bin/claude"),
+        patch("asyncio.create_subprocess_exec", side_effect=_fake_exec),
+        patch("routers.agents.register_chat_session", new=AsyncMock()),
+        patch("routers.agents.complete_chat_session", new=AsyncMock()),
+    ):
+        await cc.stream_chat(
+            [{"role": "user", "content": "hello"}],
+            _ws(),
+            model="claude-opus-5-6",
+        )
+
+    assert captured_argv, "expected claude CLI subprocess invocation"
+    argv = captured_argv[0]
+    assert "--model" in argv
+    assert argv[argv.index("--model") + 1] == "claude-opus-5-6"
+
+
+@pytest.mark.asyncio
+async def test_stream_anthropic_uses_adaptive_thinking_for_claude_4_6_plus():
+    """Claude 4.6+ / 5.x models must send adaptive thinking (no budget_tokens); 4.5 keeps budget_tokens."""
+    from services.chat_providers import _uses_adaptive_thinking
+
+    assert _uses_adaptive_thinking("claude-opus-5-6") is True
+    assert _uses_adaptive_thinking("claude-sonnet-5-6") is True
+    assert _uses_adaptive_thinking("claude-opus-5-5") is True
+    assert _uses_adaptive_thinking("claude-sonnet-5-5") is True
+    assert _uses_adaptive_thinking("claude-opus-4-7") is True
+    assert _uses_adaptive_thinking("claude-sonnet-4-6") is True
+    assert _uses_adaptive_thinking("claude-haiku-4-5-20251001") is False
+
+    class _FakeThinkingStream:
+        def __init__(self):
+            self._events = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def get_final_message(self):
+            usage = MagicMock(
+                input_tokens=10,
+                output_tokens=5,
+                cache_creation_input_tokens=0,
+                cache_read_input_tokens=0,
+            )
+            return MagicMock(usage=usage, content=[])
+
+    def _thinking_client(captured_list: list[dict]):
+        def _stream(**kwargs):
+            captured_list.append(dict(kwargs))
+            return _FakeThinkingStream()
+
+        client = MagicMock()
+        client.messages.stream = MagicMock(side_effect=_stream)
+        return client
+
+    for model_id, expected_thinking in (
+        ("claude-opus-5-6", {"type": "adaptive"}),
+        ("claude-sonnet-5-6", {"type": "adaptive"}),
+        ("claude-haiku-4-5-20251001", {"type": "enabled", "budget_tokens": 10000}),
+    ):
+        captured: list[dict] = []
+        with (
+            _settings(),
+            patch.object(cp, "_resolve_api_key", new=AsyncMock(return_value="sk-test")),
+            patch.object(cp, "_maybe_match_template", new=AsyncMock(return_value=None)),
+            patch.object(cp, "_get_anthropic_client", return_value=_thinking_client(captured)),
+            patch.object(cp, "safe_record_chat_turn"),
+            patch.object(cp, "_log_chat_completion"),
+        ):
+            await cp.chat_service.stream_anthropic(
+                [{"role": "user", "content": "Why does adaptive thinking work better for complex reasoning?"}],
+                _ws(),
+                model_id=model_id,
+                claude_pathway="api_key",
+            )
+        assert captured, f"expected stream call for {model_id}"
+        assert captured[0]["thinking"] == expected_thinking
+
+
+@pytest.mark.asyncio
+async def test_stream_gemini_skips_discovery_when_tools_disallowed_and_drops_ag_model_on_fallbacks(
+    monkeypatch,
+):
+    """Discovery waits for tools_allowed+ready, honors YOUROS_ANTIGRAVITY_MODEL, and strips AG-only IDs on fallbacks."""
+    from services import gemini_models
+    from services.gemini_cli_provider import resolve_gemini_cli_model
+
+    assert resolve_gemini_cli_model("gemini-4-neon-high") is None
+    assert resolve_gemini_cli_model("gemini-4-carbon-high") is None
+    assert resolve_gemini_cli_model("gemini-3.1-pro") == "gemini-3.1-pro-preview"
+
+    # 1. Text-only remote device (tools_allowed=False) must never call discover_antigravity_gemini_models.
+    discover_mock = AsyncMock(return_value=[{"id": "gemini-4-neon-high", "label": "Gemini Neon (High)", "tier": "plan"}])
+    with (
+        _settings(),
+        patch.object(cp, "remote_tools_allowed", return_value=False),
+        patch.object(cp, "_resolve_api_key", new=AsyncMock(return_value="")),
+        patch.object(gemini_models, "discover_antigravity_gemini_models", new=discover_mock),
+    ):
+        await cp.chat_service.stream_gemini(
+            [{"role": "user", "content": "hi"}],
+            _ws(),
+            system_instruction="sys",
+            gemini_pathway="antigravity",
+        )
+    discover_mock.assert_not_awaited()
+
+    # 2. YOUROS_ANTIGRAVITY_MODEL env override is respected without running discovery.
+    ag_stream = AsyncMock(return_value="env-ok")
+    discover_mock.reset_mock()
+    monkeypatch.setenv("YOUROS_ANTIGRAVITY_MODEL", "gemini-4-carbon-high")
+    with (
+        _settings(),
+        patch.object(cp.antigravity_provider, "status", new=AsyncMock(return_value="ready")),
+        patch.object(cp.antigravity_provider, "stream_chat", new=ag_stream),
+        patch.object(gemini_models, "discover_antigravity_gemini_models", new=discover_mock),
+    ):
+        out = await cp.chat_service.stream_gemini(
+            [{"role": "user", "content": "hi"}],
+            _ws(),
+            system_instruction="sys",
+            gemini_pathway="antigravity",
+        )
+    assert out == "env-ok"
+    assert ag_stream.await_args.kwargs.get("model") == "gemini-4-carbon-high"
+    discover_mock.assert_not_awaited()
+    monkeypatch.delenv("YOUROS_ANTIGRAVITY_MODEL", raising=False)
+
+    # 3. When Neon High is absent, fall back to the first discovered model.
+    ag_stream.reset_mock()
+    with (
+        _settings(),
+        patch.object(cp.antigravity_provider, "status", new=AsyncMock(return_value="ready")),
+        patch.object(cp.antigravity_provider, "stream_chat", new=ag_stream),
+        patch.object(
+            gemini_models,
+            "discover_antigravity_gemini_models",
+            new=AsyncMock(return_value=[{"id": "gemini-4-carbon-high", "label": "Gemini Carbon (High)", "tier": "plan"}]),
+        ),
+    ):
+        out = await cp.chat_service.stream_gemini(
+            [{"role": "user", "content": "hi"}],
+            _ws(),
+            system_instruction="sys",
+            gemini_pathway="antigravity",
+        )
+    assert out == "env-ok"
+    assert ag_stream.await_args.kwargs.get("model") == "gemini-4-carbon-high"
+
+    # 4. Antigravity-only model IDs are dropped when routing to Gemini CLI fallback.
+    cli_stream = AsyncMock(return_value="cli-ok")
+    with (
+        _settings(),
+        patch.object(cp.gemini_cli_provider, "is_gemini_cli_available", new=AsyncMock(return_value=True)),
+        patch.object(cp.gemini_cli_provider, "stream_chat", new=cli_stream),
+    ):
+        out = await cp.chat_service.stream_gemini(
+            [{"role": "user", "content": "hi"}],
+            _ws(),
+            system_instruction="sys",
+            gemini_pathway="gemini_cli",
+            model_id="gemini-4-neon-high",
+        )
+    assert out == "cli-ok"
+    assert "model" not in cli_stream.await_args.kwargs
+
+
+def test_agents_cost_table_includes_claude_5_6_models():
+    """Opus 5.6 and Sonnet 5.6 have explicit rates in _COST_PER_MILLION_TOKENS."""
+    from routers.agents import _COST_PER_MILLION_TOKENS, _estimate_cost
+
+    assert _COST_PER_MILLION_TOKENS["claude-opus-5-6"] == 30.0
+    assert _COST_PER_MILLION_TOKENS["claude-sonnet-5-6"] == 6.0
+    assert _estimate_cost("claude-opus-5-6", 1_000_000) == 30.0
+    assert _estimate_cost("claude-sonnet-5-6", 1_000_000) == 6.0

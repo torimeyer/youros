@@ -235,6 +235,10 @@ def resolve_gemini_cli_model(model: Optional[str]) -> Optional[str]:
     cleaned = str(model).strip().lstrip("@").strip().lower()
     if cleaned in {"", "gemini", "gemini-cli", "gemini_cli", "default"}:
         return None
+    from services.gemini_models import is_antigravity_only_model
+
+    if is_antigravity_only_model(cleaned):
+        return None
     if cleaned in _GEMINI_MODEL_REMAP:
         return _GEMINI_MODEL_REMAP[cleaned]
     if cleaned in _VALID_GEMINI_CLI_MODELS:

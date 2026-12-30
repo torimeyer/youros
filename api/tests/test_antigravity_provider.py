@@ -189,11 +189,192 @@ async def test_a_call_without_a_tab_keeps_nothing_running(agy):
 
 
 @pytest.mark.asyncio
-async def test_pictures_get_a_clear_answer(agy):
+async def test_default_model_is_gemini_neon(agy):
+    assert ag.DEFAULT_MODEL == "gemini-4-neon-high"
+    await say([user("hi")])
+    args = agy.starts()[0]["start"]
+    assert args[args.index("--model") + 1] == "gemini-4-neon-high"
+
+
+@pytest.mark.asyncio
+async def test_pictures_are_staged_with_guarded_read_file_and_cleaned_up(agy):
+    import base64
+
+    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake-png-bytes").decode()
+    picture = {
+        "role": "user",
+        "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png_b64}},
+            {"type": "text", "text": "What color is this?"},
+        ],
+    }
+    out, ws = await say([picture])
+    assert out == ws.text() == "Hello"
+    assert len(agy.starts()) == 1
+
+    start = agy.starts()[0]
+    args = start["start"]
+    denied = set(json.loads(args[args.index("--settings") + 1])["permissions"]["deny"])
+    assert {"write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)"} <= denied
+    assert "read_file(*)" not in denied
+
+    cwd = Path(start["cwd"])
+    hooks = json.loads((cwd / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+    pre_tool = hooks["youros-image-guard"]["PreToolUse"]
+    assert pre_tool[0]["matcher"] == ".*"
+    assert pre_tool[0]["hooks"][0]["timeout"] == 30
+
+    prompt = agy.prompts()[0]
+    assert "read_file" in prompt
+    assert ".png" in prompt
+    assert "What color is this?" in prompt
+
+    # Staged turn directory must be cleaned up once the turn completes.
+    staged = cwd / "staged"
+    assert staged.is_dir()
+    assert list(staged.iterdir()) == []
+
+    # A text follow-up in the same tab reuses the vision worker without restarting.
+    await say([picture, reply("Hello"), user("Tell me more")])
+    assert len(agy.starts()) == 1
+    assert agy.prompts()[1] == "Tell me more"
+
+
+@pytest.mark.asyncio
+async def test_image_guard_hook_allows_staged_file_and_denies_everything_else(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "home"))
+    workspace = ag.vision_chat_folder()
+    guard = workspace / "image_guard.py"
+    staged_file = workspace / "staged" / "turn1" / "image_1.png"
+    staged_file.parent.mkdir(parents=True, exist_ok=True)
+    staged_file.write_bytes(b"png")
+
+    def run_hook(tool_name: str, path: str):
+        payload = json.dumps({"hookEventName": "PreToolUse", "toolCall": {"name": tool_name, "args": {"Path": path}}})
+        return subprocess.run(
+            [sys.executable, str(guard)],
+            input=payload,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    allowed = run_hook("read_file", str(staged_file))
+    assert allowed.returncode == 0
+    assert allowed.stdout.strip() == ""
+
+    outside = run_hook("read_file", "/etc/hosts")
+    assert json.loads(outside.stdout)["decision"] == "deny"
+
+    traversal = run_hook("read_file", str(staged_file.parent / ".." / ".." / "image_guard.py"))
+    assert json.loads(traversal.stdout)["decision"] == "deny"
+
+    other_tool = run_hook("list_dir", str(staged_file.parent))
+    assert json.loads(other_tool.stdout)["decision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    "raw_payload",
+    [
+        json.dumps("hello"),
+        json.dumps({"hookEventName": "PreToolUse", "toolCall": "read_file"}),
+        json.dumps({"hookEventName": "PreToolUse", "toolCall": {"name": "read_file", "args": "/etc/hosts"}}),
+        json.dumps(
+            {
+                "hookEventName": "PreToolUse",
+                "toolCall": {"name": "read_file", "args": {"Path": "/tmp/staged/image_1\x00.png"}},
+            }
+        ),
+    ],
+    ids=["non-object-json", "string-toolCall", "string-args", "null-byte-path"],
+)
+def test_image_guard_fails_closed_on_malformed_payloads(tmp_path, monkeypatch, raw_payload):
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "home"))
+    workspace = ag.vision_chat_folder()
+    guard = workspace / "image_guard.py"
+    result = subprocess.run(
+        [sys.executable, str(guard)],
+        input=raw_payload,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stderr == ""
+    body = json.loads(result.stdout)
+    assert body == {"decision": "deny", "reason": "Only attached images may be read."}
+
+
+def test_vision_chat_folder_cleans_stale_staged_dirs_on_first_use_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "home"))
+    stale = tmp_path / "home" / "cache" / "antigravity-chat-vision" / "staged" / "stale-turn"
+    stale.mkdir(parents=True, exist_ok=True)
+    (stale / "image_1.png").write_bytes(b"old")
+
+    workspace = ag.vision_chat_folder()
+    assert not stale.exists()
+
+    active = workspace / "staged" / "active-turn"
+    active.mkdir(parents=True, exist_ok=True)
+    (active / "image_1.png").write_bytes(b"live")
+
+    ag.vision_chat_folder()
+    assert (active / "image_1.png").exists()
+
+
+@pytest.mark.asyncio
+async def test_invalid_picture_payload_raises_clear_error_without_starting_or_killing_worker(agy):
     picture = {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "?"}]}
-    with pytest.raises(ag.AntigravityError, match="pictures"):
+    with pytest.raises(ag.AntigravityError, match="could not read the attached picture"):
         await say([picture])
-    assert not agy.starts()
+    assert agy.starts() == []
+
+    # An existing running worker on the tab must stay alive when a later picture is invalid.
+    await say([user("hello")])
+    first_pid = agy.starts()[0]["pid"]
+    with pytest.raises(ag.AntigravityError, match="could not read the attached picture"):
+        await say([user("hello"), reply("Hello"), picture])
+    assert len(agy.starts()) == 1
+    assert is_pid_alive(first_pid)
+
+
+@pytest.mark.asyncio
+async def test_multi_picture_message_fails_if_any_picture_is_invalid(agy):
+    import base64
+
+    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake-png-bytes").decode()
+    picture = {
+        "role": "user",
+        "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png_b64}},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "not-valid-base64!!!"}},
+            {"type": "text", "text": "Compare these"},
+        ],
+    }
+    with pytest.raises(ag.AntigravityError, match="could not read the attached picture"):
+        await say([picture])
+    assert agy.starts() == []
+
+
+@pytest.mark.asyncio
+async def test_remote_image_url_raises_honest_error_without_starting_program(agy):
+    picture = {
+        "role": "user",
+        "content": [
+            {"type": "image", "source": {"type": "url", "url": "https://example.com/cat.gif"}},
+            {"type": "text", "text": "What is this?"},
+        ],
+    }
+    with pytest.raises(ag.AntigravityError, match="uploaded or pasted images") as exc_info:
+        await say([picture])
+    assert "PNG, JPEG, GIF" not in str(exc_info.value)
+    assert agy.starts() == []
 
 
 @pytest.mark.asyncio

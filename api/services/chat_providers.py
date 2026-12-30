@@ -1588,6 +1588,23 @@ EXTENDED_THINKING_CHAR_THRESHOLD = 50
 EXTENDED_THINKING_BUDGET_TOKENS = 10000
 
 
+_ADAPTIVE_THINKING_MODEL_RE = re.compile(
+    r"claude-(?:opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?"
+)
+
+
+def _uses_adaptive_thinking(model_id: Optional[str]) -> bool:
+    """Return True if ``model_id`` is Claude 4.6 or newer and requires adaptive thinking."""
+    if not isinstance(model_id, str) or not model_id.strip():
+        return False
+    m = _ADAPTIVE_THINKING_MODEL_RE.search(model_id.strip().lower())
+    if not m:
+        return False
+    major = int(m.group(1))
+    minor = int(m.group(2)) if m.group(2) is not None else 0
+    return (major, minor) >= (4, 6)
+
+
 def _should_use_thinking(text: str) -> bool:
     """Return True if the message seems complex enough to benefit from thinking.
 
@@ -3130,14 +3147,14 @@ class ChatService:
             labeled = _strip_tool_blocks_from_messages(labeled)
         cached_messages = _add_conversation_prefix_cache(labeled)
         _CLAUDE_TIER_MODELS = {
-            "haiku": "claude-haiku-4-5-20251001",
-            "sonnet": "claude-sonnet-4-6",
-            "opus": "claude-opus-4-7",
+            "haiku": "claude-haiku-5-5",
+            "sonnet": "claude-sonnet-5-6",
+            "opus": "claude-opus-5-6",
         }
         _model_id = (
             _fallback_model
             or explicit_model
-            or _CLAUDE_TIER_MODELS.get(claude_tier, "claude-sonnet-4-6")
+            or _CLAUDE_TIER_MODELS.get(claude_tier, "claude-sonnet-5-6")
         )
         stream_kwargs: dict = {
             "model": _model_id,
@@ -3231,10 +3248,13 @@ class ChatService:
         last_user_text = _extract_last_user_text(messages)
         use_thinking = _should_use_thinking(last_user_text)
         if use_thinking:
-            stream_kwargs["thinking"] = {
-                "type": "enabled",
-                "budget_tokens": EXTENDED_THINKING_BUDGET_TOKENS,
-            }
+            if _uses_adaptive_thinking(_model_id):
+                stream_kwargs["thinking"] = {"type": "adaptive"}
+            else:
+                stream_kwargs["thinking"] = {
+                    "type": "enabled",
+                    "budget_tokens": EXTENDED_THINKING_BUDGET_TOKENS,
+                }
             # Extended thinking requires max_tokens to cover both
             # thinking and response. Bump it so the budget fits.
             stream_kwargs["max_tokens"] = max(
@@ -3646,11 +3666,11 @@ class ChatService:
         # Resolve the concrete model ID once, so all sub-calls within this
         # function use the same current model instead of a hardcoded value.
         _AGENT_TIER_MODELS = {
-            "haiku": "claude-haiku-4-5-20251001",
-            "sonnet": "claude-sonnet-4-6",
-            "opus": "claude-opus-4-7",
+            "haiku": "claude-haiku-5-5",
+            "sonnet": "claude-sonnet-5-6",
+            "opus": "claude-opus-5-6",
         }
-        _model_id = explicit_model or _AGENT_TIER_MODELS.get(claude_tier, "claude-sonnet-4-6")
+        _model_id = explicit_model or _AGENT_TIER_MODELS.get(claude_tier, "claude-sonnet-5-6")
 
         await _send_backend_active(websocket, backend)
 
@@ -4256,9 +4276,13 @@ class ChatService:
                             _grounding.VertexAISearch(datastore=datastore)
                         )
                     )]
+                from services.gemini_models import is_antigravity_only_model
+
                 _vertex_model = (
                     model_id
-                    if isinstance(model_id, str) and model_id.strip().lower().startswith("gemini-")
+                    if isinstance(model_id, str)
+                    and model_id.strip().lower().startswith("gemini-")
+                    and not is_antigravity_only_model(model_id)
                     else _gemini_model_name()
                 )
                 _model = GenerativeModel(_vertex_model, tools=_tools)
@@ -4473,17 +4497,44 @@ class ChatService:
 
         pathway = _resolve_gemini_pathway(gemini_pathway)
         chosen_model = _sanitize_model_id(model_id) or _sanitize_model_id(kwargs.get("model"))
+        from services.gemini_models import is_antigravity_only_model
 
-        ag_kwargs: dict[str, Any] = {
+        fallback_gemini_model = (
+            None if is_antigravity_only_model(chosen_model) else chosen_model
+        )
+
+        ag_base_kwargs: dict[str, Any] = {
             "system_prompt": ro_system_instruction,
             "tab_id": tab_id,
         }
-        if chosen_model and _accepts_kwarg(antigravity_provider.stream_chat, "model"):
-            ag_kwargs["model"] = chosen_model
+
+        async def _prepare_antigravity_call() -> tuple[Optional[str], dict[str, Any]]:
+            import os as _os
+
+            resolved = chosen_model or _os.environ.get("YOUROS_ANTIGRAVITY_MODEL", "").strip() or None
+            if not resolved:
+                try:
+                    from services.gemini_models import (
+                        DEFAULT_ANTIGRAVITY_GEMINI_MODEL,
+                        discover_antigravity_gemini_models,
+                    )
+
+                    ag_discovered = await discover_antigravity_gemini_models()
+                    if any(m.get("id") == DEFAULT_ANTIGRAVITY_GEMINI_MODEL for m in ag_discovered):
+                        resolved = DEFAULT_ANTIGRAVITY_GEMINI_MODEL
+                    elif ag_discovered:
+                        resolved = ag_discovered[0].get("id") or None
+                except Exception:
+                    pass
+            call_kwargs = dict(ag_base_kwargs)
+            if resolved and _accepts_kwarg(antigravity_provider.stream_chat, "model"):
+                call_kwargs["model"] = resolved
+            return resolved, call_kwargs
 
         cli_kwargs = dict(kwargs)
-        if chosen_model:
-            cli_kwargs["model"] = chosen_model
+        cli_kwargs.pop("model", None)
+        if fallback_gemini_model:
+            cli_kwargs["model"] = fallback_gemini_model
         if _accepts_kwarg(gemini_cli_provider.stream_chat, "use_tools"):
             cli_kwargs["use_tools"] = effective_tools
         if _accepts_kwarg(gemini_cli_provider.stream_chat, "plan_mode"):
@@ -4506,12 +4557,13 @@ class ChatService:
                 if plan == "ready":
                     if not settings_store.get("gemini_plan_seen", False):
                         settings_store.update({"gemini_plan_seen": True})
+                    ag_model, ag_kwargs = await _prepare_antigravity_call()
                     await _emit_backend_active(
                         websocket,
                         "gemini_antigravity",
                         tab_id=tab_id,
                         provider="gemini",
-                        model_id=chosen_model or "",
+                        model_id=ag_model or "",
                     )
                     try:
                         return await antigravity_provider.stream_chat(
@@ -4544,7 +4596,7 @@ class ChatService:
                         "gemini_cli",
                         tab_id=tab_id,
                         provider="gemini",
-                        model_id=chosen_model or "",
+                        model_id=fallback_gemini_model or "",
                     )
                     try:
                         return await gemini_cli_provider.stream_chat(
@@ -4584,12 +4636,13 @@ class ChatService:
                 if plan == "ready":
                     if not settings_store.get("gemini_plan_seen", False):
                         settings_store.update({"gemini_plan_seen": True})
+                    ag_model, ag_kwargs = await _prepare_antigravity_call()
                     await _emit_backend_active(
                         websocket,
                         "gemini_antigravity",
                         tab_id=tab_id,
                         provider="gemini",
-                        model_id=chosen_model or "",
+                        model_id=ag_model or "",
                     )
                     try:
                         return await antigravity_provider.stream_chat(
@@ -4617,13 +4670,13 @@ class ChatService:
                     "gemini_vertex",
                     tab_id=tab_id,
                     provider="gemini",
-                    model_id=chosen_model or "",
+                    model_id=fallback_gemini_model or "",
                 )
                 try:
                     return await self._stream_gemini_vertex(
                         messages, websocket, vx["project"], vx["location"],
                         datastore=datastore, system_instruction=ro_system_instruction,
-                        model_id=chosen_model,
+                        model_id=fallback_gemini_model,
                     )
                 except Exception as e:
                     # If the project exists but the specific Vertex AI API is not
@@ -4644,7 +4697,7 @@ class ChatService:
                     "gemini_cli",
                     tab_id=tab_id,
                     provider="gemini",
-                    model_id=chosen_model or "",
+                    model_id=fallback_gemini_model or "",
                 )
                 try:
                     return await gemini_cli_provider.stream_chat(
@@ -4699,7 +4752,7 @@ class ChatService:
             "gemini_api",
             tab_id=tab_id,
             provider="gemini",
-            model_id=chosen_model or "",
+            model_id=fallback_gemini_model or "",
         )
 
         api_system_instruction = (
@@ -4719,8 +4772,10 @@ class ChatService:
             def _prepare_gemini_client():
                 from google import genai as _genai_mod
                 _model_name = (
-                    chosen_model
-                    if chosen_model and chosen_model.lower().startswith("gemini-")
+                    fallback_gemini_model
+                    if fallback_gemini_model
+                    and fallback_gemini_model.lower().startswith("gemini-")
+                    and not is_antigravity_only_model(fallback_gemini_model)
                     else _gemini_model_name()
                 )
                 cache_key = (api_key, _model_name)

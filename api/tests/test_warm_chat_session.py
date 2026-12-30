@@ -807,7 +807,7 @@ class TestChatModelArgs:
 
     @pytest.mark.asyncio
     async def test_warm_args_pin_default_chat_model_and_effort(self):
-        """Warm args include --model claude-sonnet-4-6 and --effort low by default."""
+        """Warm args include --model claude-sonnet-5-6 and --effort low by default."""
         import os
         env = {k: v for k, v in os.environ.items()
                if k not in ("MYOS_CLAUDE_CHAT_MODEL", "MYOS_CLAUDE_CHAT_EFFORT")}
@@ -819,7 +819,7 @@ class TestChatModelArgs:
             "inherits the user's coding model (claude-fable-5 xhigh) and warm "
             "TTFT is 4.4-6 s"
         )
-        assert args[args.index("--model") + 1] == "claude-sonnet-4-6"
+        assert args[args.index("--model") + 1] == "claude-sonnet-5-6"
         assert "--effort" in args
         assert args[args.index("--effort") + 1] == "low"
 
@@ -860,4 +860,4 @@ class TestChatModelArgs:
         assert args.count("--effort") == 1
         # The warm-args slicing (args[2:-1]) drops the trailing prompt; if
         # --model or its value were last they would be cut off.
-        assert args[-1] not in ("--model", "claude-sonnet-4-6", "--effort", "low")
+        assert args[-1] not in ("--model", "claude-sonnet-5-6", "--effort", "low")

@@ -21,6 +21,8 @@ async def test_anthropic_models_endpoint_returns_current_list(client):
     assert "default" in data
 
     ids = [m["id"] for m in data["models"]]
+    assert "claude-opus-5-6" in ids
+    assert "claude-sonnet-5-6" in ids
     assert "claude-opus-5-5" in ids
     assert "claude-fable-5-2" in ids
     assert "claude-sonnet-5-5" in ids
@@ -44,6 +46,8 @@ async def test_anthropic_models_endpoint_returns_plain_language_labels(client):
     assert resp.status_code == 200
 
     labels = {m["id"]: m["label"] for m in resp.json()["models"]}
+    assert labels["claude-opus-5-6"] == "Opus 5.6"
+    assert labels["claude-sonnet-5-6"] == "Sonnet 5.6"
     assert labels["claude-opus-5-5"] == "Opus 5.5"
     assert labels["claude-fable-5-2"] == "Fable 5.2"
     assert labels["claude-sonnet-5-5"] == "Sonnet 5.5"
@@ -61,6 +65,8 @@ async def test_anthropic_models_endpoint_marks_each_tier(client):
     assert resp.status_code == 200
 
     tiers = {m["id"]: m["tier"] for m in resp.json()["models"]}
+    assert tiers["claude-opus-5-6"] == "opus"
+    assert tiers["claude-sonnet-5-6"] == "sonnet"
     assert tiers["claude-opus-5-5"] == "opus"
     assert tiers["claude-fable-5-2"] == "opus"
     assert tiers["claude-sonnet-5-5"] == "sonnet"
@@ -79,7 +85,7 @@ async def test_settings_default_model_is_current_sonnet(client):
     """
     resp = await client.get("/api/models/anthropic")
     assert resp.status_code == 200
-    assert resp.json()["default"] == "claude-sonnet-5-5"
+    assert resp.json()["default"] == "claude-sonnet-5-6"
 
 
 def test_service_module_is_single_source_of_truth():
@@ -98,6 +104,8 @@ def test_service_module_is_single_source_of_truth():
 
     ids = model_ids()
     assert ids == [
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
         "claude-opus-5-5",
         "claude-fable-5-2",
         "claude-sonnet-5-5",
@@ -107,7 +115,9 @@ def test_service_module_is_single_source_of_truth():
         "claude-sonnet-4-6",
         "claude-haiku-4-5-20251001",
     ]
-    assert DEFAULT_ANTHROPIC_MODEL == "claude-sonnet-5-5"
+    assert DEFAULT_ANTHROPIC_MODEL == "claude-sonnet-5-6"
+    assert is_valid_model("claude-opus-5-6") is True
+    assert is_valid_model("claude-sonnet-5-6") is True
     assert is_valid_model("claude-sonnet-5-5") is True
     assert is_valid_model("claude-fable-5-2") is True
     assert is_valid_model("claude-sonnet-4-6") is True
@@ -116,4 +126,4 @@ def test_service_module_is_single_source_of_truth():
     # list_models() must return a fresh copy so callers cannot mutate the module.
     copy = list_models()
     copy[0]["id"] = "tampered"
-    assert ANTHROPIC_MODELS[0]["id"] == "claude-opus-5-5"
+    assert ANTHROPIC_MODELS[0]["id"] == "claude-opus-5-6"

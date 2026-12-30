@@ -25,6 +25,16 @@ from typing import Dict, List
 
 ANTHROPIC_MODELS: List[Dict[str, str]] = [
     {
+        "id": "claude-opus-5-6",
+        "label": "Opus 5.6",
+        "tier": "opus",
+    },
+    {
+        "id": "claude-sonnet-5-6",
+        "label": "Sonnet 5.6",
+        "tier": "sonnet",
+    },
+    {
         "id": "claude-opus-5-5",
         "label": "Opus 5.5",
         "tier": "opus",
@@ -68,9 +78,9 @@ ANTHROPIC_MODELS: List[Dict[str, str]] = [
 
 
 # The default model the backend picks when a caller does not specify one.
-# Sonnet 5.5 is the everyday default: capable enough for routine work,
+# Sonnet 5.6 is the everyday default: capable enough for routine work,
 # much cheaper than Opus. Opus is reserved for hard reasoning tasks.
-DEFAULT_ANTHROPIC_MODEL: str = "claude-sonnet-5-5"
+DEFAULT_ANTHROPIC_MODEL: str = "claude-sonnet-5-6"
 
 
 def list_models() -> List[Dict[str, str]]:

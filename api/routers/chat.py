@@ -840,13 +840,23 @@ def _resolve_model_display_label(provider: str, model_id: Optional[str]) -> str:
                     return str(item["label"])
         elif prov == "gemini":
             from services import antigravity_provider
-            from services.gemini_models import GEMINI_MODELS
+            from services.gemini_models import (
+                GEMINI_MODELS,
+                cached_antigravity_gemini_models,
+                format_antigravity_model_label,
+            )
 
+            for item in cached_antigravity_gemini_models():
+                if item.get("id") == clean_id and item.get("label"):
+                    return str(item["label"])
             for item in GEMINI_MODELS:
                 if item.get("id") == clean_id and item.get("label"):
                     return str(item["label"])
+            formatted_ag = format_antigravity_model_label(clean_id)
+            if formatted_ag:
+                return formatted_ag
             if clean_id == getattr(antigravity_provider, "DEFAULT_MODEL", ""):
-                return "Gemini Hydrogen (Google plan)"
+                return "Gemini Neon (Google plan)"
         elif prov == "codex":
             from services.codex_models import FALLBACK_CODEX_MODELS, list_codex_models
 

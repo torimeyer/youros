@@ -198,6 +198,43 @@ describe('ChatModelPicker', () => {
     expect(api.patch).toHaveBeenCalledWith('/settings', { gemini_pathway: 'gemini_cli' })
   })
 
+  it('surfaces Gemini Neon (High) as default when Antigravity models are returned', async () => {
+    mockFetchOk({
+      ...MOCK_CHAT_OPTIONS,
+      gemini: {
+        default: 'gemini-4-neon-high',
+        models: [
+          { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', tier: 'plan' },
+          { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)', tier: 'plan' },
+          { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', tier: 'pro' },
+        ],
+      },
+    })
+    const onSelectModel = vi.fn()
+
+    render(
+      <ChatModelPicker
+        provider="gemini"
+        selectedModelId=""
+        onSelectModel={onSelectModel}
+        claudePathway="auto"
+        onSelectClaudePathway={vi.fn()}
+        geminiPathway="auto"
+        onSelectGeminiPathway={vi.fn()}
+      />,
+    )
+
+    const trigger = screen.getByTestId('chat-model-picker-trigger')
+    await waitFor(() => expect(trigger).toHaveTextContent('Gemini Neon (High)'))
+
+    fireEvent.click(trigger)
+    const neonOption = await screen.findByTestId('chat-model-option-gemini-4-neon-high')
+    expect(neonOption).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByTestId('chat-model-option-gemini-4-neon-medium'))
+    expect(onSelectModel).toHaveBeenCalledWith('gemini-4-neon-medium', 'plan')
+    expect(api.patch).toHaveBeenCalledWith('/settings', { gemini_model: 'gemini-4-neon-medium' })
+  })
+
   it('shows Codex models, ChatGPT plan label, and Manage usage link', async () => {
     mockFetchOk()
     const onSelectModel = vi.fn()
@@ -248,7 +285,7 @@ describe('ChatModelPicker', () => {
     )
 
     const trigger = screen.getByTestId('chat-model-picker-trigger')
-    expect(trigger).toHaveTextContent('Sonnet 5.5')
+    expect(trigger).toHaveTextContent('Sonnet 5.6')
     fireEvent.click(trigger)
 
     const popover = screen.getByTestId('chat-model-picker-popover')
@@ -325,7 +362,7 @@ describe('ChatModelPicker', () => {
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
     const trigger = screen.getByTestId('chat-model-picker-trigger')
     // Uses fallback on initial failed load.
-    expect(trigger).toHaveTextContent('Sonnet 5.5')
+    expect(trigger).toHaveTextContent('Sonnet 5.6')
 
     // Opening the picker after the backend finishes starting retries /api/models/chat-options.
     fireEvent.click(trigger)
@@ -385,13 +422,15 @@ describe('ChatModelPicker', () => {
 
   describe('resolveModelDisplayLabel', () => {
     it('normalizes provider casing and resolves known fallback models', () => {
+      expect(resolveModelDisplayLabel('Claude', 'claude-opus-5-6')).toBe('Opus 5.6')
+      expect(resolveModelDisplayLabel('Claude', 'claude-sonnet-5-6')).toBe('Sonnet 5.6')
       expect(resolveModelDisplayLabel('Claude', 'claude-opus-5-5')).toBe('Opus 5.5')
       expect(resolveModelDisplayLabel('GEMINI', 'gemini-3.1-pro')).toBe('Gemini 3.1 Pro')
       expect(resolveModelDisplayLabel('Codex', 'gpt-6.3-astra')).toBe('GPT-6.3-Astra')
     })
 
     it('falls back to the provider default model label when modelId is empty or missing', () => {
-      expect(resolveModelDisplayLabel('claude', '')).toBe('Sonnet 5.5')
+      expect(resolveModelDisplayLabel('claude', '')).toBe('Sonnet 5.6')
       expect(resolveModelDisplayLabel('gemini', null)).toBe('Gemini 3.1 Pro')
       expect(resolveModelDisplayLabel('codex')).toBe('GPT-6.3-Astra')
     })

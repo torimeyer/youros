@@ -379,7 +379,7 @@ _detection_cache: dict[str, Any] = {
 # to an empty string to fall back to the CLI's own default.
 # ---------------------------------------------------------------------------
 
-_CHAT_MODEL_DEFAULT: str = "claude-sonnet-4-6"
+_CHAT_MODEL_DEFAULT: str = "claude-sonnet-5-6"
 _CHAT_EFFORT_DEFAULT: str = "low"
 
 
@@ -1342,7 +1342,6 @@ async def stream_chat(
     # ~/.claude/settings.json (claude-fable-5, effort xhigh), whose TTFT
     # alone was 4.4-6 s per warm turn even with a fully cached prompt.
     _model_args = _chat_model_args()
-    args.extend(_model_args)
     _effective_model = ""
     _effective_effort = ""
     for _idx in range(0, len(_model_args) - 1, 2):
@@ -1354,6 +1353,10 @@ async def stream_chat(
         _effective_model = str(kwargs.get("model")).strip()
     if kwargs.get("effort"):
         _effective_effort = str(kwargs.get("effort")).strip()
+    if _effective_model:
+        args.extend(["--model", _effective_model])
+    if _effective_effort:
+        args.extend(["--effort", _effective_effort])
     # Disable every tool for plain-text chat turns (e.g. All pill
     # broadcast). Without this, the CLI runs its full agent loop even
     # for casual questions because --dangerously-skip-permissions gives

@@ -52,8 +52,10 @@ export function isGeminiPathway(value: unknown): value is GeminiPathway {
 
 export const FALLBACK_CHAT_OPTIONS: ChatOptionsCatalog = {
   claude: {
-    default: 'claude-sonnet-5-5',
+    default: 'claude-sonnet-5-6',
     models: [
+      { id: 'claude-opus-5-6', label: 'Opus 5.6', tier: 'opus' },
+      { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', tier: 'sonnet' },
       { id: 'claude-opus-5-5', label: 'Opus 5.5', tier: 'opus' },
       { id: 'claude-fable-5-2', label: 'Fable 5.2', tier: 'opus' },
       { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', tier: 'sonnet' },

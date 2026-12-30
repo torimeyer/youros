@@ -23,6 +23,8 @@ from services.gemini_models import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_CLI_ALIASES,
     GEMINI_MODELS,
+    format_antigravity_model_label,
+    get_gemini_catalog_with_default,
     list_gemini_models,
 )
 
@@ -58,11 +60,12 @@ async def get_anthropic_models():
 
 @router.get("/models/gemini")
 async def get_gemini_models():
-    """Return the Gemini CLI-verified models and short aliases."""
+    """Return live Antigravity Gemini models (when available) plus Gemini CLI models and aliases."""
+    gemini_models, gemini_default = await get_gemini_catalog_with_default()
     return {
-        "models": list_gemini_models(),
+        "models": gemini_models,
         "aliases": list(GEMINI_CLI_ALIASES),
-        "default": DEFAULT_GEMINI_MODEL,
+        "default": gemini_default,
     }
 
 
@@ -78,12 +81,12 @@ async def get_codex_models():
 @router.get("/models/chat-options")
 async def get_chat_model_options():
     """Return a unified payload of models, defaults, and pathways for all chat providers."""
-    gemini_models = list_gemini_models()
+    gemini_models, gemini_default = await get_gemini_catalog_with_default()
     ag_default = antigravity_provider.DEFAULT_MODEL
     if ag_default and not any(m.get("id") == ag_default for m in gemini_models):
         gemini_models.append({
             "id": ag_default,
-            "label": "Gemini Hydrogen (Google plan)",
+            "label": format_antigravity_model_label(ag_default) or "Gemini Neon (Google plan)",
             "tier": "plan",
         })
 
@@ -95,7 +98,7 @@ async def get_chat_model_options():
         },
         "gemini": {
             "models": gemini_models,
-            "default": DEFAULT_GEMINI_MODEL,
+            "default": gemini_default,
             "pathways": [dict(p) for p in GEMINI_PATHWAYS],
         },
         "codex": {

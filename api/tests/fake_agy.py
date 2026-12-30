@@ -23,6 +23,7 @@ if sys.argv[1:] == ["models"]:
     if mode == "signed_out":
         print("Error: Please sign in to view available models. Launch the CLI without arguments to sign in.")
         sys.exit(1)
+    print("gemini-4-neon-high\tGemini Neon (High)")
     print("gemini-4-hydrogen-low\tGemini Hydrogen (Low)")
     sys.exit(0)
 
