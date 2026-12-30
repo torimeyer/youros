@@ -284,10 +284,11 @@ final class AppTests: XCTestCase {
         XCTAssertNotNil(info["NSCameraUsageDescription"] as? String)
         XCTAssertNotNil(info["NSPhotoLibraryUsageDescription"] as? String)
 
-        // v1 deliberately omits custom URL schemes (hijack risk) and local Wi-Fi networking.
+        // v1 deliberately omits custom URL schemes (hijack risk) and arbitrary local HTTP.
+        // Local network usage description is declared for home Wi-Fi Wake-on-LAN packets.
         XCTAssertNil(info["CFBundleURLTypes"])
         XCTAssertNil(info["NSAllowsLocalNetworking"])
-        XCTAssertNil(info["NSLocalNetworkUsageDescription"])
+        XCTAssertNotNil(info["NSLocalNetworkUsageDescription"] as? String)
 
         // Privacy manifest must be bundled inside App.app.
         XCTAssertNotNil(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
