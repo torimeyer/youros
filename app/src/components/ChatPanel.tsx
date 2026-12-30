@@ -5653,14 +5653,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const handoffTargets = chatModels.filter(
     (m) => m.state === 'ready' && m.key !== handoffExcludedModel,
   )
+  const hasOnlyUnverifiedCachedMessages =
+    !historyHydrated &&
+    completedAssistantMessages.every((m) => Boolean(m.id) && cacheHydratedMessageIdsRef.current.has(m.id))
   const showHandoffBar =
+    !hasOnlyUnverifiedCachedMessages &&
     !isStreaming &&
     !placeholderAwaitingServer &&
     completedAssistantMessages.length > 0 &&
     handoffTargets.length > 0
 
   const handleHandoff = (target: ChatModel) => {
-    if (isStreaming || placeholderAwaitingServer) return
+    if (hasOnlyUnverifiedCachedMessages || isStreaming || placeholderAwaitingServer) return
     setHandoffMenuOpen(false)
     const summary = buildHandoffSummary(messages, handoffSourceModel, target.label)
     setSideBySideEnabled(false)
