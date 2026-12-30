@@ -7,9 +7,10 @@ import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
 
-const { mockGet, mockPut, mockSend } = vi.hoisted(() => ({
+const { mockGet, mockPut, mockDelete, mockSend } = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockPut: vi.fn().mockResolvedValue({}),
+  mockDelete: vi.fn().mockResolvedValue({}),
   mockSend: vi.fn(),
 }))
 
@@ -19,7 +20,7 @@ vi.mock('../lib/api', () => ({
     post: vi.fn().mockResolvedValue({}),
     put: mockPut,
     patch: vi.fn().mockResolvedValue({}),
-    delete: vi.fn().mockResolvedValue({}),
+    delete: mockDelete,
   },
 }))
 vi.mock('./MemoryPill', () => ({ default: () => null }))
@@ -56,6 +57,7 @@ describe('ChatPanel when the connection drops', () => {
     last = null
     mockGet.mockResolvedValue({ tabs: [], active_tab_id: '' })
     mockPut.mockResolvedValue({})
+    mockDelete.mockResolvedValue({})
     useAppStore.setState({ chatOpen: true, chatWidth: 380, isResizing: false, defaultChatModel: 'claude' })
   })
 
@@ -1116,6 +1118,167 @@ describe('ChatPanel when the connection drops', () => {
       expect(sent().some((m) => m.type === 'cancel' && m.tab_id === ask.tab_id && m.assistant_message_id === ask.assistant_message_id)).toBe(true),
     )
   })
+
+  it('drops all cleared messages and keeps only the unsent draft in a fresh empty chat when another device clears history', async () => {
+    let historyResponse: Record<string, unknown> = {
+      active_tab_id: 'old-tab',
+      tabs: [
+        {
+          id: 'old-tab',
+          name: 'Old Chat',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          messages: [{ id: 'm1', role: 'user', content: 'Secret cleared message', timestamp: '2026-01-01T00:00:00.000Z' }],
+        },
+      ],
+      deleted_tab_ids: {},
+    }
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? Promise.resolve(historyResponse) : Promise.resolve({}),
+    )
+
+    render(<ChatPanel />)
+    await screen.findByText('Secret cleared message')
+
+    // User types an unsent draft in the old conversation before Mac clears all history.
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'my unsent draft' } })
+
+    historyResponse = {
+      active_tab_id: '',
+      tabs: [],
+      deleted_tab_ids: { 'old-tab': '2026-01-02T00:00:00.000Z' },
+      cleared_at: '2026-01-02T00:00:00.000Z',
+    }
+    act(() => { useAppStore.setState({ chatOpen: false }) })
+    await act(async () => { useAppStore.setState({ chatOpen: true }) })
+
+    expect(screen.queryByText('Secret cleared message')).toBeNull()
+    expect(screen.getByTestId('chat-input')).toHaveValue('my unsent draft')
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    expect(screen.queryByTestId('tab-old-tab')).toBeNull()
+    expect(screen.queryByText('Old Chat')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Close chats'))
+
+    // Sending the unsent draft uses a fresh tab ID with zero pre-clear messages.
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const outbound = sent().at(-1)!
+    expect(outbound.tab_id).not.toBe('old-tab')
+    expect(outbound.messages.map((m) => m.content)).toEqual(['my unsent draft'])
+  })
+
+  it('immediately notifies the server via rejoin with the fresh tab ID when rescuing a streaming tab', async () => {
+    let historyResponse: Record<string, unknown> = {
+      active_tab_id: 'stream-tab',
+      tabs: [
+        { id: 'stream-tab', name: 'Streaming', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 's1', role: 'user', content: 'start' }] },
+        { id: 'other-tab', name: 'Other', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'o1', role: 'user', content: 'other' }] },
+      ],
+      deleted_tab_ids: {},
+    }
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history' ? Promise.resolve(historyResponse) : Promise.resolve({}),
+    )
+
+    const { rerender } = render(<ChatPanel />)
+    const frame = (f: Record<string, unknown>) => {
+      last = f
+      rerender(<ChatPanel />)
+    }
+    await screen.findByText('start')
+
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'keep working' } })
+    fireEvent.click(screen.getByTestId('chat-send-btn'))
+    const ask = sent().at(-1)!
+    frame({ type: 'token', tab_id: 'stream-tab', data: 'Still streaming...' })
+
+    // Another device deletes 'stream-tab' while still connected.
+    historyResponse = {
+      active_tab_id: 'other-tab',
+      tabs: [
+        { id: 'other-tab', name: 'Other', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'o1', role: 'user', content: 'other' }] },
+      ],
+      deleted_tab_ids: { 'stream-tab': '2026-01-02T00:00:00.000Z' },
+    }
+    mockSend.mockClear()
+    act(() => { useAppStore.setState({ chatOpen: false }) })
+    await act(async () => { useAppStore.setState({ chatOpen: true }) })
+
+    const rejoinFrames = sent().filter((m) => m.type === 'rejoin')
+    expect(rejoinFrames).toHaveLength(1)
+    expect(rejoinFrames[0].assistant_message_id).toBe(ask.assistant_message_id)
+    expect(rejoinFrames[0].tab_id).not.toBe('stream-tab')
+    expect(rejoinFrames[0].tab_id).not.toBe('other-tab')
+  })
+
+  it('adopts a genuinely newer rename from another device instead of overwriting it on retry', async () => {
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history'
+        ? Promise.resolve({
+            active_tab_id: 't1',
+            tabs: [{ id: 't1', name: 'Old', revision: 2, updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm1', role: 'user', content: 'hi' }] }],
+            deleted_tab_ids: {},
+          })
+        : Promise.resolve({}),
+    )
+
+    render(<ChatPanel />)
+    await screen.findByText('hi')
+
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    try {
+      mockPut.mockClear()
+      mockPut.mockResolvedValueOnce({
+        ok: true,
+        data: {
+          active_tab_id: 't1',
+          // Phone genuinely renamed the chat from 'Old' to 'PhoneName' and bumped revision to 3.
+          tabs: [{ id: 't1', name: 'PhoneName', revision: 3, updatedAt: '2026-01-01T00:00:05.000Z', messages: [{ id: 'm1', role: 'user', content: 'hi' }] }],
+          deleted_tab_ids: {},
+        },
+      })
+
+      fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+      fireEvent.click(screen.getByTestId('chat-row-menu-t1'))
+      fireEvent.click(screen.getByTestId('rename-session-t1'))
+      fireEvent.change(screen.getByTestId('rename-input-t1'), { target: { value: 'MacName' } })
+      fireEvent.keyDown(screen.getByTestId('rename-input-t1'), { key: 'Enter' })
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(550) })
+      expect(mockPut).toHaveBeenCalledTimes(1)
+
+      // Must NOT retry and overwrite PhoneName.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(mockPut).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('tab-t1')).toHaveTextContent('PhoneName')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps local messages intact and shows an error when clearing history fails on the server', async () => {
+    mockGet.mockImplementation((path: string) =>
+      path === '/chat/history'
+        ? Promise.resolve({
+            active_tab_id: 't1',
+            tabs: [{ id: 't1', name: 'Keep Me', updatedAt: '2026-01-01T00:00:00.000Z', messages: [{ id: 'm1', role: 'user', content: 'Keep this message' }] }],
+            deleted_tab_ids: {},
+          })
+        : Promise.resolve({}),
+    )
+    mockDelete.mockRejectedValueOnce(new Error('network down'))
+
+    render(<ChatPanel />)
+    await screen.findByText('Keep this message')
+
+    fireEvent.click(screen.getByTestId('clear-history-button'))
+    await waitFor(() => expect(screen.getByTestId('confirm-modal-confirm')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('confirm-modal-confirm'))
+
+    expect(await screen.findByTestId('clear-history-error')).toHaveTextContent(
+      'Could not clear chat history. Check your connection and try again.',
+    )
+    expect(screen.getByText('Keep this message')).toBeInTheDocument()
+  })
 })
 
 describe('ChatPanel while a reply is running', () => {
@@ -1125,6 +1288,7 @@ describe('ChatPanel while a reply is running', () => {
     last = null
     mockGet.mockResolvedValue({ tabs: [], active_tab_id: '' })
     mockPut.mockResolvedValue({})
+    mockDelete.mockResolvedValue({})
     useAppStore.setState({ chatOpen: true, chatWidth: 380, isResizing: false, defaultChatModel: 'claude' })
   })
 

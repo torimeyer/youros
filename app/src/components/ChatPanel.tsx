@@ -274,6 +274,7 @@ interface ChatHistoryPayload {
   tabs: ChatTab[]
   active_tab_id: string
   deleted_tab_ids?: Record<string, string>
+  cleared_at?: string
 }
 
 const MODEL_COLORS: Record<string, string> = {
@@ -1657,6 +1658,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   activeTabIdRef.current = activeTabId
   const [historyTrimNoticeByTab, setHistoryTrimNoticeByTab] = useState<Record<string, string>>({})
   const activeHistoryTrimNotice = historyTrimNoticeByTab[activeTabId] ?? null
+  const [clearHistoryError, setClearHistoryError] = useState<string | null>(null)
 
   const setMessages = useCallback((updater: Message[] | ((prev: Message[]) => Message[])) => {
     setTabs(prev => prev.map(tab => {
@@ -2138,6 +2140,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       data?.deleted_tab_ids && typeof data.deleted_tab_ids === 'object'
         ? data.deleted_tab_ids
         : {}
+    const clearedAtMs = data?.cleared_at ? new Date(data.cleared_at).getTime() : 0
+    const historyWasCleared = Number.isFinite(clearedAtMs) && clearedAtMs > 0
     const { writing, tabIds } = draftsRef.current
     const open = activeTabIdRef.current
     const localTabs = tabsRef.current
@@ -2150,6 +2154,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
 
     const rekeyTabState = (oldId: string, freshId: string) => {
+      const wasStreaming = Boolean(streamingByTabRef.current[oldId])
+      const hadReplyId = Boolean(replyIdByTabRef.current[oldId])
       rekeyedTabIdRef.current[oldId] = freshId
       if (usedHereRef.current.has(oldId)) {
         usedHereRef.current.delete(oldId)
@@ -2188,6 +2194,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         pendingCancelAcksRef.current.set(freshId, pendingCancelAcksRef.current.get(oldId)!)
         pendingCancelAcksRef.current.delete(oldId)
       }
+      if (wasStreaming && hadReplyId) {
+        rejoinReplyRef.current(freshId)
+      }
       const hadRejoinTimer = Boolean(rejoinTimersRef.current[oldId])
       if (hadRejoinTimer) {
         clearTimeout(rejoinTimersRef.current[oldId])
@@ -2207,16 +2216,63 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       )
 
     const rescuedMap = new Map<string, string>()
+    const clearedEmptyRescuedIds = new Set<string>()
+    const clearedPostClearRescuedIds = new Set<string>()
     const droppedDeletedIds = new Set<string>()
     for (const tab of localTabs) {
       if (!(tab.id in serverDeleted)) continue
-      if (tab.id in closedTabIdsRef.current || !isTouched(tab.id)) {
+      if (tab.id in closedTabIdsRef.current) {
+        droppedDeletedIds.add(tab.id)
+      } else if (historyWasCleared) {
+        const hasDraft = tabIds.includes(tab.id) || (writing && tab.id === open)
+        const isActiveReply = Boolean(
+          streamingByTabRef.current[tab.id] ||
+          queuedByTabRef.current[tab.id] ||
+          awaitingServerByTabRef.current[tab.id],
+        )
+        const hasPostClearReply =
+          isActiveReply &&
+          tab.messages.some((m) => Boolean(m.timestamp) && new Date(m.timestamp!).getTime() > clearedAtMs)
+        if (hasPostClearReply) {
+          const freshId = genId()
+          rescuedMap.set(tab.id, freshId)
+          clearedPostClearRescuedIds.add(tab.id)
+          rekeyTabState(tab.id, freshId)
+        } else if (hasDraft) {
+          const freshId = genId()
+          rescuedMap.set(tab.id, freshId)
+          clearedEmptyRescuedIds.add(tab.id)
+          draftByTabRef.current = moveRecordKey(draftByTabRef.current, tab.id, freshId)
+          setDraftByTab(prev => moveRecordKey(prev, tab.id, freshId))
+          usedHereRef.current.delete(tab.id)
+          usedHereRef.current.add(freshId)
+          renamedHereRef.current.delete(tab.id)
+          archivedHereRef.current.delete(tab.id)
+        } else {
+          droppedDeletedIds.add(tab.id)
+        }
+      } else if (!isTouched(tab.id)) {
         droppedDeletedIds.add(tab.id)
       } else {
         const freshId = genId()
         rescuedMap.set(tab.id, freshId)
         rekeyTabState(tab.id, freshId)
       }
+    }
+
+    const mapRescuedTab = (t: ChatTab): ChatTab => {
+      const freshId = rescuedMap.get(t.id)
+      if (!freshId) return t
+      if (clearedEmptyRescuedIds.has(t.id)) {
+        return { id: freshId, name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
+      }
+      if (clearedPostClearRescuedIds.has(t.id)) {
+        const postClearMessages = t.messages.filter(
+          (m) => Boolean(m.timestamp) && new Date(m.timestamp!).getTime() > clearedAtMs,
+        )
+        return { id: freshId, name: 'New Chat', messages: postClearMessages, updatedAt: new Date().toISOString() }
+      }
+      return { ...t, id: freshId }
     }
 
     const effectiveOpen = rescuedMap.get(open) ?? open
@@ -2230,7 +2286,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       }
       const remaining = localTabs
         .filter(t => !droppedDeletedIds.has(t.id))
-        .map(t => (rescuedMap.has(t.id) ? { ...t, id: rescuedMap.get(t.id)! } : t))
+        .map(mapRescuedTab)
       const fallbackTab: ChatTab | null =
         remaining.length === 0
           ? { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
@@ -2238,7 +2294,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setTabs(prev => {
         const next = prev
           .filter(t => !droppedDeletedIds.has(t.id))
-          .map(t => (rescuedMap.has(t.id) ? { ...t, id: rescuedMap.get(t.id)! } : t))
+          .map(mapRescuedTab)
         return next.length > 0
           ? next
           : [fallbackTab ?? { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }]
@@ -2299,7 +2355,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setTabs(prev => {
       const normalizedPrev = prev
         .filter(t => !droppedDeletedIds.has(t.id))
-        .map(t => (rescuedMap.has(t.id) ? { ...t, id: rescuedMap.get(t.id)! } : t))
+        .map(mapRescuedTab)
       return mergeServerHistoryTabs(
         options.initial ? normalizedPrev.filter(t => used.has(t.id)) : normalizedPrev,
         serverTabs,
@@ -4690,11 +4746,17 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               if (!srvById.has(id)) continue
               const srv = srvById.get(id)!
               const sub = submittedMeta.get(id)
-              if (renamedHereRef.current.has(id) && srv.name === sub?.name) {
-                renamedHereRef.current.delete(id)
+              if (renamedHereRef.current.has(id)) {
+                const baseline = renamedHereRef.current.get(id)
+                if (srv.name === sub?.name || srv.name !== baseline) {
+                  renamedHereRef.current.delete(id)
+                }
               }
-              if (archivedHereRef.current.has(id) && Boolean(srv.archived) === Boolean(sub?.archived)) {
-                archivedHereRef.current.delete(id)
+              if (archivedHereRef.current.has(id)) {
+                const baseline = archivedHereRef.current.get(id)
+                if (Boolean(srv.archived) === Boolean(sub?.archived) || Boolean(srv.archived) !== baseline) {
+                  archivedHereRef.current.delete(id)
+                }
               }
               if (!renamedHereRef.current.has(id) && !archivedHereRef.current.has(id)) {
                 usedHereRef.current.delete(id)
@@ -5957,10 +6019,17 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       danger: true,
     })
     if (!ok) return
+    setClearHistoryError(null)
     if (isDemoMode()) {
       demoTurnCancelRef.current?.()
       demoTurnCancelRef.current = null
     } else {
+      try {
+        await api.delete('/chat/history')
+      } catch {
+        setClearHistoryError('Could not clear chat history. Check your connection and try again.')
+        return
+      }
       for (const tabId of Object.keys(streamingByTabRef.current)) {
         if (!streamingByTabRef.current[tabId]) continue
         const replyId = replyIdByTabRef.current[tabId]
@@ -5988,9 +6057,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setShowGiphy(false)
     clearAllDoneGraceTimers()
     clearAllChatCacheKeys()
-    api.delete('/chat/history').catch(() => {
-      /* best effort */
-    })
   }
 
   const handleCloseTab = (tabId: string) => {
@@ -6719,6 +6785,27 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             />
           ) : (
             <>
+      {clearHistoryError && (
+        <div
+          role="alert"
+          data-testid="clear-history-error"
+          className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-900 dark:text-red-200"
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            <Icon name="error" className="text-sm shrink-0 text-red-600 dark:text-red-400" />
+            <span>{clearHistoryError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setClearHistoryError(null)}
+            aria-label="Dismiss error"
+            title="Dismiss error"
+            className="shrink-0 p-0.5 rounded text-red-700 dark:text-red-300 hover:bg-red-500/20 transition-colors"
+          >
+            <Icon name="close" className="text-sm" />
+          </button>
+        </div>
+      )}
       {activeHistoryTrimNotice && (
         <div
           role="status"

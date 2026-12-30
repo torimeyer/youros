@@ -1352,3 +1352,102 @@ async def test_plan_preserves_builtin_default_none_model_across_settings_changes
 
     assert answered["provider"] == "claude"
     assert answered["kwargs"].get("model_id") is None
+
+
+def test_chat_history_clear_records_and_preserves_cleared_at(tmp_path):
+    from services.chat_history_store import ChatHistoryStore
+
+    store = ChatHistoryStore(tmp_path / "chat_history.json")
+    assert "cleared_at" not in store.load()
+
+    store.save({
+        "tabs": [{"id": "tab-old", "name": "Old", "messages": [{"id": "u1", "role": "user", "content": "hi"}]}],
+        "active_tab_id": "tab-old",
+    })
+    cleared = store.clear()
+    cleared_at = cleared.get("cleared_at")
+    assert isinstance(cleared_at, str) and cleared_at
+
+    loaded = store.load()
+    assert loaded.get("cleared_at") == cleared_at
+    assert loaded["tabs"] == []
+    assert "tab-old" in loaded["deleted_tab_ids"]
+
+    # Subsequent saves and server turns preserve cleared_at for other devices syncing later.
+    saved = store.save({
+        "tabs": [{"id": "tab-new", "name": "New", "messages": [{"id": "u2", "role": "user", "content": "fresh"}]}],
+        "active_tab_id": "tab-new",
+    })
+    assert saved.get("cleared_at") == cleared_at
+
+    appended = store.append_server_turn(
+        "tab-new",
+        {"id": "u2", "role": "user", "content": "fresh"},
+        {"id": "a2", "role": "assistant", "content": "hello"},
+    )
+    assert appended.get("cleared_at") == cleared_at
+
+    # Fresh store instance reading from disk still sees cleared_at.
+    reloaded = ChatHistoryStore(tmp_path / "chat_history.json").load()
+    assert reloaded.get("cleared_at") == cleared_at
+
+
+@pytest.mark.asyncio
+async def test_clear_chat_history_clears_pending_plans(chat):
+    from services.plan_mode_store import plan_mode_store
+
+    router, _turn, _store = chat
+    plan_mode_store.store(
+        "plan-old",
+        [{"role": "user", "content": "Refactor the auth layer"}],
+        "tab-1",
+        "claude",
+        plan="Step 1: rewrite auth",
+    )
+    plan_mode_store.came_with("plan-old", "reply-old")
+    assert plan_mode_store.waiting_from("reply-old") == {"id": "plan-old", "plan": "Step 1: rewrite auth"}
+
+    result = await router.clear_chat_history()
+    assert result == {"result": "cleared"}
+    assert plan_mode_store.waiting_from("reply-old") is None
+    assert plan_mode_store.consume("plan-old") is None
+
+
+@pytest.mark.asyncio
+async def test_same_socket_rejoin_updates_save_tab_id_mid_stream_without_disrupting_stream(chat):
+    router, turn, store = chat
+    store.save({
+        "tabs": [{"id": "tab-1", "name": "First", "messages": [{"id": "u-a1", "role": "user", "content": "hi"}]}],
+        "active_tab_id": "tab-1",
+    })
+    phone = _AsyncFakeWS()
+    ws_task = asyncio.create_task(router.chat_websocket(phone))
+    await phone.inbox.put(_ask(tab="tab-1", reply_id="a1"))
+    await asyncio.wait_for(turn.started.wait(), 2)
+
+    # Another device deletes tab-1 while the reply is streaming on this live socket.
+    store.delete_tab_tombstone("tab-1")
+    sent_count_before = len(phone.sent)
+
+    # Same live socket rescues the tab onto a fresh id and notifies the server via rejoin.
+    await phone.inbox.put({"type": "rejoin", "tab_id": "tab-rescued", "assistant_message_id": "a1"})
+    await asyncio.sleep(0.03)
+
+    # save_tab_id updated immediately without emitting a disruptive rejoin frame.
+    assert router._running_turns["tab-1"].save_tab_id == "tab-rescued"
+    assert len(phone.sent) == sent_count_before
+    assert not any(f.get("type") == "rejoin" for f in phone.sent)
+
+    # Even if the socket disconnects before the turn finishes, the reply saves under tab-rescued.
+    await phone.inbox.put(None)
+    await asyncio.sleep(0.02)
+    turn.release.set()
+    await asyncio.wait_for(ws_task, 2)
+
+    loaded = store.load()
+    assert "tab-1" in loaded["deleted_tab_ids"]
+    rescued_tabs = [t for t in loaded["tabs"] if t["id"] == "tab-rescued"]
+    assert len(rescued_tabs) == 1
+    assistant_msgs = [m for m in rescued_tabs[0]["messages"] if m["role"] == "assistant"]
+    assert len(assistant_msgs) == 1
+    assert assistant_msgs[0]["content"] == "Part 1. Part 2."

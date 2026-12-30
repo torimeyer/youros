@@ -1212,8 +1212,11 @@ async def clear_chat_history():
             *(turn.task for turn in active_turns if not turn.task.done()),
             return_exceptions=True,
         )
+    from services.plan_mode_store import plan_mode_store
+
     _turns_by_reply.clear()
     _running_turns.clear()
+    plan_mode_store.clear()
     chat_history_store.clear()
     for path in plan_path("chat", "").parents[1].glob("*/task.md"):
         path.unlink(missing_ok=True)
@@ -1910,6 +1913,16 @@ async def _rejoin_turn(websocket: WebSocket, tab_id: str, message_id: str) -> No
         return
     if tab_id and tab_id != turn.tab_id:
         turn.save_tab_id = tab_id
+    # If this exact socket is already receiving the live stream (for example,
+    # the frontend rescued a tombstoned tab onto a fresh tab_id while still
+    # connected), updating turn.save_tab_id above is all that is needed; skip
+    # hand_over so we do not re-send collected_text or disrupt the stream.
+    already_delivering = (
+        (websocket is turn.ws._inner and not turn.ws.client_gone)
+        or any(w is websocket for w in turn.ws._also_watching)
+    )
+    if already_delivering:
+        return
     # Once the ending went out there is nothing live to join. The saved reply
     # is ready a moment later, when the phone asks again.
     if turn.message_id != message_id or not turn.can_rejoin or turn.ws.terminal_sent:
@@ -2637,6 +2650,14 @@ async def chat_websocket(websocket: WebSocket):
                         queued_messages.append(incoming)
                         continue
 
+                    if isinstance(incoming, dict) and incoming.get("type") == "rejoin":
+                        await _rejoin_turn(
+                            websocket,
+                            str(incoming.get("tab_id") or ""),
+                            str(incoming.get("assistant_message_id") or ""),
+                        )
+                        continue
+
                     queued_messages.append(incoming)
 
             if turn.stop_requested and turn_task.cancelled():
@@ -2939,9 +2960,11 @@ async def chat_websocket(websocket: WebSocket):
                         mentioned_models = [*mentioned_models, host_key]
 
             # Collective addressing ("you guys", "both of you", "everyone") means
-            # the user wants every AI to respond. Override whatever mentions were
-            # parsed and route to broadcast mode below.
-            collective = is_collective_address(last_text)
+            # the user wants every AI to respond, unless the UI explicitly locked
+            # a single model (side_by_side: False), in which case ordinary phrases
+            # like "once you all agree" must not hijack the selected assistant.
+            explicit_single_model = data.get("side_by_side") is False
+            collective = (not explicit_single_model) and is_collective_address(last_text)
             if collective:
                 mentioned_models = list(ALL_MODELS)
 

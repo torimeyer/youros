@@ -129,12 +129,12 @@ _FILLER = frozenset("a an the my our with for about on at in and to of meeting".
 _HONORIFICS = frozenset("dr mr mrs ms prof".split())
 _GROUP_WORDS = frozenset("team group org dept department crew squad committee board staff".split())
 _DAY_WORDS = frozenset(
-    "today tomorrow monday tuesday wednesday thursday friday saturday sunday".split()
+    "today tomorrow monday mon tuesday tue tues wednesday wed thursday thu thur thurs friday fri saturday sunday".split()
 )
 
 # The only ways to ask for whichever meeting is next. "with Sam" may follow.
-_FULL_DAYS = r"(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
-_DAYS = r"(?:today|tomorrow|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+_SAFE_DAYS = r"(?:today|tomorrow|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|saturday|sunday)"
+_DAYS = r"(?:today|tomorrow|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
 _PREPS = r"(?:with|about|for|on|at)"
 _CORE_MEETING_NOUNS = r"(?:meeting|call|event|oneonone|standup|sync|review|interview|demo|session|appointment)"
 _NEXT_TYPES = (
@@ -143,10 +143,13 @@ _NEXT_TYPES = (
 )
 _NEXT_TIME = r"(?:\d{1,2}(?:[:.]\d{2})?\s*[ap]\.?\s?m\b|\d{1,2}:\d{2}\b)"
 _NEXT = re.compile(
-    rf"\s*(?:(?:my|the|our)\s+)?(?:next|upcoming)(?!\.)(?:"
+    rf"\s*(?:"
+    rf"(?:(?:my|the|our)\s+)?(?:next|upcoming)(?!\.)(?:"
     rf"\s+(?:meeting|call|event)(?=\s|$|[.!?,])"
     rf"|\s+one(?=\s*(?:$|[.!?,])|\s+(?:{_PREPS}|{_DAYS}|{_NEXT_TIME})\b)"
-    rf"|(?=\s*(?:$|[.!?,])|\s+(?:{_PREPS}|{_DAYS}|{_NEXT_TYPES}|{_NEXT_TIME}|one|(?:(?!one\b|steps?\b)[a-z]+\s+)?{_CORE_MEETING_NOUNS})\b)"
+    rf"|(?=\s*(?:$|[.!?,])|\s+(?:{_PREPS}|{_DAYS}|{_NEXT_TYPES}|{_NEXT_TIME}|one|{_CORE_MEETING_NOUNS})\b)"
+    rf")"
+    rf"|(?:my|the|our)\s+(?:next|upcoming)(?!\.)(?=\s+(?!one\b|steps?\b)[a-z]+\s+{_CORE_MEETING_NOUNS}\b)"
     rf")",
     re.IGNORECASE,
 )
@@ -167,8 +170,9 @@ _DATE = re.compile(
     re.IGNORECASE,
 )
 _HONORIFIC_DOT = re.compile(r"\b(dr|mr|mrs|ms|prof)\.\s*", re.IGNORECASE)
+_ON_WEEKEND_ABBR = re.compile(r"\bon\s+(sat|sun)\b", re.IGNORECASE)
 _WITH_CLAUSE = re.compile(
-    rf"\bwith\b(.*?)(?=[.;?!]|\b(?:at|on|about|for|{_FULL_DAYS}|\d+h\d+[ap]?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)d\d{{1,2}})\b|$)",
+    rf"\bwith\b(.*?)(?=[.;?!]|\b(?:at|on|about|for|{_SAFE_DAYS}|\d+h\d+[ap]?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)d\d{{1,2}})\b|$)",
     re.IGNORECASE,
 )
 
@@ -209,7 +213,8 @@ def _day_and_time(event: dict) -> str:
         f"{begins:%-I:%M%p} {begins:%-H:%M}" + (f" {begins:%-I:%M}" if 13 <= begins.hour <= 19 else "")
         if begins else ""
     )
-    return f"{day:%A} {day:%a} {day:%b} {day:%-d}, {near} {clock}"
+    aliases = {"Tue": "tues", "Thu": "thur thurs"}.get(f"{day:%a}", "")
+    return f"{day:%A} {day:%a} {aliases} {day:%b} {day:%-d}, {near} {clock}"
 
 
 def _company(guest: dict) -> str:
@@ -245,10 +250,15 @@ def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, lis
     def title(event: dict) -> str:
         return " ".join(str(event.get("summary") or "").lower().split())
 
-    def guest_words(guest: dict) -> set[str]:
+    def guest_words(guest: dict, include_company: bool) -> set[str]:
         name = str(guest.get("displayName") or "")
-        email = str(guest.get("email") or "")
-        return _every_word(f"{name} {email}")
+        local_part = str(guest.get("email") or "").partition("@")[0]
+        words = _every_word(f"{name} {local_part}")
+        if include_company:
+            company = _company(guest)
+            if company:
+                words |= _every_word(company.rsplit(".", 1)[0])
+        return words
 
     def fits(event: dict, guests: list[dict]) -> bool:
         people = " ".join(f"{g.get('displayName', '')} {g.get('email', '')}" for g in guests)
@@ -256,8 +266,24 @@ def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, lis
         if when_wanted and not (when_wanted <= _every_word(when)):
             return False
         if guest_chunks:
-            each_guest = [guest_words(g) for g in guests]
-            if not all(any(chunk <= gw for gw in each_guest) for chunk in guest_chunks):
+            allow_company = bool(non_guest_wanted and (non_guest_wanted & _every_word(title(event))))
+            each_guest = [guest_words(g, include_company=allow_company) for g in guests]
+            if len(each_guest) < len(guest_chunks):
+                return False
+
+            def assign_distinct(idx: int, used: set[int]) -> bool:
+                if idx == len(guest_chunks):
+                    return True
+                chunk = guest_chunks[idx]
+                for gi, gw in enumerate(each_guest):
+                    if gi not in used and chunk <= gw:
+                        used.add(gi)
+                        if assign_distinct(idx + 1, used):
+                            return True
+                        used.remove(gi)
+                return False
+
+            if not assign_distinct(0, set()):
                 return False
         return other_wanted <= _every_word(f"{title(event)} {people} {when}")
 
@@ -275,19 +301,24 @@ def _pick(asked: str, coming: list[tuple[dict, list[dict]]]) -> "tuple[dict, lis
     normalized_tail = _normalize(re.sub(r"\bthe one(?=\s+(with|about|for|on|at)\b)", " ", tail))
     typed = set(re.findall(r"[^\W_]+", normalized_tail))
     wanted = typed - _FILLER
-    when_wanted = {
+    base_when_wanted = {
         w for w in wanted
         if _CLOCK_TOKEN.match(w) or _DATE_TOKEN.match(w) or w in _DAY_WORDS
     }
+    when_wanted = base_when_wanted | {m.group(1).lower() for m in _ON_WEEKEND_ABBR.finditer(normalized_tail)}
     guest_chunks: list[set[str]] = []
+    stripped_honorifics: set[str] = set()
     for clause in _WITH_CLAUSE.findall(normalized_tail):
         for part in re.split(r"(?:\s*(?:,|&|/|\band\b)\s*)+", clause):
-            words = set(re.findall(r"[^\W_]+", part)) - _FILLER - when_wanted
+            words = set(re.findall(r"[^\W_]+", part)) - _FILLER - base_when_wanted
             if not words or (words & _GROUP_WORDS):
                 continue
             core = words - _HONORIFICS
+            if core:
+                stripped_honorifics |= words & _HONORIFICS
             guest_chunks.append(core or words)
-    other_wanted = wanted - when_wanted
+    other_wanted = wanted - when_wanted - stripped_honorifics
+    non_guest_wanted = other_wanted - {w for chunk in guest_chunks for w in chunk}
     matches = exact or ([m for m in coming if fits(*m)] if wanted else [])
     if not matches:
         return _NOT_FOUND

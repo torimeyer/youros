@@ -920,3 +920,78 @@ def test_per_guest_comma_lists_nameless_guests_teams_and_natural_next_recall():
     assert agent_context._pick("meeting with Sun Li", [monday_about_sun, monday_with_sun])[0]["summary"] == "Product sync"
     assert agent_context._pick("meeting with Sun Li", [monday_about_sun]) == agent_context._NOT_FOUND
     assert agent_context._pick("Sun Life review", [tuesday_sun_life])[0]["summary"] == "Sun Life review"
+
+
+def test_distinct_guests_email_local_part_weekday_abbrs_honorifics_and_bare_next_titles():
+    from services import agent_context
+
+    alex_jordan = {"displayName": "Alex Jordan", "email": "ajordan@corp.example"}
+    alex_lee = {"displayName": "Alex Lee", "email": "alee@corp.example"}
+    jordan_kim = {"displayName": "Jordan Kim", "email": "jkim@corp.example"}
+    sam_lee = {"displayName": "Sam Lee", "email": "sam@corp.example"}
+    bob_at_alex = {"displayName": "Bob", "email": "bob@alex.com"}
+    jane_smith = {"displayName": "Jane Smith", "email": "jsmith@clinic.example"}
+    local_tz = datetime.now().astimezone().tzinfo
+
+    def ev(day, hour, minute, summary, guests):
+        return (
+            {
+                "summary": summary,
+                "start": {"dateTime": datetime(2027, 1, day, hour, minute, tzinfo=local_tz).isoformat()},
+            },
+            list(guests),
+        )
+
+    # 1. Distinct guests: "Alex and Jordan" never matches a single guest "Alex Jordan".
+    one_person = ev(4, 9, 0, "Private sync", [alex_jordan])
+    one_person_plus_sam = ev(4, 10, 0, "Status sync", [alex_jordan, sam_lee])
+    two_people = ev(4, 11, 0, "Design review", [alex_lee, jordan_kim])
+    assert agent_context._pick("My next meeting with Alex and Jordan", [one_person]) == agent_context._NOT_FOUND
+    assert agent_context._pick("My next meeting with Alex and Jordan", [one_person_plus_sam]) == agent_context._NOT_FOUND
+    assert (
+        agent_context._pick("My next meeting with Alex and Jordan", [one_person, one_person_plus_sam, two_people])[0]["summary"]
+        == "Design review"
+    )
+
+    # 2. Email domain never masquerades as a person's name in bare "with Alex".
+    bob_budget = ev(4, 9, 0, "Budget review", [bob_at_alex])
+    bob_about_alex = ev(4, 10, 0, "Confidential call about Alex", [bob_at_alex])
+    real_alex = ev(4, 11, 0, "Roadmap sync", [alex_lee])
+    assert agent_context._pick("My next meeting with Alex", [bob_budget]) == agent_context._NOT_FOUND
+    assert agent_context._pick("My next meeting with Alex", [bob_about_alex]) == agent_context._NOT_FOUND
+    assert agent_context._pick("My next meeting with Alex", [bob_budget, bob_about_alex, real_alex])[0]["summary"] == "Roadmap sync"
+
+    # 3. Unambiguous weekday abbreviations (mon/tue/tues/wed/thu/thur/thurs/fri) match the real day, not title text.
+    # 2027-01-06 is Wed, 2027-01-07 is Thu, 2027-01-09 is Sat, 2027-01-10 is Sun.
+    wed_thu_prep = ev(6, 10, 0, "Thu prep", [alex_lee])
+    wed_alex = ev(6, 11, 0, "Wednesday sync", [alex_lee])
+    thu_sam = ev(7, 9, 0, "Team sync", [sam_lee])
+    thu_alex = ev(7, 14, 0, "Architecture chat", [alex_lee])
+    assert agent_context._pick("My next meeting Thu", [wed_thu_prep, thu_sam])[0]["summary"] == "Team sync"
+    assert agent_context._pick("My next meeting Thurs", [wed_thu_prep, thu_sam])[0]["summary"] == "Team sync"
+    assert agent_context._pick("My next meeting Thu", [wed_thu_prep]) == agent_context._NOT_FOUND
+    assert agent_context._pick("My next meeting with Alex Thu", [wed_alex, wed_thu_prep, thu_sam, thu_alex])[0]["summary"] == "Architecture chat"
+    assert agent_context._pick("My next meeting with Alex Thu", [wed_alex, wed_thu_prep, thu_sam]) == agent_context._NOT_FOUND
+
+    # 4. Explicit "on Sat" / "on Sun" matches the weekend day, never weekday title mentions.
+    wed_sat_prep = ev(6, 9, 0, "SAT prep", [sam_lee])
+    sat_brunch = ev(9, 10, 0, "Weekend brunch", [sam_lee])
+    wed_sun_plan = ev(6, 12, 0, "Performance plan for Sun", [sam_lee])
+    sun_call = ev(10, 11, 0, "Family call", [sam_lee])
+    assert agent_context._pick("My next meeting on Sat", [wed_sat_prep, sat_brunch])[0]["summary"] == "Weekend brunch"
+    assert agent_context._pick("My next meeting on Sat", [wed_sat_prep]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Meeting with Sam on Sun", [wed_sun_plan, sun_call])[0]["summary"] == "Family call"
+    assert agent_context._pick("Meeting with Sam on Sun", [wed_sun_plan]) == agent_context._NOT_FOUND
+
+    # 5. Honorifics: "meeting with Dr. Smith" matches "Checkup" attended by Jane Smith.
+    checkup = ev(4, 15, 0, "Checkup", [jane_smith])
+    about_dr_smith = ev(4, 12, 0, "Notes about Dr. Smith", [alex_lee])
+    assert agent_context._pick("meeting with Dr. Smith", [about_dr_smith, checkup])[0]["summary"] == "Checkup"
+    assert agent_context._pick("meeting with Dr. Smith", [about_dr_smith]) == agent_context._NOT_FOUND
+
+    # 6. Bare "Next Quarter review" / "Next Phase review" never strip "Next", while "my next ..." still works.
+    quarter_rev = ev(4, 9, 0, "Quarter review", [alex_lee])
+    phase_rev = ev(4, 10, 0, "Phase review", [alex_lee])
+    assert agent_context._pick("Next Quarter review", [quarter_rev]) == agent_context._NOT_FOUND
+    assert agent_context._pick("Next Phase review", [phase_rev]) == agent_context._NOT_FOUND
+    assert agent_context._pick("my next quarter review", [quarter_rev])[0]["summary"] == "Quarter review"

@@ -101,5 +101,9 @@ class PlanModeStore:
         """Remove and return the pending plan, or None if not found."""
         return self._plans.pop(plan_id, None)
 
+    def clear(self) -> None:
+        """Drop all pending plans (e.g. when chat history is cleared)."""
+        self._plans.clear()
+
 
 plan_mode_store = PlanModeStore()
