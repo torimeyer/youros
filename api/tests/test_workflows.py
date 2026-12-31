@@ -729,9 +729,11 @@ async def test_step_with_no_agent_to_be_found_is_unknown_not_done_or_failed(tmp_
 
 
 @pytest.mark.asyncio
-async def test_a_known_failure_outranks_an_unknown_result(tmp_workflows_file):
+async def test_an_unknown_result_next_to_a_failure_still_needs_a_check(tmp_workflows_file):
+    """Something may still be working, so the sweep must not call it cancelled."""
     _, wf = await _run_graph(_graph(M="", A=""), missing={"M"}, fail={"A"})
-    assert wf["status"] == "failed"
+    assert wf["status"] == "interrupted"
+    assert [s["status"] for s in wf["steps"]] == ["interrupted", "failed"]
 
 
 @pytest.mark.asyncio

@@ -384,6 +384,7 @@ async def _create_needle(title: str, description: str = "") -> dict:
     return {"kind": "task", "task_id": task_id, "result": result}
 
 
+@ostk_module.in_one_project
 async def _delete_builder_task(task_id: str) -> bool:
     """Delete one builder-spawned task row. Returns True on success.
 
@@ -1442,7 +1443,7 @@ async def get_spec_receipts_by_id(spec_id: str):
                 "active_tokens": active_tokens,
                 "completion_policy": completion_policy,
             }
-        if receipts:
+        if receipts or progress_unavailable:
             return {
                 "spec_id": norm_id,
                 "spec_revision": None,
@@ -3320,6 +3321,10 @@ async def decompose_spec_kernel(spec_path: str, body: DecomposeKernelBody):
     ``auto: true`` to skip confirmation prompts.
     """
     _validate_doc_path(spec_path)
+    if start_records.is_active(_plan_key(spec_path)):
+        raise HTTPException(
+            status_code=409, detail="This plan is being built. Wait for it to finish, then try again."
+        )
     try:
         result = await ostk.doc_decompose(spec_path, auto=body.auto)
         if isinstance(result, dict):
@@ -4677,6 +4682,11 @@ async def _preview_build(spec_path: str, spec_text: str, artifact_template: Opti
     }
 
 
+def _plan_key(spec_path: str) -> str:
+    """The name this plan's start record is kept under."""
+    return f"plan:{(_effective_repo_root() / os.path.expanduser(spec_path)).resolve()}"
+
+
 @router.post("/specs/{spec_path:path}/build")
 async def build_spec(
     spec_path: str,
@@ -4697,8 +4707,7 @@ async def build_spec(
         return await _build_spec(spec_path, model, None)
 
     _validate_doc_path(spec_path)
-    full = (_effective_repo_root() / os.path.expanduser(spec_path)).resolve()
-    claim = start_records.claim(f"plan:{full}", request_id=request_id, start_again=start_again)
+    claim = start_records.claim(_plan_key(spec_path), request_id=request_id, start_again=start_again)
     if claim.kind == "repeat":
         return claim.answer
     if claim.kind == "active":

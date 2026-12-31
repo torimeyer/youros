@@ -94,3 +94,20 @@ def test_many_readers_at_once_keep_one_copy_and_one_true_notice(home):
     assert all(isinstance(r, df.DamagedFileError) for r in results)
     kept = list(home.glob("runs.json.corrupt.*"))
     assert len(kept) == 1 and df.damage_notice(path)["kept_at"] == str(kept[0])
+
+
+def test_start_fresh_after_a_crash_before_the_move_still_keeps_the_original(home, monkeypatch):
+    path = home / "runs.json"
+    path.write_text("{bad")
+
+    def crash(_):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(df, "quarantine_corrupt_file", crash)
+        with pytest.raises(KeyboardInterrupt):
+            df.load_json(path, {})
+    assert path.exists()
+    assert df.start_fresh("runs.json")
+    assert df.load_json(path, {}) == {}
+    assert [k.read_text() for k in home.glob("runs.json.corrupt.*")] == ["{bad"]

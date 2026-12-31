@@ -52,9 +52,14 @@ WF_INTERRUPTED = "interrupted"
 _LOCK = threading.RLock()
 
 
+def _check_saved(data: dict[str, Any]) -> None:
+    if not all(isinstance(w, dict) and isinstance(w.get("steps"), list) for w in data.values()):
+        raise ValueError("a workflow is not in the expected shape")
+
+
 def _load() -> dict[str, Any]:
     """Read every workflow. Raises DamagedFileError rather than losing them."""
-    return load_json(WORKFLOWS_FILE, {})
+    return load_json(WORKFLOWS_FILE, {}, check=_check_saved)
 
 
 def _save(data: dict[str, Any]) -> None:
@@ -445,9 +450,9 @@ async def _run_steps(workflow_id: str, start: start_records.Start) -> dict:
             except _OutcomeUnknown:
                 raise
             except Exception:
-                start.ended(body.name)
+                start.ended(body)
                 raise
-            start.ended(body.name)
+            start.ended(body)
 
             step["status"] = STEP_DONE
             done.add(step["id"])
@@ -499,7 +504,8 @@ async def _run_steps(workflow_id: str, start: start_records.Start) -> dict:
     statuses = {s["status"] for s in wf["steps"]}
     if statuses == {STEP_DONE}:
         wf["status"] = WF_DONE
-    elif STEP_INTERRUPTED in statuses and STEP_FAILED not in statuses:
+    elif STEP_INTERRUPTED in statuses:
+        # Even next to a failure: something may still be working.
         wf["status"] = WF_INTERRUPTED
     else:
         wf["status"] = WF_FAILED

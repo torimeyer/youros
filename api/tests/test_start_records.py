@@ -235,3 +235,36 @@ def test_records_in_the_wrong_shape_count_as_damaged(agents):
     sr.path().write_text('{"active": []}')
     with pytest.raises(DamagedFileError):
         sr.claim("plan:x")
+
+
+def test_an_unfinished_record_counts_as_damaged_instead_of_crashing(agents):
+    from services.damaged_files import DamagedFileError
+
+    sr.claim("plan:x")
+    data = json.loads(sr.path().read_text())
+    del data["active"]["plan:x"]["owner_began"]
+    sr.path().write_text(json.dumps(data))
+    with pytest.raises(DamagedFileError):
+        sr.claim("plan:x")
+
+
+def test_when_the_other_copy_cannot_be_identified_it_asks(agents):
+    sr.claim("plan:x")
+    data = json.loads(sr.path().read_text())
+    data["active"]["plan:x"].update(owner="other", owner_pid=os.getppid())
+    sr.path().write_text(json.dumps(data))
+    with patch.object(sr, "_process_began", return_value=""):
+        assert sr.claim("plan:x").kind == "unclear"
+
+
+@pytest.mark.asyncio
+async def test_one_step_ending_does_not_free_another_with_the_same_name(agents):
+    start = sr.claim("workflow:x").start
+    with pytest.raises(sr.UnclearLaunch):
+        await _launch(start, "builder", agents, error=TimeoutError())
+    second = SimpleNamespace(name="builder")
+    with patch("routers.agents.spawn_agent", new=lambda body: asyncio.sleep(0)):
+        await start.spawn(second)
+    start.ended(second)
+    start.finish()
+    assert sr.claim("workflow:x").kind == "unclear"

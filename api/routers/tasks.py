@@ -15,7 +15,7 @@ from models.schemas import (
     TaskCreate, TaskClose, TaskLink, TaskUpdate, CommitCreate, TaskReorder,
     ResolveDuplicateBody, ResolveDuplicatesBulkBody, TaskDeleteAll,
 )
-from services.ostk import ostk, OstkError
+from services.ostk import in_one_project, ostk, OstkError
 from services.labels_store import labels_store, LABEL_COLORS
 from services.task_labels_store import task_labels_store
 from services.task_order_store import task_order_store
@@ -1664,6 +1664,7 @@ async def reorder_task(body: TaskReorder):
 
 
 @router.delete("/tasks/{task_id}")
+@in_one_project
 async def delete_task(task_id: str):
     # Grab the title first so we can tombstone it. Failure to look up
     from services.review_gate import is_task_awaiting_review_merge
@@ -1799,6 +1800,7 @@ async def task_clarify_apply(task_id: str, body: TaskClarifyApplyBody):
 
 
 @router.post("/tasks/delete-all")
+@in_one_project
 async def delete_all_tasks(body: TaskDeleteAll = TaskDeleteAll()):
     """Delete every task matching the optional filter.
 
@@ -1997,6 +1999,7 @@ _recent_closes: list[float] = []
 
 
 @router.post("/tasks/{task_id}/close")
+@in_one_project
 async def close_task(
     task_id: str,
     body: TaskClose = TaskClose(),
@@ -2491,6 +2494,7 @@ async def close_task_by_session(session_id: str):
 
 
 @router.post("/tasks/cleanup-session-duplicates")
+@in_one_project
 async def cleanup_session_duplicates(max_age_hours: int = 1):
     """Delete stale auto-filed session tasks so they stop piling up.
 
@@ -2587,6 +2591,7 @@ async def cleanup_session_duplicates(max_age_hours: int = 1):
 
 
 @router.post("/tasks/cleanup-test-artifacts")
+@in_one_project
 async def cleanup_test_artifacts():
     """Delete every open task whose title or labels match a smoke-test signature.
 

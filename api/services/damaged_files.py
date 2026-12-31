@@ -38,6 +38,10 @@ def _marker(path: Path) -> Path:
     return path.with_name(f".{path.name}.damaged")
 
 
+def _marker_lock(path: Path):
+    return exclusive_file_lock(path.with_name(f".{path.name}.damaged.lock"))
+
+
 def damage_notice(path: Union[str, Path]) -> Optional[dict]:
     """What happened to this file, or None when it is fine."""
     marker = _marker(Path(path))
@@ -64,7 +68,7 @@ def _set_aside(p: Path, default: Any, check: Optional[Callable[[Any], None]]) ->
     The marker is saved before the file moves. A reader in between, or a crash,
     then finds a damaged file or a marker, never something that looks new.
     """
-    with exclusive_file_lock(p.with_name(f".{p.name}.damaged.lock")):
+    with _marker_lock(p):
         try:
             _read(p, default, check)
         except FileNotFoundError:
@@ -113,8 +117,13 @@ def load_json(
         if keep_going:
             return default
         raise DamagedFileError(notice) from exc
-    if not keep_going:
-        _marker(p).unlink(missing_ok=True)  # Someone put a good copy back.
+    if not keep_going and _marker(p).exists():
+        with _marker_lock(p):
+            try:
+                _read(p, default, check)
+                _marker(p).unlink(missing_ok=True)  # Someone put a good copy back.
+            except (FileNotFoundError, ValueError):
+                pass  # Damaged again since. The next load deals with it.
     return data
 
 
@@ -130,7 +139,11 @@ def start_fresh(file: str) -> bool:
     """Accept starting over without this file. The damaged copy is kept."""
     for notice in list_damaged():
         if notice["file"] == file:
-            _marker(Path(notice["path"])).unlink(missing_ok=True)
+            path = Path(notice["path"])
+            with _marker_lock(path):
+                if notice["kept_at"] == str(path):  # Stopped before it was moved.
+                    notice["kept_at"] = str(quarantine_corrupt_file(path))
+                _marker(path).unlink(missing_ok=True)
             logger.warning("A person chose to start fresh without %s (kept at %s)", file, notice["kept_at"])
             return True
     return False

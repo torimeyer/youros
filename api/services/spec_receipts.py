@@ -164,6 +164,11 @@ def _locked_spec_file(path: Path) -> Iterator[None]:
         yield
 
 
+def _check_receipts(data: Any) -> None:
+    if isinstance(data, dict) and not isinstance(data.get("receipts", []), list):
+        raise ValueError("receipts are not a list")
+
+
 def _read_receipts_unlocked(path: Path) -> list[dict]:
     """Every receipt in the file. A damaged file is moved aside whole first.
 
@@ -175,7 +180,7 @@ def _read_receipts_unlocked(path: Path) -> list[dict]:
     with contextlib.suppress(FileNotFoundError, UnicodeDecodeError):
         if path.read_text(encoding="utf-8").lstrip().startswith("["):
             default = []
-    raw = load_json(path, default, keep_going=True)
+    raw = load_json(path, default, keep_going=True, check=_check_receipts)
     if isinstance(raw, dict):
         items = raw.get("receipts", [])
         return [entry for entry in items if isinstance(entry, dict)] if isinstance(items, list) else []

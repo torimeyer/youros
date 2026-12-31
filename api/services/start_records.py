@@ -14,14 +14,12 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import subprocess
 import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -35,6 +33,7 @@ from services.youros_paths import youros_home
 
 _ME = uuid.uuid4().hex  # this running copy of yourOS
 _LOCK = threading.RLock()
+_RECORD = {"id", "started_at", "owner", "owner_pid", "owner_began", "phase", "agents"}
 _ENDED = TERMINAL_AGENT_STATUSES | {"timeout"}
 
 # A finished request is remembered this long, so a late retry gets its answer.
@@ -65,8 +64,21 @@ def _parse(value: Any) -> Optional[datetime]:
 
 
 def _check(data: dict) -> None:
-    if not all(isinstance(data.get(part, {}), dict) for part in ("active", "requests")):
-        raise ValueError("records are not in the expected shape")
+    """Raise ValueError unless every part has what the rest of this file needs."""
+    for part in ("active", "requests"):
+        if not isinstance(data.get(part, {}), dict):
+            raise ValueError(f"{part} is not in the expected shape")
+    for record in data.get("active", {}).values():
+        if not isinstance(record, dict) or not _RECORD <= record.keys():
+            raise ValueError("a record is incomplete")
+        launches = record["agents"]
+        if not isinstance(launches, dict) or not all(
+            isinstance(a, dict) and {"name", "state", "at"} <= a.keys() for a in launches.values()
+        ):
+            raise ValueError("a launch is incomplete")
+    for request in data.get("requests", {}).values():
+        if not isinstance(request, dict) or not {"key", "answer"} <= request.keys():
+            raise ValueError("a request is incomplete")
 
 
 def _process_began(pid: int) -> str:
@@ -80,9 +92,13 @@ def _process_began(pid: int) -> str:
         return ""
 
 
-@lru_cache(maxsize=1)
+_began: str = ""
+
+
 def _i_began() -> str:
-    return _process_began(os.getpid())
+    global _began
+    _began = _began or _process_began(os.getpid())
+    return _began
 
 
 @contextmanager
@@ -114,11 +130,9 @@ def _agent_state(launch: dict) -> str:
     if not ours(meta):
         meta = None
     if meta is None and launch["state"] == "launching":
-        # Starting can add a suffix, and we stopped before saving it. A similar
-        # name is a hint, not proof, so it never counts as ended.
-        suffixed = re.compile(re.escape(launch["name"]) + r"-r[a-z0-9]{4}")
-        near = [m for n, m in list(agent_metadata.items()) if suffixed.fullmatch(n) and ours(m)]
-        return "running" if any(_is_pid_alive(m.get("pid")) for m in near) else "unclear"
+        # We stopped before saving the outcome. It may be running under a name
+        # with a suffix, but a similar name is not proof, so ask.
+        return "unclear"
 
     # Another copy of yourOS may have started it, so the saved process counts too.
     pid = (meta or {}).get("pid") or launch.get("pid")
@@ -141,8 +155,12 @@ def _assess(record: dict) -> tuple[str, list[str]]:
         if record["owner"] == _ME:
             return "active", running
         pid = record["owner_pid"]
-        if pid != os.getpid() and _is_pid_alive(pid) and _process_began(pid) == record["owner_began"]:
-            return "active", running
+        if pid != os.getpid() and _is_pid_alive(pid):
+            began = _process_began(pid)
+            if not began or not record["owner_began"]:
+                return "unclear", running  # Cannot tell if it is the same copy.
+            if began == record["owner_began"]:
+                return "active", running
     if running:
         return "active", running
     return ("unclear", unclear) if unclear else ("ended", [])
@@ -156,6 +174,7 @@ class Start:
     id: str
     started_at: str
     request_id: Optional[str] = None
+    _launches: dict[int, str] = field(default_factory=dict)
 
     def _change(self, change: Callable[[dict], Any]) -> None:
         with _records() as data:
@@ -170,7 +189,7 @@ class Start:
         """
         from routers.agents import active_agents, agent_metadata, spawn_agent
 
-        launch_id = uuid.uuid4().hex
+        launch_id = self._launches[id(body)] = uuid.uuid4().hex
         launch = {"name": body.name, "state": "launching", "at": _now().isoformat()}
         before = active_agents.get(body.name)
         self._change(lambda r: r["agents"].__setitem__(launch_id, launch))
@@ -206,15 +225,10 @@ class Start:
         note("launched")
         return result
 
-    def ended(self, name: str) -> None:
-        """We watched this agent end, so it no longer holds the work."""
-
-        def change(record: dict) -> None:
-            for launch in record["agents"].values():
-                if launch["name"] == name:
-                    launch["state"] = "ended"
-
-        self._change(change)
+    def ended(self, body: Any) -> None:
+        """We watched the agent started with ``body`` end, so it frees the work."""
+        launch_id = self._launches[id(body)]
+        self._change(lambda r: r["agents"][launch_id].update(state="ended"))
 
     @staticmethod
     def _may_have_started(exc: BaseException) -> bool:

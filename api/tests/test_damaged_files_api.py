@@ -45,3 +45,13 @@ async def test_a_damaged_file_anywhere_is_explained(client, damaged, monkeypatch
     result = await client.get("/api/damaged-files")
     assert result.status_code == 503
     assert result.json()["detail"].startswith("start_records.json was damaged, so nothing new will start from it.")
+
+
+@pytest.mark.asyncio
+async def test_an_unlisted_file_never_reaches_the_approval_prompt(client):
+    from unittest.mock import AsyncMock, patch
+
+    with patch("services.native_approval.authorize", new=AsyncMock()) as ask:
+        resp = await client.post("/api/damaged-files/start-fresh", json={"file": "anything at all"})
+    assert resp.status_code == 404
+    ask.assert_not_awaited()

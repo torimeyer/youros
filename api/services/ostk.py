@@ -356,25 +356,40 @@ def is_spec_shaped(text: str) -> bool:
     return False
 
 
-# The project one task change is working in. See ``_in_one_project``.
+# The project one task change is working in. See ``in_one_project``.
 _PROJECT_IN_USE: ContextVar[Optional[str]] = ContextVar("ostk_project_in_use", default=None)
 
 
-def _in_one_project(change):
-    """Finish a task change in the project it started in.
+def in_one_project(change):
+    """Finish a task change, and its clean-up, in the project it started in.
 
-    A change waits in line, runs the CLI, then edits the task file. Task numbers
-    repeat across projects, so looking up the active project again halfway
-    could close or delete a different project's task after a switch.
+    A change waits in line, runs the CLI, then edits files. Task numbers repeat
+    across projects, so looking up the active project again halfway could
+    change or delete a different project's task after a switch.
     """
 
-    @wraps(change)
-    async def bound(self, *args, **kwargs):
-        token = _PROJECT_IN_USE.set(self.cwd)
-        try:
-            return await change(self, *args, **kwargs)
-        finally:
-            _PROJECT_IN_USE.reset(token)
+    def pin():
+        return _PROJECT_IN_USE.set(_PROJECT_IN_USE.get() or str(get_effective_root()))
+
+    if asyncio.iscoroutinefunction(change):
+
+        @wraps(change)
+        async def bound(*args, **kwargs):
+            token = pin()
+            try:
+                return await change(*args, **kwargs)
+            finally:
+                _PROJECT_IN_USE.reset(token)
+
+    else:
+
+        @wraps(change)
+        def bound(*args, **kwargs):
+            token = pin()
+            try:
+                return change(*args, **kwargs)
+            finally:
+                _PROJECT_IN_USE.reset(token)
 
     return bound
 
@@ -1325,7 +1340,7 @@ class OstkService:
             **run_kwargs,
         )
 
-    @_in_one_project
+    @in_one_project
     async def close_task(self, task_id: str, closed_reason: Optional[str] = None) -> str:
         """Close a task and optionally tag it with a structured reason.
 
@@ -1630,7 +1645,7 @@ class OstkService:
         invalidate_ttl_cache("list_tasks")
         return True
 
-    @_in_one_project
+    @in_one_project
     async def mutate_task(
         self,
         task_id: str,
@@ -1665,7 +1680,7 @@ class OstkService:
         await self.mutate_task(task_id, _reopen)
         return f"reopened {task_id}"
 
-    @_in_one_project
+    @in_one_project
     async def set_task_in_progress(self, needle_id: str) -> bool:
         """Persist in_progress status for a needle in issues.jsonl.
 
@@ -1695,6 +1710,7 @@ class OstkService:
                 raise_if_missing=False,
             )
 
+    @in_one_project
     def release_needle_sync(self, needle_id: str) -> bool:
         """Synchronously reset a needle from in_progress back to open.
 
@@ -1723,7 +1739,7 @@ class OstkService:
         """Async wrapper around release_needle_sync, used by tests and async callers."""
         return self.release_needle_sync(needle_id)
 
-    @_in_one_project
+    @in_one_project
     async def delete_task(self, task_id: str) -> str:
         """Permanently remove a task from active and rotated issues.jsonl* files.
 

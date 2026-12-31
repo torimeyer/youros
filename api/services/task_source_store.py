@@ -25,7 +25,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Optional
 
-from services.atomic_io import atomic_write_json
+from services.atomic_io import atomic_write_json, exclusive_file_lock
 from services.damaged_files import load_json
 from services.youros_paths import youros_home
 
@@ -107,7 +107,7 @@ def _one_at_a_time(change):
     """Read, change and save as one step, so two changes never lose one."""
     @wraps(change)
     def locked(self, *args, **kwargs):
-        with self._lock:
+        with self._lock, exclusive_file_lock(self._path.with_name(f".{self._path.name}.lock")):
             return change(self, *args, **kwargs)
     return locked
 

@@ -356,3 +356,29 @@ async def test_switching_projects_mid_change_never_touches_the_other_project(tmp
     else:
         assert a_rows[0]["status"] == "open"
     assert service.cwd == str(b)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_after_a_delete_stays_in_the_same_project(tmp_path, monkeypatch):
+    """The task's saved plan link is removed from the project it was in."""
+    from unittest.mock import AsyncMock
+
+    from routers import tasks as tasks_mod
+    from services import ostk as ostk_module
+
+    active = {"repo": tmp_path / "a"}
+    monkeypatch.setattr(ostk_module, "get_effective_root", lambda: active["repo"])
+    cleaned = []
+
+    async def switch(_task_id):
+        active["repo"] = tmp_path / "b"
+        return "ok"
+
+    monkeypatch.setattr(tasks_mod.ostk, "list_tasks", AsyncMock(return_value=[]))
+    monkeypatch.setattr(tasks_mod.ostk, "delete_task", switch)
+    monkeypatch.setitem(tasks_mod.ostk.__dict__, "cwd", None)
+    monkeypatch.setattr(
+        tasks_mod.task_source_store, "remove_task", lambda tid, repo_path=None: cleaned.append(repo_path)
+    )
+    await tasks_mod.delete_task("990012")
+    assert cleaned == [str(tmp_path / "a")]
