@@ -299,3 +299,98 @@ async def test_router_rejects_empty_title(temp_store, client):
     }
     r = await client.post("/api/recurring", json=body)
     assert r.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# 5. Local time zone and daylight-saving transitions (Item 25)
+# ---------------------------------------------------------------------------
+
+
+def test_due_rules_follows_local_timezone_not_utc_day_boundary(temp_store):
+    """Sunday 8pm Chicago (Monday 01:00 UTC) must count as Sunday, not Monday."""
+    from zoneinfo import ZoneInfo
+
+    rt = temp_store
+    chicago = ZoneInfo("America/Chicago")
+
+    # Sunday-only rule (weekday 6) and Monday-only rule (weekday 0).
+    sun_rule = rt.add_rule(_weekly_rule("Sunday prep", days=[6]))
+    mon_rule = rt.add_rule(_weekly_rule("Monday kickoff", days=[0]))
+
+    # 2026-03-08 20:00 CDT == 2026-03-09 01:00 UTC (Monday in UTC, Sunday in Chicago).
+    sunday_evening_local = datetime(2026, 3, 8, 20, 0, tzinfo=chicago)
+    due_ids = [r["id"] for r in rt.due_rules(now=sunday_evening_local)]
+    assert sun_rule["id"] in due_ids
+    assert mon_rule["id"] not in due_ids
+
+    # If Sunday prep already ran at 9am local (14:00 UTC), it must NOT refire at 8pm local.
+    sunday_morning_local = datetime(2026, 3, 8, 9, 0, tzinfo=chicago)
+    rt.recurring_tasks_store.mark_spawned(sun_rule["id"], sunday_morning_local)
+    due_ids_after = [r["id"] for r in rt.due_rules(now=sunday_evening_local)]
+    assert sun_rule["id"] not in due_ids_after
+
+
+def test_due_rules_handles_dst_spring_forward(temp_store):
+    """A task spawned Saturday 11:30pm CST must still fire Sunday 9am CDT after spring-forward."""
+    from zoneinfo import ZoneInfo
+
+    rt = temp_store
+    chicago = ZoneInfo("America/Chicago")
+
+    rule = rt.add_rule({
+        "task_template": {"title": "Daily check", "description": "", "priority": "P1", "ac": ""},
+        "schedule": {"kind": "daily", "days": list(range(7))},
+    })
+
+    # Saturday 2026-03-07 23:30 CST (UTC-6) == 2026-03-08 05:30 UTC.
+    # In fixed UTC-5 (CDT), 05:30 UTC would falsely look like 2026-03-08 00:30!
+    sat_late_cst = datetime(2026, 3, 7, 23, 30, tzinfo=chicago)
+    rt.recurring_tasks_store.mark_spawned(rule["id"], sat_late_cst)
+
+    # Sunday 2026-03-08 09:00 CDT (UTC-5) — after the 2am spring-forward jump.
+    sun_morning_cdt = datetime(2026, 3, 8, 9, 0, tzinfo=chicago)
+    due = rt.due_rules(now=sun_morning_cdt)
+    assert [r["id"] for r in due] == [rule["id"]]
+
+
+def test_due_rules_handles_dst_fall_back_without_double_fire(temp_store):
+    """A task spawned Sunday 12:30am CDT must NOT fire again Sunday 9am CST or during repeated 1:30am."""
+    from zoneinfo import ZoneInfo
+
+    rt = temp_store
+    chicago = ZoneInfo("America/Chicago")
+
+    rule = rt.add_rule({
+        "task_template": {"title": "Daily check", "description": "", "priority": "P1", "ac": ""},
+        "schedule": {"kind": "daily", "days": list(range(7))},
+    })
+
+    # Sunday 2026-11-01 00:30 CDT (UTC-5) == 2026-11-01 05:30 UTC.
+    # In fixed UTC-6 (CST), 05:30 UTC would falsely look like Saturday 2026-10-31 23:30!
+    sun_early_cdt = datetime(2026, 11, 1, 0, 30, tzinfo=chicago)
+    rt.recurring_tasks_store.mark_spawned(rule["id"], sun_early_cdt)
+
+    # Sunday 2026-11-01 01:30 CST (second 1:30am, fold=1), 09:00 CST, and 20:00 CST
+    # (which is already Monday 02:00 UTC). None may double-fire on Sunday.
+    sun_repeat_hour = datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=chicago)
+    sun_morning_cst = datetime(2026, 11, 1, 9, 0, tzinfo=chicago)
+    sun_evening_cst = datetime(2026, 11, 1, 20, 0, tzinfo=chicago)
+    assert rt.due_rules(now=sun_repeat_hour) == []
+    assert rt.due_rules(now=sun_morning_cst) == []
+    assert rt.due_rules(now=sun_evening_cst) == []
+
+
+def test_due_rules_utc_now_uses_mac_local_timezone(temp_store, monkeypatch):
+    """When now is UTC and no explicit tz is passed, evaluate in the Mac's local time zone."""
+    rt = temp_store
+    monkeypatch.setenv("TZ", "America/Chicago")
+
+    sun_rule = rt.add_rule(_weekly_rule("Sunday prep", days=[6]))
+    mon_rule = rt.add_rule(_weekly_rule("Monday kickoff", days=[0]))
+
+    # 2026-03-09 01:00 UTC is Sunday 2026-03-08 20:00 CDT in America/Chicago.
+    utc_instant = datetime(2026, 3, 9, 1, 0, tzinfo=timezone.utc)
+    due_ids = [r["id"] for r in rt.due_rules(now=utc_instant)]
+    assert sun_rule["id"] in due_ids
+    assert mon_rule["id"] not in due_ids
+

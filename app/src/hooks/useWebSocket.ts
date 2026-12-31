@@ -468,5 +468,28 @@ export function useWebSocket(path: string, autoConnect = false, options: UseWebS
     })
   }, [clearReconnectTimer, connect, repliesSurviveDrops])
 
-  return { connect, disconnect, send, lastMessage, isConnected }
+  const reconnect = useCallback(() => {
+    if (isDemoMode()) return
+    reconnectAttemptsRef.current = 0
+    clearReconnectTimer()
+    connect()
+  }, [clearReconnectTimer, connect])
+
+  // Automatically try again when the browser or phone comes back online after
+  // reconnect retries were paused.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handleOnline = () => {
+      if (isDemoMode() || !wantsConnectionRef.current) return
+      const ws = wsRef.current
+      if (ws?.readyState === WebSocket.OPEN || ws?.readyState === WebSocket.CONNECTING || isConnectingRef.current) {
+        return
+      }
+      reconnect()
+    }
+    window.addEventListener('online', handleOnline)
+    return () => window.removeEventListener('online', handleOnline)
+  }, [reconnect])
+
+  return { connect, reconnect, disconnect, send, lastMessage, isConnected }
 }

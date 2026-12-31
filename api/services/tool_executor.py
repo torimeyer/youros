@@ -3141,7 +3141,7 @@ async def _chat_monitor(input_data: dict[str, Any]) -> str:
             })
         except Exception:
             pass
-        parked_tasks_store.schedule_monitor_timer(task, ws_send)
+    parked_tasks_store.schedule_monitor_timer(task, ws_send)
 
     return (
         f"Monitor started for '{label}'. Watching '{command}' for '{pattern}'. "
@@ -3248,12 +3248,19 @@ async def _delegate_to_model(
     from services import settings_store as _settings_store_mod
     from services import tool_approvals
 
+    clean_context = (context or "").strip()
+    clean_reason = (reason or "").strip()
+
     allow_auto = (
         _settings_store_mod.settings_store.get("allow_auto_cross_model_delegation", False)
         is True
     )
     if not allow_auto:
-        approval_args = {"target": normalized_target, "task": clean_task[:200]}
+        approval_args: dict[str, Any] = {"target": normalized_target, "task": clean_task}
+        if clean_context:
+            approval_args["context"] = clean_context
+        if clean_reason:
+            approval_args["reason"] = clean_reason
         if not approval_id:
             return _approval_preview(
                 "delegate_to_model",

@@ -70,7 +70,8 @@ def test_locked_json_load_never_quarantines_missing_or_transient_oserror(tmp_pat
         return orig_read_text(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", _fail_read_text)
-    assert atomic_io.locked_json_load(protected, list) == []
+    with pytest.raises(PermissionError):
+        atomic_io.locked_json_load(protected, list)
     assert protected.exists()
     assert list(tmp_path.glob("*.corrupt.*")) == []
 

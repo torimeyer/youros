@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,29 +18,31 @@ from zoneinfo import ZoneInfo
 
 import services.notifications as notif
 import services.imessage as imessage
+from services.atomic_io import atomic_write_text, locked_json_load
 from services.youros_paths import youros_home
 
 logger = logging.getLogger(__name__)
 
 _MYOS_DIR = youros_home()
 REMINDERS_PATH = _MYOS_DIR / "reminders.json"
+_REMINDERS_LOCK = threading.RLock()
 
 # ---------------------------------------------------------------------------
 # Persistence
 # ---------------------------------------------------------------------------
 
 def _load() -> list[dict]:
-    if not REMINDERS_PATH.exists():
-        return []
-    try:
-        return json.loads(REMINDERS_PATH.read_text())
-    except (json.JSONDecodeError, OSError):
-        return []
+    return locked_json_load(
+        REMINDERS_PATH,
+        list,
+        lock=_REMINDERS_LOCK,
+        quarantine_corrupt=True,
+    )
 
 
 def _save(rows: list[dict]) -> None:
-    REMINDERS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    REMINDERS_PATH.write_text(json.dumps(rows, default=str, indent=2))
+    with _REMINDERS_LOCK:
+        atomic_write_text(REMINDERS_PATH, json.dumps(rows, default=str, indent=2))
 
 
 # ---------------------------------------------------------------------------

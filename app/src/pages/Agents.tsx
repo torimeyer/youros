@@ -2651,6 +2651,7 @@ export default function Agents() {
 
   // MCP servers for the Templates tab
   const [mcpServers, setMcpServers] = useState<MCPServer[]>([]);
+  const [mcpSaveError, setMcpSaveError] = useState<string | null>(null);
   const [ostkMcpServers, setOstkMcpServers] = useState<OstkMCPServer[]>([]);
   const [newMcpName, setNewMcpName] = useState('');
   const [newMcpUrl, setNewMcpUrl] = useState('');
@@ -3505,8 +3506,13 @@ export default function Agents() {
   }, [showBrowse]);
 
   const saveMcpServers = (servers: MCPServer[]) => {
+    const previous = mcpServers;
     setMcpServers(servers);
-    api.patch('/settings', { mcp_servers: servers }).catch(() => {});
+    setMcpSaveError(null);
+    api.patch('/settings', { mcp_servers: servers }).catch(() => {
+      setMcpServers(previous);
+      setMcpSaveError('Could not save your tool server changes. Please try again.');
+    });
   };
 
   const handleAddMcpServer = () => {
@@ -5331,6 +5337,18 @@ export default function Agents() {
           )}
 
           {/* Manually added servers */}
+          {mcpSaveError && (
+            <div role="alert" className="mb-3 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+              <span>{mcpSaveError}</span>
+              <button
+                type="button"
+                onClick={() => setMcpSaveError(null)}
+                className="underline hover:no-underline flex-shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {mcpServers.length > 0 && (
             <div className="space-y-2 mb-4">
               {ostkMcpServers.length > 0 && (

@@ -37,15 +37,62 @@ from __future__ import annotations
 import asyncio
 import calendar
 import json
+import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
+from zoneinfo import ZoneInfo
 
-from services.atomic_io import atomic_write_json, atomic_write_text
+from services.atomic_io import atomic_write_json, atomic_write_text, locked_json_load
 from services.youros_paths import youros_home
 
 RECURRING_TASKS_PATH = youros_home() / "recurring_tasks.json"
+
+
+def _resolve_tz(tz: Optional[Union[str, tzinfo]] = None) -> Optional[tzinfo]:
+    """Return an explicit time zone or the Mac's local IANA ZoneInfo.
+
+    Prefers a real ``ZoneInfo`` (so daylight-saving transitions across
+    ``last_spawned_at`` and ``now`` each use their own offset) and falls
+    back to ``datetime.now().astimezone().tzinfo``.
+    """
+    if isinstance(tz, str):
+        return ZoneInfo(tz)
+    if tz is not None:
+        return tz
+
+    env_tz = os.environ.get("TZ", "").strip()
+    if env_tz:
+        candidate = env_tz.lstrip(":")
+        try:
+            return ZoneInfo(candidate)
+        except Exception:
+            pass
+
+    try:
+        localtime = Path("/etc/localtime")
+        if localtime.is_symlink():
+            target = str(localtime.resolve())
+            marker = "zoneinfo/"
+            idx = target.find(marker)
+            if idx != -1:
+                return ZoneInfo(target[idx + len(marker):])
+    except Exception:
+        pass
+
+    return datetime.now().astimezone().tzinfo
+
+
+def _to_local(dt: datetime, tz: Optional[tzinfo]) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=tz) if tz is not None else dt.astimezone()
+    return dt.astimezone(tz) if tz is not None else dt.astimezone()
+
+
+def _local_now(tz: Optional[Union[str, tzinfo]] = None) -> datetime:
+    resolved = _resolve_tz(tz)
+    return datetime.now().astimezone(resolved) if resolved is not None else datetime.now().astimezone()
 
 
 def _utcnow() -> datetime:
@@ -109,13 +156,17 @@ def _effective_day_of_month(day_of_month: int, year: int, month: int) -> int:
     return min(day_of_month, last_day)
 
 
-def _is_rule_due(rule: dict, now: datetime) -> bool:
+def _is_rule_due(
+    rule: dict,
+    now: datetime,
+    tz: Optional[Union[str, tzinfo]] = None,
+) -> bool:
     """Decide whether ``rule`` should spawn a task right now.
 
     A rule is due when:
     1. It is active.
-    2. The current weekday (daily/weekly) or day-of-month (monthly) matches.
-    3. It has not already spawned a task on the current calendar day (UTC).
+    2. The current local weekday (daily/weekly) or day-of-month (monthly) matches.
+    3. It has not already spawned a task on the current local calendar day.
     """
     if not rule.get("active", True):
         return False
@@ -123,22 +174,29 @@ def _is_rule_due(rule: dict, now: datetime) -> bool:
     schedule = rule.get("schedule") or {}
     kind = schedule.get("kind")
 
-    now_utc = now.astimezone(timezone.utc)
-    today = now_utc.date()
+    if tz is not None:
+        target_tz = _resolve_tz(tz)
+    elif isinstance(now.tzinfo, ZoneInfo):
+        target_tz = now.tzinfo
+    else:
+        target_tz = _resolve_tz(None)
+
+    now_local = _to_local(now, target_tz)
+    today = now_local.date()
 
     last_spawned = _parse_iso(rule.get("last_spawned_at"))
-    if last_spawned is not None and last_spawned.astimezone(timezone.utc).date() == today:
-        # Already fired today, don't spawn again.
+    if last_spawned is not None and _to_local(last_spawned, target_tz).date() == today:
+        # Already fired today in local time, don't spawn again.
         return False
 
     if kind in ("daily", "weekly"):
         days = schedule.get("days") or []
-        return now_utc.weekday() in days
+        return now_local.weekday() in days
 
     if kind == "monthly":
         dom = int(schedule.get("day_of_month", 1))
-        effective = _effective_day_of_month(dom, now_utc.year, now_utc.month)
-        return now_utc.day == effective
+        effective = _effective_day_of_month(dom, now_local.year, now_local.month)
+        return now_local.day == effective
 
     return False
 
@@ -152,14 +210,11 @@ class RecurringTasksStore:
             atomic_write_text(RECURRING_TASKS_PATH, "[]")
 
     def list_rules(self) -> list[dict]:
-        self._ensure_exists()
-        try:
-            data = json.loads(RECURRING_TASKS_PATH.read_text())
-        except (json.JSONDecodeError, OSError):
-            return []
-        if not isinstance(data, list):
-            return []
-        return data
+        return locked_json_load(
+            RECURRING_TASKS_PATH,
+            list,
+            quarantine_corrupt=True,
+        )
 
     def _save(self, rules: list[dict]) -> None:
         self._ensure_exists()
@@ -205,9 +260,13 @@ class RecurringTasksStore:
                 self._save(rules)
                 return
 
-    def due_rules(self, now: Optional[datetime] = None) -> list[dict]:
-        now = now or _utcnow()
-        return [r for r in self.list_rules() if _is_rule_due(r, now)]
+    def due_rules(
+        self,
+        now: Optional[datetime] = None,
+        tz: Optional[Union[str, tzinfo]] = None,
+    ) -> list[dict]:
+        now = now or _local_now(tz)
+        return [r for r in self.list_rules() if _is_rule_due(r, now, tz=tz)]
 
 
 recurring_tasks_store = RecurringTasksStore()
@@ -234,11 +293,17 @@ def toggle_rule(rule_id: str) -> Optional[dict]:
     return recurring_tasks_store.toggle_rule(rule_id)
 
 
-def due_rules(now: Optional[datetime] = None) -> list[dict]:
-    return recurring_tasks_store.due_rules(now)
+def due_rules(
+    now: Optional[datetime] = None,
+    tz: Optional[Union[str, tzinfo]] = None,
+) -> list[dict]:
+    return recurring_tasks_store.due_rules(now, tz=tz)
 
 
-async def spawn_due_tasks(now: Optional[datetime] = None) -> list[dict]:
+async def spawn_due_tasks(
+    now: Optional[datetime] = None,
+    tz: Optional[Union[str, tzinfo]] = None,
+) -> list[dict]:
     """Create a fresh ostk task for every rule that is due.
 
     Returns a list of {"rule_id", "title", "ok", "error"} dicts so callers
@@ -248,9 +313,9 @@ async def spawn_due_tasks(now: Optional[datetime] = None) -> list[dict]:
     # the real singleton up front.
     from services.ostk import ostk, OstkError
 
-    now = now or _utcnow()
+    now = now or _local_now(tz)
     results: list[dict] = []
-    for rule in recurring_tasks_store.due_rules(now):
+    for rule in recurring_tasks_store.due_rules(now, tz=tz):
         template = rule.get("task_template") or {}
         title = template.get("title", "").strip()
         if not title:

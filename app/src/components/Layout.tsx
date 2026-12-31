@@ -1,5 +1,6 @@
 import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { ErrorBoundary } from './ErrorBoundary'
 import { Sidebar } from './Sidebar'
 import { UniversalSearch } from './UniversalSearch'
 import GuidedTour from './GuidedTour'
@@ -540,7 +541,9 @@ export function Layout() {
           </div>
           <div className={chatCoversPage ? 'hidden' : 'contents'}>
             {/* A switch starts the open page again, so nothing it had loaded stays on screen. */}
-            <Fragment key={epoch}><Outlet /></Fragment>
+            <ErrorBoundary key={`${epoch}:${location.pathname}`}>
+              <Fragment key={epoch}><Outlet /></Fragment>
+            </ErrorBoundary>
           </div>
         </div>
         <div className={chatCoversPage ? 'hidden' : 'sticky bottom-0 bg-white/95 dark:bg-slate-950/95 backdrop-blur'}>

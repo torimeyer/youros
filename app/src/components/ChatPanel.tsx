@@ -2720,7 +2720,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // before it ever appeared in the next push.
   const seenRunningRef = useRef<Set<string>>(new Set())
 
-  const { connect, disconnect, send, lastMessage: wsLastMessage, isConnected: wsConnected } = useWebSocket('/ws/chat', false, CHAT_SOCKET_OPTIONS)
+  const { connect, reconnect, disconnect, send, lastMessage: wsLastMessage, isConnected: wsConnected } = useWebSocket('/ws/chat', false, CHAT_SOCKET_OPTIONS)
+  const [historySaveError, setHistorySaveError] = useState(false)
   const lastMessage = demoMode ? demoLastMessage : wsLastMessage
   const isConnected = demoMode ? true : wsConnected
   const { confirm, confirmProps } = useConfirm()
@@ -3431,6 +3432,29 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (lastMessage.type === 'memory_remove_failed') {
       useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
       return
+    }
+
+    const applyReplyErrorToBubble = (target: Message, tabId: string): Message => {
+      const errorCategory = (lastMessage as unknown as { category?: string }).category
+      const hasCategory = Boolean(errorCategory)
+      const isUsageLimit = errorCategory === 'usage_limit'
+      const errorContent = hasCategory
+        ? String(lastMessage.data)
+        : `Connection error${lastMessage.data ? `: ${lastMessage.data}` : ''}`
+      if (isUsageLimit) {
+        queuePausedByTabRef.current[tabId] = true
+        setQueuePausedByTab((prev) => ({ ...prev, [tabId]: true }))
+        return {
+          ...target,
+          usageLimitNotice: errorContent,
+          isError: true,
+        }
+      }
+      return {
+        ...target,
+        content: !hasCategory && target.content?.trim() ? `${target.content}\n\n${errorContent}` : errorContent,
+        isError: true,
+      }
     }
 
     const applyModelLabelUpdate = (prev: Message[], routedBubbleId?: string): Message[] => {
@@ -4329,27 +4353,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           // Re-send logic: the Retry button finds the last user message
           // in this tab and replays its content through sendMessage, so
           // the user never has to re-type after a mid-turn socket drop.
-          const errorCategory = (lastMessage as unknown as { category?: string }).category
-          const hasCategory = Boolean(errorCategory)
-          const isUsageLimit = errorCategory === 'usage_limit'
-          const errorContent = hasCategory
-            ? String(lastMessage.data)
-            : `Connection error${lastMessage.data ? `: ${lastMessage.data}` : ''}`
-          if (isUsageLimit) {
-            queuePausedByTabRef.current[targetTabId] = true
-            setQueuePausedByTab((prev) => ({ ...prev, [targetTabId]: true }))
-            updated[idx] = {
-              ...target,
-              usageLimitNotice: errorContent,
-              isError: true,
-            }
-          } else {
-            updated[idx] = {
-              ...target,
-              content: !hasCategory && target.content?.trim() ? `${target.content}\n\n${errorContent}` : errorContent,
-              isError: true,
-            }
-          }
+          updated[idx] = applyReplyErrorToBubble(target, targetTabId)
         }
         return updated
       })
@@ -4769,13 +4773,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           const targetIdx = findBubbleIndexForTab(updated, targetTabId, errorModel)
           const target = updated[targetIdx]
           if (target && target.role === 'assistant') {
-            const hasCategory = Boolean(
-              (lastMessage as unknown as { category?: string }).category
-            )
-            const errorContent = hasCategory
-              ? String(lastMessage.data)
-              : `Connection error${lastMessage.data ? `: ${lastMessage.data}` : ''}`
-            updated[targetIdx] = { ...target, content: errorContent, isError: true }
+            updated[targetIdx] = applyReplyErrorToBubble(target, targetTabId)
           }
           return updated
         })
@@ -5101,18 +5099,31 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // so it survives cache clears and device switches. We only start writing to
   // the server after the initial hydrate succeeds so we never overwrite
   // server state with stale local state.
+  const lastCachedShapeRef = useRef<{ tabId: string; count: number }>({ tabId: '', count: 0 })
   useEffect(() => {
     if (isDemoMode()) return
     const origin = getActiveChatCacheOrigin()
     if (!origin) return
-    try {
-      const toSave = messages.map(stripMessageImages)
-      const cacheKey = getChatCacheKeyForOrigin(origin)
-      safeChatLsSet(cacheKey, JSON.stringify({ origin, tabId: activeTabId, messages: toSave }))
-    } catch {
-      /* quota exceeded, skip */
+    const writeCache = () => {
+      try {
+        const toSave = messages.map(stripMessageImages)
+        const cacheKey = getChatCacheKeyForOrigin(origin)
+        safeChatLsSet(cacheKey, JSON.stringify({ origin, tabId: activeTabId, messages: toSave }))
+        lastCachedShapeRef.current = { tabId: activeTabId, count: messages.length }
+      } catch {
+        /* quota exceeded, skip */
+      }
     }
-  }, [messages, activeTabId])
+    const shapeChanged =
+      lastCachedShapeRef.current.tabId !== activeTabId ||
+      lastCachedShapeRef.current.count !== messages.length
+    if (!isStreaming || shapeChanged) {
+      writeCache()
+      return
+    }
+    const timer = setTimeout(writeCache, 400)
+    return () => clearTimeout(timer)
+  }, [messages, activeTabId, isStreaming])
 
   useEffect(() => {
     if (!historyHydrated || isDemoMode()) return
@@ -5261,6 +5272,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               applyServerHistory(saved, { initial: false })
             }
           } else {
+            setHistorySaveError(false)
             for (const id of savedTabIds) {
               renamedHereRef.current.delete(id)
               archivedHereRef.current.delete(id)
@@ -5269,7 +5281,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           }
         })
         .catch(() => {
-          /* network down, will retry on next change */
+          if (!cancelled) setHistorySaveError(true)
         })
     }, 500)
     return () => {
@@ -5278,7 +5290,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
   }, [tabs, activeTabId, historyHydrated, applyServerHistory])
 
+  const stickToBottomRef = useRef(true)
+
   useEffect(() => {
+    if (!stickToBottomRef.current) return
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
@@ -7474,7 +7489,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       `}</style>
       <div className="chat-work flex flex-1 min-h-0 flex-col">
       <div ref={chatWorkInnerRef} className="chat-work-inner flex flex-1 min-h-0 flex-col">
-      <div className="chat-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 lg:px-10 py-5 space-y-5">
+      <div
+        className="chat-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 lg:px-10 py-5 space-y-5"
+        onScroll={(e) => {
+          const el = e.currentTarget
+          const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+          stickToBottomRef.current = distanceFromBottom < 80
+        }}
+      >
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center py-12 px-6">
             <Icon name="chat" className="text-5xl text-slate-700 dark:text-slate-400 mb-3" />
@@ -7804,15 +7826,27 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                           </div>
                         )}
                         {msg.isError && !msg.usageLimitNotice && globalIdx === messages.length - 1 && (
-                          <button
-                            type="button"
-                            data-testid="retry-last-turn"
-                            onClick={retryLastTurn}
-                            className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-700 dark:text-blue-200 text-xs font-medium transition-colors"
-                          >
-                            <Icon name="refresh" className="text-sm" />
-                            Retry
-                          </button>
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="retry-last-turn"
+                              onClick={retryLastTurn}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-700 dark:text-blue-200 text-xs font-medium transition-colors"
+                            >
+                              <Icon name="refresh" className="text-sm" />
+                              Retry
+                            </button>
+                            {!isConnected && (
+                              <button
+                                type="button"
+                                data-testid="reconnect-chat-btn"
+                                onClick={() => (reconnect ?? connect)()}
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-200/80 hover:bg-slate-300/80 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors"
+                              >
+                                Reconnect
+                              </button>
+                            )}
+                          </div>
                         )}
                         {isLast && reconnecting && isStreaming && (
                           <p role="status" data-testid="chat-reconnecting" className="mt-1 text-xs text-slate-600 dark:text-slate-300">
@@ -8189,6 +8223,24 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               ? `${trackedAgents[0].name} is running`
               : `${trackedAgents.length} agents running`}
           </span>
+        </div>
+      )}
+
+      {historySaveError && (
+        <div
+          role="status"
+          data-testid="chat-history-save-error"
+          className="mx-3 mt-2 mb-1 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <span>Could not save chat history right now. Your messages are still here.</span>
+          <button
+            type="button"
+            onClick={() => setHistorySaveError(false)}
+            aria-label="Dismiss save warning"
+            className="text-amber-700 dark:text-amber-300 hover:opacity-80 cursor-pointer"
+          >
+            <Icon name="close" className="text-xs" />
+          </button>
         </div>
       )}
 

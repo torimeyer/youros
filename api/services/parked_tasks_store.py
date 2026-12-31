@@ -12,9 +12,10 @@ import json
 import subprocess
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields as dataclass_fields
 from pathlib import Path
 from typing import Any, Callable, Optional
+from services.atomic_io import atomic_write_json
 from services.youros_paths import youros_home
 
 _PARKED_FILE = youros_home() / "parked_tasks.json"
@@ -46,18 +47,29 @@ class ParkedTask:
     folder: str = ""             # monitor: project folder it was approved for
 
 
+_PARKED_TASK_FIELDS: frozenset[str] = frozenset(f.name for f in dataclass_fields(ParkedTask))
+
+
 class ParkedTasksStore:
     def __init__(self) -> None:
         self._tasks: dict[str, ParkedTask] = {}
         self._bg: set[asyncio.Task] = set()
+        self._running: dict[str, asyncio.Task] = {}
+        self._tab_ws_send: dict[str, Callable] = {}
+        self._last_ws_send: Optional[Callable] = None
         self._load()
 
     # ---- context ----
 
-    def set_context(self, tab_id: str, ws_send: Callable) -> None:
+    def set_context(self, tab_id: str, ws_send: Optional[Callable]) -> None:
         """Call from agent_anthropic before the tool-execution loop."""
         _ctx_tab_id.set(tab_id)
         _ctx_ws_send.set(ws_send)
+        if ws_send is not None:
+            if tab_id:
+                self._tab_ws_send[tab_id] = ws_send
+            self._last_ws_send = ws_send
+        self.resume_active()
 
     def ctx_tab_id(self) -> str:
         return _ctx_tab_id.get()
@@ -77,9 +89,13 @@ class ParkedTasksStore:
             return None
         t.cancelled = True
         self._persist()
+        running = self._running.pop(task_id, None)
+        if running is not None and not running.done():
+            running.cancel()
         return t
 
     def get_active(self) -> list[ParkedTask]:
+        self.resume_active()
         return [t for t in self._tasks.values() if not t.cancelled]
 
     def get(self, task_id: str) -> Optional[ParkedTask]:
@@ -87,19 +103,65 @@ class ParkedTasksStore:
 
     # ---- background timers ----
 
-    def schedule_wakeup_timer(self, task: ParkedTask, ws_send: Callable) -> None:
+    def _track_bg(self, task_id: str, bg: asyncio.Task) -> None:
+        self._bg.add(bg)
+        self._running[task_id] = bg
+
+        def _cleanup(done_task: asyncio.Task) -> None:
+            self._bg.discard(done_task)
+            if self._running.get(task_id) is done_task:
+                self._running.pop(task_id, None)
+
+        bg.add_done_callback(_cleanup)
+
+    def schedule_wakeup_timer(
+        self, task: ParkedTask, ws_send: Optional[Callable] = None
+    ) -> None:
+        existing = self._running.get(task.id)
+        if existing is not None and not existing.done():
+            return
         delay = max(0.0, (task.wakeup_at or 0) - time.time())
         bg = asyncio.create_task(self._fire_wakeup(delay, task, ws_send))
-        self._bg.add(bg)
-        bg.add_done_callback(self._bg.discard)
+        self._track_bg(task.id, bg)
 
-    def schedule_monitor_timer(self, task: ParkedTask, ws_send: Callable) -> None:
+    def schedule_monitor_timer(
+        self, task: ParkedTask, ws_send: Optional[Callable] = None
+    ) -> None:
+        existing = self._running.get(task.id)
+        if existing is not None and not existing.done():
+            return
         bg = asyncio.create_task(self._run_monitor(task, ws_send))
-        self._bg.add(bg)
-        bg.add_done_callback(self._bg.discard)
+        self._track_bg(task.id, bg)
+
+    def resume_active(self, ws_send: Optional[Callable] = None) -> list[str]:
+        """Start background runners for any active persisted tasks not yet running."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return []
+
+        started: list[str] = []
+        for task in list(self._tasks.values()):
+            if task.cancelled:
+                continue
+            existing = self._running.get(task.id)
+            if existing is not None and not existing.done():
+                continue
+            target_ws = (
+                ws_send
+                or (self._tab_ws_send.get(task.tab_id) if task.tab_id else None)
+                or self._last_ws_send
+            )
+            if task.kind == "monitor":
+                self.schedule_monitor_timer(task, target_ws)
+                started.append(task.id)
+            elif task.kind == "schedule":
+                self.schedule_wakeup_timer(task, target_ws)
+                started.append(task.id)
+        return started
 
     async def _fire_wakeup(
-        self, delay: float, task: ParkedTask, ws_send: Callable
+        self, delay: float, task: ParkedTask, ws_send: Optional[Callable] = None
     ) -> None:
         await asyncio.sleep(delay)
         t = self._tasks.get(task.id)
@@ -110,10 +172,17 @@ class ParkedTasksStore:
         resume = f"I'm back — the '{task.label}' timer fired. Ready to continue."
         await self._emit_resume(ws_send, task, resume)
 
-    async def _run_monitor(self, task: ParkedTask, ws_send: Callable) -> None:
+    async def _run_monitor(
+        self, task: ParkedTask, ws_send: Optional[Callable] = None
+    ) -> None:
         """Run the command and watch stdout for the pattern (or timeout)."""
-        deadline = time.time() + task.timeout_s
+        t = self._tasks.get(task.id)
+        if not t or t.cancelled:
+            return
+        base_ts = task.created_at if task.created_at and task.created_at > 0 else time.time()
+        deadline = base_ts + task.timeout_s
         matched_line: Optional[str] = None
+        proc = None
         try:
             proc = await asyncio.create_subprocess_shell(
                 task.command or "true",
@@ -146,6 +215,13 @@ class ParkedTasksStore:
                 proc.kill()
             except Exception:
                 pass
+        except asyncio.CancelledError:
+            if proc is not None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            raise
         except Exception:
             pass
         t = self._tasks.get(task.id)
@@ -159,12 +235,18 @@ class ParkedTasksStore:
             resume = f"Monitor for '{task.label}' timed out after {int(task.timeout_s)}s. Ready to continue."
         await self._emit_resume(ws_send, task, resume)
 
-    @staticmethod
     async def _emit_resume(
-        ws_send: Callable, task: ParkedTask, resume_text: str
+        self, ws_send: Optional[Callable], task: ParkedTask, resume_text: str
     ) -> None:
+        sender = (
+            ws_send
+            or (self._tab_ws_send.get(task.tab_id) if task.tab_id else None)
+            or self._last_ws_send
+        )
+        if sender is None:
+            return
         try:
-            await ws_send({
+            await sender({
                 "type": "task_resumed",
                 "data": {
                     "id": task.id,
@@ -174,12 +256,12 @@ class ParkedTasksStore:
                 "tab_id": task.tab_id,
             })
             # Inject the resume text as a chat message so the user sees it.
-            await ws_send({
+            await sender({
                 "type": "token",
                 "data": resume_text,
                 "tab_id": task.tab_id,
             })
-            await ws_send({"type": "done", "tab_id": task.tab_id})
+            await sender({"type": "done", "tab_id": task.tab_id})
         except Exception:
             pass
 
@@ -187,21 +269,28 @@ class ParkedTasksStore:
 
     def _persist(self) -> None:
         try:
-            _PARKED_FILE.parent.mkdir(parents=True, exist_ok=True)
             active = [asdict(t) for t in self._tasks.values() if not t.cancelled]
-            _PARKED_FILE.write_text(json.dumps(active, indent=2))
+            atomic_write_json(_PARKED_FILE, active)
         except Exception:
             pass
 
     def _load(self) -> None:
         try:
             if _PARKED_FILE.exists():
-                for item in json.loads(_PARKED_FILE.read_text()):
-                    t = ParkedTask(**item)
-                    if not t.cancelled:
-                        self._tasks[t.id] = t
+                raw = json.loads(_PARKED_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    for item in raw:
+                        if not isinstance(item, dict):
+                            continue
+                        filtered = {
+                            k: v for k, v in item.items() if k in _PARKED_TASK_FIELDS
+                        }
+                        t = ParkedTask(**filtered)
+                        if not t.cancelled:
+                            self._tasks[t.id] = t
         except Exception:
             pass
+        self.resume_active()
 
 
 parked_tasks_store = ParkedTasksStore()

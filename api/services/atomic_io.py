@@ -231,7 +231,8 @@ def quarantine_corrupt_file(path: Union[str, Path]) -> Optional[Path]:
     """Move a corrupt JSON file aside to ``<name>.corrupt.<ts_ms>`` safely.
 
     Returns the quarantine destination Path when moved, or None when the
-    source does not exist or could not be renamed.
+    source does not exist. Raises ``OSError`` if the file exists but cannot
+    be renamed aside so callers stop instead of overwriting damaged data.
     """
     p = Path(path)
     if not p.exists():
@@ -247,7 +248,8 @@ def quarantine_corrupt_file(path: Union[str, Path]) -> Optional[Path]:
         logger.warning("Quarantined corrupt JSON store %s to %s", p, dest)
         return dest
     except OSError:
-        return None
+        logger.error("Failed to quarantine corrupt JSON store %s to %s", p, dest)
+        raise
 
 
 def _build_default(default_factory: Union[Callable[[], Any], Any]) -> Any:
@@ -266,8 +268,11 @@ def locked_json_load(
 
     Quarantines ONLY on ``json.JSONDecodeError`` or when ``default_factory``
     produces a ``dict`` / ``list`` and the decoded root JSON value has a
-    different type. Never quarantines on ``FileNotFoundError`` or transient
-    ``OSError`` / ``PermissionError``.
+    different type. Returns the default only when the file does not exist
+    (``FileNotFoundError``) or after a corrupt file has been quarantined.
+    Raises ``OSError`` / ``PermissionError`` if the file cannot be read or
+    cannot be moved during quarantine so callers do not silently overwrite
+    existing data with an empty default.
     """
     guard = lock if lock is not None else contextlib.nullcontext()
     p = Path(path)
@@ -275,8 +280,6 @@ def locked_json_load(
         try:
             raw_text = p.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return _build_default(default_factory)
-        except OSError:
             return _build_default(default_factory)
 
         try:
