@@ -16,7 +16,7 @@ interface PillDisplay {
   title: string
 }
 
-const MISSING_MARK = '\u2014'
+const MISSING_MARK = '--'
 
 export function formatHeaderUsagePill(
   limits: ProviderModelLimits | null | undefined,
@@ -38,11 +38,15 @@ export function formatHeaderUsagePill(
     if (fiveHit && sevenHit) {
       parts.push('Limit hit')
       labelParts.push('5-hour and 7-day usage limits reached')
-      const resetEpoch = five?.resets_at_epoch ?? seven?.resets_at_epoch ?? null
-      const reset = formatCountdownUntil(resetEpoch, nowMs)
-      if (reset) {
-        parts.push(reset)
-        labelParts.push(reset)
+      const fiveReset = formatCountdownUntil(five?.resets_at_epoch ?? null, nowMs)
+      const sevenReset = formatCountdownUntil(seven?.resets_at_epoch ?? null, nowMs)
+      if (fiveReset) {
+        parts.push(`5h ${fiveReset}`)
+        labelParts.push(`5-hour ${fiveReset}`)
+      }
+      if (sevenReset) {
+        parts.push(`7d ${sevenReset}`)
+        labelParts.push(`7-day ${sevenReset}`)
       }
     } else if (fiveHit) {
       parts.push('5h limit hit')

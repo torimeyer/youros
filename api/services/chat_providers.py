@@ -388,6 +388,26 @@ _GEMINI_QUOTA_HINTS = (
     "too many requests",
 )
 
+_USAGE_LIMIT_ERROR_HINTS = (
+    "usage_limit",
+    "usage limit",
+    "quota_exceeded",
+    "quota exceeded",
+    "rate_limit",
+    "rate limit",
+    "too many requests",
+    "resource_exhausted",
+    "resource has been exhausted",
+)
+
+
+def _is_usage_limit_error_text(text: str) -> bool:
+    """Return True when a provider error message indicates a usage/quota/rate limit."""
+    low = (text or "").lower()
+    if any(hint in low for hint in _USAGE_LIMIT_ERROR_HINTS):
+        return True
+    return bool(re.search(r"\b429\b", low))
+
 
 # Signals that the requested Gemini model itself is gone or wrong.
 # Google returns a 404 NotFound with ``is no longer available`` when a
@@ -4361,8 +4381,11 @@ class ChatService:
                 raise
 
             friendly = _friendly_gemini_error(error_text)
+            payload: dict[str, Any] = {"type": "error", "data": friendly}
+            if _is_usage_limit_error_text(error_text):
+                payload["category"] = "quota_exceeded"
             try:
-                await websocket.send_json({"type": "error", "data": friendly})
+                await websocket.send_json(payload)
             except Exception:
                 pass
 
@@ -4426,7 +4449,11 @@ class ChatService:
                     _pts.set_context(prev_tab, prev_ws_send)
             return await codex_provider.stream_chat(messages, websocket, **codex_kwargs)
         except codex_provider.CodexError as e:
-            await websocket.send_json({"type": "error", "data": str(e)})
+            err_text = str(e)
+            payload: dict[str, Any] = {"type": "error", "data": err_text}
+            if _is_usage_limit_error_text(err_text):
+                payload["category"] = "usage_limit"
+            await websocket.send_json(payload)
             return ""
 
     @staticmethod
@@ -5180,8 +5207,11 @@ class ChatService:
         except Exception as e:
             error_text = str(e)
             friendly = _friendly_gemini_error(error_text)
+            payload: dict[str, Any] = {"type": "error", "data": friendly}
+            if _is_usage_limit_error_text(error_text):
+                payload["category"] = "quota_exceeded"
             try:
-                await websocket.send_json({"type": "error", "data": friendly})
+                await websocket.send_json(payload)
             except Exception:
                 pass  # socket already closed; client will show its own disconnect message
 

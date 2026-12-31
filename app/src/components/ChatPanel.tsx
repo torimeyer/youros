@@ -1791,6 +1791,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const [queuePausedByTab, setQueuePausedByTab] = useState<Record<string, boolean>>({})
   const queuePausedByTabRef = useRef<Record<string, boolean>>({})
   const awaitingStopForSendNowRef = useRef<Record<string, boolean>>({})
+  const providerPillsRef = useRef<HTMLDivElement | null>(null)
+  const modelPickerContainerRef = useRef<HTMLDivElement | null>(null)
   // Chats whose reply is still being written while this device is offline.
   const [reconnecting, setReconnecting] = useState(false)
 
@@ -1859,7 +1861,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const autoRetriedReplyIdsRef = useRef<Set<string>>(new Set())
 
   const setTabStreaming = useCallback((tabId: string, value: boolean) => {
-    if (!value && !queuedByTabRef.current[tabId]) delete replyIdByTabRef.current[tabId]
+    if (!value) {
+      delete awaitingStopForSendNowRef.current[tabId]
+      if (!queuedByTabRef.current[tabId]) delete replyIdByTabRef.current[tabId]
+    }
     setStreamingByTab(prev => {
       if (Boolean(prev[tabId]) === value) return prev
       if (!value) {
@@ -2943,6 +2948,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     clearRejoinTimer(tabId)
     clearBubbleTrackingForTab(tabId)
     delete pendingOutgoingPayloadRef.current[tabId]
+    delete awaitingStopForSendNowRef.current[tabId]
     setTabStreaming(tabId, false)
     setTabQueued(tabId, false)
     setTabAwaitingServer(tabId, false)
@@ -3377,7 +3383,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
     // As soon as any real server output arrives for this reply, clear the
     // stored outgoing payload so it can never be auto-resent on a later drop.
-    if (targetTabId && lastMessage.type === 'done') {
+    if (
+      targetTabId &&
+      (lastMessage.type === 'done' ||
+        lastMessage.type === 'error' ||
+        lastMessage.type === 'stopped' ||
+        lastMessage.type === 'cancelled' ||
+        (lastMessage as unknown as { cancelled?: boolean }).cancelled === true)
+    ) {
       delete awaitingStopForSendNowRef.current[targetTabId]
     }
     if (
@@ -3437,7 +3450,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const applyReplyErrorToBubble = (target: Message, tabId: string): Message => {
       const errorCategory = (lastMessage as unknown as { category?: string }).category
       const hasCategory = Boolean(errorCategory)
-      const isUsageLimit = errorCategory === 'usage_limit'
+      const isUsageLimit =
+        errorCategory === 'usage_limit' ||
+        errorCategory === 'quota_exceeded' ||
+        errorCategory === 'rate_limit'
       const errorContent = hasCategory
         ? String(lastMessage.data)
         : `Connection error${lastMessage.data ? `: ${lastMessage.data}` : ''}`
@@ -4327,6 +4343,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         Array.from(tabBubbleMap.keys()).some(m => m !== errorModel)
 
       if (!hasOtherModelStreaming) {
+        delete awaitingStopForSendNowRef.current[targetTabId]
         setTabStreaming(targetTabId, false)
         setTabQueued(targetTabId, false)
         setTabAwaitingServer(targetTabId, false)
@@ -4901,9 +4918,21 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     turnInFlightRef.current = false
     const queue = turnQueuesRef.current[activeTabId] ?? []
     if (editingQueuedId && queue[0]?.id === editingQueuedId) return
-    const next = queue.shift()
-    setQueuedMessages([...queue])  // UAT item 11: reflect drain
-    if (next !== undefined) sendMessageRef.current(next.text, { queued: next })
+    const next = queue[0]
+    if (next === undefined) return
+    let accepted = false
+    try {
+      accepted = Boolean(sendMessageRef.current(next.text, { queued: next }))
+    } catch {
+      accepted = false
+    }
+    if (accepted) {
+      const idx = queue.indexOf(next)
+      if (idx !== -1) queue.splice(idx, 1)
+      setQueuedMessages([...queue])  // UAT item 11: reflect drain
+    } else {
+      turnInFlightRef.current = false
+    }
   }, [isStreaming, placeholderAwaitingServer, activeTabId, queuePausedByTab, editingQueuedId])
 
   // Hydrate chat history from the server on first mount. The server is
@@ -4953,6 +4982,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   useEffect(() => {
     const wasConnected = prevConnectedRef.current
     prevConnectedRef.current = isConnected
+    if (wasConnected && !isConnected) {
+      awaitingStopForSendNowRef.current = {}
+    }
     if (!wasConnected && isConnected) {
       syncHistoryFromServer()
     }
@@ -5983,7 +6015,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       assistantMessageId: assistantMessage.id,
       payload: outgoingPayload,
     }
-    send(outgoingPayload)
+    try {
+      send(outgoingPayload)
+    } catch {
+      delete pendingOutgoingPayloadRef.current[activeTabId]
+      delete replyIdByTabRef.current[activeTabId]
+      turnInFlightRef.current = false
+      setTabAwaitingServer(activeTabId, false)
+      return false
+    }
     return true
   }
 
@@ -6069,7 +6109,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         if (activeTabIdRef.current === chatId) {
           sendMessageRef.current(text, { note, followUpOf: id })
         } else {
-          ;(turnQueuesRef.current[chatId] ??= []).push({ text, images: [], attachment: null, note, followUpOf: id })
+          ;(turnQueuesRef.current[chatId] ??= []).push({ id: genId(), text, images: [], attachment: null, note, followUpOf: id })
         }
         return
       }
@@ -6349,6 +6389,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       ...pending.options,
       skipConsentCheck: true,
     })
+    if (sent && pending.options?.queued?.id) {
+      const queue = turnQueuesRef.current[activeTabId] ?? []
+      const idx = queue.findIndex((item) => item.id === pending.options?.queued?.id)
+      if (idx !== -1) {
+        queue.splice(idx, 1)
+        setQueuedMessages([...queue])
+      }
+    }
     if (sent && pending.fromComposer) {
       setInputForActiveTab('')
     }
@@ -6393,6 +6441,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     clearRejoinTimer(tabId)
     clearBubbleTrackingForTab(tabId)
     delete pendingOutgoingPayloadRef.current[tabId]
+    delete awaitingStopForSendNowRef.current[tabId]
     if (isDemoMode()) {
       demoTurnCancelRef.current?.()
       demoTurnCancelRef.current = null
@@ -6481,15 +6530,33 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setQueuedMessages([...queue])
     }
     if (!isStreaming && !placeholderAwaitingServer) {
-      const next = queue.shift()
-      setQueuedMessages([...queue])
-      if (next !== undefined) sendMessageRef.current(next.text, { queued: next })
+      const next = queue[0]
+      if (next !== undefined) {
+        let accepted = false
+        try {
+          accepted = Boolean(sendMessageRef.current(next.text, { queued: next }))
+        } catch {
+          accepted = false
+        }
+        if (accepted) {
+          const currentIdx = queue.indexOf(next)
+          if (currentIdx !== -1) queue.splice(currentIdx, 1)
+          setQueuedMessages([...queue])
+        } else {
+          turnInFlightRef.current = false
+        }
+      }
       return
     }
     if (awaitingStopForSendNowRef.current[activeTabId]) return
+    if (!isConnected) return
     awaitingStopForSendNowRef.current[activeTabId] = true
     const replyId = replyIdByTabRef.current[activeTabId]
-    send({ type: 'cancel', tab_id: activeTabId, ...(replyId ? { assistant_message_id: replyId } : {}) })
+    try {
+      send({ type: 'cancel', tab_id: activeTabId, ...(replyId ? { assistant_message_id: replyId } : {}) })
+    } catch {
+      delete awaitingStopForSendNowRef.current[activeTabId]
+    }
   }
 
   // →1593: Ask the active running agent what it's currently doing.
@@ -7582,7 +7649,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             inBroadcastColumn: boolean = false,
           ) => {
             const msgImages = getMessageImages(msg)
-            const isEmpty = !msg.content?.trim() && !msg.toolCalls?.length && !msg.gifUrl && msgImages.length === 0 && !msg.prReview
+            const isEmpty = !msg.content?.trim() && !msg.toolCalls?.length && !msg.gifUrl && msgImages.length === 0 && !msg.prReview && !msg.usageLimitNotice
             if (isEmpty && msg.role === 'assistant' && multiAiStatus && globalIdx === messages.length - 1) return null
             // Suppress empty assistant bubbles once both streaming flags are clear.
             // isStreaming=false means the stream ended; placeholderAwaitingServer=false
@@ -7807,10 +7874,22 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const nextModel = defaultChatModel === 'claude' ? 'gemini' : 'claude'
-                                  delete queuePausedByTabRef.current[activeTabId]
-                                  setQueuePausedByTab((prev) => ({ ...prev, [activeTabId]: false }))
-                                  setDefaultChatModel(nextModel)
+                                  const trigger = modelPickerContainerRef.current?.querySelector<HTMLButtonElement>(
+                                    '[data-testid="chat-model-picker-trigger"]',
+                                  )
+                                  if (trigger) {
+                                    trigger.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                                    trigger.focus()
+                                    if (trigger.getAttribute('aria-expanded') !== 'true') {
+                                      trigger.click()
+                                    }
+                                    return
+                                  }
+                                  const altPill = providerPillsRef.current?.querySelector<HTMLButtonElement>(
+                                    `button[data-testid^="chat-pill-"]:not([data-testid="chat-pill-${defaultChatModel}"])`,
+                                  )
+                                  altPill?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                                  altPill?.focus()
                                 }}
                                 className="inline-flex items-center gap-1 rounded-md border border-amber-600/40 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                               >
@@ -8326,7 +8405,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         {/* NEEDLE: removed gray box container around input */}
         <div className="flex flex-col gap-1.5">
           {/* Row 1: provider selector pills + memory pill */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div ref={providerPillsRef} className="flex flex-wrap items-center gap-1.5">
             {chatModels.filter((m) => m.key !== 'codex' || m.state !== 'not_installed').map((m) => {
               const pill = 'shrink-0 px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105'
               const idle = 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-white'
@@ -8395,8 +8474,21 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           {queuedMessages.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 mb-2" data-testid="chat-queued-messages">
               <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Queued ({queuedMessages.length}):
+                Queued ({queuedMessages.length}){queuePausedByTab[activeTabId] ? ' (paused)' : ''}:
               </span>
+              {queuePausedByTab[activeTabId] && (
+                <button
+                  type="button"
+                  data-testid="resume-queued-messages"
+                  onClick={() => {
+                    delete queuePausedByTabRef.current[activeTabId]
+                    setQueuePausedByTab((prev) => ({ ...prev, [activeTabId]: false }))
+                  }}
+                  className="px-2 py-0.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-[11px] font-medium cursor-pointer"
+                >
+                  Resume queue
+                </button>
+              )}
               {queuedMessages.map((m, i) => {
                 const entryId = m.id ?? `queued-${i}`
                 const isEditing = editingQueuedId === entryId
@@ -8630,7 +8722,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   </button>
                 )}
               </div>
-              <div className="ml-auto flex items-center gap-1.5 min-w-0 max-w-full">
+              <div ref={modelPickerContainerRef} className="ml-auto flex items-center gap-1.5 min-w-0 max-w-full">
                 <ChatModelPicker
                   provider={defaultChatModel}
                   hidden={sideBySideEnabled}

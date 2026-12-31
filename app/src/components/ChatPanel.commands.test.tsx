@@ -320,7 +320,7 @@ it('shows missing usage, preserves partial text and holds the queue on a provide
       { window_key: 'seven_day', used_percent: 57, status: 'ok' },
     ] } } : {}))
   const { frame } = await start()
-  expect(await screen.findByText('5h \u2014 · 7d 57%')).toBeInTheDocument()
+  expect(await screen.findByText('5h -- · 7d 57%')).toBeInTheDocument()
   ask('First')
   const reply_id = questions().at(-1)!.assistant_message_id
   frame({ type: 'token', tab_id: 'one', reply_id, data: 'Partial reply' })
@@ -330,6 +330,88 @@ it('shows missing usage, preserves partial text and holds the queue on a provide
   expect(screen.getByText('Choose another model')).toBeVisible()
   expect(questions()).toHaveLength(1)
   expect(screen.getByTestId('chat-queued-messages')).toHaveTextContent('Second')
+})
+
+it('ignores duplicate Send now clicks while waiting for stop confirmation', async () => {
+  const { frame } = await start()
+  ask('First')
+  const first = questions().at(-1)!
+  frame({ type: 'token', tab_id: 'one', reply_id: first.assistant_message_id, data: 'Working...' })
+  ask('Second')
+  const sendNowBtn = screen.getByText('Send now')
+  fireEvent.click(sendNowBtn)
+  fireEvent.click(sendNowBtn)
+  const cancels = sent().filter((m) => m.type === 'cancel')
+  expect(cancels).toHaveLength(1)
+  expect(questions()).toHaveLength(1)
+  frame({ type: 'done', tab_id: 'one', reply_id: first.assistant_message_id, cancelled: true })
+  expect(questions()).toHaveLength(2)
+  expect(questions()[1].messages.at(-1)?.content).toBe('Second')
+})
+
+it('clears the Send now waiting flag when stop ends with an error so the queue is never stuck', async () => {
+  const { frame } = await start()
+  ask('First')
+  const first = questions().at(-1)!
+  frame({ type: 'token', tab_id: 'one', reply_id: first.assistant_message_id, data: 'Working...' })
+  ask('Second')
+  fireEvent.click(screen.getByText('Send now'))
+  expect(sent().filter((m) => m.type === 'cancel')).toHaveLength(1)
+  expect(questions()).toHaveLength(1)
+  frame({ type: 'error', tab_id: 'one', reply_id: first.assistant_message_id, data: 'Cancel failed' })
+  expect(questions()).toHaveLength(2)
+  expect(questions()[1].messages.at(-1)?.content).toBe('Second')
+})
+
+it('pauses the queue on quota_exceeded and never silently sends queued messages on Choose another model', async () => {
+  useAppStore.setState({ defaultChatModel: 'claude' })
+  const { frame } = await start()
+  ask('First')
+  const reply_id = questions().at(-1)!.assistant_message_id
+  frame({ type: 'token', tab_id: 'one', reply_id, data: 'Partial answer' })
+  ask('Private follow-up')
+  frame({
+    type: 'error',
+    category: 'quota_exceeded',
+    tab_id: 'one',
+    reply_id,
+    data: 'Quota exceeded right now. Try again later or switch model.',
+  })
+  expect(screen.getByText(/Partial answer/)).toBeVisible()
+  expect(screen.getByTestId('usage-limit-notice')).toBeVisible()
+  expect(screen.getByTestId('chat-queued-messages')).toHaveTextContent('Private follow-up')
+  expect(questions()).toHaveLength(1)
+
+  fireEvent.click(screen.getByText('Choose another model'))
+  expect(useAppStore.getState().defaultChatModel).toBe('claude')
+  expect(questions()).toHaveLength(1)
+  expect(screen.getByTestId('chat-queued-messages')).toHaveTextContent('Private follow-up')
+  expect(screen.getByTestId('chat-model-picker-popover')).toBeVisible()
+
+  // Explicitly choosing another provider still keeps the queue paused until Resume queue is clicked
+  fireEvent.click(screen.getByTestId('chat-pill-gemini'))
+  expect(useAppStore.getState().defaultChatModel).toBe('gemini')
+  expect(questions()).toHaveLength(1)
+
+  // Explicit resume sends the queued message to the chosen provider
+  fireEvent.click(screen.getByTestId('resume-queued-messages'))
+  expect(questions()).toHaveLength(2)
+  expect(questions()[1].messages.at(-1)?.content).toBe('Private follow-up')
+})
+
+it('shows both reset times without em-dashes when both 5h and 7d limits are hit', async () => {
+  const nowSec = Math.floor(Date.now() / 1000)
+  mockGet.mockImplementation((path: string) => Promise.resolve(path === '/chat/history' ? structuredClone(saved)
+    : path === '/usage/model-limits' ? { claude: { quota_windows: [
+      { window_key: 'five_hour', status: 'cooldown_rejected', used_percent: null, resets_at_epoch: nowSec + 1800 },
+      { window_key: 'seven_day', status: 'cooldown_rejected', used_percent: null, resets_at_epoch: nowSec + 172800 },
+    ] } } : {}))
+  await start()
+  const pill = await screen.findByTestId('chat-usage-pill-claude')
+  expect(pill.textContent).toContain('Limit hit')
+  expect(pill.textContent).toContain('5h ')
+  expect(pill.textContent).toContain('7d ')
+  expect(pill.textContent).not.toContain('\u2014')
 })
 
 it('keeps assistant text outside the last roadmap step', async () => {
