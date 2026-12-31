@@ -459,7 +459,16 @@ function reconcileLegacyReplies(messages: Message[]): Message[] {
   })
 }
 
+function removeMessages(tab: ChatTab, removed: Message[]): ChatTab {
+  const deleted = { ...tab.deleted_message_ids }
+  const now = new Date().toISOString()
+  for (const m of removed) if (m.id) deleted[m.id] = now
+  return { ...tab, updatedAt: now, deleted_message_ids: deleted,
+    messages: tab.messages.filter(m => !Object.hasOwn(deleted, m.id)) }
+}
+
 export interface ChatTab {
+  deleted_message_ids?: Record<string, string>
   id: string
   name: string
   messages: Message[]
@@ -605,10 +614,12 @@ function mergeServerHistoryTabs(
     if (srvTab.id in closedTabIds) continue
     seenTabIds.add(srvTab.id)
     const localTab = localById.get(srvTab.id)
+    const deleted = { ...srvTab.deleted_message_ids, ...localTab?.deleted_message_ids }
+    const keep = (m: Message) => !Object.hasOwn(deleted, m.id)
     if (!localTab) {
       merged.push({
         ...srvTab,
-        messages: normalizeMessages(srvTab.messages ?? []),
+        messages: normalizeMessages(srvTab.messages ?? []).filter(keep),
       })
       continue
     }
@@ -639,6 +650,8 @@ function mergeServerHistoryTabs(
       // preserving a server-side custom rename or archive flag unless changed locally.
       merged.push({
         ...localTab,
+        deleted_message_ids: deleted,
+        messages: localTab.messages.filter(keep),
         ...(mergedRevision !== undefined ? { revision: mergedRevision } : {}),
         name: mergedName,
         archived: mergedArchived,
@@ -653,7 +666,8 @@ function mergeServerHistoryTabs(
       name: mergedName,
       archived: mergedArchived,
       updatedAt: useLocalMeta ? localTab.updatedAt : (srvTab.updatedAt ?? localTab.updatedAt),
-      messages: mergedMessages,
+      deleted_message_ids: deleted,
+      messages: mergedMessages.filter(keep),
     })
   }
 
@@ -1417,6 +1431,8 @@ const CHAT_SOCKET_OPTIONS = { repliesSurviveDrops: true }
 
 /** A message typed while a reply is still being written. */
 interface QueuedMessage {
+  retry?: { user: Message; failed: Message }
+  replyTo?: string | null
   text: string
   images: string[]
   attachment: AttachmentFile | null
@@ -5171,6 +5187,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   const pendingArchive = archivedHereRef.current.has(tab.id)
 
                   let nextTab = tab
+                  const remoteDeletes = srv.deleted_message_ids ?? {}
+                  if (Object.keys(remoteDeletes).some(id => !Object.hasOwn(tab.deleted_message_ids ?? {}, id))) {
+                    nextTab = { ...tab, deleted_message_ids: { ...tab.deleted_message_ids, ...remoteDeletes },
+                      messages: tab.messages.filter(m => !Object.hasOwn(remoteDeletes, m.id)) }
+                    changed = true
+                  }
                   if (revBumped) {
                     nextTab = { ...nextTab, revision: nextRev }
                     changed = true
@@ -5438,8 +5460,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setMessages(prev => [...prev, sysMsg])
     },
     clearChat: () => {
-      setMessages([])
-      const currentTab = activeTabIdRef.current
+      const currentTab = activeTabId
+      usedHereRef.current.add(currentTab)
+      if (turnInFlightRef.current || streamingByTabRef.current[currentTab]) handleStopTab(currentTab)
+      setTabs(prev => prev.map(tab => tab.id === currentTab ? removeMessages(tab, tab.messages) : tab))
       setHistoryTrimNoticeByTab(prev => {
         if (!(currentTab in prev)) return prev
         const next = { ...prev }
@@ -5476,7 +5500,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       }
     },
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [])
+  }), [activeTabId, setMessages])
   const allSlashCommands = useMemo(() => {
     const commands = createSlashCommands(commandCtx)
     return isNativeIos() || demoMode
@@ -5590,6 +5614,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   ): boolean => {
     // Only the composer, or a message that waited, carries a picture or file.
     const queued = options?.queued
+    const retry = queued?.retry
     const images = queued ? queued.images : options?.note ? [] : pendingImages
     const attachment = queued ? queued.attachment : options?.note ? null : pendingAttachment
     const note = queued?.note ?? options?.note
@@ -5613,9 +5638,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return true
     }
 
-    if (!text.trim() && images.length === 0 && !attachment) return false
+    if (!text.trim() && images.length === 0 && !attachment && !retry?.user.gifUrl) return false
 
-    const effectiveReplyingToPreview = options?.modelOverride ? null : replyingTo
+    const effectiveReplyingToPreview = options?.modelOverride ? null : queued ? queued.replyTo : replyingTo
     const repliedToPreview = effectiveReplyingToPreview
       ? messages.find(m => m.id === effectiveReplyingToPreview)
       : undefined
@@ -5665,7 +5690,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // If a turn is already in flight, hold this message until done fires.
     if (turnInFlightRef.current) {
       const queue = (turnQueuesRef.current[activeTabId] ??= [])
-      queue.push({ text, images, attachment, note, followUpOf })
+      queue.push(queued ?? { text, images, attachment, note, followUpOf, replyTo: replyingTo })
       setQueuedMessages([...queue])  // UAT item 11: reflect enqueue
       if (!note) {
         setPendingImages([])
@@ -5679,7 +5704,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // Clear the previous-turn cache ratio so a new turn starts fresh.
     setLastCacheRatio(null)
 
-    const effectiveReplyingTo = options?.modelOverride ? null : replyingTo
+    const effectiveReplyingTo = options?.modelOverride ? null : queued ? queued.replyTo : replyingTo
 
     // Determine thread_id for this message. If replying to something that
     // already belongs to a thread, inherit that thread_id. If replying to a
@@ -5706,6 +5731,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       id: userMsgId,
       role: 'user',
       content: msgContent,
+      ...(retry?.user.gifUrl ? { gifUrl: retry.user.gifUrl } : {}),
       replyTo: effectiveReplyingTo || undefined,
       thread_id: replyThreadId,
       imageUrl: images.length === 1 ? images[0] : undefined,
@@ -5743,7 +5769,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const optimisticModelLabel =
       resolveModelDisplayLabel(optimisticProvider, optimisticModelId) ?? undefined
 
-    const updatedMessages = [...messages, userMessage]
+    const baseMessages = retry
+      ? messages.filter(m => m.id !== retry.user.id && m.id !== retry.failed.id)
+      : messages
+    if (retry) setTabs(prev => prev.map(tab => tab.id === activeTabId
+      ? removeMessages(tab, [retry.user, retry.failed]) : tab))
+    const updatedMessages = [...baseMessages, userMessage]
     const assistantMessageId = genId()
     const readyAllModels = effectiveSideBySide && !isDemoMode() ? modelsForAll(chatModels) : []
     const broadcastModels =
@@ -6096,12 +6127,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const userMsg = messages[messages.length - 2]
     if (!userMsg || userMsg.role !== 'user') return
     const text = userMsg.content || ''
-    if (!text.trim()) return
-    // Drop the failed assistant bubble and the original user bubble so
-    // sendMessage does not duplicate them. sendMessage will append a
-    // fresh pair using the same text.
-    setMessages(prev => prev.slice(0, prev.length - 2))
-    sendMessage(text)
+    sendMessage(text, { queued: {
+      text, images: getMessageImages(userMsg), attachment: null,
+      replyTo: userMsg.replyTo, retry: { user: userMsg, failed: lastMsg },
+    } })
   }
 
   const sendGif = (gifUrl: string, options?: { skipConsentCheck?: boolean }) => {
