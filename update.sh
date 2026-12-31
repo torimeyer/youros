@@ -133,9 +133,9 @@ restore_stash_safely() {
     UNTRACKED_IN_STASH=$(git ls-tree -r --name-only "${STASH_REF}^3" 2>/dev/null || true)
     while IFS= read -r -d '' conflict_file; do
         [ -n "$conflict_file" ] || continue
-        git reset -q HEAD -- "$conflict_file" 2>/dev/null || true
+        git reset -q HEAD -- ":(literal)$conflict_file" 2>/dev/null || true
         if git cat-file -e "HEAD:$conflict_file" 2>/dev/null; then
-            git checkout HEAD -- "$conflict_file" 2>/dev/null || true
+            git checkout HEAD -- ":(literal)$conflict_file" 2>/dev/null || true
         else
             rm -f -- "$conflict_file" 2>/dev/null || true
         fi

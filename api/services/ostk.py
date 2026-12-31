@@ -50,14 +50,16 @@ async def _hold_task_store_sync_lock():
     lock once acquired so it is never leaked without an owner.
     """
     global _TASK_STORE_ASYNC_OWNER_THREAD
-    state = {"cancelled": False, "mutex": threading.Lock()}
+    state = {"cancelled": False, "acquired": False, "released": False, "mutex": threading.Lock()}
 
     def _acquire_cancellable() -> bool:
         _TASK_STORE_SYNC_LOCK.acquire()
         with state["mutex"]:
             if state["cancelled"]:
+                state["released"] = True
                 _TASK_STORE_SYNC_LOCK.release()
                 return False
+            state["acquired"] = True
             return True
 
     acquired = False
@@ -66,6 +68,9 @@ async def _hold_task_store_sync_lock():
     except BaseException:
         with state["mutex"]:
             state["cancelled"] = True
+            if state["acquired"] and not state["released"]:
+                state["released"] = True
+                _TASK_STORE_SYNC_LOCK.release()
         raise
     if not acquired:
         raise asyncio.CancelledError()
@@ -74,7 +79,10 @@ async def _hold_task_store_sync_lock():
         yield
     finally:
         _TASK_STORE_ASYNC_OWNER_THREAD = None
-        _TASK_STORE_SYNC_LOCK.release()
+        with state["mutex"]:
+            if not state["released"]:
+                state["released"] = True
+                _TASK_STORE_SYNC_LOCK.release()
 
 PROJECT_DIR = os.environ.get("OSTK_PROJECT_ROOT", str(PROJECT_ROOT))
 OSTK_DIR = _OSTK_DIR

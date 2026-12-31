@@ -455,12 +455,14 @@ it('does not copy a queued message back into the composer when cancelling AI con
   expect(screen.getByTestId('chat-queued-messages')).toHaveTextContent('Queued follow-up')
   expect(screen.getByTestId('chat-input')).toHaveValue('')
 
-  // Switch provider to Gemini (Google not yet consented), then finish the first turn
+  // Switch provider to Gemini and clear Anthropic consent before the first turn finishes:
+  // the queued message must stay bound to Claude (not silently redirected to Gemini),
+  // prompt for Anthropic consent, and cancelling must keep it in the queue without duplicating it into the composer.
   fireEvent.click(screen.getByTestId('chat-pill-gemini'))
+  localStorage.removeItem('youros_ai_consent_anthropic')
   frame({ type: 'done', tab_id: 'one', reply_id: first.assistant_message_id })
 
-  // Queue drain prompts for Google consent; cancelling must keep the item in the queue without duplicating it into the composer
-  expect(screen.getByTestId('ai-provider-consent-prompt')).toHaveTextContent('Google')
+  expect(screen.getByTestId('ai-provider-consent-prompt')).toHaveTextContent('Anthropic')
   fireEvent.click(screen.getByTestId('ai-consent-cancel'))
   expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
   expect(screen.getByTestId('chat-queued-messages')).toHaveTextContent('Queued follow-up')

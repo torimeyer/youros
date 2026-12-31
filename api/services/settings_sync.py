@@ -127,7 +127,8 @@ def _scrub_fragment(fragment: str) -> tuple[str, bool]:
             kept = [
                 (k, v)
                 for k, v in pairs
-                if not _is_secret_settings_key(k) and not _SENSITIVE_QUERY_PARAM_RE.search(k)
+                if not _is_secret_settings_key(k.lstrip("/"))
+                and not _SENSITIVE_QUERY_PARAM_RE.search(k.lstrip("/"))
             ]
             if len(kept) != len(pairs):
                 cleaned = urlencode(kept, doseq=True)

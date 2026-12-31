@@ -520,10 +520,10 @@ public struct BundledPythonBackupRunner: PreUpdateBackupRunning, Sendable {
             res = create_selective_backup(Path(sys.argv[1]), app_version=sys.argv[2])
             print(json.dumps({
                 "snapshot_dir": res["snapshot_dir"],
-                "skipped_oversized": res.get("skipped_oversized", []),
-                "skipped_budget": res.get("skipped_budget", []),
-                "skipped_critical": res.get("skipped_critical", []),
-                "skipped_count": res.get("skipped_count", len(res.get("skipped_oversized", [])) + len(res.get("skipped_budget", []))),
+                "skipped_oversized": res["skipped_oversized"],
+                "skipped_budget": res["skipped_budget"],
+                "skipped_critical": res["skipped_critical"],
+                "skipped_count": res["skipped_count"],
             }))
             """,
             arguments: [yourosHome.path, appVersion]

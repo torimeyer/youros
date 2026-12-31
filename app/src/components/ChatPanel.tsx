@@ -5821,9 +5821,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (turnInFlightRef.current) {
       const queue = (turnQueuesRef.current[activeTabId] ??= [])
       const snapshotFields = {
-        ...(options?.targetProvider !== undefined ? { targetProvider: options.targetProvider } : {}),
-        ...(options?.targetModel !== undefined ? { targetModel: options.targetModel } : {}),
-        ...(options?.effectiveSideBySide !== undefined ? { effectiveSideBySide: options.effectiveSideBySide } : {}),
+        targetProvider: resolvedDefaultModel,
+        ...(previewTargetModel !== undefined ? { targetModel: previewTargetModel } : {}),
+        effectiveSideBySide: effectiveSideBySidePreview,
       }
       const entry = queued
         ? { ...queued, ...snapshotFields, id: queued.id ?? genId() }
@@ -5911,6 +5911,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const optimisticModelLabel =
       resolveModelDisplayLabel(optimisticProvider, optimisticModelId) ?? undefined
 
+    const previousMessagesSnapshot = messages
     const baseMessages = retry
       ? messages.filter(m => m.id !== retry.user.id && m.id !== retry.failed.id)
       : messages
@@ -6089,7 +6090,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       send(outgoingPayload)
     } catch {
       const failedMessageIds = new Set([userMessage.id, ...placeholderMessages.map((m) => m.id)])
-      setMessagesForTab(targetTabId, (prev) => prev.filter((m) => !failedMessageIds.has(m.id)))
+      setMessagesForTab(targetTabId, (prev) =>
+        retry ? previousMessagesSnapshot : prev.filter((m) => !failedMessageIds.has(m.id)),
+      )
       clearBubbleTrackingForTab(targetTabId)
       delete pendingOutgoingPayloadRef.current[targetTabId]
       delete replyIdByTabRef.current[targetTabId]
