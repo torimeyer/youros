@@ -25,6 +25,7 @@ private final class MockCoordinatorCommandRunner: CommandRunning, @unchecked Sen
     var onStartCount: ((Int) -> Void)?
     private var startCalls = 0
     var failFirstBootstrap = false
+    var failAllBootstraps = false
 
     func run(_ arguments: [String]) async throws -> CommandExecutionResult {
         let (result, callbackArg) = lock.withLock { () -> (CommandExecutionResult, (Int, (Int) -> Void)?) in
@@ -40,12 +41,12 @@ private final class MockCoordinatorCommandRunner: CommandRunning, @unchecked Sen
                 if plist.contains("backend") {
                     startCalls += 1
                     let count = startCalls
-                    if failFirstBootstrap && count == 1 {
+                    if failAllBootstraps || (failFirstBootstrap && count == 1) {
                         return (
                             CommandExecutionResult(
                                 command: arguments,
                                 exitCode: 1,
-                                stderr: "bootstrap transient error"
+                                stderr: "bootstrap error"
                             ),
                             nil
                         )
@@ -895,5 +896,103 @@ final class EngineCoordinatorTests: XCTestCase {
         XCTAssertNoThrow(
             try realAuth.verify(identity: fetchedIdentity, nonce: nonce, challenge: challenge)
         )
+    }
+
+    func testBundledPythonBackupRunnerSurfacesSkipsAndFailsOnCriticalSkips() async throws {
+        final class StaticOutputCommandRunner: CommandRunning, @unchecked Sendable {
+            var stdout: String
+            init(stdout: String) { self.stdout = stdout }
+            func run(_ arguments: [String]) async throws -> CommandExecutionResult {
+                CommandExecutionResult(command: arguments, exitCode: 0, stdout: stdout, stderr: "")
+            }
+        }
+
+        let bundle = tempDir.appendingPathComponent("SignedSkips/yourOS.app", isDirectory: true)
+        let snapPath = tempDir.appendingPathComponent("snap-skips", isDirectory: true).path
+
+        // 1. Non-critical skipped files are surfaced in PreUpdateBackupReceipt instead of ignored.
+        let warnJSON = """
+        {"snapshot_dir":"\(snapPath)","skipped_oversized":["files/big.bin"],"skipped_budget":["specs/extra.bin"],"skipped_critical":[],"skipped_count":2}
+        """
+        let warnRunner = BundledPythonBackupRunner(
+            appBundleURL: bundle,
+            commandRunner: StaticOutputCommandRunner(stdout: warnJSON)
+        )
+        let receipt = try await warnRunner.runPreUpdateBackup(
+            previousVersion: "0.1.0",
+            targetVersion: "0.2.0",
+            profile: profile,
+            bundleURL: bundle
+        )
+        XCTAssertEqual(receipt.backupDirectory.path, snapPath)
+        XCTAssertEqual(receipt.skippedOversized, ["files/big.bin"])
+        XCTAssertEqual(receipt.skippedBudget, ["specs/extra.bin"])
+
+        // 2. Skipped critical user data (e.g. primitives.db) fails the backup loudly.
+        let criticalJSON = """
+        {"snapshot_dir":"\(snapPath)","skipped_oversized":["primitives.db"],"skipped_budget":[],"skipped_critical":["primitives.db"],"skipped_count":1}
+        """
+        let criticalRunner = BundledPythonBackupRunner(
+            appBundleURL: bundle,
+            commandRunner: StaticOutputCommandRunner(stdout: criticalJSON)
+        )
+        do {
+            _ = try await criticalRunner.runPreUpdateBackup(
+                previousVersion: "0.1.0",
+                targetVersion: "0.2.0",
+                profile: profile,
+                bundleURL: bundle
+            )
+            XCTFail("Expected criticalFilesSkipped error when primitives.db was skipped")
+        } catch let err as PreUpdateBackupError {
+            XCTAssertEqual(
+                err,
+                .criticalFilesSkipped(
+                    skippedCritical: ["primitives.db"],
+                    skippedOversized: ["primitives.db"],
+                    skippedBudget: []
+                )
+            )
+        }
+    }
+
+    func testBackupFailureAndRestartFailureReportsAccurateError() async throws {
+        let probe = MockEngineProbe(secret: testSecret)
+        let oldIdentity = EngineIdentity(
+            installMethod: "mac_app",
+            version: "0.1.0",
+            apiSchemaVersion: 1,
+            protocolScheme: "http",
+            port: 18765,
+            pid: Int(Darwin.getpid()),
+            instanceId: "inst-old-010"
+        )
+        probe.setOutcome(.yourosIdentity(oldIdentity, scheme: "http"))
+
+        let runner = MockCoordinatorCommandRunner()
+        runner.failAllBootstraps = true
+        let backupRunner = MockPreUpdateBackupRunner()
+        backupRunner.shouldFail = true
+
+        let coordinator = makeCoordinator(
+            appVersion: "0.2.0",
+            probe: probe,
+            runner: runner,
+            backupRunner: backupRunner
+        )
+        await coordinator.bootstrap()
+
+        if case .startupFailed(let summary, _, _) = coordinator.state {
+            XCTAssertTrue(
+                summary.localizedCaseInsensitiveContains("restarting the previous engine also failed"),
+                "Expected accurate restart-failure message, got: \(summary)"
+            )
+            XCTAssertFalse(
+                summary.localizedCaseInsensitiveContains("restarted unchanged"),
+                "Must not falsely claim previous engine restarted unchanged when restart failed: \(summary)"
+            )
+        } else {
+            XCTFail("Expected startupFailed, got \(coordinator.state)")
+        }
     }
 }

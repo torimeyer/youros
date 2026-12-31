@@ -145,6 +145,14 @@ def _is_allowed_restore_rel_path(rel_posix: str) -> bool:
     return False
 
 
+def _is_critical_rel_path(rel_posix: str) -> bool:
+    """Return True if ``rel_posix`` is core user state (top-level DB or allowlisted file)."""
+    if rel_posix in ALLOWLISTED_FILES:
+        return True
+    rel_path = Path(rel_posix)
+    return len(rel_path.parts) == 1 and rel_path.name.endswith(".db")
+
+
 def _sha256_and_size(file_path: Path) -> tuple[str, int]:
     digest = hashlib.sha256()
     total = 0
@@ -355,17 +363,29 @@ def create_selective_backup(
                         }
                         total_bytes += byte_size
 
+        skipped_critical = [
+            rel_posix
+            for rel_posix in (*skipped_oversized, *skipped_budget)
+            if _is_critical_rel_path(rel_posix)
+        ]
+        skipped_count = len(skipped_oversized) + len(skipped_budget)
+
         manifest_payload: dict[str, Any] = {
             "schema_version": MANIFEST_SCHEMA_VERSION,
             "app_version": str(app_version),
             "created_at": created_at,
             "total_bytes": total_bytes,
             "files": manifest_files,
+            "skipped_oversized_count": len(skipped_oversized),
+            "skipped_budget_count": len(skipped_budget),
+            "skipped_count": skipped_count,
         }
         if skipped_oversized:
             manifest_payload["skipped_oversized"] = skipped_oversized
         if skipped_budget:
             manifest_payload["skipped_budget"] = skipped_budget
+        if skipped_critical:
+            manifest_payload["skipped_critical"] = skipped_critical
 
         atomic_write_json(
             staging_dir / MANIFEST_FILENAME,
@@ -389,6 +409,10 @@ def create_selective_backup(
         "files": manifest_files,
         "skipped_oversized": skipped_oversized,
         "skipped_budget": skipped_budget,
+        "skipped_oversized_count": len(skipped_oversized),
+        "skipped_budget_count": len(skipped_budget),
+        "skipped_count": skipped_count,
+        "skipped_critical": skipped_critical,
     }
 
 

@@ -363,17 +363,28 @@ public struct PreUpdateBackupReceipt: Sendable, Equatable {
     public let backupDirectory: URL
     public let previousVersion: String
     public let targetVersion: String
+    public let skippedOversized: [String]
+    public let skippedBudget: [String]
 
-    public init(backupDirectory: URL, previousVersion: String, targetVersion: String) {
+    public init(
+        backupDirectory: URL,
+        previousVersion: String,
+        targetVersion: String,
+        skippedOversized: [String] = [],
+        skippedBudget: [String] = []
+    ) {
         self.backupDirectory = backupDirectory
         self.previousVersion = previousVersion
         self.targetVersion = targetVersion
+        self.skippedOversized = skippedOversized
+        self.skippedBudget = skippedBudget
     }
 }
 
 public enum PreUpdateBackupError: Error, LocalizedError, Sendable, Equatable {
     case pythonRuntimeNotFound(String)
     case backupCommandFailed(exitCode: Int32, stderr: String)
+    case criticalFilesSkipped(skippedCritical: [String], skippedOversized: [String], skippedBudget: [String])
 
     public var errorDescription: String? {
         switch self {
@@ -382,6 +393,9 @@ public enum PreUpdateBackupError: Error, LocalizedError, Sendable, Equatable {
         case .backupCommandFailed(let code, let stderr):
             let cleaned = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return "Pre-update selective backup failed with code \(code): \(cleaned)"
+        case .criticalFilesSkipped(let skippedCritical, _, _):
+            let joined = skippedCritical.joined(separator: ", ")
+            return "Pre-update selective backup skipped critical user data (\(joined)) due to size or budget limits."
         }
     }
 }
@@ -447,6 +461,28 @@ public extension PreUpdateBackupRunning {
 
 /// Invokes bundled Python selective_backup.py for pre-update snapshots and rollbacks.
 public struct BundledPythonBackupRunner: PreUpdateBackupRunning, Sendable {
+    private struct BackupJSONResult: Decodable {
+        let snapshotDir: String
+        let skippedOversized: [String]
+        let skippedBudget: [String]
+        let skippedCritical: [String]
+
+        enum CodingKeys: String, CodingKey {
+            case snapshotDir = "snapshot_dir"
+            case skippedOversized = "skipped_oversized"
+            case skippedBudget = "skipped_budget"
+            case skippedCritical = "skipped_critical"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            snapshotDir = try container.decode(String.self, forKey: .snapshotDir)
+            skippedOversized = try container.decodeIfPresent([String].self, forKey: .skippedOversized) ?? []
+            skippedBudget = try container.decodeIfPresent([String].self, forKey: .skippedBudget) ?? []
+            skippedCritical = try container.decodeIfPresent([String].self, forKey: .skippedCritical) ?? []
+        }
+    }
+
     public let appBundleURL: URL
     public let commandRunner: any CommandRunning
 
@@ -458,20 +494,74 @@ public struct BundledPythonBackupRunner: PreUpdateBackupRunning, Sendable {
         self.commandRunner = commandRunner
     }
 
-    public func createPreUpdateBackup(appVersion: String, yourosHome: URL) async throws -> URL {
+    private func createPreUpdateBackupDetailed(
+        appVersion: String,
+        yourosHome: URL
+    ) async throws -> (snapshotURL: URL, skippedOversized: [String], skippedBudget: [String]) {
         let output = try await runPython(
             yourosHome: yourosHome,
             script: """
-            import sys
+            import json, sys
             from pathlib import Path
             from services.selective_backup import create_selective_backup
             res = create_selective_backup(Path(sys.argv[1]), app_version=sys.argv[2])
-            print(res["snapshot_dir"])
+            print(json.dumps({
+                "snapshot_dir": res["snapshot_dir"],
+                "skipped_oversized": res.get("skipped_oversized", []),
+                "skipped_budget": res.get("skipped_budget", []),
+                "skipped_critical": res.get("skipped_critical", []),
+                "skipped_count": res.get("skipped_count", len(res.get("skipped_oversized", [])) + len(res.get("skipped_budget", []))),
+            }))
             """,
             arguments: [yourosHome.path, appVersion]
         )
-        let path = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return URL(fileURLWithPath: path)
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
+           let parsed = try? JSONDecoder().decode(BackupJSONResult.self, from: data) {
+            if !parsed.skippedCritical.isEmpty {
+                throw PreUpdateBackupError.criticalFilesSkipped(
+                    skippedCritical: parsed.skippedCritical,
+                    skippedOversized: parsed.skippedOversized,
+                    skippedBudget: parsed.skippedBudget
+                )
+            }
+            if !parsed.skippedOversized.isEmpty || !parsed.skippedBudget.isEmpty {
+                let message = "[yourOS] Pre-update backup warning: skipped \(parsed.skippedOversized.count) oversized file(s) (\(parsed.skippedOversized.joined(separator: ", "))) and \(parsed.skippedBudget.count) over-budget file(s) (\(parsed.skippedBudget.joined(separator: ", "))).\n"
+                if let msgData = message.data(using: .utf8) {
+                    FileHandle.standardError.write(msgData)
+                }
+            }
+            return (URL(fileURLWithPath: parsed.snapshotDir), parsed.skippedOversized, parsed.skippedBudget)
+        }
+        return (URL(fileURLWithPath: trimmed), [], [])
+    }
+
+    public func createPreUpdateBackup(appVersion: String, yourosHome: URL) async throws -> URL {
+        let detailed = try await createPreUpdateBackupDetailed(
+            appVersion: appVersion,
+            yourosHome: yourosHome
+        )
+        return detailed.snapshotURL
+    }
+
+    public func runPreUpdateBackup(
+        previousVersion: String,
+        targetVersion: String,
+        profile: RuntimeProfile,
+        bundleURL: URL
+    ) async throws -> PreUpdateBackupReceipt {
+        _ = bundleURL
+        let detailed = try await createPreUpdateBackupDetailed(
+            appVersion: previousVersion,
+            yourosHome: profile.yourosHomeDirectory
+        )
+        return PreUpdateBackupReceipt(
+            backupDirectory: detailed.snapshotURL,
+            previousVersion: previousVersion,
+            targetVersion: targetVersion,
+            skippedOversized: detailed.skippedOversized,
+            skippedBudget: detailed.skippedBudget
+        )
     }
 
     public func restorePreUpdateBackup(snapshotDirectory: URL, yourosHome: URL) async throws {
@@ -1128,17 +1218,27 @@ public final class EngineCoordinator: ObservableObject {
                         bundleURL: bundleURL
                     )
                     lastPreUpdateBackup = backupReceipt
-                } catch {
+                } catch let backupError {
                     // Backup failed after stopping the old engine: start the old version again
                     // using the full start step and leave the trampoline untouched.
-                    try? await launchdController.startEngine()
-                    transition(
-                        to: .startupFailed(
-                            summary: "Pre-update selective backup failed; previous engine was restarted unchanged: \(error.localizedDescription)",
-                            logPath: backendErrorLogPath,
-                            canRepair: true
+                    do {
+                        try await launchdController.startEngine()
+                        transition(
+                            to: .startupFailed(
+                                summary: "Pre-update selective backup failed; previous engine was restarted unchanged: \(backupError.localizedDescription)",
+                                logPath: backendErrorLogPath,
+                                canRepair: true
+                            )
                         )
-                    )
+                    } catch let restartError {
+                        transition(
+                            to: .startupFailed(
+                                summary: "Pre-update selective backup failed (\(backupError.localizedDescription)), and restarting the previous engine also failed: \(restartError.localizedDescription)",
+                                logPath: backendErrorLogPath,
+                                canRepair: true
+                            )
+                        )
+                    }
                     return
                 }
 

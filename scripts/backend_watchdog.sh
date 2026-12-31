@@ -106,6 +106,13 @@ STANDBY_DRAIN_SECONDS="${YOUROS_WATCHDOG_STANDBY_DRAIN:-2}"
 BACKEND_PIDFILE="$STATE_DIR/youros-backend-${BACKEND_PORT}.pid"
 LAUNCHER_LOCK="$STATE_DIR/youros-backend-launcher-${BACKEND_PORT}.lock"
 ENGINE_CMD_PATTERN="${YOUROS_WATCHDOG_ENGINE_CMD_PATTERN:-uvicorn.*main:app}"
+if [ -n "${YOUROS_WATCHDOG_ENGINE_PATH:-}" ]; then
+    ENGINE_EXPECTED_PATH="$(cd "$YOUROS_WATCHDOG_ENGINE_PATH" 2>/dev/null && pwd -P || printf '%s' "$YOUROS_WATCHDOG_ENGINE_PATH")"
+elif [ -f "$SCRIPT_DIR/../api/main.py" ]; then
+    ENGINE_EXPECTED_PATH="$(cd "$SCRIPT_DIR/../api" 2>/dev/null && pwd -P || true)"
+else
+    ENGINE_EXPECTED_PATH=""
+fi
 AGENTS_BUSY_EXTRA_THRESHOLD="${YOUROS_WATCHDOG_AGENTS_BUSY_EXTRA_THRESHOLD:-10}"
 AGENT_STATE_FILE="${YOUROS_WATCHDOG_AGENT_STATE_FILE:-}"
 # Serialises concurrent restart_backend calls across watchdog instances.
@@ -268,14 +275,63 @@ probe_once() {
     [ "$code" = "200" ]
 }
 
+_lsof_bin() {
+    if command -v lsof >/dev/null 2>&1; then
+        command -v lsof
+    elif [ -x /usr/sbin/lsof ]; then
+        echo /usr/sbin/lsof
+    fi
+}
+
 pid_is_youros_engine() {
-    # Returns 0 only if $1 is a live process whose command matches yourOS's engine.
+    # Returns 0 only if $1 is a live process whose command matches yourOS's engine
+    # AND belongs to the expected yourOS backend (expected port and install path
+    # when known), so the watchdog can never SIGKILL an unrelated uvicorn app.
     local pid="$1"
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$pid" 2>/dev/null || return 1
     local cmd
     cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
-    [ -n "$cmd" ] && printf '%s\n' "$cmd" | grep -Eq "$ENGINE_CMD_PATTERN"
+    [ -n "$cmd" ] || return 1
+    printf '%s\n' "$cmd" | grep -Eq "$ENGINE_CMD_PATTERN" || return 1
+
+    # 1. If the command specifies a port, it must match BACKEND_PORT.
+    local cmd_port=""
+    cmd_port=$(printf '%s\n' "$cmd" | sed -nE 's/.*(--port[= ]|-p[= ])([0-9]+).*/\2/p' | head -n 1)
+    if [ -n "$cmd_port" ] && [ "$cmd_port" != "$BACKEND_PORT" ]; then
+        return 1
+    fi
+
+    local lsof_cmd pid_cwd=""
+    lsof_cmd=$(_lsof_bin)
+    if [ -n "$lsof_cmd" ]; then
+        pid_cwd=$("$lsof_cmd" -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1 || true)
+    fi
+
+    # 2. If an expected yourOS engine path is known, verify cmd or cwd belongs to it.
+    if [ -n "$ENGINE_EXPECTED_PATH" ]; then
+        local path_matched=0
+        case "$cmd" in
+            *"$ENGINE_EXPECTED_PATH"*) path_matched=1 ;;
+        esac
+        if [ "$path_matched" = "0" ] && [ -n "$pid_cwd" ]; then
+            case "$pid_cwd" in
+                "$ENGINE_EXPECTED_PATH"|"$ENGINE_EXPECTED_PATH"/*) path_matched=1 ;;
+            esac
+        fi
+        [ "$path_matched" = "1" ] || return 1
+    fi
+
+    # 3. Require positive port ownership: either --port $BACKEND_PORT on the command
+    #    line OR the process is listening on TCP port $BACKEND_PORT.
+    if [ "$cmd_port" = "$BACKEND_PORT" ]; then
+        return 0
+    fi
+    if [ -n "$lsof_cmd" ] && "$lsof_cmd" -a -p "$pid" -iTCP:"$BACKEND_PORT" -sTCP:LISTEN -t 2>/dev/null | grep -qx "$pid"; then
+        return 0
+    fi
+
+    return 1
 }
 
 resolve_agent_state_file() {

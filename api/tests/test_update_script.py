@@ -305,17 +305,170 @@ def test_update_sh_conflicted_stash_restore_never_drops_stash(tmp_path):
     assert _git(repo, "status", "--porcelain") == ""
 
 
-def test_start_sh_auto_update_rolls_back_on_build_failure_and_protects_edits():
-    """start.sh must roll back HEAD if auto-update build/deps fail and never drop local edits."""
-    text = START_SH.read_text(encoding="utf-8")
-    # Must check for local edits before pulling or never clobber dirty tree
-    assert "git status --porcelain" in text, (
-        "start.sh must check for local edits before auto-updating"
+def test_update_sh_rollback_stashes_dirty_working_tree_before_reset(tmp_path):
+    """If install.sh leaves uncommitted tracked/untracked edits before failing, rollback stashes them safely."""
+    repo, _home_dir, v1_sha, _v2_sha, env = _init_fake_update_repo(tmp_path, install_v2_exit=1)
+    # Amend v2 on remote so install.sh dirties the working tree before failing
+    _git(repo, "checkout", "origin/main")
+    dirty_install = (
+        "#!/usr/bin/env bash\n"
+        "echo 'mid-install tracked edit' > notes.txt\n"
+        "echo 'mid-install untracked file' > mid_install_draft.txt\n"
+        "exit 1\n"
     )
-    # Must roll back to $CURRENT when update fails after git pull
-    assert 'git reset' in text and 'CURRENT' in text, (
-        "start.sh must roll back to $CURRENT if auto-update steps fail after git pull"
+    (repo / "install.sh").write_text(dirty_install, encoding="utf-8")
+    (repo / "install.sh").chmod(0o755)
+    _git(repo, "add", "install.sh")
+    _git(repo, "commit", "-m", "v2 dirty failing install")
+    _git(repo, "push", "origin", "HEAD:main", "--force")
+    _git(repo, "checkout", "main")
+    _git(repo, "reset", "--hard", v1_sha)
+
+    # Also include user's pre-update edits to prove both stashes are handled cleanly
+    (repo / "shared.txt").write_text("user pre-update edit\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        ["bash", str(repo / "update.sh")],
+        cwd=str(repo),
+        env=env,
+        input="yy\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
-    assert "Rolled back" in text or "rolled back" in text, (
-        "start.sh must explicitly tell the user when a failed update was rolled back"
+    assert proc.returncode != 0
+    assert _git(repo, "rev-parse", "HEAD") == v1_sha
+    # User's pre-update edit was restored cleanly
+    assert (repo / "shared.txt").read_text(encoding="utf-8") == "user pre-update edit\n"
+    # Mid-install dirty edits were preserved in a safety stash instead of destroyed by git reset --hard
+    stash_list = _git(repo, "stash", "list")
+    assert "youros-rollback-safety-" in stash_list, (
+        f"Expected rollback safety stash in stash list, got:\n{stash_list}\noutput:\n{proc.stdout}\n{proc.stderr}"
     )
+    stash_diff = _git(repo, "stash", "show", "-p", "--include-untracked", "stash@{0}")
+    assert "mid-install tracked edit" in stash_diff
+    assert "mid-install untracked file" in stash_diff
+
+
+def _init_fake_start_repo(tmp_path: Path, *, pip_exit: int = 0, npm_exit: int = 0):
+    """Create a real local git repo + bare remote for executing start.sh auto-update."""
+    remote = tmp_path / "remote.git"
+    repo = tmp_path / "repo"
+    home_dir = tmp_path / "home"
+    fake_bin = tmp_path / "fake_bin"
+    home_dir.mkdir()
+    fake_bin.mkdir()
+
+    _git(tmp_path, "init", "--bare", str(remote))
+    _git(tmp_path, "clone", str(remote), str(repo))
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "checkout", "-B", "main")
+
+    (repo / "api" / ".venv" / "bin").mkdir(parents=True)
+    (repo / "app" / "dist").mkdir(parents=True)
+    shutil.copy2(START_SH, repo / "start.sh")
+    (repo / "start.sh").chmod(0o755)
+    (repo / "api" / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+    (repo / "notes.txt").write_text("v1 notes\n", encoding="utf-8")
+
+    # Fake .venv/bin/activate adds fake_bin to PATH and defines deactivate()
+    activate_script = (
+        f'export PATH="{fake_bin}:$PATH"\n'
+        "deactivate() { return 0; }\n"
+    )
+    (repo / "api" / ".venv" / "bin" / "activate").write_text(activate_script, encoding="utf-8")
+
+    # Fake pip, npm, uvicorn, open
+    npm_marker = tmp_path / "npm_was_called"
+    (fake_bin / "pip").write_text(
+        f"#!/usr/bin/env bash\n"
+        f'if [[ "$*" == *"requirements.txt"* ]]; then exit {pip_exit}; fi\n'
+        f"exit 0\n",
+        encoding="utf-8",
+    )
+    (fake_bin / "pip").chmod(0o755)
+
+    (fake_bin / "npm").write_text(
+        f"#!/usr/bin/env bash\n"
+        f'touch "{npm_marker}"\n'
+        f"exit {npm_exit}\n",
+        encoding="utf-8",
+    )
+    (fake_bin / "npm").chmod(0o755)
+
+    (fake_bin / "uvicorn").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (fake_bin / "uvicorn").chmod(0o755)
+
+    (fake_bin / "open").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (fake_bin / "open").chmod(0o755)
+
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "v1")
+    _git(repo, "push", "-u", "origin", "main")
+    v1_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Create v2 on origin/main
+    (repo / "version.txt").write_text("v2\n", encoding="utf-8")
+    _git(repo, "add", "version.txt")
+    _git(repo, "commit", "-m", "v2")
+    _git(repo, "push", "origin", "main")
+    v2_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Reset local repo back to v1
+    _git(repo, "reset", "--hard", v1_sha)
+
+    env = os.environ.copy()
+    env["HOME"] = str(home_dir)
+    env["YOUROS_HOME"] = str(home_dir / ".youros")
+    env["PATH"] = f"{fake_bin}:/usr/bin:/bin"
+    return repo, v1_sha, v2_sha, npm_marker, env
+
+
+def test_start_sh_auto_update_rolls_back_on_pip_failure_even_when_npm_succeeds(tmp_path):
+    """Real execution test: failed pip install in start.sh triggers rollback and is never masked by npm."""
+    repo, v1_sha, _v2_sha, npm_marker, env = _init_fake_start_repo(
+        tmp_path, pip_exit=1, npm_exit=0
+    )
+
+    proc = subprocess.run(
+        ["bash", str(repo / "start.sh")],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    combined = (proc.stdout + "\n" + proc.stderr).lower()
+    assert proc.returncode == 0, f"Unexpected failure:\n{proc.stdout}\n{proc.stderr}"
+    assert _git(repo, "rev-parse", "HEAD") == v1_sha, (
+        f"Expected start.sh to roll back HEAD to {v1_sha}, got {_git(repo, 'rev-parse', 'HEAD')}"
+    )
+    assert "rolled back" in combined, f"Expected rollback message in output:\n{proc.stdout}\n{proc.stderr}"
+    assert not npm_marker.exists(), (
+        "npm must not run after pip install fails (proves failed pip step was not masked)"
+    )
+
+
+def test_start_sh_auto_update_preserves_local_edits(tmp_path):
+    """Real execution test: start.sh skips auto-update and preserves tracked/untracked local edits."""
+    repo, v1_sha, _v2_sha, _npm_marker, env = _init_fake_start_repo(
+        tmp_path, pip_exit=0, npm_exit=0
+    )
+    (repo / "notes.txt").write_text("my saved local edit\n", encoding="utf-8")
+    (repo / "draft.txt").write_text("my untracked draft\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        ["bash", str(repo / "start.sh")],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    combined = (proc.stdout + "\n" + proc.stderr).lower()
+    assert proc.returncode == 0, f"Unexpected failure:\n{proc.stdout}\n{proc.stderr}"
+    assert _git(repo, "rev-parse", "HEAD") == v1_sha
+    assert "local edits detected" in combined
+    assert (repo / "notes.txt").read_text(encoding="utf-8") == "my saved local edit\n"
+    assert (repo / "draft.txt").read_text(encoding="utf-8") == "my untracked draft\n"

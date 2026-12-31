@@ -175,8 +175,8 @@ wait 2>/dev/null || true
 DEADLOCK_PORT=18801
 DEADLOCK_PIDFILE="$STATE_DIR/youros-backend-${DEADLOCK_PORT}.pid"
 
-# Start a long-running process whose command line looks like the yourOS engine.
-python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
+# Start a long-running process whose command line looks like the yourOS engine on DEADLOCK_PORT.
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app --port ${DEADLOCK_PORT}" &
 FAKE_PID=$!
 echo "$FAKE_PID" > "$DEADLOCK_PIDFILE"
 
@@ -229,7 +229,7 @@ exit 0
 MOCKSPY
 chmod +x "$MOCK_PYSPY_DIR/py-spy"
 
-python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app --port ${PYSPY_PORT}" &
 FAKE_PID6=$!
 echo "$FAKE_PID6" > "$PYSPY_PIDFILE"
 rm -f "$PYSPY_SENTINEL" "$SENTINEL"
@@ -269,7 +269,7 @@ assert "pyspy_invoked_on_deadlock_detection" "$got_pyspy"
 NOPYSPY_PORT=18803
 NOPYSPY_PIDFILE="$STATE_DIR/youros-backend-${NOPYSPY_PORT}.pid"
 
-python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app --port ${NOPYSPY_PORT}" &
 FAKE_PID7=$!
 echo "$FAKE_PID7" > "$NOPYSPY_PIDFILE"
 rm -f "$SENTINEL"
@@ -321,7 +321,7 @@ exit 0
 SLOWSPY
 chmod +x "$SLOW_PYSPY_DIR/py-spy"
 
-python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app --port ${TIMEOUT_PORT}" &
 FAKE_PID8=$!
 echo "$FAKE_PID8" > "$TIMEOUT_PIDFILE"
 rm -f "$SENTINEL"
@@ -396,7 +396,7 @@ BUSY_PORT=18806
 BUSY_PIDFILE="$STATE_DIR/youros-backend-${BUSY_PORT}.pid"
 BUSY_AGENT_STATE="$WORKDIR/agent_state_busy.json"
 
-python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app --port ${BUSY_PORT}" &
 FAKE_PID10=$!
 echo "$FAKE_PID10" > "$BUSY_PIDFILE"
 
@@ -453,7 +453,7 @@ mkdir -p "$WT_STOPPED" "$WT_ALIVE"
 echo "unsaved work" > "$WT_STOPPED/unsaved.txt"
 echo "live work" > "$WT_ALIVE/live.txt"
 
-python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app --port ${INT_PORT}" &
 FAKE_PID11=$!
 echo "$FAKE_PID11" > "$INT_PIDFILE"
 
@@ -531,6 +531,76 @@ wait "$FAKE_PID11" 2>/dev/null || true
 wait "$LIVE_AGENT_PID11" 2>/dev/null || true
 
 assert "watchdog_marks_only_stopped_agents_interrupted_and_keeps_folders" "$interrupted_ok"
+
+# --- Test 12: watchdog refuses to SIGKILL an unrelated uvicorn main:app process ---
+# Subcase 12a: uvicorn main:app running on a DIFFERENT port (--port 19999 != 18808).
+OTHER_UVICORN_PORT=18808
+OTHER_UVICORN_PIDFILE="$STATE_DIR/youros-backend-${OTHER_UVICORN_PORT}.pid"
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app --port 19999" &
+OTHER_PORT_PID=$!
+echo "$OTHER_PORT_PID" > "$OTHER_UVICORN_PIDFILE"
+
+YOUROS_WATCHDOG_INTERVAL=1 \
+YOUROS_WATCHDOG_HEALTH_URL="http://127.0.0.1:${DEAD_PORT}/api/health" \
+YOUROS_WATCHDOG_BACKEND_PORT="$OTHER_UVICORN_PORT" \
+YOUROS_WATCHDOG_PIDFILE="$WORKDIR/watchdog12a.pid" \
+YOUROS_WATCHDOG_LOGFILE="$WORKDIR/watchdog12a.log" \
+YOUROS_WATCHDOG_KILL_ONLY=1 \
+YOUROS_WATCHDOG_DEADLOCK_THRESHOLD=1 \
+YOUROS_WATCHDOG_MAX_RESTARTS=3 \
+YOUROS_NO_WATCHDOG=1 \
+bash "$WORKDIR/scripts/backend_watchdog.sh" >/dev/null 2>&1 &
+WD_PID12A=$!
+
+sleep 6
+other_port_survived=0
+if kill -0 "$OTHER_PORT_PID" 2>/dev/null; then
+    other_port_survived=1
+fi
+kill "$WD_PID12A" 2>/dev/null || true
+kill "$OTHER_PORT_PID" 2>/dev/null || true
+rm -f "$OTHER_UVICORN_PIDFILE"
+wait "$WD_PID12A" 2>/dev/null || true
+wait "$OTHER_PORT_PID" 2>/dev/null || true
+
+assert "watchdog_refuses_sigkill_for_unrelated_uvicorn_wrong_port" "$other_port_survived"
+
+# Subcase 12b: uvicorn main:app on the expected port, but running in a DIFFERENT
+# working directory than YOUROS_WATCHDOG_ENGINE_PATH.
+OTHER_CWD_PORT=18809
+OTHER_CWD_PIDFILE="$STATE_DIR/youros-backend-${OTHER_CWD_PORT}.pid"
+EXPECTED_API_DIR="$WORKDIR/expected-youros-api"
+UNRELATED_APP_DIR="$WORKDIR/unrelated-fastapi-app"
+mkdir -p "$EXPECTED_API_DIR" "$UNRELATED_APP_DIR"
+(cd "$UNRELATED_APP_DIR" && exec python3 -c 'import time; time.sleep(300)' "uvicorn main:app --port ${OTHER_CWD_PORT}") &
+OTHER_CWD_PID=$!
+echo "$OTHER_CWD_PID" > "$OTHER_CWD_PIDFILE"
+
+YOUROS_WATCHDOG_INTERVAL=1 \
+YOUROS_WATCHDOG_HEALTH_URL="http://127.0.0.1:${DEAD_PORT}/api/health" \
+YOUROS_WATCHDOG_BACKEND_PORT="$OTHER_CWD_PORT" \
+YOUROS_WATCHDOG_ENGINE_PATH="$EXPECTED_API_DIR" \
+YOUROS_WATCHDOG_PIDFILE="$WORKDIR/watchdog12b.pid" \
+YOUROS_WATCHDOG_LOGFILE="$WORKDIR/watchdog12b.log" \
+YOUROS_WATCHDOG_KILL_ONLY=1 \
+YOUROS_WATCHDOG_DEADLOCK_THRESHOLD=1 \
+YOUROS_WATCHDOG_MAX_RESTARTS=3 \
+YOUROS_NO_WATCHDOG=1 \
+bash "$WORKDIR/scripts/backend_watchdog.sh" >/dev/null 2>&1 &
+WD_PID12B=$!
+
+sleep 6
+other_cwd_survived=0
+if kill -0 "$OTHER_CWD_PID" 2>/dev/null; then
+    other_cwd_survived=1
+fi
+kill "$WD_PID12B" 2>/dev/null || true
+kill "$OTHER_CWD_PID" 2>/dev/null || true
+rm -f "$OTHER_CWD_PIDFILE"
+wait "$WD_PID12B" 2>/dev/null || true
+wait "$OTHER_CWD_PID" 2>/dev/null || true
+
+assert "watchdog_refuses_sigkill_for_unrelated_uvicorn_wrong_path" "$other_cwd_survived"
 
 echo ""
 echo "Results: $pass passed, $fail failed"

@@ -133,10 +133,16 @@ public final class SparkleUpdaterController: ObservableObject {
 
     /// Executes automatic rollback of user state from a verified selective snapshot
     /// if a newly installed version fails post-update startup verification.
-    public func rollbackFailedUpgrade(snapshotDirectory: URL, failureReason: String) async {
+    /// Always stops the running engine before restoring any files.
+    public func rollbackFailedUpgrade(
+        snapshotDirectory: URL,
+        failureReason: String,
+        stopEngine: @escaping () async throws -> Void
+    ) async {
         await coordinator.rollbackFailedUpgrade(
             snapshotDirectory: snapshotDirectory,
-            failureReason: failureReason
+            failureReason: failureReason,
+            stopEngine: stopEngine
         )
         state = coordinator.state
     }

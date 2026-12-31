@@ -750,12 +750,10 @@ public final class AppUpdateCoordinator: ObservableObject {
     public func rollbackFailedUpgrade(
         snapshotDirectory: URL,
         failureReason: String,
-        stopEngine: (() async throws -> Void)? = nil
+        stopEngine: @escaping () async throws -> Void
     ) async {
         do {
-            if let stopEngine {
-                try await stopEngine()
-            }
+            try await stopEngine()
             try await backupRunner.restorePreUpdateBackup(
                 snapshotDirectory: snapshotDirectory,
                 yourosHome: profile.yourosHomeDirectory

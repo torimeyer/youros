@@ -53,20 +53,31 @@ if [ "$LAUNCHD_MANAGED" = "0" ]; then
         else
             echo -e "${YELLOW}Update available. Updating...${NC}"
             if git pull --ff-only 2>/dev/null; then
-                if (
-                    set -e
-                    # Reinstall backend deps if requirements changed
-                    cd "$DIR/api"
-                    source .venv/bin/activate
-                    pip install -q --upgrade pip
-                    pip install -q -r requirements.txt
-                    deactivate 2>/dev/null || true
-
-                    # Rebuild frontend
-                    cd "$DIR/app"
-                    npm install --silent
-                    npm run build
+                UPDATE_INSTALL_OK=1
+                # Reinstall backend deps if requirements changed (explicit && chain
+                # so Bash never ignores a failed step inside an if condition).
+                if ! (
+                    cd "$DIR/api" \
+                    && source .venv/bin/activate \
+                    && pip install -q --upgrade pip \
+                    && pip install -q -r requirements.txt \
+                    && { deactivate 2>/dev/null || true; }
                 ); then
+                    UPDATE_INSTALL_OK=0
+                fi
+
+                # Rebuild frontend only when backend dependency refresh succeeded.
+                if [ "$UPDATE_INSTALL_OK" = "1" ]; then
+                    if ! (
+                        cd "$DIR/app" \
+                        && npm install --silent \
+                        && npm run build
+                    ); then
+                        UPDATE_INSTALL_OK=0
+                    fi
+                fi
+
+                if [ "$UPDATE_INSTALL_OK" = "1" ]; then
                     cd "$DIR"
                     echo -e "${GREEN}Updated to latest version.${NC}"
                 else

@@ -104,16 +104,20 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
 fi
 
 restore_stash_safely() {
-    local CURRENT_STASH_SHA
-    CURRENT_STASH_SHA="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
-    if [ -z "$STASH_SHA" ] || [ "$CURRENT_STASH_SHA" != "$STASH_SHA" ]; then
-        echo -e "${YELLOW}Top git stash changed during update (expected ${STASH_SHA:-none}, found ${CURRENT_STASH_SHA:-none}).${NC}"
+    local STASH_REF=""
+    if [ -n "$STASH_SHA" ]; then
+        STASH_REF=$(git stash list --format='%H %gd' 2>/dev/null | awk -v sha="$STASH_SHA" '$1 == sha { print $2; exit }')
+    fi
+    if [ -z "$STASH_REF" ]; then
+        local CURRENT_STASH_SHA
+        CURRENT_STASH_SHA="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
+        echo -e "${YELLOW}Expected git stash entry was not found (expected ${STASH_SHA:-none}, top is ${CURRENT_STASH_SHA:-none}).${NC}"
         echo "Leaving your git stash untouched. Inspect with: git stash list"
         return 0
     fi
 
     echo "Restoring your tucked-away changes..."
-    if git stash pop 2>/dev/null; then
+    if git stash pop "$STASH_REF" 2>/dev/null; then
         echo -e "${GREEN}Your changes have been restored.${NC}"
         return 0
     fi
@@ -124,8 +128,8 @@ restore_stash_safely() {
     # saved edits are never dropped.
     local BACKUP UNTRACKED_IN_STASH
     BACKUP="$HOME/youros-stash-backup-$(date +%Y-%m-%d_%H:%M:%S).patch"
-    git stash show -p --include-untracked 'stash@{0}' > "$BACKUP" 2>/dev/null || git stash show -p 'stash@{0}' > "$BACKUP" 2>/dev/null || true
-    UNTRACKED_IN_STASH=$(git ls-tree -r --name-only 'stash@{0}^3' 2>/dev/null || true)
+    git stash show -p --include-untracked "$STASH_REF" > "$BACKUP" 2>/dev/null || git stash show -p "$STASH_REF" > "$BACKUP" 2>/dev/null || true
+    UNTRACKED_IN_STASH=$(git ls-tree -r --name-only "${STASH_REF}^3" 2>/dev/null || true)
     git reset --mixed HEAD >/dev/null 2>&1 || true
     git checkout HEAD -- . 2>/dev/null || true
 
@@ -145,7 +149,7 @@ restore_stash_safely() {
     echo "  git stash list"
     echo "  git stash show -p --include-untracked"
     if [ -n "$UNTRACKED_IN_STASH" ]; then
-        echo "  git checkout 'stash@{0}^3' -- <file>"
+        echo "  git checkout '${STASH_REF}^3' -- <file>"
     fi
     echo "  git stash apply"
 }
@@ -158,24 +162,43 @@ rollback_failed_update() {
     echo -e "${RED}${REASON}.${NC}"
     if [ -n "$LOCAL_BEFORE" ] && [ "$(git rev-parse HEAD 2>/dev/null || true)" != "$LOCAL_BEFORE" ]; then
         echo -e "${YELLOW}Rolling back to previous version ($LOCAL_BEFORE)...${NC}"
-        if git reset --hard "$LOCAL_BEFORE" 2>&1; then
-            if [ "$REINSTALL" -eq 1 ]; then
-                echo "Reinstalling previous version..."
-                if ! bash "$SCRIPT_DIR/install.sh"; then
-                    echo -e "${YELLOW}Warning: reinstalling the previous version reported an error.${NC}"
-                    ROLLBACK_OK=0
+        # Never run git reset --hard over uncommitted tracked or untracked edits:
+        # preserve any working-tree changes in a safety stash first.
+        if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+            local PRE_RB_STASH_SHA RB_STASH_SHA RB_STASH_MSG
+            PRE_RB_STASH_SHA="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
+            RB_STASH_MSG="youros-rollback-safety-$(date +%Y-%m-%d_%H:%M:%S)"
+            if git stash push -u -m "$RB_STASH_MSG" 2>&1; then
+                RB_STASH_SHA="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
+                if [ -n "$RB_STASH_SHA" ] && [ "$RB_STASH_SHA" != "$PRE_RB_STASH_SHA" ]; then
+                    echo -e "${YELLOW}Saved uncommitted working-tree changes to git stash ($RB_STASH_MSG) before rollback.${NC}"
                 fi
+            else
+                echo -e "${RED}Could not safely stash uncommitted changes before rollback. Skipping git reset to protect your edits.${NC}"
+                ROLLBACK_OK=0
             fi
-            # Restart launchd agents so they pick up the rolled-back code (skip isolated profiles).
-            if [ "$(uname)" = "Darwin" ] && [ -z "${YOUROS_HOME:-}" ]; then
-                _uid=$(id -u)
-                for label in com.youros.backend com.youros.watchdog; do
-                    launchctl kickstart -k "gui/${_uid}/${label}" 2>/dev/null || true
-                done
+        fi
+
+        if [ "$ROLLBACK_OK" -eq 1 ]; then
+            if git reset --hard "$LOCAL_BEFORE" 2>&1; then
+                if [ "$REINSTALL" -eq 1 ]; then
+                    echo "Reinstalling previous version..."
+                    if ! bash "$SCRIPT_DIR/install.sh"; then
+                        echo -e "${YELLOW}Warning: reinstalling the previous version reported an error.${NC}"
+                        ROLLBACK_OK=0
+                    fi
+                fi
+                # Restart launchd agents so they pick up the rolled-back code (skip isolated profiles).
+                if [ "$(uname)" = "Darwin" ] && [ -z "${YOUROS_HOME:-}" ]; then
+                    _uid=$(id -u)
+                    for label in com.youros.backend com.youros.watchdog; do
+                        launchctl kickstart -k "gui/${_uid}/${label}" 2>/dev/null || true
+                    done
+                fi
+            else
+                echo -e "${RED}Rollback to $LOCAL_BEFORE failed. Run 'git status' to inspect your repo.${NC}"
+                ROLLBACK_OK=0
             fi
-        else
-            echo -e "${RED}Rollback to $LOCAL_BEFORE failed. Run 'git status' to inspect your repo.${NC}"
-            ROLLBACK_OK=0
         fi
     fi
 

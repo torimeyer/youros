@@ -1146,4 +1146,93 @@ final class BridgeNavigationAndNotificationsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: liveVersionFile, encoding: .utf8), "0.1.0-healthy")
         XCTAssertEqual(try String(contentsOf: settingsFile, encoding: .utf8), "{\"model\":\"claude-sonnet-5-5\"}")
     }
+
+    @MainActor
+    func testRollbackFailedUpgradeStopsEngineBeforeRestoringAndRefusesIfStopFails() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("youros-rollback-stop-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let yourosHome = tempDir.appendingPathComponent("youros-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: yourosHome, withIntermediateDirectories: true)
+        let profile = RuntimeProfile.resolve(
+            bundleIdentifier: "com.getyouros.desktop.dev",
+            environment: [
+                "YOUROS_HOME": yourosHome.path,
+                "YOUROS_DEV_APP_SUPPORT_DIR": tempDir.appendingPathComponent("app-support").path,
+                "YOUROS_DEV_LAUNCH_AGENTS_DIR": tempDir.appendingPathComponent("launch-agents").path,
+            ],
+            homeDirectory: tempDir
+        )
+
+        final class OrderTrackingBackupRunner: PreUpdateBackupRunning, @unchecked Sendable {
+            var onRestore: (() -> Void)?
+            var restoreCalls = 0
+            func createPreUpdateBackup(appVersion: String, yourosHome: URL) async throws -> URL {
+                yourosHome.appendingPathComponent("backups/snap")
+            }
+            func restorePreUpdateBackup(snapshotDirectory: URL, yourosHome: URL) async throws {
+                restoreCalls += 1
+                onRestore?()
+            }
+        }
+
+        final class DummyProbe: EngineProbing, @unchecked Sendable {
+            func probeIdentity(preferredScheme: String?) async -> PortProbeOutcome { .unreachable }
+            func verifyChallenge(scheme: String, port: Int, nonce: String) async throws -> ChallengeVerificationResponse {
+                throw EngineAPIError.transportFailed("unused")
+            }
+            func fetchMenubarSummary(origin: URL) async throws -> MenubarSummary {
+                throw EngineAPIError.transportFailed("unused")
+            }
+            func fetchLifecycleCheck(origin: URL) async throws -> LifecycleCheck {
+                LifecycleCheck(safe: true, requiresConfirmation: false, runningAgents: 0, pendingApprovals: 0, warning: nil)
+            }
+            func saveWorkspace(origin: URL, folderPath: String, createIfMissing: Bool) async throws -> WorkspaceSaveResult {
+                throw EngineAPIError.transportFailed("unused")
+            }
+        }
+
+        let snapshotDir = yourosHome.appendingPathComponent("backups/snap-1", isDirectory: true)
+        let backupRunner = OrderTrackingBackupRunner()
+        let coordinator = AppUpdateCoordinator(
+            profile: profile,
+            apiClient: DummyProbe(),
+            backupRunner: backupRunner
+        )
+
+        // 1. Happy rollback: stopEngine MUST run before restorePreUpdateBackup.
+        var order: [String] = []
+        backupRunner.onRestore = { order.append("restoreBackup") }
+        await coordinator.rollbackFailedUpgrade(
+            snapshotDirectory: snapshotDir,
+            failureReason: "Post-update health check failed",
+            stopEngine: {
+                order.append("stopEngine")
+            }
+        )
+        XCTAssertEqual(order, ["stopEngine", "restoreBackup"])
+        XCTAssertEqual(backupRunner.restoreCalls, 1)
+        if case .rolledBackAfterFailure(let reason) = coordinator.state {
+            XCTAssertTrue(reason.contains("Post-update health check failed"))
+        } else {
+            XCTFail("Expected rolledBackAfterFailure, got \(coordinator.state)")
+        }
+
+        // 2. If stopping the engine fails, rollback MUST NOT restore files while engine is still running.
+        await coordinator.rollbackFailedUpgrade(
+            snapshotDirectory: snapshotDir,
+            failureReason: "Startup crashed",
+            stopEngine: {
+                throw NSError(domain: "test.stop", code: 1, userInfo: [NSLocalizedDescriptionKey: "launchd refused stop"])
+            }
+        )
+        XCTAssertEqual(backupRunner.restoreCalls, 1, "Restore must not run if stopEngine fails")
+        if case .failed(let reason) = coordinator.state {
+            XCTAssertTrue(reason.contains("launchd refused stop"))
+        } else {
+            XCTFail("Expected failed state when stopEngine fails, got \(coordinator.state)")
+        }
+    }
 }
