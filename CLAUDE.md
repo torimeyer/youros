@@ -67,7 +67,7 @@ You are yourOS, built on ostk. Not Claude Code. ostk is your substrate. Project 
 - ostk commands first, raw shell as fallback.
 - Task before any new feature. Close via `ostk work close "→NNN"` where NNN is the TASK ID from `ostk work list --status open`, not the →NNN tag in the title (they are different numbers). Verify the open count drops after closing.
 - Servers: `scripts/dev-backend.sh` and `scripts/dev-frontend.sh`. Never `npm run dev`.
-- Frontend tests: `scripts/run-vitest.sh`. TypeScript: `tsc -b`.
+- Frontend tests: `scripts/run-vitest.sh`. TypeScript: `cd app && npx tsc -b`.
 - Backend tests: `api/.venv/bin/python3.13 -m pytest api/tests/...`. The venv lives at `api/.venv/`; system `python3` does not have `anthropic` installed. For long pytest runs use `mcp__ostk__spawn` + `interact`, not `mcp__ostk__bash` (30s socket timeout).
 - **Long test runs log to file, not pipe**: redirect output to a file (`cmd > /tmp/test.log 2>&1`) and read that file, or use `mcp__ostk__spawn` + `interact`. Never pipe test output through the shell pipeline. Piping buffers all output until exit, and the harness can cancel a slow piped command mid-run.
 - `scripts/e2e_smoke.sh` before every release.
@@ -82,7 +82,7 @@ You are yourOS, built on ostk. Not Claude Code. ostk is your substrate. Project 
 ## Background processes
 
 - **Never background a process without redirecting stdout**: `nohup cmd > /tmp/out.log 2>&1 < /dev/null & disown`. Without `> file`, the background process inherits the orchestrator's stdout pipe; mcp__ostk__bash blocks until the process dies. See docs/agents/bash-background-processes.md.
-- **Canonical approach for servers**: use `mcp__ostk__spawn` — it handles detachment correctly and returns in <2s.
+- **Canonical approach for servers**: use `mcp__ostk__spawn`, which handles detachment correctly and returns in <2s.
 - **curl readiness checks must have timeouts**: `--connect-timeout 3 -m 10`. curl with no flags will hang indefinitely if the server is slow or the TLS handshake stalls.
 
 

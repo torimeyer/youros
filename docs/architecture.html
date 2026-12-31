@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>myOS Architecture</title>
+<title>yourOS Architecture</title>
 <style>
   body { margin: 0; padding: 40px; background: #0f172a; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #e2e8f0; }
   h1 { text-align: center; font-size: 28px; margin-bottom: 8px; }
@@ -17,7 +17,7 @@
 </style>
 </head>
 <body>
-<h1>myOS Architecture</h1>
+<h1>yourOS Architecture</h1>
 <p class="subtitle">How chat connects to tools, providers, and ostk</p>
 
 <svg width="900" height="700" viewBox="0 0 900 700">
@@ -31,7 +31,7 @@
   </defs>
 
   <!-- Section: Browser -->
-  <text x="80" y="30" class="section-label">BROWSER (localhost:3010)</text>
+  <text x="80" y="30" class="section-label">BROWSER (localhost:8000 / :3010 dev)</text>
   <rect x="60" y="40" width="780" height="100" rx="12" fill="none" stroke="#334155" stroke-width="1" stroke-dasharray="6,4"/>
 
   <!-- React App -->
@@ -79,7 +79,7 @@
   <!-- Chat Providers -->
   <rect x="260" y="290" width="130" height="55" class="box" fill="#2d1f3d"/>
   <text x="325" y="314" class="label" text-anchor="middle">Chat Providers</text>
-  <text x="325" y="329" class="sublabel" text-anchor="middle">Claude, Gemini</text>
+  <text x="325" y="329" class="sublabel" text-anchor="middle">Claude, Gemini, Codex</text>
 
   <!-- Tool Executor -->
   <rect x="440" y="210" width="130" height="55" class="box" fill="#3d2d1a"/>
@@ -89,7 +89,7 @@
   <!-- ostk Service -->
   <rect x="90" y="340" width="130" height="55" class="box" fill="#1a3326"/>
   <text x="155" y="364" class="label" text-anchor="middle">ostk Service</text>
-  <text x="155" y="379" class="sublabel" text-anchor="middle">CLI wrapper (58 cmds)</text>
+  <text x="155" y="379" class="sublabel" text-anchor="middle">CLI integration</text>
 
   <!-- Secrets -->
   <rect x="440" y="340" width="130" height="55" class="box" fill="#1a3326"/>
@@ -126,22 +126,22 @@
   <!-- Anthropic API -->
   <rect x="90" y="470" width="140" height="50" class="box" fill="#3d1a2d"/>
   <text x="160" y="494" class="label" text-anchor="middle">Anthropic API</text>
-  <text x="160" y="509" class="sublabel" text-anchor="middle">Claude models</text>
+  <text x="160" y="509" class="sublabel" text-anchor="middle">Claude (CLI or key)</text>
 
   <!-- Google AI -->
   <rect x="270" y="470" width="140" height="50" class="box" fill="#3d1a2d"/>
   <text x="340" y="494" class="label" text-anchor="middle">Google AI</text>
-  <text x="340" y="509" class="sublabel" text-anchor="middle">Gemini (OAuth or key)</text>
+  <text x="340" y="509" class="sublabel" text-anchor="middle">Gemini (CLI, OAuth, key)</text>
 
-  <!-- Google OAuth -->
+  <!-- OpenAI / Codex -->
   <rect x="450" y="470" width="140" height="50" class="box" fill="#3d1a2d"/>
-  <text x="520" y="494" class="label" text-anchor="middle">Google OAuth</text>
-  <text x="520" y="509" class="sublabel" text-anchor="middle">accounts.google.com</text>
+  <text x="520" y="494" class="label" text-anchor="middle">OpenAI (Codex)</text>
+  <text x="520" y="509" class="sublabel" text-anchor="middle">ChatGPT plan via CLI</text>
 
-  <!-- Giphy -->
+  <!-- Google OAuth / Giphy -->
   <rect x="630" y="470" width="140" height="50" class="box" fill="#3d1a2d"/>
-  <text x="700" y="494" class="label" text-anchor="middle">Giphy API</text>
-  <text x="700" y="509" class="sublabel" text-anchor="middle">GIF search</text>
+  <text x="700" y="494" class="label" text-anchor="middle">Connected Tools</text>
+  <text x="700" y="509" class="sublabel" text-anchor="middle">Google, GitHub, Slack, Jira</text>
 
   <!-- Arrow: Providers to Anthropic -->
   <path d="M290,345 L160,470" class="arrow"/>
@@ -149,8 +149,11 @@
   <!-- Arrow: Providers to Google -->
   <path d="M325,345 L340,470" class="arrow"/>
 
-  <!-- Arrow: Auth to Google OAuth -->
-  <path d="M685,395 L520,470" class="arrow"/>
+  <!-- Arrow: Providers to OpenAI -->
+  <path d="M360,345 L520,470" class="arrow"/>
+
+  <!-- Arrow: Auth to Connected Tools -->
+  <path d="M685,395 L700,470" class="arrow"/>
 
   <!-- Section: Local -->
   <text x="80" y="570" class="section-label">LOCAL SYSTEM</text>
@@ -159,7 +162,7 @@
   <!-- ostk CLI -->
   <rect x="90" y="595" width="130" height="50" class="box" fill="#1a3326"/>
   <text x="155" y="619" class="label" text-anchor="middle">ostk CLI</text>
-  <text x="155" y="634" class="sublabel" text-anchor="middle">v2.2.9 binary</text>
+  <text x="155" y="634" class="sublabel" text-anchor="middle">v7.7.7 binary</text>
 
   <!-- .ostk directory -->
   <rect x="260" y="595" width="130" height="50" class="box" fill="#1a3326"/>
@@ -174,7 +177,7 @@
   <!-- Filesystem -->
   <rect x="620" y="595" width="130" height="50" class="box" fill="#1a3326"/>
   <text x="685" y="619" class="label" text-anchor="middle">Filesystem</text>
-  <text x="685" y="634" class="sublabel" text-anchor="middle">~/myos, projects</text>
+  <text x="685" y="634" class="sublabel" text-anchor="middle">~/.youros/, projects</text>
 
   <!-- Arrow: ostk service to CLI -->
   <path d="M155,395 L155,595" class="arrow"/>
@@ -188,7 +191,7 @@
   <!-- Chat flow annotation -->
   <rect x="90" y="665" width="720" height="25" rx="4" fill="#1e293b"/>
   <text x="450" y="682" class="sublabel" text-anchor="middle" style="fill:#f59e0b">
-    Chat flow: User message -> WebSocket -> Chat Router -> Provider (Claude/Gemini) -> streaming response. Tool calls: Provider -> Tool Executor -> ostk/shell/files -> result back to Provider.
+    Chat flow: User message -> WebSocket -> Chat Router -> Provider (Claude/Gemini/Codex) -> streaming response. Tool calls: Provider -> Tool Executor -> ostk/shell/files -> result back to Provider.
   </text>
 </svg>
 </body>

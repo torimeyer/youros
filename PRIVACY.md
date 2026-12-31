@@ -84,7 +84,7 @@ When you enable local UI preview capture for pre-merge review, yourOS uses a loc
 
 ### Approving sensitive changes
 
-Starting in version 5.19.1, yourOS asks for Touch ID or your Mac password before changing credentials, proxy rules, webhook settings, tool servers or review policies. Signing trust files and approving review decisions also require verification. These actions are unavailable on Windows, Linux and headless hosts.
+Starting in version 5.19.1, yourOS asks for Touch ID or your Mac password before changing credentials, proxy rules, webhook settings, tool servers, review policies, full-control phone pairing codes, or granting full control to a paired phone. Phones can never add tool servers. Signing trust files and approving review decisions also require verification. These actions are unavailable on Windows, Linux and headless hosts.
 
 In **Settings → Preferences → Mac approvals**, you can authorize one action in advance. Any local app or agent can use it for any matching target. The permission ends after one attempt, five minutes, revocation or a backend restart.
 
@@ -92,7 +92,7 @@ In **Settings → Preferences → Mac approvals**, you can authorize one action 
 
 Incoming webhook triggers are off until you create one. Each trigger requires a per-trigger HMAC-SHA256 signature on incoming deliveries (`~/.youros/webhooks.json`, `0600`). Webhooks work for local tools on your computer or through tunnels and private networks you explicitly configure, and default to creating tasks rather than running agents automatically.
 
-Generic webhook requests must include a signed timestamp within five minutes of the Mac’s clock. yourOS stores hashes of request bodies and delivery IDs to detect repeat deliveries for ten minutes on generic triggers and 24 hours on GitHub triggers. [Update a webhook sender](https://github.com/torimeyer/youros/blob/v5.19.1/SECURITY.md#webhook-sender-migration).
+Generic webhook requests must include a signed timestamp within five minutes of the Mac’s clock. yourOS stores hashes of request bodies and delivery IDs to detect repeat deliveries for ten minutes on generic triggers and 24 hours on GitHub triggers. [Update a webhook sender](https://github.com/torimeyer/youros/blob/main/SECURITY.md#webhook-sender-migration).
 
 ### Scoped secret proxy
 
@@ -129,7 +129,7 @@ Work mode is off by default. If you turn it on and connect Atlassian, yourOS che
 
 ### Settings sync between your own computers
 
-This is off until you set it up. Once it is on, yourOS checks the git location you chose for newer settings each time it starts (`api/services/settings_sync.py`).
+This is off until you set it up. Once it is on, yourOS checks the git location you chose for newer settings each time it starts (`api/services/settings_sync.py`). Settings sync excludes API keys, tokens, and passwords, and never overwrites local MCP tool servers or review policies without approval.
 
 ### Automatic startup upgrade check
 
@@ -159,7 +159,7 @@ Disconnecting a tool removes the stored credential immediately. Here is what act
 
 **Slack** (`api/services/slack.py:disconnect`): deletes the per-workspace JSON file at `~/.youros/slack_workspaces/{team_id}.json`. Disconnecting all workspaces removes all files in that directory.
 
-**Atlassian** (`api/services/atlassian.py:disconnect`): deletes `~/.youros/atlassian.json` and clears the matching entries in your macOS keychain (access token, refresh token, PAT). The keychain entries are zeroed out, not just removed, so the memory is overwritten.
+**Atlassian** (`api/services/atlassian.py:disconnect`): deletes `~/.youros/atlassian.json` and overwrites the matching entries in your macOS keychain (access token, refresh token, PAT) with empty values via `ostk secret`.
 
 **Google Drive/Calendar/Gmail** (`api/services/google_auth.py`): on token refresh failure Google marks the token revoked and sets a `revoked: true` flag in `~/.youros/google_token.json`. The code also calls `https://oauth2.googleapis.com/revoke?` to invalidate the token at Google's server.
 

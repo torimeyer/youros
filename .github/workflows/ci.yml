@@ -291,3 +291,32 @@ jobs:
             exit 1
           fi
           echo "Docs-only change: install and hygiene checks fast-passed."
+
+  macos-tests:
+    needs: changes
+    if: always()
+    name: macOS Launcher and Watchdog Tests
+    runs-on: macos-15
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.changes.outputs.code == 'true'
+
+      - name: Run macOS Swift tests
+        if: needs.changes.outputs.code == 'true'
+        working-directory: macos
+        run: swift test
+
+      - name: Run backend watchdog tests
+        if: needs.changes.outputs.code == 'true'
+        run: bash scripts/test_backend_watchdog.sh
+
+      - name: Fast-pass docs-only change
+        if: needs.changes.outputs.code != 'true'
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "Changes check failed."
+            exit 1
+          fi
+          echo "Docs-only change: macOS launcher and watchdog checks fast-passed."
