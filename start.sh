@@ -54,6 +54,7 @@ if [ "$LAUNCHD_MANAGED" = "0" ]; then
             echo -e "${YELLOW}Update available. Updating...${NC}"
             if git pull --ff-only 2>/dev/null; then
                 UPDATE_INSTALL_OK=1
+                PYTHON_DEPS_UPGRADED=0
                 # Reinstall backend deps if requirements changed (explicit && chain
                 # so Bash never ignores a failed step inside an if condition).
                 if ! (
@@ -64,6 +65,8 @@ if [ "$LAUNCHD_MANAGED" = "0" ]; then
                     && { deactivate 2>/dev/null || true; }
                 ); then
                     UPDATE_INSTALL_OK=0
+                else
+                    PYTHON_DEPS_UPGRADED=1
                 fi
 
                 # Rebuild frontend only when backend dependency refresh succeeded.
@@ -83,6 +86,16 @@ if [ "$LAUNCHD_MANAGED" = "0" ]; then
                 else
                     cd "$DIR"
                     if git reset --merge "$CURRENT" 2>/dev/null; then
+                        if [ "$PYTHON_DEPS_UPGRADED" = "1" ]; then
+                            if ! (
+                                cd "$DIR/api" \
+                                && source .venv/bin/activate \
+                                && pip install -q -r requirements.txt \
+                                && { deactivate 2>/dev/null || true; }
+                            ); then
+                                echo -e "${YELLOW}Warning: could not re-sync Python dependencies for rolled-back version ($CURRENT).${NC}"
+                            fi
+                        fi
                         echo -e "${YELLOW}Auto-update failed during install/build. Rolled back to previous version ($CURRENT).${NC}"
                     else
                         echo -e "${YELLOW}Auto-update failed during install/build and could not roll back automatically.${NC}"
@@ -205,7 +218,7 @@ else
 fi
 
 # Check if frontend is built
-if [ ! -d "$DIR/app/dist" ]; then
+if [ ! -f "$DIR/app/dist/index.html" ]; then
     echo "Building the frontend (first time only)..."
     cd "$DIR/app"
     npm run build

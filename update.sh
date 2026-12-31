@@ -124,14 +124,25 @@ restore_stash_safely() {
 
     # The pop conflicted (for example, the update changed or added a file that
     # overlaps with your stashed changes or untracked files). Save a patch first,
-    # clear the conflicted working tree, and ALWAYS keep the stash intact so
-    # saved edits are never dropped.
-    local BACKUP UNTRACKED_IN_STASH
+    # clear ONLY the unmerged conflicted files (never wiping newer uncommitted
+    # edits in other files), and ALWAYS keep the stash intact so saved edits are
+    # never dropped.
+    local BACKUP UNTRACKED_IN_STASH UNMERGED_FILES conflict_file
     BACKUP="$HOME/youros-stash-backup-$(date +%Y-%m-%d_%H:%M:%S).patch"
     git stash show -p --include-untracked "$STASH_REF" > "$BACKUP" 2>/dev/null || git stash show -p "$STASH_REF" > "$BACKUP" 2>/dev/null || true
     UNTRACKED_IN_STASH=$(git ls-tree -r --name-only "${STASH_REF}^3" 2>/dev/null || true)
-    git reset --mixed HEAD >/dev/null 2>&1 || true
-    git checkout HEAD -- . 2>/dev/null || true
+    UNMERGED_FILES=$(git diff --name-only --diff-filter=U 2>/dev/null || true)
+    if [ -n "$UNMERGED_FILES" ]; then
+        while IFS= read -r conflict_file; do
+            [ -n "$conflict_file" ] || continue
+            git reset -q HEAD -- "$conflict_file" 2>/dev/null || true
+            if git cat-file -e "HEAD:$conflict_file" 2>/dev/null; then
+                git checkout HEAD -- "$conflict_file" 2>/dev/null || true
+            else
+                rm -f -- "$conflict_file" 2>/dev/null || true
+            fi
+        done <<< "$UNMERGED_FILES"
+    fi
 
     echo -e "${YELLOW}Your tucked-away changes could not be restored cleanly${NC}"
     echo "because some of them overlap with files the update changed or added."

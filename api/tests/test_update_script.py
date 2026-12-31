@@ -101,11 +101,14 @@ def test_update_sh_saves_backup_patch_on_conflict():
 
 
 def test_update_sh_cleans_up_conflict_state():
-    """Script must leave repo clean after a conflicted restore without dropping the user's stash."""
+    """Script must clean only unmerged conflicted files without dropping the stash or wiping unrelated edits."""
     text = _script_text()
-    # Must reset conflicted files to HEAD so the working tree is not wedged
-    assert "git checkout HEAD -- ." in text, (
-        "update.sh must run 'git checkout HEAD -- .' to clear conflicted files"
+    # Must clean ONLY unmerged conflicted files via --diff-filter=U, never blind 'git checkout HEAD -- .'
+    assert "--diff-filter=U" in text, (
+        "update.sh must target only unmerged conflicted files via 'git diff --name-only --diff-filter=U'"
+    )
+    assert "git checkout HEAD -- ." not in text, (
+        "update.sh must not run blind 'git checkout HEAD -- .' across the whole repo"
     )
     # Must NEVER drop the user's stash entry on conflict (protects saved edits)
     assert "git stash drop" not in text, (
@@ -126,14 +129,11 @@ def test_update_sh_stash_push_error_is_handled():
 
 
 def test_update_sh_cancel_path_also_handles_pop_conflict():
-    """Cancel path must also handle a conflicted stash restore cleanly."""
+    """Cancel path must also use restore_stash_safely to handle a conflicted stash restore cleanly."""
     text = _script_text()
-    # The cancel path restores the stash too — it must check for conflict there as well.
-    # We verify by counting occurrences of the conflict-cleanup pattern.
-    checkout_head_count = text.count("git checkout HEAD -- .")
-    assert checkout_head_count >= 1, (
-        "update.sh must call 'git checkout HEAD -- .' in at least one stash conflict handler"
-    )
+    # The cancel path delegates to restore_stash_safely, which handles conflicts via --diff-filter=U.
+    assert "restore_stash_safely" in text
+    assert "--diff-filter=U" in text
 
 
 def test_ostk_toml_kernel_allows_240():
@@ -305,6 +305,51 @@ def test_update_sh_conflicted_stash_restore_never_drops_stash(tmp_path):
     assert _git(repo, "status", "--porcelain") == ""
 
 
+def test_update_sh_conflicted_stash_restore_preserves_newer_uncommitted_edits(tmp_path):
+    """Conflicted stash pop clears only unmerged files and never wipes newer uncommitted edits."""
+    repo, _home_dir, v1_sha, _v2_sha, env = _init_fake_update_repo(
+        tmp_path, install_v2_exit=0, v2_edits_shared=True
+    )
+    # Make v2's install.sh write a newer uncommitted edit to notes.txt during installation
+    _git(repo, "checkout", "origin/main")
+    (repo / "install.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        "echo 'newer edit made during install' > notes.txt\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    (repo / "install.sh").chmod(0o755)
+    _git(repo, "add", "install.sh")
+    _git(repo, "commit", "-m", "v2 install edits notes")
+    _git(repo, "push", "origin", "HEAD:main", "--force")
+    v2_new_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "main")
+    _git(repo, "reset", "--hard", v1_sha)
+
+    # Pre-update user edit on shared.txt that will conflict with v2
+    (repo / "shared.txt").write_text("my conflicting saved edit\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        ["bash", str(repo / "update.sh")],
+        cwd=str(repo),
+        env=env,
+        input="yy\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Unexpected failure:\n{proc.stdout}\n{proc.stderr}"
+    assert _git(repo, "rev-parse", "HEAD") == v2_new_sha
+    # Conflicted shared.txt is clean (no conflict markers)
+    assert (repo / "shared.txt").read_text(encoding="utf-8") == "remote v2 change\n"
+    assert _git(repo, "diff", "--name-only", "--diff-filter=U") == ""
+    # Newer uncommitted edit in notes.txt was NEVER discarded
+    assert (repo / "notes.txt").read_text(encoding="utf-8") == "newer edit made during install\n"
+    # Original stash is still intact
+    stash_diff = _git(repo, "stash", "show", "-p", "stash@{0}")
+    assert "my conflicting saved edit" in stash_diff
+
+
 def test_update_sh_rollback_stashes_dirty_working_tree_before_reset(tmp_path):
     """If install.sh leaves uncommitted tracked/untracked edits before failing, rollback stashes them safely."""
     repo, _home_dir, v1_sha, _v2_sha, env = _init_fake_update_repo(tmp_path, install_v2_exit=1)
@@ -350,7 +395,13 @@ def test_update_sh_rollback_stashes_dirty_working_tree_before_reset(tmp_path):
     assert "mid-install untracked file" in stash_diff
 
 
-def _init_fake_start_repo(tmp_path: Path, *, pip_exit: int = 0, npm_exit: int = 0):
+def _init_fake_start_repo(
+    tmp_path: Path,
+    *,
+    pip_exit: int = 0,
+    npm_exit: int = 0,
+    dist_has_index: bool = True,
+):
     """Create a real local git repo + bare remote for executing start.sh auto-update."""
     remote = tmp_path / "remote.git"
     repo = tmp_path / "repo"
@@ -367,9 +418,11 @@ def _init_fake_start_repo(tmp_path: Path, *, pip_exit: int = 0, npm_exit: int = 
 
     (repo / "api" / ".venv" / "bin").mkdir(parents=True)
     (repo / "app" / "dist").mkdir(parents=True)
+    if dist_has_index:
+        (repo / "app" / "dist" / "index.html").write_text("<html></html>\n", encoding="utf-8")
     shutil.copy2(START_SH, repo / "start.sh")
     (repo / "start.sh").chmod(0o755)
-    (repo / "api" / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+    (repo / "api" / "requirements.txt").write_text("fastapi==1.0\n", encoding="utf-8")
     (repo / "notes.txt").write_text("v1 notes\n", encoding="utf-8")
 
     # Fake .venv/bin/activate adds fake_bin to PATH and defines deactivate()
@@ -381,9 +434,13 @@ def _init_fake_start_repo(tmp_path: Path, *, pip_exit: int = 0, npm_exit: int = 
 
     # Fake pip, npm, uvicorn, open
     npm_marker = tmp_path / "npm_was_called"
+    pip_log = tmp_path / "pip_reqs_log.txt"
     (fake_bin / "pip").write_text(
         f"#!/usr/bin/env bash\n"
-        f'if [[ "$*" == *"requirements.txt"* ]]; then exit {pip_exit}; fi\n'
+        f'if [[ "$*" == *"requirements.txt"* ]]; then\n'
+        f'  cat requirements.txt >> "{pip_log}"\n'
+        f"  exit {pip_exit}\n"
+        f"fi\n"
         f"exit 0\n",
         encoding="utf-8",
     )
@@ -410,7 +467,8 @@ def _init_fake_start_repo(tmp_path: Path, *, pip_exit: int = 0, npm_exit: int = 
 
     # Create v2 on origin/main
     (repo / "version.txt").write_text("v2\n", encoding="utf-8")
-    _git(repo, "add", "version.txt")
+    (repo / "api" / "requirements.txt").write_text("fastapi==2.0\n", encoding="utf-8")
+    _git(repo, "add", "version.txt", "api/requirements.txt")
     _git(repo, "commit", "-m", "v2")
     _git(repo, "push", "origin", "main")
     v2_sha = _git(repo, "rev-parse", "HEAD")
@@ -472,3 +530,48 @@ def test_start_sh_auto_update_preserves_local_edits(tmp_path):
     assert "local edits detected" in combined
     assert (repo / "notes.txt").read_text(encoding="utf-8") == "my saved local edit\n"
     assert (repo / "draft.txt").read_text(encoding="utf-8") == "my untracked draft\n"
+
+
+def test_start_sh_auto_update_resyncs_python_deps_when_frontend_build_fails(tmp_path):
+    """When pip succeeds and frontend build fails, start.sh rolls back and re-syncs Python deps."""
+    repo, v1_sha, _v2_sha, npm_marker, env = _init_fake_start_repo(
+        tmp_path, pip_exit=0, npm_exit=1
+    )
+
+    proc = subprocess.run(
+        ["bash", str(repo / "start.sh")],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Unexpected failure:\n{proc.stdout}\n{proc.stderr}"
+    assert _git(repo, "rev-parse", "HEAD") == v1_sha
+    assert npm_marker.exists()
+    pip_log = (tmp_path / "pip_reqs_log.txt").read_text(encoding="utf-8").splitlines()
+    assert pip_log == ["fastapi==2.0", "fastapi==1.0"], (
+        f"Expected pip install for v2 then rollback re-sync for v1, got: {pip_log}"
+    )
+
+
+def test_start_sh_rebuilds_frontend_when_dist_missing_index_html(tmp_path):
+    """An existing app/dist directory without index.html must still trigger npm run build."""
+    repo, _v1_sha, v2_sha, npm_marker, env = _init_fake_start_repo(
+        tmp_path, pip_exit=0, npm_exit=0, dist_has_index=False
+    )
+    # Fast-forward to v2 so auto-update is skipped and only the dist check can run npm
+    _git(repo, "reset", "--hard", v2_sha)
+    (repo / "app" / "dist").mkdir(parents=True, exist_ok=True)
+    assert not (repo / "app" / "dist" / "index.html").exists()
+
+    proc = subprocess.run(
+        ["bash", str(repo / "start.sh")],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Unexpected failure:\n{proc.stdout}\n{proc.stderr}"
+    assert npm_marker.exists(), "Expected start.sh to rebuild frontend when app/dist/index.html is missing"

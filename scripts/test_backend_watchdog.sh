@@ -602,6 +602,119 @@ wait "$OTHER_CWD_PID" 2>/dev/null || true
 
 assert "watchdog_refuses_sigkill_for_unrelated_uvicorn_wrong_path" "$other_cwd_survived"
 
+# --- Test 13: standby cleanup verifies PIDs before SIGTERM/SIGKILL and never kills unrelated listeners ---
+PRIMARY_PORT13=18810
+STANDBY_UNRELATED_PORT=18811
+STANDBY_ENGINE_PORT=18812
+ACTIVE_PORT_FILE13A="$WORKDIR/active_port_13a"
+ACTIVE_PORT_FILE13B="$WORKDIR/active_port_13b"
+
+# Start a live healthy primary HTTP responder for /api/health
+python3 - "$PRIMARY_PORT13" <<'PY' &
+import http.server, socketserver, sys
+port = int(sys.argv[1])
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+    def log_message(self, *args):
+        pass
+socketserver.TCPServer.allow_reuse_address = True
+with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
+    httpd.serve_forever()
+PY
+PRIMARY_SRV13=$!
+
+# Subcase 13a: unrelated TCP listener on STANDBY_PORT must NOT be killed when primary recovers
+python3 - "$STANDBY_UNRELATED_PORT" <<'PY' &
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(5)
+time.sleep(300)
+PY
+UNRELATED_STANDBY_PID=$!
+sleep 0.5
+echo "$STANDBY_UNRELATED_PORT" > "$ACTIVE_PORT_FILE13A"
+
+YOUROS_WATCHDOG_INTERVAL=1 \
+YOUROS_WATCHDOG_HEALTH_URL="http://127.0.0.1:${PRIMARY_PORT13}/api/health" \
+YOUROS_WATCHDOG_BACKEND_PORT="$PRIMARY_PORT13" \
+YOUROS_WATCHDOG_STANDBY_PORT="$STANDBY_UNRELATED_PORT" \
+YOUROS_WATCHDOG_ACTIVE_PORT_FILE="$ACTIVE_PORT_FILE13A" \
+YOUROS_WATCHDOG_STANDBY_DRAIN=0 \
+YOUROS_WATCHDOG_PIDFILE="$WORKDIR/watchdog13a.pid" \
+YOUROS_WATCHDOG_LOGFILE="$WORKDIR/watchdog13a.log" \
+YOUROS_WATCHDOG_KILL_ONLY=1 \
+YOUROS_NO_WATCHDOG=1 \
+bash "$WORKDIR/scripts/backend_watchdog.sh" >/dev/null 2>&1 &
+WD_PID13A=$!
+
+restored_13a=0
+for i in $(seq 1 20); do
+    sleep 0.5
+    if [ "$(tr -d '[:space:]' < "$ACTIVE_PORT_FILE13A" 2>/dev/null || true)" = "$PRIMARY_PORT13" ]; then
+        restored_13a=1
+        break
+    fi
+done
+sleep 1
+unrelated_standby_survived=0
+if [ "$restored_13a" = "1" ] && kill -0 "$UNRELATED_STANDBY_PID" 2>/dev/null && grep -q "refusing to stop non-engine listener" "$WORKDIR/watchdog13a.log" 2>/dev/null; then
+    unrelated_standby_survived=1
+fi
+kill "$WD_PID13A" 2>/dev/null || true
+kill "$UNRELATED_STANDBY_PID" 2>/dev/null || true
+wait "$WD_PID13A" 2>/dev/null || true
+wait "$UNRELATED_STANDBY_PID" 2>/dev/null || true
+
+assert "watchdog_standby_cleanup_refuses_to_kill_unrelated_listener" "$unrelated_standby_survived"
+
+# Subcase 13b: verified standby engine listener IS stopped when primary recovers
+python3 -c '
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(5)
+time.sleep(300)
+' "$STANDBY_ENGINE_PORT" "uvicorn main:app --port ${STANDBY_ENGINE_PORT}" &
+VERIFIED_STANDBY_PID=$!
+sleep 0.5
+echo "$STANDBY_ENGINE_PORT" > "$ACTIVE_PORT_FILE13B"
+
+YOUROS_WATCHDOG_INTERVAL=1 \
+YOUROS_WATCHDOG_HEALTH_URL="http://127.0.0.1:${PRIMARY_PORT13}/api/health" \
+YOUROS_WATCHDOG_BACKEND_PORT="$PRIMARY_PORT13" \
+YOUROS_WATCHDOG_STANDBY_PORT="$STANDBY_ENGINE_PORT" \
+YOUROS_WATCHDOG_ACTIVE_PORT_FILE="$ACTIVE_PORT_FILE13B" \
+YOUROS_WATCHDOG_STANDBY_DRAIN=0 \
+YOUROS_WATCHDOG_PIDFILE="$WORKDIR/watchdog13b.pid" \
+YOUROS_WATCHDOG_LOGFILE="$WORKDIR/watchdog13b.log" \
+YOUROS_WATCHDOG_KILL_ONLY=1 \
+YOUROS_NO_WATCHDOG=1 \
+bash "$WORKDIR/scripts/backend_watchdog.sh" >/dev/null 2>&1 &
+WD_PID13B=$!
+
+verified_standby_stopped=0
+for i in $(seq 1 20); do
+    sleep 0.5
+    if ! kill -0 "$VERIFIED_STANDBY_PID" 2>/dev/null; then
+        verified_standby_stopped=1
+        break
+    fi
+done
+kill "$WD_PID13B" 2>/dev/null || true
+kill "$VERIFIED_STANDBY_PID" 2>/dev/null || true
+kill "$PRIMARY_SRV13" 2>/dev/null || true
+wait "$WD_PID13B" 2>/dev/null || true
+wait "$VERIFIED_STANDBY_PID" 2>/dev/null || true
+wait "$PRIMARY_SRV13" 2>/dev/null || true
+
+assert "watchdog_standby_cleanup_stops_verified_standby_engine" "$verified_standby_stopped"
+
 echo ""
 echo "Results: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] && exit 0 || exit 1

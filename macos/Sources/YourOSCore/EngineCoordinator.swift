@@ -384,6 +384,7 @@ public struct PreUpdateBackupReceipt: Sendable, Equatable {
 public enum PreUpdateBackupError: Error, LocalizedError, Sendable, Equatable {
     case pythonRuntimeNotFound(String)
     case backupCommandFailed(exitCode: Int32, stderr: String)
+    case invalidBackupOutput(String)
     case criticalFilesSkipped(skippedCritical: [String], skippedOversized: [String], skippedBudget: [String])
 
     public var errorDescription: String? {
@@ -393,6 +394,9 @@ public enum PreUpdateBackupError: Error, LocalizedError, Sendable, Equatable {
         case .backupCommandFailed(let code, let stderr):
             let cleaned = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return "Pre-update selective backup failed with code \(code): \(cleaned)"
+        case .invalidBackupOutput(let output):
+            let preview = output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)
+            return "Pre-update selective backup returned unexpected output: \(preview)"
         case .criticalFilesSkipped(let skippedCritical, _, _):
             let joined = skippedCritical.joined(separator: ", ")
             return "Pre-update selective backup skipped critical user data (\(joined)) due to size or budget limits."
@@ -516,24 +520,25 @@ public struct BundledPythonBackupRunner: PreUpdateBackupRunning, Sendable {
             arguments: [yourosHome.path, appVersion]
         )
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
-           let parsed = try? JSONDecoder().decode(BackupJSONResult.self, from: data) {
-            if !parsed.skippedCritical.isEmpty {
-                throw PreUpdateBackupError.criticalFilesSkipped(
-                    skippedCritical: parsed.skippedCritical,
-                    skippedOversized: parsed.skippedOversized,
-                    skippedBudget: parsed.skippedBudget
-                )
-            }
-            if !parsed.skippedOversized.isEmpty || !parsed.skippedBudget.isEmpty {
-                let message = "[yourOS] Pre-update backup warning: skipped \(parsed.skippedOversized.count) oversized file(s) (\(parsed.skippedOversized.joined(separator: ", "))) and \(parsed.skippedBudget.count) over-budget file(s) (\(parsed.skippedBudget.joined(separator: ", "))).\n"
-                if let msgData = message.data(using: .utf8) {
-                    FileHandle.standardError.write(msgData)
-                }
-            }
-            return (URL(fileURLWithPath: parsed.snapshotDir), parsed.skippedOversized, parsed.skippedBudget)
+        guard trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let parsed = try? JSONDecoder().decode(BackupJSONResult.self, from: data) else {
+            throw PreUpdateBackupError.invalidBackupOutput(trimmed)
         }
-        return (URL(fileURLWithPath: trimmed), [], [])
+        if !parsed.skippedCritical.isEmpty {
+            throw PreUpdateBackupError.criticalFilesSkipped(
+                skippedCritical: parsed.skippedCritical,
+                skippedOversized: parsed.skippedOversized,
+                skippedBudget: parsed.skippedBudget
+            )
+        }
+        if !parsed.skippedOversized.isEmpty || !parsed.skippedBudget.isEmpty {
+            let message = "[yourOS] Pre-update backup warning: skipped \(parsed.skippedOversized.count) oversized file(s) (\(parsed.skippedOversized.joined(separator: ", "))) and \(parsed.skippedBudget.count) over-budget file(s) (\(parsed.skippedBudget.joined(separator: ", "))).\n"
+            if let msgData = message.data(using: .utf8) {
+                FileHandle.standardError.write(msgData)
+            }
+        }
+        return (URL(fileURLWithPath: parsed.snapshotDir), parsed.skippedOversized, parsed.skippedBudget)
     }
 
     public func createPreUpdateBackup(appVersion: String, yourosHome: URL) async throws -> URL {

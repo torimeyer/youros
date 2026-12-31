@@ -689,7 +689,21 @@ final class EngineCoordinatorTests: XCTestCase {
         try Data("#!/bin/bash\nexit 0\n".utf8).write(to: python)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
 
-        let recorder = MockCoordinatorCommandRunner()
+        final class RecordingJSONCommandRunner: CommandRunning, @unchecked Sendable {
+            let stdout: String
+            private let lock = NSLock()
+            var commands: [[String]] = []
+            init(stdout: String) { self.stdout = stdout }
+            func run(_ arguments: [String]) async throws -> CommandExecutionResult {
+                lock.withLock { commands.append(arguments) }
+                return CommandExecutionResult(command: arguments, exitCode: 0, stdout: stdout, stderr: "")
+            }
+        }
+
+        let snapPath = tempDir.appendingPathComponent("snap-py-b", isDirectory: true).path
+        let recorder = RecordingJSONCommandRunner(
+            stdout: "{\"snapshot_dir\":\"\(snapPath)\",\"skipped_oversized\":[],\"skipped_budget\":[],\"skipped_critical\":[],\"skipped_count\":0}"
+        )
         let backupRunner = BundledPythonBackupRunner(appBundleURL: bundle, commandRunner: recorder)
         _ = try await backupRunner.runPreUpdateBackup(
             previousVersion: "0.1.0",
@@ -953,6 +967,26 @@ final class EngineCoordinatorTests: XCTestCase {
                     skippedBudget: []
                 )
             )
+        }
+
+        // 3. Invalid/non-JSON output from backup script throws invalidBackupOutput instead of
+        //    silently treating raw stdout as a snapshot path with zero skipped files.
+        for badStdout in ["/tmp/plain-path-not-json", "{invalid-json", ""] {
+            let badRunner = BundledPythonBackupRunner(
+                appBundleURL: bundle,
+                commandRunner: StaticOutputCommandRunner(stdout: badStdout)
+            )
+            do {
+                _ = try await badRunner.runPreUpdateBackup(
+                    previousVersion: "0.1.0",
+                    targetVersion: "0.2.0",
+                    profile: profile,
+                    bundleURL: bundle
+                )
+                XCTFail("Expected invalidBackupOutput error for stdout '\(badStdout)'")
+            } catch let err as PreUpdateBackupError {
+                XCTAssertEqual(err, .invalidBackupOutput(badStdout))
+            }
         }
     }
 

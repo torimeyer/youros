@@ -288,6 +288,7 @@ pid_is_youros_engine() {
     # AND belongs to the expected yourOS backend (expected port and install path
     # when known), so the watchdog can never SIGKILL an unrelated uvicorn app.
     local pid="$1"
+    local expected_port="${2:-$BACKEND_PORT}"
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$pid" 2>/dev/null || return 1
     local cmd
@@ -295,10 +296,10 @@ pid_is_youros_engine() {
     [ -n "$cmd" ] || return 1
     printf '%s\n' "$cmd" | grep -Eq "$ENGINE_CMD_PATTERN" || return 1
 
-    # 1. If the command specifies a port, it must match BACKEND_PORT.
+    # 1. If the command specifies a port, it must match expected_port.
     local cmd_port=""
     cmd_port=$(printf '%s\n' "$cmd" | sed -nE 's/.*(--port[= ]|-p[= ])([0-9]+).*/\2/p' | head -n 1)
-    if [ -n "$cmd_port" ] && [ "$cmd_port" != "$BACKEND_PORT" ]; then
+    if [ -n "$cmd_port" ] && [ "$cmd_port" != "$expected_port" ]; then
         return 1
     fi
 
@@ -322,12 +323,12 @@ pid_is_youros_engine() {
         [ "$path_matched" = "1" ] || return 1
     fi
 
-    # 3. Require positive port ownership: either --port $BACKEND_PORT on the command
-    #    line OR the process is listening on TCP port $BACKEND_PORT.
-    if [ "$cmd_port" = "$BACKEND_PORT" ]; then
+    # 3. Require positive port ownership: either --port $expected_port on the command
+    #    line OR the process is listening on TCP port $expected_port.
+    if [ "$cmd_port" = "$expected_port" ]; then
         return 0
     fi
-    if [ -n "$lsof_cmd" ] && "$lsof_cmd" -a -p "$pid" -iTCP:"$BACKEND_PORT" -sTCP:LISTEN -t 2>/dev/null | grep -qx "$pid"; then
+    if [ -n "$lsof_cmd" ] && "$lsof_cmd" -a -p "$pid" -iTCP:"$expected_port" -sTCP:LISTEN -t 2>/dev/null | grep -qx "$pid"; then
         return 0
     fi
 
@@ -536,29 +537,49 @@ restore_active_port_if_needed() {
         log "WARNING failed to restore active_backend_port to $BACKEND_PORT"
         return 1
     fi
-    local standby_pids
-    standby_pids=$(lsof -tiTCP:"$STANDBY_PORT" -sTCP:LISTEN 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true)
-    if [ -n "$standby_pids" ]; then
+    local lsof_cmd candidate_pids verified_standby_pids="" pid
+    lsof_cmd=$(_lsof_bin)
+    candidate_pids=""
+    if [ -n "$lsof_cmd" ]; then
+        candidate_pids=$("$lsof_cmd" -tiTCP:"$STANDBY_PORT" -sTCP:LISTEN 2>/dev/null | sort -u || true)
+    fi
+    for pid in $candidate_pids; do
+        if pid_is_youros_engine "$pid" "$STANDBY_PORT"; then
+            verified_standby_pids="${verified_standby_pids:+$verified_standby_pids }$pid"
+        else
+            log "WARNING refusing to stop non-engine listener PID $pid on standby port $STANDBY_PORT"
+        fi
+    done
+    if [ -n "$verified_standby_pids" ]; then
         sleep "$STANDBY_DRAIN_SECONDS"
         # shellcheck disable=SC2086
-        kill -TERM $standby_pids 2>/dev/null || true
+        kill -TERM $verified_standby_pids 2>/dev/null || true
         local tick=0
         while [ "$tick" -lt 20 ]; do
-            local remaining
-            remaining=$(lsof -tiTCP:"$STANDBY_PORT" -sTCP:LISTEN 2>/dev/null || true)
-            if [ -z "$remaining" ]; then
+            local any_alive=0
+            for pid in $verified_standby_pids; do
+                if kill -0 "$pid" 2>/dev/null; then
+                    any_alive=1
+                    break
+                fi
+            done
+            if [ "$any_alive" -eq 0 ]; then
                 break
             fi
             sleep 0.1
             tick=$((tick + 1))
         done
-        local leftover
-        leftover=$(lsof -tiTCP:"$STANDBY_PORT" -sTCP:LISTEN 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true)
+        local leftover=""
+        for pid in $verified_standby_pids; do
+            if kill -0 "$pid" 2>/dev/null; then
+                leftover="${leftover:+$leftover }$pid"
+            fi
+        done
         if [ -n "$leftover" ]; then
             # shellcheck disable=SC2086
             kill -KILL $leftover 2>/dev/null || true
         fi
-        log "INFO stopped superseded standby listener on port $STANDBY_PORT (pid(s): $standby_pids)"
+        log "INFO stopped superseded standby listener on port $STANDBY_PORT (pid(s): $verified_standby_pids)"
     fi
     return 0
 }
