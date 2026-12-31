@@ -105,6 +105,9 @@ RELOAD_LOCK="${YOUROS_WATCHDOG_RELOAD_LOCK:-$STATE_DIR/youros-zero-downtime-relo
 STANDBY_DRAIN_SECONDS="${YOUROS_WATCHDOG_STANDBY_DRAIN:-2}"
 BACKEND_PIDFILE="$STATE_DIR/youros-backend-${BACKEND_PORT}.pid"
 LAUNCHER_LOCK="$STATE_DIR/youros-backend-launcher-${BACKEND_PORT}.lock"
+ENGINE_CMD_PATTERN="${YOUROS_WATCHDOG_ENGINE_CMD_PATTERN:-uvicorn.*main:app}"
+AGENTS_BUSY_EXTRA_THRESHOLD="${YOUROS_WATCHDOG_AGENTS_BUSY_EXTRA_THRESHOLD:-10}"
+AGENT_STATE_FILE="${YOUROS_WATCHDOG_AGENT_STATE_FILE:-}"
 # Serialises concurrent restart_backend calls across watchdog instances.
 # Two simultaneous watchdogs both seeing a dead PID can both pass the
 # backend_pid_alive check and both spawn dev-backend.sh — the second then
@@ -265,8 +268,146 @@ probe_once() {
     [ "$code" = "200" ]
 }
 
+pid_is_youros_engine() {
+    # Returns 0 only if $1 is a live process whose command matches yourOS's engine.
+    local pid="$1"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$pid" 2>/dev/null || return 1
+    local cmd
+    cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
+    [ -n "$cmd" ] && printf '%s\n' "$cmd" | grep -Eq "$ENGINE_CMD_PATTERN"
+}
+
+resolve_agent_state_file() {
+    if [ -n "$AGENT_STATE_FILE" ]; then
+        printf '%s\n' "$AGENT_STATE_FILE"
+        return 0
+    fi
+    if [ -f "$DATA_DIR/engine-state/.ostk/agent_state.json" ]; then
+        printf '%s\n' "$DATA_DIR/engine-state/.ostk/agent_state.json"
+        return 0
+    fi
+    local repo_root="${OSTK_PROJECT_ROOT:-$SCRIPT_DIR/..}"
+    if [ -f "$repo_root/.ostk/agent_state.json" ]; then
+        printf '%s\n' "$repo_root/.ostk/agent_state.json"
+        return 0
+    fi
+    return 1
+}
+
+active_working_agents_count() {
+    local state_file
+    state_file=$(resolve_agent_state_file 2>/dev/null || true)
+    if [ -z "$state_file" ] || [ ! -f "$state_file" ] || ! command -v python3 >/dev/null 2>&1; then
+        echo 0
+        return 0
+    fi
+    python3 - "$state_file" <<'PY' 2>/dev/null || echo 0
+import json, os, sys
+from pathlib import Path
+
+try:
+    data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except Exception:
+    print(0)
+    sys.exit(0)
+
+if not isinstance(data, dict):
+    print(0)
+    sys.exit(0)
+
+count = 0
+for meta in data.values():
+    if not isinstance(meta, dict) or meta.get("status") != "running":
+        continue
+    pid = meta.get("pid")
+    if isinstance(pid, int) and pid > 0:
+        try:
+            os.kill(pid, 0)
+            count += 1
+        except PermissionError:
+            count += 1
+        except OSError:
+            pass
+    else:
+        count += 1
+print(count)
+PY
+}
+
+mark_stopped_agents_interrupted() {
+    # After stopping a frozen engine, mark ONLY agents that really stopped as
+    # "interrupted" and leave every agent's worktree folder untouched so Recover
+    # can pick up their work.
+    local state_file
+    state_file=$(resolve_agent_state_file 2>/dev/null || true)
+    if [ -z "$state_file" ] || [ ! -f "$state_file" ] || ! command -v python3 >/dev/null 2>&1; then
+        return 0
+    fi
+    local summary
+    summary=$(python3 - "$state_file" <<'PY' 2>/dev/null || true
+import json, os, sys, tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+state_path = Path(sys.argv[1])
+try:
+    data = json.loads(state_path.read_text(encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+
+if not isinstance(data, dict):
+    sys.exit(0)
+
+now_iso = datetime.now(timezone.utc).isoformat()
+marked = 0
+still_alive = 0
+
+for meta in data.values():
+    if not isinstance(meta, dict) or meta.get("status") != "running":
+        continue
+    pid = meta.get("pid")
+    alive = False
+    if isinstance(pid, int) and pid > 0:
+        try:
+            os.kill(pid, 0)
+            alive = True
+        except PermissionError:
+            alive = True
+        except OSError:
+            alive = False
+    if alive:
+        still_alive += 1
+        continue
+    meta["status"] = "interrupted"
+    meta["interrupted_at"] = now_iso
+    meta["interrupted_reason"] = "engine_freeze_restart"
+    marked += 1
+
+if marked > 0:
+    fd, tmp_name = tempfile.mkstemp(dir=str(state_path.parent), prefix=".agent_state.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp_name, state_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+print(f"marked={marked} still_alive={still_alive}")
+PY
+)
+    if [ -n "$summary" ]; then
+        log "INFO updated agent state after freeze recovery ($summary; worktree folders preserved)"
+    fi
+}
+
 backend_pid_alive() {
-    # Returns 0 if the pid recorded in BACKEND_PIDFILE is a live process.
+    # Returns 0 if the pid recorded in BACKEND_PIDFILE is a live yourOS engine process.
     if [ ! -f "$BACKEND_PIDFILE" ]; then
         return 1
     fi
@@ -275,8 +416,12 @@ backend_pid_alive() {
     if [ -z "$pid" ]; then
         return 1
     fi
-    if kill -0 "$pid" 2>/dev/null; then
+    if pid_is_youros_engine "$pid"; then
         return 0
+    fi
+    if kill -0 "$pid" 2>/dev/null; then
+        log "WARNING pid $pid in $BACKEND_PIDFILE is not yourOS engine; refusing to treat it as backend"
+        rm -f "$BACKEND_PIDFILE" 2>/dev/null || true
     fi
     return 1
 }
@@ -372,9 +517,19 @@ restart_backend() {
     # one that is just slow to respond.
     if backend_pid_alive; then
         consecutive_pid_alive_failures=$((consecutive_pid_alive_failures + 1))
-        _threshold="${YOUROS_WATCHDOG_DEADLOCK_THRESHOLD:-10}"
+        _base_threshold="${YOUROS_WATCHDOG_DEADLOCK_THRESHOLD:-10}"
+        _working_agents=$(active_working_agents_count)
+        if [ "$_working_agents" -gt 0 ] 2>/dev/null; then
+            _threshold=$((_base_threshold + AGENTS_BUSY_EXTRA_THRESHOLD))
+        else
+            _threshold="$_base_threshold"
+        fi
         if [ "$consecutive_pid_alive_failures" -lt "$_threshold" ]; then
-            log "INFO health probe failed but backend pid alive (deadlock check ${consecutive_pid_alive_failures}/${_threshold}); skipping restart"
+            if [ "$_working_agents" -gt 0 ] 2>/dev/null; then
+                log "INFO health probe failed but backend pid alive and ${_working_agents} agent(s) working (deadlock check ${consecutive_pid_alive_failures}/${_threshold}); waiting longer before restart"
+            else
+                log "INFO health probe failed but backend pid alive (deadlock check ${consecutive_pid_alive_failures}/${_threshold}); skipping restart"
+            fi
             return 0
         fi
         _locked_pid=$(cat "$BACKEND_PIDFILE" 2>/dev/null || true)
@@ -421,27 +576,39 @@ restart_backend() {
         else
             log "INFO py-spy not found on PATH; skipping stack dump before SIGKILL"
         fi
-        kill -9 "$_locked_pid" 2>/dev/null || true
-        # Wait up to 5s for the process to actually die before spawning a replacement.
-        _kw=0
-        while [ "$_kw" -lt 5 ] && kill -0 "$_locked_pid" 2>/dev/null; do
-            sleep 1
-            _kw=$((_kw + 1))
-        done
-        if kill -0 "$_locked_pid" 2>/dev/null; then
-            log "ERROR pid $_locked_pid still alive after SIGKILL; proceeding anyway"
+        # Confirm the PID is STILL yourOS's own engine right before sending SIGKILL
+        # (guards against PID reuse during the py-spy window).
+        if ! pid_is_youros_engine "$_locked_pid"; then
+            log "WARNING pid $_locked_pid is no longer yourOS engine right before SIGKILL; refusing to kill"
+            rm -f "$BACKEND_PIDFILE" 2>/dev/null || true
+            consecutive_pid_alive_failures=0
+            if [ "$KILL_ONLY" = "1" ]; then
+                return 0
+            fi
         else
-            log "INFO pid $_locked_pid confirmed dead after SIGKILL"
-        fi
-        rm -f "$BACKEND_PIDFILE" 2>/dev/null || true
-        consecutive_pid_alive_failures=0
-        # Kill-only mode: launchd (KeepAlive=true) owns the respawn. We SIGKILLed
-        # the wedged uvicorn above; do NOT launch dev-backend.sh, or we would race
-        # launchd for port 8000 -- the exact double-bind the locking below guards
-        # against. launchd sees the process exit and respawns it in ~1s.
-        if [ "$KILL_ONLY" = "1" ]; then
-            log "INFO kill-only mode: wedged backend SIGKILLed, leaving respawn to launchd"
-            return 0
+            kill -9 "$_locked_pid" 2>/dev/null || true
+            # Wait up to 5s for the process to actually die before spawning a replacement.
+            _kw=0
+            while [ "$_kw" -lt 5 ] && kill -0 "$_locked_pid" 2>/dev/null; do
+                sleep 1
+                _kw=$((_kw + 1))
+            done
+            if kill -0 "$_locked_pid" 2>/dev/null; then
+                log "ERROR pid $_locked_pid still alive after SIGKILL; proceeding anyway"
+            else
+                log "INFO pid $_locked_pid confirmed dead after SIGKILL"
+            fi
+            rm -f "$BACKEND_PIDFILE" 2>/dev/null || true
+            consecutive_pid_alive_failures=0
+            mark_stopped_agents_interrupted
+            # Kill-only mode: launchd (KeepAlive=true) owns the respawn. We SIGKILLed
+            # the wedged uvicorn above; do NOT launch dev-backend.sh, or we would race
+            # launchd for port 8000 -- the exact double-bind the locking below guards
+            # against. launchd sees the process exit and respawns it in ~1s.
+            if [ "$KILL_ONLY" = "1" ]; then
+                log "INFO kill-only mode: wedged backend SIGKILLed, leaving respawn to launchd"
+                return 0
+            fi
         fi
         # Fall through to the normal restart path below.
     fi

@@ -585,7 +585,8 @@ final class EngineCoordinatorTests: XCTestCase {
         XCTAssertTrue(backupRunner.calls.isEmpty)
         probe.lifecycleCheckError = nil
 
-        // Once idle (or forced), creates selective backup BEFORE restarting into 0.3.0!
+        // Once idle (or forced), stops the old engine FIRST, creates selective backup AFTER stop,
+        // and starts the new engine with the full start step (enable + bootstrap, not kickstart -k).
         probe.lifecycleCheck = LifecycleCheck(
             safe: true,
             requiresConfirmation: false,
@@ -594,18 +595,62 @@ final class EngineCoordinatorTests: XCTestCase {
             warning: nil
         )
         runner.loadedLabels.insert(profile.backendLabel)
+        runner.commands.removeAll()
+        var stopWasCompletedBeforeBackup = false
+        backupRunner.onBackupCompleted = {
+            // At the moment backup runs, bootout must already have been issued and backend unloaded.
+            stopWasCompletedBeforeBackup = !runner.loadedLabels.contains(self.profile.backendLabel)
+        }
         runner.onStartCount = { _ in
             probe.setOutcome(.yourosIdentity(upgradedRunning, scheme: "http"))
         }
 
         await upgradedCoordinator.bootstrap()
+        XCTAssertTrue(stopWasCompletedBeforeBackup, "Backup must run only after the engine is fully stopped")
         XCTAssertEqual(backupRunner.calls.count, 1)
         XCTAssertEqual(backupRunner.calls.first?.previous, "0.1.0")
         XCTAssertEqual(backupRunner.calls.first?.target, "0.3.0")
+        XCTAssertTrue(
+            runner.commands.contains { $0.count >= 2 && $0[1] == "bootstrap" },
+            "Starting after stopEngine must use full bootstrap, not kickstart -k"
+        )
+        XCTAssertFalse(
+            runner.commands.contains { $0.contains("kickstart") && $0.contains("-k") },
+            "Manual update after stopEngine must not use kickstart -k"
+        )
         XCTAssertEqual(
             upgradedCoordinator.state,
             .ready(identity: upgradedRunning, verifiedOrigin: URL(string: "http://127.0.0.1:18765")!)
         )
+
+        // 3. If pre-update backup fails on manual update, the old engine is started again via
+        //    full startEngine() (bootstrap) and the trampoline is NOT updated to the new version.
+        let failingBackupRunner = MockPreUpdateBackupRunner()
+        failingBackupRunner.shouldFail = true
+        let recoveryRunner = MockCoordinatorCommandRunner()
+        recoveryRunner.loadedLabels.insert(profile.backendLabel)
+        probe.setOutcome(.yourosIdentity(olderRunning, scheme: "http"))
+
+        let failedBackupCoordinator = makeCoordinator(
+            appVersion: "0.4.0",
+            probe: probe,
+            runner: recoveryRunner,
+            backupRunner: failingBackupRunner
+        )
+        await failedBackupCoordinator.bootstrap()
+        XCTAssertTrue(
+            recoveryRunner.commands.contains { $0.count >= 2 && $0[1] == "bootout" },
+            "Engine must be stopped before backup"
+        )
+        XCTAssertTrue(
+            recoveryRunner.commands.contains { $0.count >= 2 && $0[1] == "bootstrap" },
+            "Failed backup must restart the old engine with full startEngine (bootstrap)"
+        )
+        if case .startupFailed(let summary, _, _) = failedBackupCoordinator.state {
+            XCTAssertTrue(summary.localizedCaseInsensitiveContains("backup"))
+        } else {
+            XCTFail("Expected startupFailed when backup fails, got \(failedBackupCoordinator.state)")
+        }
 
         // Stop engine locks bridge and transitions to .stopped
         try await upgradedCoordinator.stopEngine(reason: "Paused by user")
@@ -634,7 +679,7 @@ final class EngineCoordinatorTests: XCTestCase {
     }
 
     /// Compiled files left inside the signed app break its signature, so every
-    /// backup step must start the bundled Python with -B.
+    /// backup and restore step must start the bundled Python with -B.
     func testBackupStepsNeverWriteCompiledFilesIntoTheSignedApp() async throws {
         let bundle = tempDir.appendingPathComponent("Signed/yourOS.app", isDirectory: true)
         let binDir = bundle.appendingPathComponent("Contents/Resources/runtime/python/bin", isDirectory: true)
@@ -644,22 +689,24 @@ final class EngineCoordinatorTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
 
         let recorder = MockCoordinatorCommandRunner()
-        _ = try await BundledSelectiveBackupRunner(commandRunner: recorder).runPreUpdateBackup(
+        let backupRunner = BundledPythonBackupRunner(appBundleURL: bundle, commandRunner: recorder)
+        _ = try await backupRunner.runPreUpdateBackup(
             previousVersion: "0.1.0",
             targetVersion: "0.2.0",
             profile: profile,
             bundleURL: bundle
         )
-        XCTAssertEqual(recorder.commands.first.map { Array($0.prefix(3)) }, [python.path, "-B", "-c"])
+        let firstCmd = try XCTUnwrap(recorder.commands.first)
+        let pyIdx = try XCTUnwrap(firstCmd.firstIndex(of: python.path))
+        XCTAssertEqual(Array(firstCmd[pyIdx..<(pyIdx + 3)]), [python.path, "-B", "-c"])
 
-        // The app target has its own backup step, which this package cannot import.
-        let appSource = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("App/YourOSApp.swift")
-        let source = try String(contentsOf: appSource, encoding: .utf8)
-        let launch = try XCTUnwrap(source.range(of: "            pythonExec,"))
-        let script = try XCTUnwrap(source.range(of: "\"-c\",", range: launch.upperBound..<source.endIndex))
-        XCTAssertTrue(source[launch.upperBound..<script.lowerBound].contains("\"-B\","))
+        try await backupRunner.restorePreUpdateBackup(
+            snapshotDirectory: tempDir.appendingPathComponent("snap", isDirectory: true),
+            yourosHome: profile.yourosHomeDirectory
+        )
+        let secondCmd = try XCTUnwrap(recorder.commands.last)
+        let pyIdx2 = try XCTUnwrap(secondCmd.firstIndex(of: python.path))
+        XCTAssertEqual(Array(secondCmd[pyIdx2..<(pyIdx2 + 3)]), [python.path, "-B", "-c"])
     }
 
     func testConfirmReversibleMigrationSuccessAndRestartRotatesBridgeToken() async throws {

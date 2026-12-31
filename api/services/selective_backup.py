@@ -31,7 +31,9 @@ MANIFEST_SCHEMA_VERSION = 1
 
 BACKUP_DIR_MODE = 0o700
 BACKUP_FILE_MODE = 0o600
-MAX_BACKUP_FILE_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_BACKUP_FILE_BYTES = 50 * 1024 * 1024  # 50 MB for non-DB files
+MAX_BACKUP_DB_BYTES = 512 * 1024 * 1024  # 512 MB for SQLite databases (e.g. usage_ledger.db)
+MAX_BACKUP_TOTAL_BYTES = 1024 * 1024 * 1024  # 1 GB total snapshot cap
 
 ALLOWLISTED_FILES: tuple[str, ...] = (
     "settings.json",
@@ -43,15 +45,24 @@ ALLOWLISTED_FILES: tuple[str, ...] = (
     "threads.json",
     "reminders.json",
     "recurring_tasks.json",
+    "labels.json",
+    "task_labels.json",
+    "task_order.json",
+    "task_source.json",
+    "parked_tasks.json",
     "engine-state/.ostk/agent_state.json",
     "engine-state/.ostk/deleted_agents.json",
 )
 
 ALLOWLISTED_DIRS: tuple[str, ...] = (
+    "needles",
+    "engine-state/.ostk/needles",
+    "notes",
     "users",
     "agentfiles",
     "specs",
     "drafts",
+    "files",
 )
 
 EXCLUDED_DIR_NAMES: frozenset[str] = frozenset(
@@ -127,8 +138,10 @@ def _is_allowed_restore_rel_path(rel_posix: str) -> bool:
         return True
     if rel_posix in ALLOWLISTED_FILES:
         return True
-    if rel_path.parts[0] in ALLOWLISTED_DIRS and len(rel_path.parts) >= 2:
-        return True
+    for allowed_dir in ALLOWLISTED_DIRS:
+        dir_parts = Path(allowed_dir).parts
+        if len(rel_path.parts) > len(dir_parts) and rel_path.parts[: len(dir_parts)] == dir_parts:
+            return True
     return False
 
 
@@ -189,6 +202,7 @@ def create_selective_backup(
     *,
     app_version: str,
     backup_root: Optional[Path] = None,
+    max_total_bytes: int = MAX_BACKUP_TOTAL_BYTES,
 ) -> dict[str, Any]:
     """Create a SHA-256-manifested selective backup of ``data_dir`` (default ``youros_home()``)."""
     resolved_data_dir = Path(data_dir).expanduser() if data_dir is not None else youros_home()
@@ -221,6 +235,7 @@ def create_selective_backup(
 
     manifest_files: dict[str, dict[str, Any]] = {}
     skipped_oversized: list[str] = []
+    skipped_budget: list[str] = []
     total_bytes = 0
 
     try:
@@ -242,15 +257,23 @@ def create_selective_backup(
                 rel_path = Path(src_db.name)
                 if _is_excluded_rel_path(rel_path):
                     continue
-                if src_db.stat().st_size > MAX_BACKUP_FILE_BYTES:
+                src_size = src_db.stat().st_size
+                if src_size > MAX_BACKUP_DB_BYTES:
                     skipped_oversized.append(rel_path.as_posix())
+                    continue
+                if total_bytes + src_size > max_total_bytes:
+                    skipped_budget.append(rel_path.as_posix())
                     continue
                 dest_db = staging_dir / rel_path
                 _backup_sqlite_db_0600(src_db, dest_db)
                 sha256_hex, byte_size = _sha256_and_size(dest_db)
-                if byte_size > MAX_BACKUP_FILE_BYTES:
+                if byte_size > MAX_BACKUP_DB_BYTES:
                     dest_db.unlink(missing_ok=True)
                     skipped_oversized.append(rel_path.as_posix())
+                    continue
+                if total_bytes + byte_size > max_total_bytes:
+                    dest_db.unlink(missing_ok=True)
+                    skipped_budget.append(rel_path.as_posix())
                     continue
                 manifest_files[rel_path.as_posix()] = {
                     "sha256": sha256_hex,
@@ -266,12 +289,20 @@ def create_selective_backup(
                 src_file = resolved_data_dir / rel_path
                 if not src_file.is_file() or src_file.is_symlink():
                     continue
-                if src_file.stat().st_size > MAX_BACKUP_FILE_BYTES:
+                src_size = src_file.stat().st_size
+                if src_size > MAX_BACKUP_FILE_BYTES:
                     skipped_oversized.append(rel_path.as_posix())
+                    continue
+                if total_bytes + src_size > max_total_bytes:
+                    skipped_budget.append(rel_path.as_posix())
                     continue
                 dest_file = staging_dir / rel_path
                 _copy_file_0600(src_file, dest_file)
                 sha256_hex, byte_size = _sha256_and_size(dest_file)
+                if total_bytes + byte_size > max_total_bytes:
+                    dest_file.unlink(missing_ok=True)
+                    skipped_budget.append(rel_path.as_posix())
+                    continue
                 manifest_files[rel_path.as_posix()] = {
                     "sha256": sha256_hex,
                     "size": byte_size,
@@ -304,12 +335,20 @@ def create_selective_backup(
                         rel_file = src_file.relative_to(resolved_data_dir)
                         if _is_excluded_rel_path(rel_file):
                             continue
-                        if src_file.stat().st_size > MAX_BACKUP_FILE_BYTES:
+                        src_size = src_file.stat().st_size
+                        if src_size > MAX_BACKUP_FILE_BYTES:
                             skipped_oversized.append(rel_file.as_posix())
+                            continue
+                        if total_bytes + src_size > max_total_bytes:
+                            skipped_budget.append(rel_file.as_posix())
                             continue
                         dest_file = staging_dir / rel_file
                         _copy_file_0600(src_file, dest_file)
                         sha256_hex, byte_size = _sha256_and_size(dest_file)
+                        if total_bytes + byte_size > max_total_bytes:
+                            dest_file.unlink(missing_ok=True)
+                            skipped_budget.append(rel_file.as_posix())
+                            continue
                         manifest_files[rel_file.as_posix()] = {
                             "sha256": sha256_hex,
                             "size": byte_size,
@@ -325,6 +364,8 @@ def create_selective_backup(
         }
         if skipped_oversized:
             manifest_payload["skipped_oversized"] = skipped_oversized
+        if skipped_budget:
+            manifest_payload["skipped_budget"] = skipped_budget
 
         atomic_write_json(
             staging_dir / MANIFEST_FILENAME,
@@ -347,6 +388,7 @@ def create_selective_backup(
         "total_bytes": total_bytes,
         "files": manifest_files,
         "skipped_oversized": skipped_oversized,
+        "skipped_budget": skipped_budget,
     }
 
 
@@ -381,7 +423,7 @@ def restore_selective_backup(
         raise ValueError("Corrupt backup manifest: missing 'files' dictionary.")
 
     # Phase 1: Full integrity verification BEFORE touching target_data_dir.
-    verified_blobs: list[tuple[Path, bytes]] = []
+    verified_entries: list[tuple[Path, Path]] = []
     computed_total_bytes = 0
 
     for rel_posix, meta in sorted(files_map.items()):
@@ -391,6 +433,12 @@ def restore_selective_backup(
             )
         if not isinstance(meta, dict):
             raise ValueError(f"Corrupt manifest entry for {rel_posix!r}")
+        rel_path = Path(rel_posix)
+        max_entry_bytes = (
+            MAX_BACKUP_DB_BYTES
+            if len(rel_path.parts) == 1 and rel_path.name.endswith(".db")
+            else MAX_BACKUP_FILE_BYTES
+        )
         expected_sha = meta.get("sha256")
         expected_size = meta.get("size")
         if (
@@ -399,17 +447,15 @@ def restore_selective_backup(
             or not isinstance(expected_size, int)
             or isinstance(expected_size, bool)
             or expected_size < 0
-            or expected_size > MAX_BACKUP_FILE_BYTES
+            or expected_size > max_entry_bytes
         ):
             raise ValueError(f"Invalid SHA-256 or size metadata for {rel_posix!r}")
 
-        src_file = resolved_snapshot / Path(rel_posix)
+        src_file = resolved_snapshot / rel_path
         if not src_file.is_file() or src_file.is_symlink():
             raise ValueError(f"Corrupt backup snapshot: missing file {rel_posix!r}")
 
-        content = src_file.read_bytes()
-        actual_size = len(content)
-        actual_sha = hashlib.sha256(content).hexdigest()
+        actual_sha, actual_size = _sha256_and_size(src_file)
         if actual_size != expected_size or not hmac.compare_digest(
             actual_sha.lower(), expected_sha.lower()
         ):
@@ -417,7 +463,11 @@ def restore_selective_backup(
                 f"SHA-256 mismatch or size tamper detected for {rel_posix!r}"
             )
         computed_total_bytes += actual_size
-        verified_blobs.append((Path(rel_posix), content))
+        if computed_total_bytes > MAX_BACKUP_TOTAL_BYTES:
+            raise ValueError(
+                f"Backup snapshot exceeds maximum allowed total size ({computed_total_bytes} > {MAX_BACKUP_TOTAL_BYTES})"
+            )
+        verified_entries.append((rel_path, src_file))
 
     expected_total = manifest.get("total_bytes")
     if isinstance(expected_total, int) and not isinstance(expected_total, bool):
@@ -436,7 +486,7 @@ def restore_selective_backup(
 
     staged_pairs: list[tuple[Path, Path]] = []
     try:
-        for rel_path, content in verified_blobs:
+        for rel_path, src_file in verified_entries:
             dest_path = resolved_target / rel_path
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp_str = tempfile.mkstemp(
@@ -449,7 +499,8 @@ def restore_selective_backup(
                 os.fchmod(fd, BACKUP_FILE_MODE)
                 with os.fdopen(fd, "wb") as handle:
                     fd = -1
-                    handle.write(content)
+                    with open(src_file, "rb") as in_f:
+                        shutil.copyfileobj(in_f, handle, length=65536)
                     handle.flush()
                     try:
                         os.fsync(handle.fileno())
@@ -479,8 +530,8 @@ def restore_selective_backup(
         "snapshot_dir": str(resolved_snapshot),
         "target_data_dir": str(resolved_target),
         "app_version": str(manifest.get("app_version", "")),
-        "restored_files": [rel.as_posix() for rel, _ in verified_blobs],
-        "file_count": len(verified_blobs),
+        "restored_files": [rel.as_posix() for rel, _ in verified_entries],
+        "file_count": len(verified_entries),
         "total_bytes": computed_total_bytes,
     }
 

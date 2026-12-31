@@ -50,6 +50,11 @@ def _populate_sample_youros_home(home_dir: Path) -> None:
         "threads.json": [{"id": "t1", "name": "Main"}],
         "reminders.json": [{"id": "rem1"}],
         "recurring_tasks.json": [{"id": "rec1"}],
+        "labels.json": [{"id": "lbl-1", "name": "Work"}],
+        "task_labels.json": {"task_labels": {"1": ["lbl-1"]}},
+        "task_order.json": {"1": 0},
+        "task_source.json": {"1": "chat"},
+        "parked_tasks.json": [{"id": "park-1", "prompt": "check deploy"}],
     }
     for rel_name, payload in allowlisted_jsons.items():
         (home_dir / rel_name).write_text(json.dumps(payload), encoding="utf-8")
@@ -60,6 +65,8 @@ def _populate_sample_youros_home(home_dir: Path) -> None:
     (ostk_state / "agent_state.json").write_text(json.dumps({"a1": {"status": "completed"}}), encoding="utf-8")
     (ostk_state / "deleted_agents.json").write_text(json.dumps(["old-agent"]), encoding="utf-8")
     (ostk_state / "audit.jsonl").write_text('{"event":"excluded"}\n', encoding="utf-8")
+    (ostk_state / "needles").mkdir(parents=True, exist_ok=True)
+    (ostk_state / "needles" / "issues.jsonl").write_text('{"id":"1","title":"Engine task"}\n', encoding="utf-8")
 
     # Allowlisted directories
     for folder, rel_file, text in (
@@ -67,6 +74,9 @@ def _populate_sample_youros_home(home_dir: Path) -> None:
         ("agentfiles", "reviewer.agent", "name: reviewer\n"),
         ("specs", "mac-shell.md", "# Mac Shell Spec\n"),
         ("drafts", "notes.md", "# Draft Notes\n"),
+        ("needles", "issues.jsonl", '{"id":"2","title":"Top-level task"}\n'),
+        ("notes", "meeting.md", "# Meeting Notes\n"),
+        ("files", "plan.md", "# Saved File\n"),
     ):
         target = home_dir / folder / rel_file
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -145,12 +155,21 @@ def test_create_selective_backup_allowlist_exclusions_sqlite_and_permissions(
         "threads.json",
         "reminders.json",
         "recurring_tasks.json",
+        "labels.json",
+        "task_labels.json",
+        "task_order.json",
+        "task_source.json",
+        "parked_tasks.json",
         "engine-state/.ostk/agent_state.json",
         "engine-state/.ostk/deleted_agents.json",
+        "engine-state/.ostk/needles/issues.jsonl",
         "users/profile.json",
         "agentfiles/reviewer.agent",
         "specs/mac-shell.md",
         "drafts/notes.md",
+        "needles/issues.jsonl",
+        "notes/meeting.md",
+        "files/plan.md",
     }
     assert set(files_map.keys()) == expected_included
 
@@ -277,3 +296,94 @@ def test_prune_old_backups_keeps_newest_snapshots(tmp_path: Path) -> None:
         assert not old_dir.exists()
     for kept_dir in created_dirs[2:]:
         assert kept_dir.is_dir()
+
+
+def test_large_sqlite_database_over_50mb_backs_up_and_restores_cleanly(
+    tmp_path: Path,
+) -> None:
+    from services.selective_backup import (
+        MAX_BACKUP_FILE_BYTES,
+        create_selective_backup,
+        restore_selective_backup,
+    )
+
+    data_dir = tmp_path / "youros_home"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = data_dir / "usage_ledger.db"
+
+    # Build a real SQLite database larger than the 50 MB non-DB file limit (~52 MB).
+    chunk = b"U" * (1024 * 1024)  # 1 MB blob
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE usage_events (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
+        conn.executemany(
+            "INSERT INTO usage_events (id, payload) VALUES (?, ?)",
+            [(i, chunk) for i in range(52)],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert db_path.stat().st_size > MAX_BACKUP_FILE_BYTES
+
+    backup_root = tmp_path / "backups"
+    backup_res = create_selective_backup(
+        data_dir,
+        app_version="6.2.0",
+        backup_root=backup_root,
+    )
+    assert "usage_ledger.db" in backup_res["files"]
+    assert "usage_ledger.db" not in backup_res["skipped_oversized"]
+    assert backup_res["files"]["usage_ledger.db"]["size"] > MAX_BACKUP_FILE_BYTES
+
+    # Corrupt live DB, then restore from snapshot and verify row count is intact.
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("DELETE FROM usage_events")
+        conn.commit()
+    finally:
+        conn.close()
+
+    restore_res = restore_selective_backup(Path(backup_res["snapshot_dir"]), target_data_dir=data_dir)
+    assert restore_res["restored"] is True
+    assert "usage_ledger.db" in restore_res["restored_files"]
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        count = conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0]
+        assert count == 52
+    finally:
+        conn.close()
+
+
+def test_total_backup_size_cap_protects_core_state_and_skips_overflow_files(
+    tmp_path: Path,
+) -> None:
+    from services.selective_backup import create_selective_backup
+
+    data_dir = tmp_path / "youros_home"
+    _populate_sample_youros_home(data_dir)
+
+    # Add two 200 KB files in files/ while setting a tight total backup budget.
+    (data_dir / "files" / "big_a.bin").write_bytes(b"A" * (200 * 1024))
+    (data_dir / "files" / "big_b.bin").write_bytes(b"B" * (200 * 1024))
+
+    max_total = 250 * 1024
+    res = create_selective_backup(
+        data_dir,
+        app_version="6.2.0",
+        backup_root=tmp_path / "backups",
+        max_total_bytes=max_total,
+    )
+    assert res["total_bytes"] <= max_total
+    # Core state (DBs, settings, labels, tasks, notes) fits before large user files.
+    assert "primitives.db" in res["files"]
+    assert "settings.json" in res["files"]
+    assert "labels.json" in res["files"]
+    assert "needles/issues.jsonl" in res["files"]
+    assert "notes/meeting.md" in res["files"]
+    # At least one of the 200 KB files was skipped because of the total cap.
+    assert res.get("skipped_budget")
+    assert "files/big_b.bin" in res["skipped_budget"]
+    assert "files/big_b.bin" not in res["files"]

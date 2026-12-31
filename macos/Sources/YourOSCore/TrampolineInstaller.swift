@@ -112,6 +112,8 @@ public enum RelocationResolution: Sendable, Equatable {
 }
 
 public struct TrampolineInstaller: Sendable {
+    public static let defaultMaxLogBytes = 10 * 1024 * 1024 // 10 MB
+
     public let profile: RuntimeProfile
 
     public init(profile: RuntimeProfile) {
@@ -236,11 +238,16 @@ public struct TrampolineInstaller: Sendable {
             permissions: 0o755
         )
 
+        let backendStdoutURL = profile.logsDirectory.appendingPathComponent("backend.out")
+        let backendStderrURL = profile.logsDirectory.appendingPathComponent("backend.err")
+        Self.trimOversizedLogIfNeeded(at: backendStdoutURL, maxBytes: Self.defaultMaxLogBytes)
+        Self.trimOversizedLogIfNeeded(at: backendStderrURL, maxBytes: Self.defaultMaxLogBytes)
+
         let backendPlistData = try buildLaunchAgentPlist(
             label: profile.backendLabel,
             programArguments: backgroundProgramArguments(bundleURL: validatedURL),
-            stdoutPath: profile.logsDirectory.appendingPathComponent("backend.out").path,
-            stderrPath: profile.logsDirectory.appendingPathComponent("backend.err").path,
+            stdoutPath: backendStdoutURL.path,
+            stderrPath: backendStderrURL.path,
             processType: "Interactive"
         )
         try writeAtomically(data: backendPlistData, to: profile.backendPlistURL, permissions: 0o644)
@@ -474,7 +481,11 @@ public struct TrampolineInstaller: Sendable {
         let bundleJSONPath = shellSingleQuote(bundleLocationJSONURL.path)
         let yourosHomePath = shellSingleQuote(profile.yourosHomeDirectory.path)
         let watchdogScriptPath = shellSingleQuote(runWatchdogScriptURL.path)
+        let watchdogStateDir = shellSingleQuote(
+            profile.appSupportDirectory.appendingPathComponent("watchdog-state", isDirectory: true).path
+        )
         let portString = String(profile.port)
+        let defaultMaxLogBytesString = String(Self.defaultMaxLogBytes)
 
         var extraExports: [String] = []
         if profile.port != RuntimeProfile.releasePort {
@@ -533,6 +544,7 @@ public struct TrampolineInstaller: Sendable {
 
         export YOUROS_BUNDLE_MODE=1
         export YOUROS_INSTALL_METHOD=mac_app
+        export MYOS_ENV=production
         export YOUROS_BUNDLE_PATH="$BUNDLE_PATH"
         export YOUROS_HOME=\(yourosHomePath)
         export YOUROS_DIST_DIR="$BUNDLE_PATH/Contents/Resources/dist"
@@ -551,13 +563,44 @@ public struct TrampolineInstaller: Sendable {
         export PYTHONPATH="$BUNDLE_PATH/Contents/Resources/api:$BUNDLE_PATH/Contents/Resources/runtime/site-packages"
         export PYTHONDONTWRITEBYTECODE=1
 
-        /bin/mkdir -p "$YOUROS_HOME/logs"
+        WATCHDOG_STATE_DIR=\(watchdogStateDir)
+        /bin/mkdir -p "$YOUROS_HOME/logs" "$WATCHDOG_STATE_DIR"
         cd "$YOUROS_HOME"
 
-        # Health checker, in the same background item. It ends with the engine.
+        trim_log_if_needed() {
+            local log_file="$1"
+            local max_bytes="${YOUROS_MAX_LOG_BYTES:-\(defaultMaxLogBytesString)}"
+            [ -f "$log_file" ] || return 0
+            local size
+            size=$(/usr/bin/stat -f%z "$log_file" 2>/dev/null || echo 0)
+            if [ "$size" -gt "$max_bytes" ]; then
+                local keep_bytes=$((max_bytes / 2))
+                local tmp_file="${log_file}.trim.$$"
+                if /usr/bin/tail -c "$keep_bytes" "$log_file" > "$tmp_file" 2>/dev/null; then
+                    /bin/cat "$tmp_file" > "$log_file" 2>/dev/null || : > "$log_file"
+                    /bin/rm -f "$tmp_file" 2>/dev/null || true
+                else
+                    : > "$log_file" 2>/dev/null || true
+                fi
+            fi
+        }
+
+        trim_log_if_needed "$YOUROS_HOME/logs/backend.err"
+        trim_log_if_needed "$YOUROS_HOME/logs/backend.out"
+        trim_log_if_needed "$YOUROS_HOME/logs/watchdog.err"
+        trim_log_if_needed "$YOUROS_HOME/logs/watchdog.out"
+
+        # Record the engine PID where backend_watchdog.sh looks for it (exec keeps $$).
         ENGINE_PID=$$
+        printf '%s\\n' "$ENGINE_PID" > "$WATCHDOG_STATE_DIR/youros-backend-\(portString).pid"
+
+        # Health checker, in the same background item. It ends with the engine.
         (
             while kill -0 "$ENGINE_PID" 2>/dev/null; do
+                trim_log_if_needed "$YOUROS_HOME/logs/backend.err"
+                trim_log_if_needed "$YOUROS_HOME/logs/backend.out"
+                trim_log_if_needed "$YOUROS_HOME/logs/watchdog.err"
+                trim_log_if_needed "$YOUROS_HOME/logs/watchdog.out"
                 /bin/bash \(watchdogScriptPath) || true
                 sleep 30
             done
@@ -676,6 +719,31 @@ public struct TrampolineInstaller: Sendable {
     private func shellSingleQuote(_ value: String) -> String {
         let escaped = value.replacingOccurrences(of: "'", with: "'\"'\"'")
         return "'\(escaped)'"
+    }
+
+    public static func trimOversizedLogIfNeeded(at logURL: URL, maxBytes: Int) {
+        let fm = FileManager.default
+        guard maxBytes > 0,
+              let attrs = try? fm.attributesOfItem(atPath: logURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.intValue,
+              fileSize > maxBytes else {
+            return
+        }
+        let keepBytes = max(1, maxBytes / 2)
+        guard let handle = try? FileHandle(forUpdating: logURL) else {
+            return
+        }
+        defer { try? handle.close() }
+        let offset = UInt64(max(0, fileSize - keepBytes))
+        do {
+            try handle.seek(toOffset: offset)
+            let tail = try handle.readToEnd() ?? Data()
+            try handle.seek(toOffset: 0)
+            try handle.write(contentsOf: tail)
+            try handle.truncate(atOffset: UInt64(tail.count))
+        } catch {
+            // Best-effort log trim; never block startup.
+        }
     }
 }
 

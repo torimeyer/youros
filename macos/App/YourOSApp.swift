@@ -30,71 +30,6 @@ final class YourOSAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Invokes bundled Python selective_backup.py for pre-update snapshots and rollbacks.
-struct BundledPythonBackupRunner: PreUpdateBackupRunning {
-    let appBundleURL: URL
-
-    func createPreUpdateBackup(appVersion: String, yourosHome: URL) async throws -> URL {
-        let output = try await runPython(
-            yourosHome: yourosHome,
-            script: """
-            import json, sys
-            from pathlib import Path
-            from services.selective_backup import create_selective_backup
-            res = create_selective_backup(Path(sys.argv[1]), app_version=sys.argv[2])
-            print(res["snapshot_dir"])
-            """,
-            arguments: [yourosHome.path, appVersion]
-        )
-        let path = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return URL(fileURLWithPath: path)
-    }
-
-    func restorePreUpdateBackup(snapshotDirectory: URL, yourosHome: URL) async throws {
-        _ = try await runPython(
-            yourosHome: yourosHome,
-            script: """
-            import sys
-            from pathlib import Path
-            from services.selective_backup import restore_selective_backup
-            restore_selective_backup(Path(sys.argv[1]), target_data_dir=Path(sys.argv[2]))
-            """,
-            arguments: [snapshotDirectory.path, yourosHome.path]
-        )
-    }
-
-    private func runPython(yourosHome: URL, script: String, arguments: [String]) async throws -> String {
-        let resources = appBundleURL.appendingPathComponent("Contents/Resources")
-        let bundledPy = resources.appendingPathComponent("runtime/python/bin/python3.13")
-        let pythonExec = FileManager.default.isExecutableFile(atPath: bundledPy.path)
-            ? bundledPy.path
-            : "/usr/bin/python3"
-
-        let runner = ProcessCommandRunner()
-        let apiDir = resources.appendingPathComponent("api").path
-        let siteDir = resources.appendingPathComponent("runtime/site-packages").path
-        let cmdArgs = [
-            "YOUROS_HOME=\(yourosHome.path)",
-            "PYTHONPATH=\(apiDir):\(siteDir)",
-            "PYTHONDONTWRITEBYTECODE=1",
-            pythonExec,
-            // -B: never leave compiled files inside the signed app, which breaks its signature.
-            "-B",
-            "-c",
-            script,
-        ] + arguments
-        let out = try await runner.run("/usr/bin/env", arguments: cmdArgs)
-        if out.exitCode != 0 {
-            throw NSError(
-                domain: "com.getyouros.desktop.backup",
-                code: Int(out.exitCode),
-                userInfo: [NSLocalizedDescriptionKey: out.stderr.isEmpty ? "Selective backup helper failed" : out.stderr]
-            )
-        }
-        return out.stdout
-    }
-}
-
 @MainActor
 final class YourOSShellState: ObservableObject {
     let profile: RuntimeProfile
@@ -190,7 +125,7 @@ final class YourOSShellState: ObservableObject {
                     bundleURL: bundleURL,
                     version: self.coordinator.appVersion
                 )
-                try await self.coordinator.launchdController.restartEngine()
+                try await self.coordinator.launchdController.startEngine()
             }
         )
         await coordinator.bootstrap()
@@ -430,7 +365,7 @@ final class YourOSShellState: ObservableObject {
                     let candidateInfo = Bundle(url: appURL)?.infoDictionary
                     let targetVer = candidateInfo?["CFBundleShortVersionString"] as? String ?? currentVersion
                     try self.coordinator.trampolineInstaller.installTrampoline(bundleURL: appURL, version: targetVer)
-                    try await self.coordinator.launchdController.restartEngine()
+                    try await self.coordinator.launchdController.startEngine()
                     await self.coordinator.bootstrap()
                     guard case .ready = self.coordinator.state else {
                         throw NSError(

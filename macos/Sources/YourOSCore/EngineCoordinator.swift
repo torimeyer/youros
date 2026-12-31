@@ -445,87 +445,82 @@ public extension PreUpdateBackupRunning {
     }
 }
 
-public struct BundledSelectiveBackupRunner: PreUpdateBackupRunning, Sendable {
+/// Invokes bundled Python selective_backup.py for pre-update snapshots and rollbacks.
+public struct BundledPythonBackupRunner: PreUpdateBackupRunning, Sendable {
+    public let appBundleURL: URL
     public let commandRunner: any CommandRunning
 
-    public init(commandRunner: any CommandRunning = ProcessCommandRunner()) {
+    public init(
+        appBundleURL: URL,
+        commandRunner: any CommandRunning = ProcessCommandRunner()
+    ) {
+        self.appBundleURL = appBundleURL
         self.commandRunner = commandRunner
     }
 
-    public func runPreUpdateBackup(
-        previousVersion: String,
-        targetVersion: String,
-        profile: RuntimeProfile,
-        bundleURL: URL
-    ) async throws -> PreUpdateBackupReceipt {
-        let fm = FileManager.default
-        let primaryPython = bundleURL
-            .appendingPathComponent("Contents/Resources/runtime/python/bin/python3.13")
-        let fallbackPython = bundleURL
-            .appendingPathComponent("Contents/Resources/runtime/python/bin/python3")
+    public func createPreUpdateBackup(appVersion: String, yourosHome: URL) async throws -> URL {
+        let output = try await runPython(
+            yourosHome: yourosHome,
+            script: """
+            import sys
+            from pathlib import Path
+            from services.selective_backup import create_selective_backup
+            res = create_selective_backup(Path(sys.argv[1]), app_version=sys.argv[2])
+            print(res["snapshot_dir"])
+            """,
+            arguments: [yourosHome.path, appVersion]
+        )
+        let path = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return URL(fileURLWithPath: path)
+    }
 
-        let pythonURL: URL
-        if fm.isExecutableFile(atPath: primaryPython.path) {
-            pythonURL = primaryPython
-        } else if fm.isExecutableFile(atPath: fallbackPython.path) {
-            pythonURL = fallbackPython
+    public func restorePreUpdateBackup(snapshotDirectory: URL, yourosHome: URL) async throws {
+        _ = try await runPython(
+            yourosHome: yourosHome,
+            script: """
+            import sys
+            from pathlib import Path
+            from services.selective_backup import restore_selective_backup
+            restore_selective_backup(Path(sys.argv[1]), target_data_dir=Path(sys.argv[2]))
+            """,
+            arguments: [snapshotDirectory.path, yourosHome.path]
+        )
+    }
+
+    private func runPython(yourosHome: URL, script: String, arguments: [String]) async throws -> String {
+        let fm = FileManager.default
+        let resources = appBundleURL.appendingPathComponent("Contents/Resources")
+        let bundledPy313 = resources.appendingPathComponent("runtime/python/bin/python3.13")
+        let bundledPy3 = resources.appendingPathComponent("runtime/python/bin/python3")
+        let pythonExec: String
+        if fm.isExecutableFile(atPath: bundledPy313.path) {
+            pythonExec = bundledPy313.path
+        } else if fm.isExecutableFile(atPath: bundledPy3.path) {
+            pythonExec = bundledPy3.path
         } else {
-            throw PreUpdateBackupError.pythonRuntimeNotFound(primaryPython.path)
+            pythonExec = "/usr/bin/python3"
         }
 
-        let apiDir = bundleURL.appendingPathComponent("Contents/Resources/api", isDirectory: true)
-        let backupsRoot = profile.yourosHomeDirectory
-            .appendingPathComponent("backups", isDirectory: true)
-        let stamp = Int(Date().timeIntervalSince1970)
-        let targetBackupDir = backupsRoot
-            .appendingPathComponent("pre-update-\(previousVersion)-to-\(targetVersion)-\(stamp)", isDirectory: true)
-
-        try fm.createDirectory(
-            at: backupsRoot,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-
-        let inlineScript = """
-        import os, sys
-        from pathlib import Path
-        sys.path.insert(0, sys.argv[1])
-        os.environ["YOUROS_HOME"] = sys.argv[2]
-        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-        from services import selective_backup
-        target_dir = Path(sys.argv[3])
-        data_dir = Path(sys.argv[2])
-        if hasattr(selective_backup, "create_selective_backup"):
-            try:
-                selective_backup.create_selective_backup(data_dir=data_dir, backup_dir=target_dir)
-            except TypeError:
-                selective_backup.create_selective_backup(target_dir)
-        else:
-            raise RuntimeError("selective_backup.create_selective_backup is unavailable")
-        """
-
-        let result = try await commandRunner.run([
-            pythonURL.path,
+        let apiDir = resources.appendingPathComponent("api").path
+        let siteDir = resources.appendingPathComponent("runtime/site-packages").path
+        let cmdArgs = [
+            "YOUROS_HOME=\(yourosHome.path)",
+            "PYTHONPATH=\(apiDir):\(siteDir)",
+            "PYTHONDONTWRITEBYTECODE=1",
+            pythonExec,
             // -B: never leave compiled files inside the signed app, which breaks its signature.
             "-B",
             "-c",
-            inlineScript,
-            apiDir.path,
-            profile.yourosHomeDirectory.path,
-            targetBackupDir.path,
-        ])
-        guard result.exitCode == 0 else {
+            script,
+        ] + arguments
+        let out = try await commandRunner.run("/usr/bin/env", arguments: cmdArgs)
+        if out.exitCode != 0 {
             throw PreUpdateBackupError.backupCommandFailed(
-                exitCode: result.exitCode,
-                stderr: result.stderr
+                exitCode: out.exitCode,
+                stderr: out.stderr.isEmpty ? "Selective backup helper failed" : out.stderr
             )
         }
-
-        return PreUpdateBackupReceipt(
-            backupDirectory: targetBackupDir,
-            previousVersion: previousVersion,
-            targetVersion: targetVersion
-        )
+        return out.stdout
     }
 }
 
@@ -639,7 +634,7 @@ public final class EngineCoordinator: ObservableObject {
         self.authenticator = authenticator ?? EngineAuthenticator(profile: profile)
         self.launchdController = launchdController ?? LaunchdController(profile: profile)
         self.trampolineInstaller = trampolineInstaller ?? TrampolineInstaller(profile: profile)
-        self.preUpdateBackupRunner = preUpdateBackupRunner ?? BundledSelectiveBackupRunner()
+        self.preUpdateBackupRunner = preUpdateBackupRunner ?? BundledPythonBackupRunner(appBundleURL: bundleURL)
         self.bridgeGate = bridgeGate
         self.clock = clock
     }
@@ -1104,6 +1099,24 @@ public final class EngineCoordinator: ObservableObject {
                 bridgeGate.lock()
                 transition(
                     to: .checking(
+                        message: "Stopping engine before backing up data for update from \(remoteIdentity.version) to \(appVersion)..."
+                    )
+                )
+                do {
+                    try await launchdController.stopEngine()
+                } catch {
+                    transition(
+                        to: .startupFailed(
+                            summary: "Could not stop the running engine before pre-update backup: \(error.localizedDescription)",
+                            logPath: backendErrorLogPath,
+                            canRepair: true
+                        )
+                    )
+                    return
+                }
+
+                transition(
+                    to: .checking(
                         message: "Creating selective data backup before updating engine from \(remoteIdentity.version) to \(appVersion)..."
                     )
                 )
@@ -1115,12 +1128,27 @@ public final class EngineCoordinator: ObservableObject {
                         bundleURL: bundleURL
                     )
                     lastPreUpdateBackup = backupReceipt
+                } catch {
+                    // Backup failed after stopping the old engine: start the old version again
+                    // using the full start step and leave the trampoline untouched.
+                    try? await launchdController.startEngine()
+                    transition(
+                        to: .startupFailed(
+                            summary: "Pre-update selective backup failed; previous engine was restarted unchanged: \(error.localizedDescription)",
+                            logPath: backendErrorLogPath,
+                            canRepair: true
+                        )
+                    )
+                    return
+                }
+
+                do {
                     try trampolineInstaller.installTrampoline(bundleURL: bundleURL, version: appVersion)
-                    try await launchdController.restartEngine()
+                    try await launchdController.startEngine()
                 } catch {
                     transition(
                         to: .startupFailed(
-                            summary: "Could not complete safe pre-update backup and engine restart: \(error.localizedDescription)",
+                            summary: "Could not start updated yourOS engine (\(appVersion)): \(error.localizedDescription)",
                             logPath: backendErrorLogPath,
                             canRepair: true
                         )

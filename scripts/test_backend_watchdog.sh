@@ -175,8 +175,8 @@ wait 2>/dev/null || true
 DEADLOCK_PORT=18801
 DEADLOCK_PIDFILE="$STATE_DIR/youros-backend-${DEADLOCK_PORT}.pid"
 
-# Start a long-running process to impersonate a deadlocked backend (alive but silent).
-sleep 300 &
+# Start a long-running process whose command line looks like the yourOS engine.
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
 FAKE_PID=$!
 echo "$FAKE_PID" > "$DEADLOCK_PIDFILE"
 
@@ -229,7 +229,7 @@ exit 0
 MOCKSPY
 chmod +x "$MOCK_PYSPY_DIR/py-spy"
 
-sleep 300 &
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
 FAKE_PID6=$!
 echo "$FAKE_PID6" > "$PYSPY_PIDFILE"
 rm -f "$PYSPY_SENTINEL" "$SENTINEL"
@@ -269,7 +269,7 @@ assert "pyspy_invoked_on_deadlock_detection" "$got_pyspy"
 NOPYSPY_PORT=18803
 NOPYSPY_PIDFILE="$STATE_DIR/youros-backend-${NOPYSPY_PORT}.pid"
 
-sleep 300 &
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
 FAKE_PID7=$!
 echo "$FAKE_PID7" > "$NOPYSPY_PIDFILE"
 rm -f "$SENTINEL"
@@ -321,7 +321,7 @@ exit 0
 SLOWSPY
 chmod +x "$SLOW_PYSPY_DIR/py-spy"
 
-sleep 300 &
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
 FAKE_PID8=$!
 echo "$FAKE_PID8" > "$TIMEOUT_PIDFILE"
 rm -f "$SENTINEL"
@@ -358,6 +358,179 @@ wait "$WD_PID8" 2>/dev/null || true
 wait "$FAKE_PID8" 2>/dev/null || true
 
 assert "pyspy_timeout_is_respected" "$got_timeout_restart"
+
+# --- Test 9: watchdog refuses to SIGKILL a recycled / non-engine PID ---
+NON_ENGINE_PORT=18805
+NON_ENGINE_PIDFILE="$STATE_DIR/youros-backend-${NON_ENGINE_PORT}.pid"
+sleep 300 &
+NON_ENGINE_PID=$!
+echo "$NON_ENGINE_PID" > "$NON_ENGINE_PIDFILE"
+
+YOUROS_WATCHDOG_INTERVAL=1 \
+YOUROS_WATCHDOG_HEALTH_URL="http://127.0.0.1:${DEAD_PORT}/api/health" \
+YOUROS_WATCHDOG_BACKEND_PORT="$NON_ENGINE_PORT" \
+YOUROS_WATCHDOG_PIDFILE="$WORKDIR/watchdog9.pid" \
+YOUROS_WATCHDOG_LOGFILE="$WORKDIR/watchdog9.log" \
+YOUROS_WATCHDOG_KILL_ONLY=1 \
+YOUROS_WATCHDOG_DEADLOCK_THRESHOLD=1 \
+YOUROS_WATCHDOG_MAX_RESTARTS=3 \
+YOUROS_NO_WATCHDOG=1 \
+bash "$WORKDIR/scripts/backend_watchdog.sh" >/dev/null 2>&1 &
+WD_PID9=$!
+
+sleep 8
+non_engine_survived=0
+if kill -0 "$NON_ENGINE_PID" 2>/dev/null; then
+    non_engine_survived=1
+fi
+kill "$WD_PID9" 2>/dev/null || true
+kill "$NON_ENGINE_PID" 2>/dev/null || true
+rm -f "$NON_ENGINE_PIDFILE"
+wait "$WD_PID9" 2>/dev/null || true
+wait "$NON_ENGINE_PID" 2>/dev/null || true
+
+assert "watchdog_refuses_sigkill_for_non_engine_pid" "$non_engine_survived"
+
+# --- Test 10: watchdog waits longer before SIGKILL when agents are working ---
+BUSY_PORT=18806
+BUSY_PIDFILE="$STATE_DIR/youros-backend-${BUSY_PORT}.pid"
+BUSY_AGENT_STATE="$WORKDIR/agent_state_busy.json"
+
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
+FAKE_PID10=$!
+echo "$FAKE_PID10" > "$BUSY_PIDFILE"
+
+sleep 300 &
+WORKING_AGENT_PID10=$!
+cat > "$BUSY_AGENT_STATE" <<JSON
+{
+  "agent-working": {
+    "status": "running",
+    "pid": ${WORKING_AGENT_PID10},
+    "worktree_path": "${WORKDIR}/wt-busy"
+  }
+}
+JSON
+
+YOUROS_WATCHDOG_INTERVAL=1 \
+YOUROS_WATCHDOG_HEALTH_URL="http://127.0.0.1:${DEAD_PORT}/api/health" \
+YOUROS_WATCHDOG_BACKEND_PORT="$BUSY_PORT" \
+YOUROS_WATCHDOG_PIDFILE="$WORKDIR/watchdog10.pid" \
+YOUROS_WATCHDOG_LOGFILE="$WORKDIR/watchdog10.log" \
+YOUROS_WATCHDOG_KILL_ONLY=1 \
+YOUROS_WATCHDOG_DEADLOCK_THRESHOLD=1 \
+YOUROS_WATCHDOG_AGENTS_BUSY_EXTRA_THRESHOLD=5 \
+YOUROS_WATCHDOG_AGENT_STATE_FILE="$BUSY_AGENT_STATE" \
+YOUROS_WATCHDOG_MAX_RESTARTS=3 \
+YOUROS_NO_WATCHDOG=1 \
+bash "$WORKDIR/scripts/backend_watchdog.sh" >/dev/null 2>&1 &
+WD_PID10=$!
+
+# After 8s (>1 probe cycle), an idle engine with threshold=1 would already be SIGKILLed.
+# With an active agent (+5 extra threshold), the engine must still be alive and log waiting longer.
+sleep 8
+busy_waited_longer=0
+if kill -0 "$FAKE_PID10" 2>/dev/null && grep -qi "working\|waiting longer" "$WORKDIR/watchdog10.log" 2>/dev/null; then
+    busy_waited_longer=1
+fi
+kill "$WD_PID10" 2>/dev/null || true
+kill "$FAKE_PID10" 2>/dev/null || true
+kill "$WORKING_AGENT_PID10" 2>/dev/null || true
+rm -f "$BUSY_PIDFILE"
+wait "$WD_PID10" 2>/dev/null || true
+wait "$FAKE_PID10" 2>/dev/null || true
+wait "$WORKING_AGENT_PID10" 2>/dev/null || true
+
+assert "watchdog_waits_longer_when_agents_are_working" "$busy_waited_longer"
+
+# --- Test 11: after SIGKILL, marks only stopped agents interrupted and keeps their folders ---
+INT_PORT=18807
+INT_PIDFILE="$STATE_DIR/youros-backend-${INT_PORT}.pid"
+INT_AGENT_STATE="$WORKDIR/agent_state_int.json"
+WT_STOPPED="$WORKDIR/wt-stopped"
+WT_ALIVE="$WORKDIR/wt-alive"
+mkdir -p "$WT_STOPPED" "$WT_ALIVE"
+echo "unsaved work" > "$WT_STOPPED/unsaved.txt"
+echo "live work" > "$WT_ALIVE/live.txt"
+
+python3 -c 'import time; time.sleep(300)' "uvicorn main:app" &
+FAKE_PID11=$!
+echo "$FAKE_PID11" > "$INT_PIDFILE"
+
+sleep 300 &
+LIVE_AGENT_PID11=$!
+cat > "$INT_AGENT_STATE" <<JSON
+{
+  "agent-stopped": {
+    "status": "running",
+    "pid": 999999,
+    "worktree_path": "${WT_STOPPED}"
+  },
+  "agent-alive": {
+    "status": "running",
+    "pid": ${LIVE_AGENT_PID11},
+    "worktree_path": "${WT_ALIVE}"
+  }
+}
+JSON
+
+YOUROS_WATCHDOG_INTERVAL=1 \
+YOUROS_WATCHDOG_HEALTH_URL="http://127.0.0.1:${DEAD_PORT}/api/health" \
+YOUROS_WATCHDOG_BACKEND_PORT="$INT_PORT" \
+YOUROS_WATCHDOG_PIDFILE="$WORKDIR/watchdog11.pid" \
+YOUROS_WATCHDOG_LOGFILE="$WORKDIR/watchdog11.log" \
+YOUROS_WATCHDOG_KILL_ONLY=1 \
+YOUROS_WATCHDOG_DEADLOCK_THRESHOLD=1 \
+YOUROS_WATCHDOG_AGENTS_BUSY_EXTRA_THRESHOLD=1 \
+YOUROS_WATCHDOG_AGENT_STATE_FILE="$INT_AGENT_STATE" \
+YOUROS_WATCHDOG_MAX_RESTARTS=5 \
+YOUROS_NO_WATCHDOG=1 \
+bash "$WORKDIR/scripts/backend_watchdog.sh" >/dev/null 2>&1 &
+WD_PID11=$!
+
+engine_killed_11=0
+for i in $(seq 1 40); do
+    sleep 1
+    if ! kill -0 "$FAKE_PID11" 2>/dev/null; then
+        engine_killed_11=1
+        break
+    fi
+done
+# Give the watchdog a moment to finish updating agent_state.json after SIGKILL.
+sleep 1
+
+interrupted_ok=0
+if [ "$engine_killed_11" = "1" ]; then
+    if python3 - "$INT_AGENT_STATE" "$WT_STOPPED" "$WT_ALIVE" <<'PY'
+import json, sys
+from pathlib import Path
+
+state = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+wt_stopped = Path(sys.argv[2])
+wt_alive = Path(sys.argv[3])
+
+assert state["agent-stopped"]["status"] == "interrupted", state["agent-stopped"]
+assert state["agent-stopped"]["worktree_path"] == str(wt_stopped)
+assert (wt_stopped / "unsaved.txt").read_text(encoding="utf-8").strip() == "unsaved work"
+
+assert state["agent-alive"]["status"] == "running", state["agent-alive"]
+assert state["agent-alive"]["worktree_path"] == str(wt_alive)
+assert (wt_alive / "live.txt").read_text(encoding="utf-8").strip() == "live work"
+PY
+    then
+        interrupted_ok=1
+    fi
+fi
+
+kill "$WD_PID11" 2>/dev/null || true
+kill "$FAKE_PID11" 2>/dev/null || true
+kill "$LIVE_AGENT_PID11" 2>/dev/null || true
+rm -f "$INT_PIDFILE"
+wait "$WD_PID11" 2>/dev/null || true
+wait "$FAKE_PID11" 2>/dev/null || true
+wait "$LIVE_AGENT_PID11" 2>/dev/null || true
+
+assert "watchdog_marks_only_stopped_agents_interrupted_and_keeps_folders" "$interrupted_ok"
 
 echo ""
 echo "Results: $pass passed, $fail failed"

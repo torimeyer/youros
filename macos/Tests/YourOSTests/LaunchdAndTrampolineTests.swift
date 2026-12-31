@@ -324,8 +324,10 @@ final class LaunchdAndTrampolineTests: XCTestCase {
         // Verify required backend and watchdog environment exports.
         XCTAssertTrue(runEngineText.contains("export YOUROS_BUNDLE_MODE=1"))
         XCTAssertTrue(runEngineText.contains("export YOUROS_INSTALL_METHOD=mac_app"))
+        XCTAssertTrue(runEngineText.contains("export MYOS_ENV=production"))
         XCTAssertTrue(runEngineText.contains("export PORT=18765"))
         XCTAssertTrue(runEngineText.contains("export YOUROS_PORT=18765"))
+        XCTAssertTrue(runEngineText.contains("youros-backend-18765.pid"))
         XCTAssertTrue(runEngineText.contains("CORS_ALLOWED_ORIGINS='http://127.0.0.1:18765,http://localhost:18765'"))
         XCTAssertTrue(runEngineText.contains("export YOUROS_DISABLE_EXTERNAL_DISPATCH=1"))
         XCTAssertTrue(runEngineText.contains("export OSTK_PROJECT_ROOT="))
@@ -402,6 +404,7 @@ final class LaunchdAndTrampolineTests: XCTestCase {
         #!/bin/bash
         echo "MODE=$YOUROS_BUNDLE_MODE"
         echo "METHOD=$YOUROS_INSTALL_METHOD"
+        echo "MYOS_ENV=$MYOS_ENV"
         echo "PORT=$YOUROS_PORT"
         echo "DISPATCH=$YOUROS_DISABLE_EXTERNAL_DISPATCH"
         echo "ARGS=$*"
@@ -410,14 +413,40 @@ final class LaunchdAndTrampolineTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stubPython.path)
 
         let receipts = try installer.installTrampoline(bundleURL: fakeApp, version: "0.4.0")
+
+        // Seed an oversized backend.err log before running run-engine.sh and verify it gets trimmed.
+        let backendErrURL = profile.logsDirectory.appendingPathComponent("backend.err")
+        let oversizedLog = String(repeating: "err line\n", count: 500) // 4500 bytes
+        try Data(oversizedLog.utf8).write(to: backendErrURL)
+
         let realRunner = ProcessCommandRunner()
-        let okResult = try await realRunner.run(["/bin/bash", receipts.runEngineScriptURL.path])
+        let okResult = try await realRunner.run([
+            "/usr/bin/env",
+            "YOUROS_MAX_LOG_BYTES=1024",
+            "/bin/bash",
+            receipts.runEngineScriptURL.path,
+        ])
         XCTAssertEqual(okResult.exitCode, 0, "stderr: \(okResult.stderr)")
         XCTAssertTrue(okResult.stdout.contains("MODE=1"))
         XCTAssertTrue(okResult.stdout.contains("METHOD=mac_app"))
+        XCTAssertTrue(okResult.stdout.contains("MYOS_ENV=production"))
         XCTAssertTrue(okResult.stdout.contains("PORT=18765"))
         XCTAssertTrue(okResult.stdout.contains("DISPATCH=1"))
         XCTAssertTrue(okResult.stdout.contains("ARGS=-m uvicorn main:app --host 127.0.0.1 --port 18765"))
+
+        // Launcher must have written the engine pidfile where backend_watchdog.sh looks for it.
+        let expectedPidFile = profile.appSupportDirectory
+            .appendingPathComponent("watchdog-state", isDirectory: true)
+            .appendingPathComponent("youros-backend-18765.pid", isDirectory: false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedPidFile.path))
+        let pidText = try String(contentsOf: expectedPidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertNotNil(Int(pidText))
+
+        // Oversized error log must be capped at or below YOUROS_MAX_LOG_BYTES.
+        let trimmedAttrs = try FileManager.default.attributesOfItem(atPath: backendErrURL.path)
+        let trimmedSize = (trimmedAttrs[.size] as? NSNumber)?.intValue ?? Int.max
+        XCTAssertLessThanOrEqual(trimmedSize, 1024)
 
         // Tamper bundle-location.json to point into /Volumes/ and confirm run-engine.sh refuses with exit code 78.
         let tamperedRecord = BundleLocationRecord(

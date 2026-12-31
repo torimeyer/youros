@@ -613,14 +613,128 @@ final class BridgeNavigationAndNotificationsTests: XCTestCase {
         XCTAssertEqual(
             lifecycleEvents,
             [
-                "backup:0.1.0:youros-home",
                 "stopEngine",
+                "backup:0.1.0:youros-home",
                 "verify:0.2.0-broken",
                 "stopEngine",
                 "restoreSnapshot:pre-update-0.1.0",
                 "verify:0.1.0-healthy",
             ]
         )
+    }
+
+    func testCoordinatedUpgradeBackupFailureRestartsOldVersionAndLeavesLiveAppIntact() async throws {
+        let installDir = tempDir.appendingPathComponent("Applications", isDirectory: true)
+        let stagingDir = tempDir.appendingPathComponent("Staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: installDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+        let liveAppURL = installDir.appendingPathComponent("yourOS.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: liveAppURL, withIntermediateDirectories: true)
+        let liveMarker = liveAppURL.appendingPathComponent("version.txt")
+        try "0.1.0-healthy".write(to: liveMarker, atomically: true, encoding: .utf8)
+
+        let candidateAppURL = stagingDir.appendingPathComponent("yourOS-0.2.0.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: candidateAppURL, withIntermediateDirectories: true)
+        try "0.2.0-candidate".write(
+            to: candidateAppURL.appendingPathComponent("version.txt"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        var events: [String] = []
+        let manager = CoordinatedUpgradeManager(
+            profile: profile,
+            createBackup: { _, _ in
+                events.append("backupFailed")
+                throw NSError(domain: "test.backup", code: 28, userInfo: [NSLocalizedDescriptionKey: "Disk full"])
+            },
+            restoreBackup: { _, _ in
+                events.append("restoreSnapshot")
+            },
+            stopEngine: {
+                events.append("stopEngine")
+            },
+            startAndVerifyEngine: { appURL in
+                let ver = try String(contentsOf: appURL.appendingPathComponent("version.txt"), encoding: .utf8)
+                events.append("start:\(ver)")
+            }
+        )
+
+        do {
+            _ = try await manager.performCoordinatedUpgrade(
+                installedAppURL: liveAppURL,
+                candidateAppURL: candidateAppURL,
+                currentVersion: "0.1.0",
+                targetVersion: "0.2.0"
+            )
+            XCTFail("Expected backup failure to throw")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Disk full"))
+        }
+
+        XCTAssertEqual(try String(contentsOf: liveMarker, encoding: .utf8), "0.1.0-healthy")
+        XCTAssertEqual(events, ["stopEngine", "backupFailed", "start:0.1.0-healthy"])
+    }
+
+    func testRollbackRefusesToRestoreDataIfStopEngineFails() async throws {
+        let installDir = tempDir.appendingPathComponent("Applications", isDirectory: true)
+        let stagingDir = tempDir.appendingPathComponent("Staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: installDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+        let liveAppURL = installDir.appendingPathComponent("yourOS.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: liveAppURL, withIntermediateDirectories: true)
+        try "0.1.0-healthy".write(
+            to: liveAppURL.appendingPathComponent("version.txt"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let brokenCandidateURL = stagingDir.appendingPathComponent("yourOS-0.2.0-broken.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: brokenCandidateURL, withIntermediateDirectories: true)
+        try "0.2.0-broken".write(
+            to: brokenCandidateURL.appendingPathComponent("version.txt"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let snapshotURL = tempDir.appendingPathComponent("snapshots/snap-never-restore", isDirectory: true)
+        var stopCalls = 0
+        var restoreCalls = 0
+
+        let manager = CoordinatedUpgradeManager(
+            profile: profile,
+            createBackup: { _, _ in
+                try FileManager.default.createDirectory(at: snapshotURL, withIntermediateDirectories: true)
+                return snapshotURL
+            },
+            restoreBackup: { _, _ in
+                restoreCalls += 1
+            },
+            stopEngine: {
+                stopCalls += 1
+                if stopCalls >= 2 {
+                    throw NSError(domain: "test.stop", code: 99, userInfo: [NSLocalizedDescriptionKey: "Engine refused to stop"])
+                }
+            },
+            startAndVerifyEngine: { _ in
+                throw NSError(domain: "test.verify", code: 500, userInfo: [NSLocalizedDescriptionKey: "Candidate crashed"])
+            }
+        )
+
+        do {
+            _ = try await manager.performCoordinatedUpgrade(
+                installedAppURL: liveAppURL,
+                candidateAppURL: brokenCandidateURL,
+                currentVersion: "0.1.0",
+                targetVersion: "0.2.0"
+            )
+            XCTFail("Expected rollback to throw when stopEngine fails before restore")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Engine refused to stop"))
+        }
+        XCTAssertEqual(restoreCalls, 0, "Must NEVER restore backup data while engine is still running")
     }
 
     @MainActor
@@ -935,8 +1049,10 @@ final class BridgeNavigationAndNotificationsTests: XCTestCase {
         final class SingleSnapshotBackupRunner: PreUpdateBackupRunning, @unchecked Sendable {
             var createCalls = 0
             var restoreCalls = 0
+            var onCreate: (() -> Void)?
             func createPreUpdateBackup(appVersion: String, yourosHome: URL) async throws -> URL {
                 createCalls += 1
+                onCreate?()
                 let snap = yourosHome.appendingPathComponent("snapshots/single-\(createCalls)-\(appVersion)", isDirectory: true)
                 try FileManager.default.createDirectory(at: snap, withIntermediateDirectories: true)
                 let currentSettings = try Data(contentsOf: yourosHome.appendingPathComponent("settings.json"))
@@ -989,7 +1105,10 @@ final class BridgeNavigationAndNotificationsTests: XCTestCase {
         XCTAssertEqual(backupRunner.createCalls, 0)
         XCTAssertEqual(engineStopCalls, 0)
 
-        // 2. Idle engine -> takes ONE verified snapshot, applies broken candidate, rolls back app + data.
+        // 2. Idle engine -> downloads/stages candidate first, stops engine, takes ONE verified snapshot AFTER stop,
+        //    applies broken candidate, and rolls back app + data.
+        var menuOrder: [String] = []
+        backupRunner.onCreate = { menuOrder.append("backup") }
         probe.lifecycleResult = .success(
             LifecycleCheck(safe: true, requiresConfirmation: false, runningAgents: 0, pendingApprovals: 0, warning: nil)
         )
@@ -998,8 +1117,14 @@ final class BridgeNavigationAndNotificationsTests: XCTestCase {
             verifiedOrigin: verifiedOrigin,
             installedAppURL: liveAppURL,
             fetchFeedXML: { appcastXML },
-            stageCandidateBundle: { _ in brokenCandidateURL },
-            stopEngine: { engineStopCalls += 1 },
+            stageCandidateBundle: { _ in
+                menuOrder.append("stageCandidate")
+                return brokenCandidateURL
+            },
+            stopEngine: {
+                engineStopCalls += 1
+                menuOrder.append("stopEngine")
+            },
             startAndVerifyEngine: { appURL in
                 let ver = try String(contentsOf: appURL.appendingPathComponent("version.txt"), encoding: .utf8)
                 if ver.contains("broken") {
@@ -1010,6 +1135,7 @@ final class BridgeNavigationAndNotificationsTests: XCTestCase {
             }
         )
 
+        XCTAssertEqual(Array(menuOrder.prefix(3)), ["stageCandidate", "stopEngine", "backup"])
         XCTAssertEqual(backupRunner.createCalls, 1, "One verified snapshot must serve the entire update transaction")
         XCTAssertEqual(backupRunner.restoreCalls, 1)
         if case .rolledBackAfterFailure(let reason) = coordinator.state {

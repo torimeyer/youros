@@ -230,25 +230,7 @@ public struct CoordinatedUpgradeManager {
             throw CoordinatedUpgradeError.candidateVerificationFailed(error.localizedDescription)
         }
 
-        // 2. Reuse the single verified backup snapshot for this update transaction, or create one now.
-        let snapshotURL: URL
-        if let existingSnapshotURL {
-            var isSnapDir: ObjCBool = false
-            guard fm.fileExists(atPath: existingSnapshotURL.path, isDirectory: &isSnapDir), isSnapDir.boolValue else {
-                try? fm.removeItem(at: stagedCandidateURL)
-                throw CoordinatedUpgradeError.backupUnavailable(existingSnapshotURL.path)
-            }
-            snapshotURL = existingSnapshotURL
-        } else {
-            do {
-                snapshotURL = try await createBackup(currentVersion, profile.yourosHomeDirectory)
-            } catch {
-                try? fm.removeItem(at: stagedCandidateURL)
-                throw error
-            }
-        }
-
-        // 3. Copy the currently healthy installed app to a rollback location before stopping engine.
+        // 2. Copy the currently healthy installed app to a rollback location before stopping engine.
         let rollbackBundleURL = parentDir.appendingPathComponent(
             ".\(installedAppURL.lastPathComponent).rollback-\(UUID().uuidString)",
             isDirectory: true
@@ -264,13 +246,36 @@ public struct CoordinatedUpgradeManager {
             throw error
         }
 
-        // 4. Stop the running engine. If stopping fails, clean up staging/rollback and keep live app intact.
+        // 3. Stop the running engine BEFORE taking the data backup so no work saved in between can be lost.
         do {
             try await stopEngine()
         } catch {
             try? fm.removeItem(at: rollbackBundleURL)
             try? fm.removeItem(at: stagedCandidateURL)
             throw CoordinatedUpgradeError.engineStopFailed(error.localizedDescription)
+        }
+
+        // 4. Take the single verified backup snapshot AFTER the engine has fully stopped.
+        //    If backup fails, start the old version again and leave the installed app untouched.
+        let snapshotURL: URL
+        if let existingSnapshotURL {
+            var isSnapDir: ObjCBool = false
+            guard fm.fileExists(atPath: existingSnapshotURL.path, isDirectory: &isSnapDir), isSnapDir.boolValue else {
+                try? fm.removeItem(at: rollbackBundleURL)
+                try? fm.removeItem(at: stagedCandidateURL)
+                try? await startAndVerifyEngine(installedAppURL)
+                throw CoordinatedUpgradeError.backupUnavailable(existingSnapshotURL.path)
+            }
+            snapshotURL = existingSnapshotURL
+        } else {
+            do {
+                snapshotURL = try await createBackup(currentVersion, profile.yourosHomeDirectory)
+            } catch {
+                try? fm.removeItem(at: rollbackBundleURL)
+                try? fm.removeItem(at: stagedCandidateURL)
+                try? await startAndVerifyEngine(installedAppURL)
+                throw error
+            }
         }
 
         // 5. Persist an atomic recovery marker before modifying installedAppURL so power loss mid-swap
@@ -396,7 +401,14 @@ public struct CoordinatedUpgradeManager {
         stagedCandidateURL: URL?
     ) async throws {
         let fm = FileManager.default
-        try? await stopEngine()
+        // Never restore data while the engine is still running.
+        do {
+            try await stopEngine()
+        } catch {
+            throw CoordinatedUpgradeError.engineStopFailed(
+                "Could not stop engine before restoring backup: \(error.localizedDescription)"
+            )
+        }
         if let stagedCandidateURL, fm.fileExists(atPath: stagedCandidateURL.path) {
             try? fm.removeItem(at: stagedCandidateURL)
         }
@@ -611,20 +623,11 @@ public final class AppUpdateCoordinator: ObservableObject {
             return decision
 
         case .proceedWithSelectiveBackup:
+            // Do not take the backup yet; CoordinatedUpgradeManager takes the single verified
+            // snapshot AFTER downloading/staging the candidate and stopping the engine.
+            preparedSnapshot = nil
             state = .backingUpAndApplying(version: targetVersion)
-            do {
-                let snapshotURL = try await backupRunner.createPreUpdateBackup(
-                    appVersion: currentVersion,
-                    yourosHome: profile.yourosHomeDirectory
-                )
-                preparedSnapshot = (targetVersion: targetVersion, snapshotURL: snapshotURL)
-                return .proceedWithSelectiveBackup
-            } catch {
-                preparedSnapshot = nil
-                let msg = "Update aborted because pre-update backup failed: \(error.localizedDescription)"
-                state = .failed(reason: msg)
-                return .deferUpdate(reason: msg)
-            }
+            return .proceedWithSelectiveBackup
         }
     }
 
@@ -744,8 +747,15 @@ public final class AppUpdateCoordinator: ObservableObject {
         )
     }
 
-    public func rollbackFailedUpgrade(snapshotDirectory: URL, failureReason: String) async {
+    public func rollbackFailedUpgrade(
+        snapshotDirectory: URL,
+        failureReason: String,
+        stopEngine: (() async throws -> Void)? = nil
+    ) async {
         do {
+            if let stopEngine {
+                try await stopEngine()
+            }
             try await backupRunner.restorePreUpdateBackup(
                 snapshotDirectory: snapshotDirectory,
                 yourosHome: profile.yourosHomeDirectory
