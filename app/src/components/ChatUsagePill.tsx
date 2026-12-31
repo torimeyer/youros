@@ -11,9 +11,12 @@ export interface ChatUsagePillProps {
 
 interface PillDisplay {
   text: string
+  ariaLabel: string
   tone: 'neutral' | 'warn' | 'danger'
   title: string
 }
+
+const MISSING_MARK = '\u2014'
 
 export function formatHeaderUsagePill(
   limits: ProviderModelLimits | null | undefined,
@@ -31,46 +34,76 @@ export function formatHeaderUsagePill(
 
   if (fiveHit || sevenHit) {
     const parts: string[] = []
+    const labelParts: string[] = []
     if (fiveHit && sevenHit) {
       parts.push('Limit hit')
+      labelParts.push('5-hour and 7-day usage limits reached')
       const resetEpoch = five?.resets_at_epoch ?? seven?.resets_at_epoch ?? null
       const reset = formatCountdownUntil(resetEpoch, nowMs)
-      if (reset) parts.push(reset)
+      if (reset) {
+        parts.push(reset)
+        labelParts.push(reset)
+      }
     } else if (fiveHit) {
       parts.push('5h limit hit')
+      labelParts.push('5-hour usage limit reached')
       const reset = formatCountdownUntil(five?.resets_at_epoch ?? null, nowMs)
-      if (reset) parts.push(reset)
-      if (sevenOk) parts.push(`7d ${Math.round(seven!.used_percent!)}%`)
+      if (reset) {
+        parts.push(reset)
+        labelParts.push(reset)
+      }
+      if (sevenOk) {
+        const p = Math.round(seven!.used_percent!)
+        parts.push(`7d ${p}%`)
+        labelParts.push(`7-day usage ${p}% used`)
+      } else {
+        parts.push(`7d ${MISSING_MARK}`)
+        labelParts.push('7-day usage unavailable')
+      }
     } else {
       parts.push('7d limit hit')
+      labelParts.push('7-day usage limit reached')
       const reset = formatCountdownUntil(seven?.resets_at_epoch ?? null, nowMs)
-      if (reset) parts.push(reset)
-      if (fiveOk) parts.push(`5h ${Math.round(five!.used_percent!)}%`)
+      if (reset) {
+        parts.push(reset)
+        labelParts.push(reset)
+      }
+      if (fiveOk) {
+        const p = Math.round(five!.used_percent!)
+        parts.push(`5h ${p}%`)
+        labelParts.push(`5-hour usage ${p}% used`)
+      } else {
+        parts.push(`5h ${MISSING_MARK}`)
+        labelParts.push('5-hour usage unavailable')
+      }
     }
     return {
       text: parts.join(' · '),
+      ariaLabel: `${labelParts.join(', ')}. Open Usage to see details.`,
       tone: 'danger',
       title: 'Usage limit reached. Open Usage to see details.',
     }
   }
 
   if (fiveOk || sevenOk) {
-    const parts: string[] = []
     const pcts: number[] = []
-    if (fiveOk) {
-      const p = Math.round(five!.used_percent!)
-      pcts.push(p)
-      parts.push(`5h ${p}%`)
-    }
-    if (sevenOk) {
-      const p = Math.round(seven!.used_percent!)
-      pcts.push(p)
-      parts.push(`7d ${p}%`)
-    }
+    const fivePct = fiveOk ? Math.round(five!.used_percent!) : null
+    const sevenPct = sevenOk ? Math.round(seven!.used_percent!) : null
+    if (fivePct !== null) pcts.push(fivePct)
+    if (sevenPct !== null) pcts.push(sevenPct)
+    const parts = [
+      `5h ${fivePct !== null ? `${fivePct}%` : MISSING_MARK}`,
+      `7d ${sevenPct !== null ? `${sevenPct}%` : MISSING_MARK}`,
+    ]
+    const labelParts = [
+      fivePct !== null ? `5-hour usage ${fivePct}% used` : '5-hour usage unavailable',
+      sevenPct !== null ? `7-day usage ${sevenPct}% used` : '7-day usage unavailable',
+    ]
     const maxPct = Math.max(...pcts)
     const tone: PillDisplay['tone'] = maxPct >= 95 ? 'danger' : maxPct >= 80 ? 'warn' : 'neutral'
     return {
       text: parts.join(' · '),
+      ariaLabel: `${labelParts.join(', ')}. Open Usage to see details.`,
       tone,
       title: 'Plan usage window. Open Usage to see details.',
     }
@@ -100,6 +133,7 @@ export default function ChatUsagePill({ provider, limits, className = '', nowMs 
       <Link
         to="/costs?tab=plans"
         data-testid={`chat-usage-pill-${provider}`}
+        aria-label={display.ariaLabel}
         title={display.title}
         className={classes}
       >
@@ -111,6 +145,7 @@ export default function ChatUsagePill({ provider, limits, className = '', nowMs 
   return (
     <span
       data-testid={`chat-usage-pill-${provider}`}
+      aria-label={display.ariaLabel}
       title={display.title}
       className={classes}
     >

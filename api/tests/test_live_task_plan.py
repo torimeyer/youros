@@ -272,3 +272,16 @@ async def test_a_finished_last_step_stays_finished(tmp_path, monkeypatch):
     done = "".join(f"- [x] {n}. Step number {n} (~1m)\n" for n in range(1, 8))
     await ws.send_json({"type": "token", "data": "# Task: TestFlight\n" + done + "**Plan: Step 7 of 7 (100% done).**\n"})
     assert {t["status"] for t in read_plan("chat", "t")["todos"]} == {"completed"}
+
+
+def test_extend_saved_plan_without_absorbing_reply(tmp_path, monkeypatch):
+    from services.live_task_plan import TaskStream
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    TaskStream("x").consume({"type":"token", "data":"# Task: Fix\n- [x] 1. First (~1m)\n"})
+    stream = TaskStream("x")
+    stream.consume({"type":"token", "data":"- [ ] 2. Second (~"})
+    stream.consume({"type":"token", "data":"2m)Reply prose.\n"})
+    TaskStream("x").consume({"type":"token", "data":"- [ ] 3. Unrelated\n"})
+    rows = read_plan("chat","x")["todos"]
+    assert [r["subject"] for r in rows] == ["First","Second"]
+    assert rows[0]["status"] == "completed"

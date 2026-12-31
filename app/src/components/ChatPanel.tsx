@@ -410,6 +410,8 @@ interface Message {
    *  the user never has to re-type their question after a mid-turn
    *  socket drop. */
   isError?: boolean
+  /** Set when a provider usage limit stopped this reply (L2). */
+  usageLimitNotice?: string
   /** Shown as a small line instead of the full text, for messages the app wrote. */
   note?: string
   /** What a failed action printed. Shown here, never sent on as something the assistant said. */
@@ -1431,6 +1433,7 @@ const CHAT_SOCKET_OPTIONS = { repliesSurviveDrops: true }
 
 /** A message typed while a reply is still being written. */
 interface QueuedMessage {
+  id?: string
   retry?: { user: Message; failed: Message }
   replyTo?: string | null
   text: string
@@ -1783,6 +1786,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // is streaming show up as queued chips (like Claude Code / Gemini CLI). The
   // ref stays the source of truth for draining; this state is display-only.
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([])
+  const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null)
+  const [editingQueuedText, setEditingQueuedText] = useState('')
+  const [queuePausedByTab, setQueuePausedByTab] = useState<Record<string, boolean>>({})
+  const queuePausedByTabRef = useRef<Record<string, boolean>>({})
+  const awaitingStopForSendNowRef = useRef<Record<string, boolean>>({})
   // Chats whose reply is still being written while this device is offline.
   const [reconnecting, setReconnecting] = useState(false)
 
@@ -3368,6 +3376,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
     // As soon as any real server output arrives for this reply, clear the
     // stored outgoing payload so it can never be auto-resent on a later drop.
+    if (targetTabId && lastMessage.type === 'done') {
+      delete awaitingStopForSendNowRef.current[targetTabId]
+    }
     if (
       targetTabId &&
       (lastMessage.type === 'token' ||
@@ -4318,16 +4329,26 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           // Re-send logic: the Retry button finds the last user message
           // in this tab and replays its content through sendMessage, so
           // the user never has to re-type after a mid-turn socket drop.
-          const hasCategory = Boolean(
-            (lastMessage as unknown as { category?: string }).category
-          )
+          const errorCategory = (lastMessage as unknown as { category?: string }).category
+          const hasCategory = Boolean(errorCategory)
+          const isUsageLimit = errorCategory === 'usage_limit'
           const errorContent = hasCategory
             ? String(lastMessage.data)
             : `Connection error${lastMessage.data ? `: ${lastMessage.data}` : ''}`
-          updated[idx] = {
-            ...target,
-            content: !hasCategory && target.content?.trim() ? `${target.content}\n\n${errorContent}` : errorContent,
-            isError: true,
+          if (isUsageLimit) {
+            queuePausedByTabRef.current[targetTabId] = true
+            setQueuePausedByTab((prev) => ({ ...prev, [targetTabId]: true }))
+            updated[idx] = {
+              ...target,
+              usageLimitNotice: errorContent,
+              isError: true,
+            }
+          } else {
+            updated[idx] = {
+              ...target,
+              content: !hasCategory && target.content?.trim() ? `${target.content}\n\n${errorContent}` : errorContent,
+              isError: true,
+            }
           }
         }
         return updated
@@ -4877,12 +4898,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // runs both, and the reset would forget the turn this one just started.
   useEffect(() => {
     if (isStreaming || placeholderAwaitingServer) return
+    if (queuePausedByTabRef.current[activeTabId] || queuePausedByTab[activeTabId]) return
+    if (awaitingStopForSendNowRef.current[activeTabId]) return
     turnInFlightRef.current = false
     const queue = turnQueuesRef.current[activeTabId] ?? []
+    if (editingQueuedId && queue[0]?.id === editingQueuedId) return
     const next = queue.shift()
     setQueuedMessages([...queue])  // UAT item 11: reflect drain
     if (next !== undefined) sendMessageRef.current(next.text, { queued: next })
-  }, [isStreaming, placeholderAwaitingServer, activeTabId])
+  }, [isStreaming, placeholderAwaitingServer, activeTabId, queuePausedByTab, editingQueuedId])
 
   // Hydrate chat history from the server on first mount. The server is
   // the source of truth, so anything it returns replaces what was in the
@@ -5690,7 +5714,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // If a turn is already in flight, hold this message until done fires.
     if (turnInFlightRef.current) {
       const queue = (turnQueuesRef.current[activeTabId] ??= [])
-      queue.push(queued ?? { text, images, attachment, note, followUpOf, replyTo: replyingTo })
+      const entry = queued ? { ...queued, id: queued.id ?? genId() } : { id: genId(), text, images, attachment, note, followUpOf, replyTo: replyingTo }
+      queue.push(entry)
       setQueuedMessages([...queue])  // UAT item 11: reflect enqueue
       if (!note) {
         setPendingImages([])
@@ -6385,6 +6410,71 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const handleStopStreaming = () => {
     handleStopTab(activeTabId)
+  }
+
+  const handleStartEditQueued = (entry: QueuedMessage) => {
+    const id = entry.id ?? ''
+    setEditingQueuedId(id)
+    setEditingQueuedText(entry.text)
+  }
+
+  const handleSaveEditQueued = (entryId: string) => {
+    const queue = turnQueuesRef.current[activeTabId] ?? []
+    const idx = queue.findIndex((item) => item.id === entryId)
+    if (idx !== -1) {
+      queue[idx] = { ...queue[idx], text: editingQueuedText }
+      setQueuedMessages([...queue])
+    }
+    setEditingQueuedId(null)
+    setEditingQueuedText('')
+  }
+
+  const handleCancelEditQueued = () => {
+    setEditingQueuedId(null)
+    setEditingQueuedText('')
+  }
+
+  const handleMoveQueued = (entryId: string, delta: -1 | 1) => {
+    const queue = turnQueuesRef.current[activeTabId] ?? []
+    const idx = queue.findIndex((item) => item.id === entryId)
+    const targetIdx = idx + delta
+    if (idx === -1 || targetIdx < 0 || targetIdx >= queue.length) return
+    const [moved] = queue.splice(idx, 1)
+    queue.splice(targetIdx, 0, moved)
+    setQueuedMessages([...queue])
+  }
+
+  const handleRemoveQueued = (entryId: string) => {
+    const queue = turnQueuesRef.current[activeTabId] ?? []
+    const next = queue.filter((item) => item.id !== entryId)
+    turnQueuesRef.current[activeTabId] = next
+    setQueuedMessages([...next])
+    if (editingQueuedId === entryId) {
+      setEditingQueuedId(null)
+      setEditingQueuedText('')
+    }
+  }
+
+  const handleSendQueuedNow = (entryId: string) => {
+    if (queuePausedByTabRef.current[activeTabId] || queuePausedByTab[activeTabId]) return
+    const queue = turnQueuesRef.current[activeTabId] ?? []
+    const idx = queue.findIndex((item) => item.id === entryId)
+    if (idx === -1) return
+    if (idx > 0) {
+      const [promoted] = queue.splice(idx, 1)
+      queue.unshift(promoted)
+      setQueuedMessages([...queue])
+    }
+    if (!isStreaming && !placeholderAwaitingServer) {
+      const next = queue.shift()
+      setQueuedMessages([...queue])
+      if (next !== undefined) sendMessageRef.current(next.text, { queued: next })
+      return
+    }
+    if (awaitingStopForSendNowRef.current[activeTabId]) return
+    awaitingStopForSendNowRef.current[activeTabId] = true
+    const replyId = replyIdByTabRef.current[activeTabId]
+    send({ type: 'cancel', tab_id: activeTabId, ...(replyId ? { assistant_message_id: replyId } : {}) })
   }
 
   // →1593: Ask the active running agent what it's currently doing.
@@ -7596,7 +7686,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   </div>
                 )}
 
-                <div className={msg.role === 'user' ? 'relative flex flex-col items-end' : `relative ${inBroadcastColumn ? 'w-full min-w-0' : 'max-w-[85%]'}`}>
+                <div className={msg.role === 'user' ? 'relative flex w-full min-w-0 flex-col items-end' : `relative ${inBroadcastColumn ? 'w-full min-w-0' : 'max-w-[85%]'}`}>
                   <div
                     data-testid={`bubble-body-${msg.id}`}
                     className={
@@ -7678,7 +7768,42 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                             }
                           />
                         )}
-                        {msg.isError && globalIdx === messages.length - 1 && (
+                        {msg.usageLimitNotice && (
+                          <div
+                            role="status"
+                            aria-live="polite"
+                            data-testid="usage-limit-notice"
+                            className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 space-y-1.5"
+                          >
+                            <p className="font-medium">{msg.usageLimitNotice}</p>
+                            <p className="text-[11px] opacity-90">
+                              {queuedMessages.length > 0
+                                ? 'Your queued messages are saved in this chat.'
+                                : 'Reset time unavailable.'}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextModel = defaultChatModel === 'claude' ? 'gemini' : 'claude'
+                                  delete queuePausedByTabRef.current[activeTabId]
+                                  setQueuePausedByTab((prev) => ({ ...prev, [activeTabId]: false }))
+                                  setDefaultChatModel(nextModel)
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-amber-600/40 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                              >
+                                Choose another model
+                              </button>
+                              <a
+                                href="/costs?tab=plans"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-amber-900 dark:text-amber-200 underline hover:opacity-80"
+                              >
+                                View usage
+                              </a>
+                            </div>
+                          </div>
+                        )}
+                        {msg.isError && !msg.usageLimitNotice && globalIdx === messages.length - 1 && (
                           <button
                             type="button"
                             data-testid="retry-last-turn"
@@ -8220,25 +8345,104 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 Queued ({queuedMessages.length}):
               </span>
-              {queuedMessages.map((m, i) => (
-                <span
-                  key={i}
-                  title={m.note ?? m.text}
-                  className="inline-flex items-center gap-1 max-w-[180px] px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[11px]"
-                >
-                  <Icon name="schedule" className="text-[13px]" />
-                  {m.images.length > 0 && <Icon name="image" className="text-[13px]" />}
-                  <span className="truncate">
-                    {m.note ??
-                      (m.text.trim() ||
-                        (m.images.length > 1
-                          ? `${m.images.length} pictures`
-                          : m.images.length === 1
-                            ? 'Picture'
-                            : 'Attachment'))}
-                  </span>
-                </span>
-              ))}
+              {queuedMessages.map((m, i) => {
+                const entryId = m.id ?? `queued-${i}`
+                const isEditing = editingQueuedId === entryId
+                return (
+                  <div
+                    key={entryId}
+                    title={m.note ?? m.text}
+                    className="inline-flex flex-wrap items-center gap-1 px-2 py-1 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[11px]"
+                  >
+                    <Icon name="schedule" className="text-[13px]" />
+                    {m.images.length > 0 && <Icon name="image" className="text-[13px]" />}
+                    {isEditing ? (
+                      <>
+                        <input
+                          type="text"
+                          aria-label="Queued text"
+                          value={editingQueuedText}
+                          onChange={(e) => setEditingQueuedText(e.target.value)}
+                          className="rounded border border-blue-400/50 bg-white dark:bg-slate-900 px-1.5 py-0.5 text-[11px] text-slate-900 dark:text-slate-100 outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveEditQueued(entryId)}
+                          className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-blue-500 cursor-pointer"
+                        >
+                          Save edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCancelEditQueued}
+                          className="rounded px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="truncate max-w-[180px]">
+                          {m.note ??
+                            (m.text.trim() ||
+                              (m.images.length > 1
+                                ? `${m.images.length} pictures`
+                                : m.images.length === 1
+                                  ? 'Picture'
+                                  : 'Attachment'))}
+                        </span>
+                        {!m.note && (
+                          <span className="inline-flex items-center gap-0.5 ml-1">
+                            <button
+                              type="button"
+                              aria-label="Edit queued message"
+                              onClick={() => handleStartEditQueued({ ...m, id: entryId })}
+                              className="p-0.5 rounded hover:bg-blue-500/20 cursor-pointer"
+                            >
+                              <Icon name="edit" className="text-[12px]" />
+                            </button>
+                            {i > 0 && (
+                              <button
+                                type="button"
+                                aria-label="Move up"
+                                onClick={() => handleMoveQueued(entryId, -1)}
+                                className="p-0.5 rounded hover:bg-blue-500/20 cursor-pointer"
+                              >
+                                <Icon name="arrow_upward" className="text-[12px]" />
+                              </button>
+                            )}
+                            {i < queuedMessages.length - 1 && (
+                              <button
+                                type="button"
+                                aria-label="Move down"
+                                onClick={() => handleMoveQueued(entryId, 1)}
+                                className="p-0.5 rounded hover:bg-blue-500/20 cursor-pointer"
+                              >
+                                <Icon name="arrow_downward" className="text-[12px]" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleSendQueuedNow(entryId)}
+                              className="px-1.5 py-0.5 rounded bg-blue-600/15 hover:bg-blue-600/25 font-medium cursor-pointer"
+                            >
+                              Send now
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Remove queued message"
+                              onClick={() => handleRemoveQueued(entryId)}
+                              className="p-0.5 rounded hover:bg-red-500/20 hover:text-red-600 cursor-pointer"
+                            >
+                              <Icon name="close" className="text-[12px]" />
+                            </button>
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           )}
           {pendingAiConsent && (
@@ -8449,7 +8653,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                     aria-label="Stop response"
                     title="Stop response"
                     data-testid="chat-stop-btn"
-                    className="h-8 min-w-9 px-2 sm:px-3 pointer-coarse:h-11 pointer-coarse:min-w-11 flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
+                    className="h-8 min-w-9 px-2 sm:px-3 pointer-coarse:h-11 pointer-coarse:min-w-11 flex items-center justify-center gap-1 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
                   >
                     <Icon name="stop_circle" className="text-base" />
                     <span className="hidden sm:inline">Stop</span>

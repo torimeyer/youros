@@ -173,13 +173,28 @@ export function renderMarkdown(text: string): React.ReactNode[] {
         items.push(lines[i].replace(/^\s*[-*+]\s/, ''))
         i++
       }
-      const parsedItems = items.map((item) => ({
-        raw: item,
-        checklist: parseChecklistItem(item),
-      }))
+      const trailingProse: string[] = []
+      const parsedItems = items.map((item) => {
+        const checklist = parseChecklistItem(item)
+        if (checklist) {
+          const splitMatch = checklist.content.match(/^(.*?\(~(?:1|2|3|5)m\))(\S.*)$/)
+          if (splitMatch) {
+            const prose = splitMatch[2].trim()
+            if (prose) trailingProse.push(prose)
+            return {
+              raw: item,
+              checklist: { ...checklist, content: splitMatch[1].trim() },
+            }
+          }
+        }
+        return {
+          raw: item,
+          checklist,
+        }
+      })
       const allChecklist = parsedItems.every((entry) => entry.checklist !== null)
       const listClassName = allChecklist
-        ? 'list-none pl-0 my-1.5 space-y-1 text-slate-700 dark:text-slate-300'
+        ? 'list-none pl-0 mt-1.5 mb-4 space-y-1 text-slate-700 dark:text-slate-300'
         : 'list-disc list-inside my-1 space-y-0.5 text-slate-700 dark:text-slate-300'
       nodes.push(
         <ul key={`ul-${i}`} className={listClassName}>
@@ -257,6 +272,13 @@ export function renderMarkdown(text: string): React.ReactNode[] {
           })}
         </ul>
       )
+      trailingProse.forEach((prose, pIdx) => {
+        nodes.push(
+          <p key={`ul-prose-${i}-${pIdx}`} className="my-2">
+            {renderInline(prose, `ul-prose-${i}-${pIdx}`)}
+          </p>
+        )
+      })
       continue
     }
 

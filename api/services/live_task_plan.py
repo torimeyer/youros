@@ -33,6 +33,7 @@ STEP = re.compile(
     r"^\W*(?:Plan:\s*Step\s+(\d+)\s+of\s+(\d+)\b|Step\s+(\d+)\s+of\s+(\d+)\s*\(\d+%)", re.IGNORECASE
 )
 TIME = re.compile(r"\s*\(?~(1|2|3|5)m\)?\s*$")
+TIME_SPLIT = re.compile(r"\s*\(~(1|2|3|5)m\)(.*)$")
 
 
 def plan_path(kind: Kind, key: str) -> Path:
@@ -49,6 +50,14 @@ def agent_instruction(name: str) -> str:
 
 def _item(subject, status, group=""):
     subject = " ".join(subject.split())[:600]
+    split = TIME_SPLIT.search(subject)
+    if split:
+        return dict(
+            subject=subject[: split.start()].strip(),
+            status=status,
+            group=group,
+            minutes=int(split[1]),
+        )
     estimate = TIME.search(subject)
     return dict(subject=TIME.sub("", subject), status=status, group=group,
                 minutes=int(estimate[1]) if estimate else 2)
@@ -155,9 +164,14 @@ class TaskStream:
                     index = int(m[2]) - 1
                     if not self.title:
                         old = read_plan("chat", self.key)
-                        if not 0 <= index < len(old["todos"]):
+                        if not old["todos"]:
                             continue
-                        if old["todos"][index]["subject"] != _item(m[3], "pending")["subject"]:
+                        if 0 <= index < len(old["todos"]):
+                            if old["todos"][index]["subject"] != _item(m[3], "pending")["subject"]:
+                                continue
+                        elif index == len(old["todos"]) and TIME_SPLIT.search(m[3]):
+                            pass
+                        else:
                             continue
                         self.title, self.todos = old["title"], old["todos"]
                     if not 0 <= index <= len(self.todos) or index >= 500:

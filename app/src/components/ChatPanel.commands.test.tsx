@@ -291,3 +291,49 @@ describe('Retry replaces the failed try', () => {
     expect(screen.queryByText('Connection dropped.')).toBeNull()
   })
 })
+
+it('edits, reorders and prioritises a waiting turn only after stop is confirmed', async () => {
+  const { frame } = await start()
+  ask('First')
+  const first = questions().at(-1)!
+  frame({ type: 'token', tab_id: 'one', reply_id: first.assistant_message_id, data: 'Partial reply' })
+  ask('Second')
+  ask('Third')
+  fireEvent.click(screen.getAllByRole('button', { name: 'Edit queued message' })[1])
+  fireEvent.change(screen.getByLabelText('Queued text'), { target: { value: 'Edited' } })
+  fireEvent.click(screen.getByText('Save edit'))
+  fireEvent.click(screen.getByLabelText('Move up'))
+  fireEvent.click(screen.getAllByText('Send now')[0])
+  expect(sent().at(-1)?.type).toBe('cancel')
+  expect(questions()).toHaveLength(1)
+  frame({ type: 'done', tab_id: 'one', reply_id: first.assistant_message_id, cancelled: true })
+  expect(questions()).toHaveLength(2)
+  expect(questions()[1].messages.at(-1)?.content).toBe('Edited')
+  expect(screen.getByText('Partial reply')).toBeVisible()
+  fireEvent.click(screen.getByLabelText('Remove queued message'))
+  expect(screen.queryByTestId('chat-queued-messages')).toBeNull()
+})
+
+it('shows missing usage, preserves partial text and holds the queue on a provider limit', async () => {
+  mockGet.mockImplementation((path: string) => Promise.resolve(path === '/chat/history' ? structuredClone(saved)
+    : path === '/usage/model-limits' ? { claude: { quota_windows: [
+      { window_key: 'seven_day', used_percent: 57, status: 'ok' },
+    ] } } : {}))
+  const { frame } = await start()
+  expect(await screen.findByText('5h \u2014 · 7d 57%')).toBeInTheDocument()
+  ask('First')
+  const reply_id = questions().at(-1)!.assistant_message_id
+  frame({ type: 'token', tab_id: 'one', reply_id, data: 'Partial reply' })
+  ask('Second')
+  frame({ type: 'error', category: 'usage_limit', tab_id: 'one', reply_id, data: "You've hit your 5-hour limit" })
+  expect(screen.getByText(/Partial reply/)).toBeVisible()
+  expect(screen.getByText('Choose another model')).toBeVisible()
+  expect(questions()).toHaveLength(1)
+  expect(screen.getByTestId('chat-queued-messages')).toHaveTextContent('Second')
+})
+
+it('keeps assistant text outside the last roadmap step', async () => {
+  saved.tabs[0].messages.push(reply('r', '- [/] 1. Verify (~2m)Here is my answer.'))
+  render(<ChatPanel />)
+  expect((await screen.findByText('Here is my answer.')).closest('li')).toBeNull()
+})
