@@ -4795,7 +4795,7 @@ describe('ChatPanel', () => {
       }
     })
 
-    it('transiently widens side-panel chat for expanded Steps on wide desktop without touching saved chatWidth, and restores on collapse', async () => {
+    it('keeps side-panel chat at saved chatWidth without crushing the page when Steps are shown', async () => {
       const { api } = await import('../lib/api')
       const prevWidth = window.innerWidth
       const getMock = vi.mocked(api.get)
@@ -4828,21 +4828,9 @@ describe('ChatPanel', () => {
 
         const stepsPanel = await screen.findByTestId('todo-list-panel')
         expect(stepsPanel).toBeInTheDocument()
-
-        await waitFor(() => {
-          expect(useAppStore.getState().chatStepsWideOverride).toBe(768)
-        })
+        expect(useAppStore.getState().chatStepsWideOverride).toBeNull()
         expect(useAppStore.getState().chatWidth).toBe(420)
         expect(localStorage.getItem('myos-chat-width')).toBe('420')
-
-        // Collapse Steps -> override clears back to null
-        const toggleBtn = stepsPanel.querySelector('button[aria-expanded]') as HTMLButtonElement
-        fireEvent.click(toggleBtn)
-
-        await waitFor(() => {
-          expect(useAppStore.getState().chatStepsWideOverride).toBeNull()
-        })
-        expect(useAppStore.getState().chatWidth).toBe(420)
       } finally {
         Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
         if (originalGetImpl) getMock.mockImplementation(originalGetImpl)

@@ -1251,8 +1251,6 @@ const PILL_COLORS: Record<string, string> = {
   codex: 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-300',
 }
 
-const CHAT_STEPS_WIDE_PX = 768
-const CHAT_WIDTH_RESERVED_FOR_REST = 320
 const MODEL_LIMITS_CACHE_TTL_MS = 60_000
 
 const PROVIDER_COMPANY_LABEL: Record<Provider, string> = {
@@ -2856,30 +2854,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const activeTabPlan = plans[activeTabId]
   const recomputeStepsWidthOverride = useCallback(() => {
-    if (fullPage || !chatOpen || selectedExternalChatKey) {
-      setChatStepsWideOverride?.(null)
-      return
-    }
-    if (typeof window === 'undefined' || window.innerWidth < 1024) {
-      setChatStepsWideOverride?.(null)
-      return
-    }
-    const hasRoom =
-      window.innerWidth - sidebarWidth - CHAT_STEPS_WIDE_PX >= CHAT_WIDTH_RESERVED_FOR_REST
-    if (!hasRoom) {
-      setChatStepsWideOverride?.(null)
-      return
-    }
-    const container = chatWorkInnerRef.current
-    const panel = container?.querySelector('[data-testid="todo-list-panel"]')
-    const toggleBtn = panel?.querySelector('button[aria-expanded]')
-    const hasExpandedSteps = Boolean(panel && toggleBtn?.getAttribute('aria-expanded') === 'true')
-    if (hasExpandedSteps) {
-      setChatStepsWideOverride?.(Math.max(chatWidth, CHAT_STEPS_WIDE_PX))
-    } else {
-      setChatStepsWideOverride?.(null)
-    }
-  }, [fullPage, chatOpen, selectedExternalChatKey, sidebarWidth, chatWidth, setChatStepsWideOverride])
+    // Never auto-widen the side-panel chat drawer for Steps: when room is tight,
+    // Steps stay stacked/collapsed instead of crushing the page or chat.
+    setChatStepsWideOverride?.(null)
+  }, [setChatStepsWideOverride])
 
   useEffect(() => {
     recomputeStepsWidthOverride()
@@ -7670,16 +7648,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         </div>
       )}
 
-      <style>{`
-        .chat-work { container-type: inline-size; }
-        .chat-work-inner > .task-plan { max-height: 40%; border-top-width: 1px; }
-        @container (min-width: 760px) {
-          .chat-work-inner { flex-direction: row; }
-          .chat-work-inner > .task-plan { max-height: 100%; width: 38%; border-top-width: 0; border-left-width: 1px; }
-          .chat-work-inner > .task-plan:has(button[aria-expanded=false]) { width: 12rem; }
-
-        }
-      `}</style>
       <div className="chat-work flex flex-1 min-h-0 flex-col">
       <div ref={chatWorkInnerRef} className="chat-work-inner flex flex-1 min-h-0 flex-col">
       <div
@@ -8377,9 +8345,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       </div>
 
       {(historyHydrated || plans[activeTabId]) && !(fullPage && !isCompactViewport) && (
-        <div className={fullPage ? 'lg:hidden' : undefined}>
-          <LiveTaskPlan key={activeTabId} kind="chat" owner={activeTabId} live={isStreaming} frame={plans[activeTabId]} />
-        </div>
+        <LiveTaskPlan key={activeTabId} kind="chat" owner={activeTabId} live={isStreaming} frame={plans[activeTabId]} />
       )}
       </div>
       </div>
