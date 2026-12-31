@@ -76,8 +76,6 @@ _LIFESPAN_STARTUP_NOOPS = [
     "main.sweep_stale_backend_sessions",
     "main.schedule_agent_reconciliation",
     "main.schedule_recurring_task_spawner",
-    "main.schedule_test_artifact_sweep",
-    "main.schedule_test_artifact_spec_sweep",
     "main.install_signal_shutdown_hook",
     "main.notify_chat_clients_on_shutdown",
 ]
