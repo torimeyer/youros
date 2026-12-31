@@ -1677,135 +1677,9 @@ def _signal_pgid(pgid: Optional[int], sig: int) -> bool:
         return False
 
 
-async def _terminate_with_sigkill_fallback(proc) -> bool:
-    """Send SIGTERM to ``proc`` and its child process group, then SIGKILL after grace.
-
-    Returns True if the process (or its process group) was actually signalled.
-    Claude Code subprocesses are resilient to SIGTERM (they trap it and keep
-    going), and agents may spawn child tools (pytest, npm, shells) inside their
-    process group, so we signal the entire process group on both SIGTERM and
-    SIGKILL escalation. Runs escalation in the background so the caller is not
-    blocked.
-    """
-    import inspect
-    import signal
-
-    proc_pid = getattr(proc, "pid", None)
-    int_pid = proc_pid if isinstance(proc_pid, int) and proc_pid > 0 else None
-
-    if process_control.is_windows() and int_pid is not None:
-        # Ending only the agent process would leave its children running, and
-        # Windows has no polite signal to try first, so end the whole tree.
-        if getattr(proc, "returncode", None) is not None:
-            return False
-        return await _terminate_pid_with_sigkill_fallback(int_pid)
-
-    # Capture pgid BEFORE terminating the leader; once the leader exits,
-    # os.getpgid(pid) raises ProcessLookupError even if children remain alive.
-    child_pgid = _get_child_pgid(int_pid) if int_pid is not None else None
-    pg_signalled = _signal_pgid(child_pgid, signal.SIGTERM)
-
-    proc_signalled = False
-    try:
-        proc.terminate()  # SIGTERM
-        proc_signalled = True
-    except (ProcessLookupError, OSError):
-        pass
-
-    if not pg_signalled and not proc_signalled:
-        return False
-
-    async def _wait_for_proc():
-        wait_fn = getattr(proc, "wait", None)
-        if not callable(wait_fn):
-            return None
-        if inspect.iscoroutinefunction(wait_fn):
-            return await wait_fn()
-        res = await asyncio.get_running_loop().run_in_executor(None, wait_fn)
-        if inspect.isawaitable(res):
-            return await res
-        return res
-
-    async def _ensure_dead():
-        """Wait for the process to exit, escalate to SIGKILL (and killpg) if needed."""
-        try:
-            await asyncio.wait_for(
-                asyncio.shield(asyncio.ensure_future(_wait_for_proc())),
-                timeout=CANCEL_SIGKILL_GRACE_SECONDS,
-            )
-        except (asyncio.TimeoutError, Exception):
-            # Still alive after grace period. Escalate to SIGKILL.
-            try:
-                if hasattr(proc, 'kill'):
-                    proc.kill()  # SIGKILL to the process
-                elif int_pid is not None:
-                    process_control.force_kill_pid(int_pid)
-            except (ProcessLookupError, OSError):
-                pass
-            # Kill the entire process group so children (e.g. a pytest run
-            # spawned directly by the agent subprocess) are not left as
-            # ppid=1 orphans.
-            if int_pid is not None and process_control.is_windows():
-                await process_control.kill_process_tree_async(int_pid)
-            else:
-                pgid = child_pgid or (_get_child_pgid(int_pid) if int_pid is not None else None)
-                _signal_pgid(pgid, signal.SIGKILL)
-        else:
-            # Leader exited within grace, but ensure no child processes linger
-            # in its process group.
-            if child_pgid is not None:
-                _signal_pgid(child_pgid, signal.SIGKILL)
-
-    asyncio.create_task(_ensure_dead())
-    return True
-
-
-async def _terminate_pid_with_sigkill_fallback(pid: int) -> bool:
-    """Signal a raw PID and its process group: SIGTERM, then SIGKILL.
-
-    Used by ``cancel_agent`` and ``cancel_all_agents`` when ``active_agents``
-    no longer holds a handle for this agent (backend restarted between spawn
-    and cancel, autocomplete watcher removed the entry, etc.).
-
-    Returns True if SIGTERM was successfully sent (process existed at the
-    time of the call). Escalates to SIGKILL in the background after
-    ``CANCEL_SIGKILL_GRACE_SECONDS``.
-    """
-    import signal
-
-    if not pid or pid <= 0 or not _is_pid_alive(pid):
-        return False
-
-    child_pgid = _get_child_pgid(pid)
-    pg_signalled = _signal_pgid(child_pgid, signal.SIGTERM)
-
-    pid_signalled = False
-    try:
-        await asyncio.to_thread(process_control.terminate_pid, pid)
-        pid_signalled = True
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
-
-    if not pg_signalled and not pid_signalled:
-        return False
-
-    async def _ensure_dead_pid():
-        deadline = asyncio.get_running_loop().time() + CANCEL_SIGKILL_GRACE_SECONDS
-        while asyncio.get_running_loop().time() < deadline:
-            if not _is_pid_alive(pid):
-                if child_pgid is not None:
-                    _signal_pgid(child_pgid, signal.SIGKILL)
-                return
-            await asyncio.sleep(0.1)
-        try:
-            await asyncio.to_thread(process_control.force_kill_pid, pid)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-        if child_pgid is not None:
-            _signal_pgid(child_pgid, signal.SIGKILL)
-
-    asyncio.create_task(_ensure_dead_pid())
-    return True
+# Process-group termination helpers (_terminate_with_sigkill_fallback and
+# _terminate_pid_with_sigkill_fallback) live in routers/agents_stopping.py
+# and are re-exported at the bottom of this module.
 
 
 def _fire_prompt_cleanup(proc, prompt_path: str) -> None:
@@ -4934,224 +4808,10 @@ def _extract_parent_tool_use_id(entry: Any) -> Optional[str]:
     return None
 
 
-def _parse_jsonl_transcript_entries(jsonl_path: Path) -> list[dict]:
-    """Parse a Claude Code JSONL transcript into structured speaker entries.
-
-    Preserves ``parent_tool_use_id`` and sets ``is_subagent: True`` on nested
-    subagent events forwarded when ``--forward-subagent-text`` is active.
-    """
-    entries: list[dict] = []
-    try:
-        with open(jsonl_path, "r", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-
-                msg_type = entry.get("type")
-                message = entry.get("message") or {}
-                content = message.get("content") if isinstance(message, dict) else None
-                parent_id = _extract_parent_tool_use_id(entry)
-                is_subagent = bool(parent_id)
-                sub_prefix = f"[subagent: {parent_id}] " if is_subagent else ""
-
-                if msg_type == "assistant" and isinstance(content, list):
-                    thinking_chunks: list[str] = []
-                    text_chunks: list[str] = []
-                    tool_chunks: list[str] = []
-                    for block in content:
-                        if not isinstance(block, dict):
-                            continue
-                        btype = block.get("type")
-                        if btype == "thinking" and is_subagent:
-                            thinking_val = block.get("thinking") or block.get("text") or ""
-                            if isinstance(thinking_val, str) and thinking_val.strip():
-                                thinking_chunks.append(thinking_val)
-                        elif btype == "text":
-                            text = block.get("text") or ""
-                            if isinstance(text, str) and text.strip():
-                                text_chunks.append(text)
-                        elif btype == "tool_use":
-                            tool_name = block.get("name") or "tool"
-                            tool_chunks.append(f"[tool: {tool_name}]")
-                    if thinking_chunks:
-                        entries.append({
-                            "role": "Assistant",
-                            "body": f"{sub_prefix}[thinking] " + "\n".join(thinking_chunks),
-                            "parent_tool_use_id": parent_id,
-                            "is_subagent": is_subagent,
-                        })
-                    if text_chunks:
-                        entries.append({
-                            "role": "Assistant",
-                            "body": sub_prefix + "\n".join(text_chunks),
-                            "parent_tool_use_id": parent_id,
-                            "is_subagent": is_subagent,
-                        })
-                    if tool_chunks:
-                        entries.append({
-                            "role": "Assistant",
-                            "body": sub_prefix + " ".join(tool_chunks),
-                            "parent_tool_use_id": parent_id,
-                            "is_subagent": is_subagent,
-                        })
-                elif msg_type == "user":
-                    # Skip auto-injected runtime scaffolding (system
-                    # reminders, image-source placeholders, wakeup pings).
-                    # Claude Code marks these ``isMeta: true``.
-                    if entry.get("isMeta") is True:
-                        continue
-                    if isinstance(content, str) and content.strip():
-                        body_text = sub_prefix + content.strip()
-                        # Collapse consecutive identical user lines to one.
-                        if not (
-                            entries
-                            and entries[-1]["role"] == "User"
-                            and entries[-1]["body"] == body_text
-                            and entries[-1]["parent_tool_use_id"] == parent_id
-                        ):
-                            entries.append({
-                                "role": "User",
-                                "body": body_text,
-                                "parent_tool_use_id": parent_id,
-                                "is_subagent": is_subagent,
-                            })
-                    elif isinstance(content, list):
-                        user_text_chunks: list[str] = []
-                        for block in content:
-                            if not isinstance(block, dict):
-                                continue
-                            btype = block.get("type")
-                            if btype == "tool_result":
-                                result = block.get("content")
-                                if isinstance(result, str) and result.strip():
-                                    entries.append({
-                                        "role": "Tool result",
-                                        "body": sub_prefix + result.strip(),
-                                        "parent_tool_use_id": parent_id,
-                                        "is_subagent": is_subagent,
-                                    })
-                                elif isinstance(result, list):
-                                    text_pieces: list[str] = []
-                                    for sub in result:
-                                        if isinstance(sub, dict) and sub.get("type") == "text":
-                                            t = sub.get("text") or ""
-                                            if isinstance(t, str) and t.strip():
-                                                text_pieces.append(t)
-                                    if text_pieces:
-                                        entries.append({
-                                            "role": "Tool result",
-                                            "body": sub_prefix + "\n".join(text_pieces),
-                                            "parent_tool_use_id": parent_id,
-                                            "is_subagent": is_subagent,
-                                        })
-                            elif btype == "text" and is_subagent:
-                                utext = block.get("text") or ""
-                                if isinstance(utext, str) and utext.strip():
-                                    user_text_chunks.append(utext.strip())
-                        if user_text_chunks:
-                            entries.append({
-                                "role": "User",
-                                "body": sub_prefix + "\n".join(user_text_chunks),
-                                "parent_tool_use_id": parent_id,
-                                "is_subagent": is_subagent,
-                            })
-    except OSError:
-        return []
-    return entries
-
-
-def _format_jsonl_transcript_from_entries(entries: list[dict]) -> str:
-    """Render structured JSONL transcript entries into speaker-prefixed text."""
-    return "\n\n".join(f"{e['role']}: {e['body']}" for e in entries)
-
-
-def _format_jsonl_transcript(jsonl_path: Path) -> str:
-    """Parse a Claude Code agent JSONL output file into a readable transcript.
-
-    Each line is a JSON object representing one message. We pull out:
-      - Initial user prompts (string content) -> "User:"
-      - Assistant text blocks -> "Assistant:"
-      - Assistant tool_use blocks -> "[tool: <name>]"
-      - User tool_result blocks -> "Tool result:"
-      - Forwarded nested subagent blocks (parent_tool_use_id set) -> "[subagent: <id>]"
-    Malformed lines are skipped silently.
-    """
-    return _format_jsonl_transcript_from_entries(
-        _parse_jsonl_transcript_entries(jsonl_path)
-    )
-
-
-def _extract_drain_stream_chunks(event: Any) -> tuple[list[str], bool, int]:
-    """Extract live transcript text chunks, model-activity flag, and open-tool delta.
-
-    Used by ``_drain_stdout`` so nested subagent blocks forwarded via
-    ``--forward-subagent-text`` are annotated cleanly with their
-    ``parent_tool_use_id`` and keep the silence watchdog updated.
-    """
-    if not isinstance(event, dict):
-        return [], False, 0
-
-    etype = event.get("type")
-    parent_id = _extract_parent_tool_use_id(event)
-    texts: list[str] = []
-    had_model = False
-    tool_delta = 0
-
-    if etype == "assistant":
-        msg = event.get("message")
-        blocks = msg.get("content", []) if isinstance(msg, dict) else []
-        if isinstance(blocks, list):
-            for block in blocks:
-                if not isinstance(block, dict):
-                    continue
-                btype = block.get("type")
-                if btype == "text":
-                    text = block.get("text", "")
-                    if isinstance(text, str) and text:
-                        had_model = True
-                        if parent_id:
-                            texts.append(f"\n[subagent: {parent_id}] {text}\n")
-                        else:
-                            texts.append(text)
-                elif btype == "thinking":
-                    had_model = True
-                    thinking_val = block.get("thinking") or block.get("text") or ""
-                    if parent_id and isinstance(thinking_val, str) and thinking_val.strip():
-                        texts.append(f"\n[subagent: {parent_id}] [thinking] {thinking_val}\n")
-                elif btype == "tool_use":
-                    had_model = True
-                    if not parent_id:
-                        tool_delta += 1
-    elif etype == "user":
-        if event.get("isMeta") is not True:
-            msg = event.get("message")
-            ucontent = msg.get("content") if isinstance(msg, dict) else None
-            if isinstance(ucontent, list):
-                for ublock in ucontent:
-                    if not isinstance(ublock, dict):
-                        continue
-                    ubtype = ublock.get("type")
-                    if ubtype == "tool_result":
-                        had_model = True
-                        if not parent_id:
-                            tool_delta -= 1
-                    elif parent_id and ubtype == "text" and (ublock.get("text") or "").strip():
-                        had_model = True
-            elif parent_id and isinstance(ucontent, str) and ucontent.strip():
-                had_model = True
-    elif etype in ("tool_result", "thinking"):
-        had_model = True
-        if etype == "tool_result" and not parent_id:
-            tool_delta -= 1
-
-    return texts, had_model, tool_delta
+# JSONL transcript parsing/formatting helpers (_parse_jsonl_transcript_entries,
+# _format_jsonl_transcript_from_entries, _format_jsonl_transcript,
+# _extract_drain_stream_chunks) live in routers/agents_transcripts.py and are
+# re-exported at the bottom of this module.
 
 
 @router.get("/agents/{name}/transcript")
@@ -12130,43 +11790,21 @@ async def agent_notes_get(name: str):
     return {"notes": notes}
 
 
-# →1500 transcript-tail endpoint (hyphen path, stricter contract than →1454 underscore variant)
-@router.get("/agents/{name}/transcript-tail")
-async def agent_transcript_tail_v2(name: str, lines: int = 20):
-    """Return the last N lines of the agent's transcript file.
+from routers import agents_stopping  # noqa: E402
+from routers.agents_stopping import (  # noqa: E402, F401
+    _terminate_pid_with_sigkill_fallback,
+    _terminate_with_sigkill_fallback,
+)
+from routers import agents_transcripts  # noqa: E402
+from routers.agents_transcripts import (  # noqa: E402, F401
+    _extract_drain_stream_chunks,
+    _format_jsonl_transcript,
+    _format_jsonl_transcript_from_entries,
+    _parse_jsonl_transcript_entries,
+    agent_transcript_tail_v2,
+)
 
-    Default N=20, capped at 100. Control characters are sanitized.
-    Returns 404 when no transcript exists for the agent.
-
-    Response: {"lines": [...], "name": str, "transcript_path": str, "lines_returned": int}
-    """
-    if "/" in name or ".." in name:
-        raise HTTPException(status_code=400, detail="Invalid agent name")
-
-    lines = min(max(lines, 1), 100)
-
-    source = await asyncio.to_thread(_resolve_transcript_source, name)
-    if source is None:
-        raise HTTPException(status_code=404, detail=f"no transcript for agent {name}")
-
-    def _read_tail() -> list:
-        try:
-            with open(source, "rb") as fh:
-                content = fh.read().decode("utf-8", errors="replace")
-            all_lines = content.splitlines()
-            tail = all_lines[-lines:] if len(all_lines) > lines else all_lines
-            return [sanitize_for_json(ln) for ln in tail]
-        except OSError:
-            return []
-
-    tail = await asyncio.to_thread(_read_tail)
-    return {
-        "lines": tail,
-        "name": name,
-        "transcript_path": str(source),
-        "lines_returned": len(tail),
-    }
-
+router.include_router(agents_transcripts.router)
 
 from routers import agents_live  # noqa: E402
 
