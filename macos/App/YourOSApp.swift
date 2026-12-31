@@ -495,7 +495,7 @@ struct YourOSApp: App {
                 shell.handleIncomingURLs([url])
             }
         }
-        .defaultSize(width: 1360, height: 860)
+        .defaultSize(width: 1520, height: 960)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates...") {
