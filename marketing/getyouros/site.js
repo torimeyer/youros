@@ -79,6 +79,13 @@
       panels.forEach(function (p) {
         p.hidden = p.id !== targetId;
       });
+      if (typeof tab.scrollIntoView === "function") {
+        try {
+          tab.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+        } catch (_) {
+          // Ignore scrollIntoView option errors on older browsers
+        }
+      }
     }
 
     tabs.forEach(function (tab, idx) {
