@@ -12893,7 +12893,12 @@ async def test_worktree_agent_transcript_drains_to_file(tmp_path, monkeypatch):
             return 0
 
     async def _fake_create_subprocess_exec(*args, **kwargs):
-        captured["stdout_arg"] = kwargs.get("stdout")
+        stdout_arg = kwargs.get("stdout")
+        captured["stdout_arg"] = stdout_arg
+        # Simulate a real child writing to the file-backed stdout handle.
+        if hasattr(stdout_arg, "write"):
+            stdout_arg.write(FAKE_OUTPUT)
+            stdout_arg.flush()
         return _FakeProc()
 
     async def _noop_run(*args, **kwargs):
@@ -12921,16 +12926,18 @@ async def test_worktree_agent_transcript_drains_to_file(tmp_path, monkeypatch):
             )
         assert resp.status_code == 200, resp.text
 
-        # Confirm stdout was passed as PIPE (not a file object).
-        assert captured["stdout_arg"] == asyncio.subprocess.PIPE, (
-            "spawn_agent must pass stdout=asyncio.subprocess.PIPE so the "
-            "_drain_stdout coroutine can read and flush data to the transcript"
+        # Confirm stdout was passed as a real file handle (not PIPE) so the
+        # child survives backend restarts, while _drain_stdout still flushes
+        # output to the transcript file.
+        assert captured["stdout_arg"] != asyncio.subprocess.PIPE
+        assert hasattr(captured["stdout_arg"], "fileno"), (
+            "spawn_agent must pass a file-backed stdout handle so the child "
+            "process survives backend restarts without SIGPIPE"
         )
 
-        # Give the event loop several ticks to run the _drain_stdout coroutine.
-        # Each asyncio.sleep(0) yields control so pending tasks can advance.
-        for _ in range(8):
-            await asyncio.sleep(0)
+        # Give the event loop a brief moment to run the _drain_stdout coroutine.
+        for _ in range(12):
+            await asyncio.sleep(0.02)
 
         # The transcript file must now contain the subprocess output.
         transcript_path = tmp_path / "transcripts" / f"{agent_name}.md"

@@ -376,3 +376,273 @@ async def test_complete_skips_merge_for_claude_code_source(agent_app):
         )
     finally:
         agents_mod.agent_metadata.pop(name, None)
+
+
+# ---------------------------------------------------------------------------
+# Batch 2B Item 18: unified finish_agent step
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_unified_finish_agent_rules_crash_never_closes_task():
+    """finish_agent with status='failed' must never close the associated task."""
+    import routers.agents as agents_mod
+
+    name = "test-finish-crash-no-close"
+    agents_mod.agent_metadata[name] = {
+        "status": "running",
+        "spawned_at": "2026-05-06T00:00:00+00:00",
+        "source": "api",
+        "needle_id": "7701",
+    }
+    mock_ostk = MagicMock()
+    mock_ostk.close_task = AsyncMock()
+    mock_ostk.append_nudge_reply = AsyncMock(
+        return_value={"message": "x", "timestamp": "2026-05-06T00:00:00+00:00"}
+    )
+
+    try:
+        with patch.object(agents_mod, "ostk", mock_ostk), \
+             patch.object(agents_mod, "_save_agent_state_async", new=AsyncMock()), \
+             patch.object(agents_mod, "_emit_audit_event"):
+            await agents_mod.finish_agent(name, status="failed", summary="boom")
+
+        assert agents_mod.agent_metadata[name]["status"] == "failed"
+        mock_ostk.close_task.assert_not_awaited()
+    finally:
+        agents_mod.agent_metadata.pop(name, None)
+
+
+@pytest.mark.asyncio
+async def test_unified_finish_agent_light_chat_turn_stays_light():
+    """complete_chat_session routes through finish_agent(light=True): no merge, no task close, no file output, no bell."""
+    import routers.agents as agents_mod
+
+    name = "test-finish-chat-light"
+    agents_mod.agent_metadata[name] = {
+        "status": "running",
+        "spawned_at": "2026-05-06T00:00:00+00:00",
+        "source": "chat",
+        "needle_id": "7702",
+        "tokens_used": 10,
+    }
+    mock_ostk = MagicMock()
+    mock_ostk.close_task = AsyncMock()
+
+    try:
+        with patch.object(agents_mod, "ostk", mock_ostk), \
+             patch.object(agents_mod, "_save_agent_state_async", new=AsyncMock()), \
+             patch.object(agents_mod, "_save_agent_output_to_files") as mock_save_out, \
+             patch.object(agents_mod, "_emit_audit_event") as mock_audit:
+            await agents_mod.complete_chat_session(name, tokens_in=5, tokens_out=7)
+
+        assert agents_mod.agent_metadata[name]["status"] == "completed"
+        assert agents_mod.agent_metadata[name]["tokens_used"] == 22
+        mock_ostk.close_task.assert_not_awaited()
+        mock_save_out.assert_not_called()
+        mock_audit.assert_called_once()
+    finally:
+        agents_mod.agent_metadata.pop(name, None)
+
+
+@pytest.mark.asyncio
+async def test_merge_and_reap_uses_unified_finish_agent_to_close_tasks(agent_app):
+    """merge_and_reap_agent_endpoint delegates post-merge finish/task-close to finish_agent."""
+    import routers.agents as agents_mod
+
+    name = "test-finish-merge-reap"
+    agents_mod.agent_metadata[name] = {
+        "status": "completed",
+        "spawned_at": "2026-05-06T00:00:00+00:00",
+        "source": "api",
+        "isolation": "worktree",
+        "branch_name": "worktree-agent-test-finish-merge-reap",
+        "needle_id": "7703",
+    }
+    mock_ostk = MagicMock()
+    mock_ostk.close_task = AsyncMock()
+    finish_calls: list[dict] = []
+    real_finish = agents_mod.finish_agent
+
+    async def spy_finish(*args, **kwargs):
+        finish_calls.append({"args": args, "kwargs": kwargs})
+        return await real_finish(*args, **kwargs)
+
+    try:
+        with patch.object(agents_mod, "ostk", mock_ostk), \
+             patch.object(agents_mod, "_save_agent_state_async", new=AsyncMock()), \
+             patch.object(agents_mod, "finish_agent", side_effect=spy_finish), \
+             patch("services.settings_store.is_review_gate_enabled", return_value=False), \
+             patch(
+                 "services.spawn_pipeline.merge_and_reap_worktree",
+                 return_value={"merged_sha": "abc123", "reaped": True},
+             ), \
+             patch("routers.specs.close_spec_builder_task", new=AsyncMock()):
+            async with agent_app as client:
+                resp = await client.post(f"/api/agents/{name}/merge-and-reap")
+
+        assert resp.status_code == 200
+        assert len(finish_calls) == 1
+        assert finish_calls[0]["kwargs"].get("already_merged") is True
+        mock_ostk.close_task.assert_awaited_once_with("→7703", closed_reason="completed")
+    finally:
+        agents_mod.agent_metadata.pop(name, None)
+
+
+# ---------------------------------------------------------------------------
+# Batch 2B Item 19: file-backed output, process group cancel, queued builds
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_spawn_uses_file_backed_stdout_and_stderr_not_pipes(agent_app, tmp_path):
+    """Spawned agents must write stdout/stderr to files instead of PIPE so they survive restarts."""
+    import asyncio
+    import routers.agents as agents_mod
+
+    captured_kwargs: dict = {}
+
+    class _FakeProc:
+        pid = 424242
+        returncode = 0
+        stdout = None
+        stderr = None
+
+        async def wait(self):
+            return 0
+
+    async def _fake_exec(*args, **kwargs):
+        captured_kwargs.update(kwargs)
+        return _FakeProc()
+
+    name = "test-file-backed-io"
+    try:
+        with patch.object(agents_mod, "_pytest_blocks_real_spawn", return_value=False), \
+             patch.object(agents_mod, "get_transcripts_dir", return_value=tmp_path), \
+             patch.object(agents_mod, "_save_agent_state_async", new=AsyncMock()), \
+             patch("services.spawn_isolation.release_spawn_locks", return_value=[]), \
+             patch("asyncio.create_subprocess_exec", side_effect=_fake_exec):
+            async with agent_app as client:
+                resp = await client.post(
+                    "/api/agents/spawn",
+                    json={"name": name, "prompt": "say hi", "model": "haiku"},
+                )
+
+        assert resp.status_code == 200
+        assert captured_kwargs.get("stdout") != asyncio.subprocess.PIPE, (
+            "spawn_agent must pass a real file handle for stdout, not PIPE"
+        )
+        assert captured_kwargs.get("stderr") != asyncio.subprocess.PIPE, (
+            "spawn_agent must pass a real file handle for stderr, not PIPE"
+        )
+        assert hasattr(captured_kwargs.get("stdout"), "fileno")
+        assert hasattr(captured_kwargs.get("stderr"), "fileno")
+        meta = agents_mod.agent_metadata.get(name) or {}
+        assert meta.get("stdout_log_path")
+        assert meta.get("stderr_log_path")
+    finally:
+        agents_mod.agent_metadata.pop(name, None)
+        agents_mod.active_agents.pop(name, None)
+
+
+@pytest.mark.asyncio
+async def test_cancel_agent_cancels_queued_build_and_signals_process_group(agent_app):
+    """Cancel must cancel queued builds and signal the child process group on POSIX."""
+    import signal
+    import routers.agents as agents_mod
+    from services import build_queue
+
+    name = "test-cancel-queued-build"
+    agents_mod.agent_metadata[name] = {
+        "status": "queued",
+        "build_state": "queued",
+        "spawned_at": "2026-05-06T00:00:00+00:00",
+        "source": "api",
+    }
+    try:
+        with patch.object(agents_mod, "_save_agent_state_async", new=AsyncMock()), \
+             patch.object(agents_mod, "_emit_audit_event"), \
+             patch("services.spawn_isolation.release_spawn_locks", return_value=[]) as mock_rel, \
+             patch.object(build_queue, "cancel_queued_build", return_value=True) as mock_bq_cancel:
+            async with agent_app as client:
+                resp = await client.post(f"/api/agents/{name}/cancel", json={"reason": "stop queued"})
+
+        assert resp.status_code == 200
+        mock_bq_cancel.assert_called_once_with(name)
+        mock_rel.assert_called_once_with(spawn_id=name)
+        assert agents_mod.agent_metadata[name]["status"] == "cancelled"
+        assert agents_mod.agent_metadata[name].get("build_state") == "cancelled"
+    finally:
+        agents_mod.agent_metadata.pop(name, None)
+
+    # Also verify _terminate_with_sigkill_fallback signals the process group immediately.
+    mock_proc = MagicMock()
+    mock_proc.pid = 77777
+    mock_proc.returncode = None
+    mock_proc.terminate = MagicMock()
+    mock_proc.kill = MagicMock()
+    mock_proc.wait = MagicMock(return_value=0)
+
+    killpg_calls: list[tuple] = []
+    with patch("routers.agents.process_control.is_windows", return_value=False), \
+         patch("os.getpgid", side_effect=lambda p: 77777 if p == 77777 else 11111), \
+         patch("os.killpg", side_effect=lambda pgid, sig: killpg_calls.append((pgid, sig))):
+        signalled = await agents_mod._terminate_with_sigkill_fallback(mock_proc)
+
+    assert signalled is True
+    assert (77777, signal.SIGTERM) in killpg_calls, (
+        f"Expected SIGTERM to process group 77777, got {killpg_calls}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancel_all_cancels_queued_builds_and_spares_user_and_brand_new(agent_app):
+    """Cancel All removes queued builds, kills orphaned PIDs, and keeps sparing user-started and brand-new agents."""
+    from datetime import datetime, timedelta, timezone
+    import routers.agents as agents_mod
+    from services import build_queue
+
+    old_ts = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
+    fresh_ts = datetime.now(timezone.utc).isoformat()
+    names = ["ca-queued", "ca-orphan", "ca-user", "ca-fresh"]
+    agents_mod.agent_metadata["ca-queued"] = {
+        "status": "queued",
+        "build_state": "queued",
+        "spawned_at": old_ts,
+        "source": "api",
+    }
+    agents_mod.agent_metadata["ca-orphan"] = {
+        "status": "running",
+        "spawned_at": old_ts,
+        "source": "api",
+        "pid": 65432,
+    }
+    agents_mod.agent_metadata["ca-user"] = {
+        "status": "running",
+        "spawned_at": old_ts,
+        "source": "api",
+        "user_authored": True,
+    }
+    agents_mod.agent_metadata["ca-fresh"] = {
+        "status": "running",
+        "spawned_at": fresh_ts,
+        "source": "api",
+    }
+
+    try:
+        with patch.object(agents_mod, "_save_agent_state_async", new=AsyncMock()), \
+             patch.object(agents_mod, "_emit_audit_event"), \
+             patch.object(agents_mod, "_terminate_pid_with_sigkill_fallback", new=AsyncMock(return_value=True)) as mock_pid_kill, \
+             patch.object(build_queue, "cancel_queued_build", return_value=True) as mock_bq_cancel:
+            async with agent_app as client:
+                resp = await client.post("/api/agents/cancel-all")
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "ca-queued" in data["names"]
+        assert "ca-orphan" in data["names"]
+        assert "ca-user" not in data["names"], "Cancel All must keep sparing user-started agents"
+        assert "ca-fresh" not in data["names"], "Cancel All must keep sparing brand-new agents"
+        mock_bq_cancel.assert_any_call("ca-queued")
+        mock_pid_kill.assert_awaited_once_with(65432)
+    finally:
+        for n in names:
+            agents_mod.agent_metadata.pop(n, None)

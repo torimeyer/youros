@@ -563,14 +563,20 @@ def _apply_decisions(
             return None
         return live
 
+    from routers.agents import _set_agent_status
+
     applied = 0
     for name, error_msg in decisions.get("stuck", []):
         meta = _still_eligible(name)
         if meta is None:
             continue
-        meta["status"] = "failed"
-        meta["last_error"] = error_msg
-        meta["failed_at"] = now_iso
+        _set_agent_status(
+            name,
+            "failed",
+            registry=registry,
+            last_error=error_msg,
+            failed_at=now_iso,
+        )
         applied += 1
         logger.warning("agent_reaper: marked failed name=%s error=%s", name, error_msg)
 
@@ -579,11 +585,15 @@ def _apply_decisions(
         if meta is None:
             continue
         pid_desc = f"PID {meta.get('pid')} alive" if meta.get("pid") else "PID unknown"
-        meta["status"] = "stalled"
-        meta["stalled_at"] = now_iso
-        meta["last_error"] = (
-            f"stalled: transcript empty for >{STALL_THRESHOLD_SECONDS}s "
-            f"with no step progress ({pid_desc})"
+        _set_agent_status(
+            name,
+            "stalled",
+            registry=registry,
+            stalled_at=now_iso,
+            last_error=(
+                f"stalled: transcript empty for >{STALL_THRESHOLD_SECONDS}s "
+                f"with no step progress ({pid_desc})"
+            ),
         )
         applied += 1
         logger.warning("agent_reaper: marked stalled name=%s pid=%s", name, meta.get("pid"))
@@ -592,9 +602,13 @@ def _apply_decisions(
         meta = _still_eligible(name)
         if meta is None:
             continue
-        meta["status"] = "completed"
-        meta["completed_at"] = now_iso
-        meta["completion_note"] = note
+        _set_agent_status(
+            name,
+            "completed",
+            registry=registry,
+            completed_at=now_iso,
+            completion_note=note,
+        )
         applied += 1
         logger.info("agent_reaper: zombie completed name=%s note=%s", name, note)
 
@@ -602,9 +616,13 @@ def _apply_decisions(
         meta = _still_eligible(name)
         if meta is None:
             continue
-        meta["status"] = "abandoned"
-        meta["abandoned_at"] = now_iso
-        meta["last_error"] = error_msg
+        _set_agent_status(
+            name,
+            "abandoned",
+            registry=registry,
+            abandoned_at=now_iso,
+            last_error=error_msg,
+        )
         applied += 1
         logger.warning(
             "agent_reaper: abandoned session-bridge name=%s error=%s", name, error_msg

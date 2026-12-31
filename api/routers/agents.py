@@ -174,11 +174,27 @@ _cached_merge_debt: dict = {"count": 0, "items": []}
 _merge_debt_lock: asyncio.Lock = asyncio.Lock()
 
 
-def _set_agent_status(name: str, new_status: str, **extra_fields) -> None:
-    """Update agent_metadata[name]['status'] and fire a WS delta. No-op if absent."""
-    meta = agent_metadata.get(name)
+def _set_agent_status(
+    name: str,
+    new_status: str,
+    *,
+    registry: Optional[dict[str, dict]] = None,
+    **extra_fields,
+) -> bool:
+    """Single owner for agent status transitions.
+
+    Updates ``status`` and any ``extra_fields`` on the target agent row,
+    attaches any parked ``pending_summary`` when transitioning to
+    ``completed``, and — when mutating the live ``agent_metadata`` table —
+    fires the WebSocket delta, releases orphaned needles (unless held by the
+    review gate), and unlocks worktrees on terminal transitions.
+
+    Returns True if the agent row existed and was updated, False otherwise.
+    """
+    target_registry = agent_metadata if registry is None else registry
+    meta = target_registry.get(name)
     if meta is None:
-        return
+        return False
     meta["status"] = new_status
     for k, v in extra_fields.items():
         meta[k] = v
@@ -193,35 +209,37 @@ def _set_agent_status(name: str, new_status: str, **extra_fields) -> None:
         meta.pop("pending_summary_at", None)
         if isinstance(_pending_summary, str) and _pending_summary.strip():
             meta["summary"] = _pending_summary
-    _fire_delta(name, new_status)
-    if new_status in _TERMINAL_STATUSES:
-        # When the review gate is on, keep a completed worktree agent's task held
-        # in review instead of releasing it back to open for another agent to claim.
-        _hold_in_review = False
-        if new_status == "completed" and (
-            meta.get("isolation") == "worktree"
-            or meta.get("branch_name")
-            or meta.get("worktree_branch")
-        ):
-            try:
-                from services.settings_store import is_review_gate_enabled as _rg_en
-                _hold_in_review = _rg_en()
-            except Exception:
-                _hold_in_review = False
-        if not _hold_in_review:
-            # Reset any in_progress needle(s) this agent held back to open, so a task
-            # never sticks at in_progress after its agent dies without closing it
-            # (→2039). Skips needles still claimed by another live agent.
-            nid = meta.get("needle_id")
-            if nid:
-                _fire_release_needle_if_orphaned(nid)
-            for _extra_nid in meta.get("needle_ids") or []:
-                if _extra_nid:
-                    _fire_release_needle_if_orphaned(_extra_nid)
-        # →2612: the agent is finished — unlock its worktree so the
-        # cleanup reaper can triage it (absorbed → removed, unique →
-        # parked) instead of refusing it forever as locked.
-        _fire_unlock_worktree(name, meta)
+    if target_registry is agent_metadata:
+        _fire_delta(name, new_status)
+        if new_status in _TERMINAL_STATUSES:
+            # When the review gate is on, keep a completed worktree agent's task held
+            # in review instead of releasing it back to open for another agent to claim.
+            _hold_in_review = False
+            if new_status == "completed" and (
+                meta.get("isolation") == "worktree"
+                or meta.get("branch_name")
+                or meta.get("worktree_branch")
+            ):
+                try:
+                    from services.settings_store import is_review_gate_enabled as _rg_en
+                    _hold_in_review = _rg_en()
+                except Exception:
+                    _hold_in_review = False
+            if not _hold_in_review:
+                # Reset any in_progress needle(s) this agent held back to open, so a task
+                # never sticks at in_progress after its agent dies without closing it
+                # (→2039). Skips needles still claimed by another live agent.
+                nid = meta.get("needle_id")
+                if nid:
+                    _fire_release_needle_if_orphaned(nid)
+                for _extra_nid in meta.get("needle_ids") or []:
+                    if _extra_nid:
+                        _fire_release_needle_if_orphaned(_extra_nid)
+            # →2612: the agent is finished — unlock its worktree so the
+            # cleanup reaper can triage it (absorbed → removed, unique →
+            # parked) instead of refusing it forever as locked.
+            _fire_unlock_worktree(name, meta)
+    return True
 
 
 class AgentMemorySave(BaseModel):
@@ -1634,41 +1652,85 @@ def _is_pid_my_child(pid: int) -> bool:
 CANCEL_SIGKILL_GRACE_SECONDS = 5
 
 
-async def _terminate_with_sigkill_fallback(proc) -> bool:
-    """Send SIGTERM to ``proc``, then SIGKILL after a grace period.
+def _get_child_pgid(pid: int) -> Optional[int]:
+    """Return ``pid``'s process group ID on POSIX if it differs from our own."""
+    if process_control.is_windows() or not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        pgid = os.getpgid(pid)
+        own_pgid = os.getpgid(os.getpid())
+        if pgid != own_pgid:
+            return pgid
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    return None
 
-    Returns True if the process was actually signalled. Claude Code
-    subprocesses are resilient to SIGTERM (they trap it and keep going),
-    so we follow up with SIGKILL after CANCEL_SIGKILL_GRACE_SECONDS.
-    Runs entirely in the background so the caller is not blocked.
+
+def _signal_pgid(pgid: Optional[int], sig: int) -> bool:
+    """Send ``sig`` to POSIX process group ``pgid``. Returns True if delivered."""
+    if pgid is None or process_control.is_windows():
+        return False
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+
+
+async def _terminate_with_sigkill_fallback(proc) -> bool:
+    """Send SIGTERM to ``proc`` and its child process group, then SIGKILL after grace.
+
+    Returns True if the process (or its process group) was actually signalled.
+    Claude Code subprocesses are resilient to SIGTERM (they trap it and keep
+    going), and agents may spawn child tools (pytest, npm, shells) inside their
+    process group, so we signal the entire process group on both SIGTERM and
+    SIGKILL escalation. Runs escalation in the background so the caller is not
+    blocked.
     """
+    import inspect
     import signal
 
-    if process_control.is_windows() and isinstance(getattr(proc, "pid", None), int):
+    proc_pid = getattr(proc, "pid", None)
+    int_pid = proc_pid if isinstance(proc_pid, int) and proc_pid > 0 else None
+
+    if process_control.is_windows() and int_pid is not None:
         # Ending only the agent process would leave its children running, and
         # Windows has no polite signal to try first, so end the whole tree.
         if getattr(proc, "returncode", None) is not None:
             return False
-        return await _terminate_pid_with_sigkill_fallback(proc.pid)
+        return await _terminate_pid_with_sigkill_fallback(int_pid)
 
+    # Capture pgid BEFORE terminating the leader; once the leader exits,
+    # os.getpgid(pid) raises ProcessLookupError even if children remain alive.
+    child_pgid = _get_child_pgid(int_pid) if int_pid is not None else None
+    pg_signalled = _signal_pgid(child_pgid, signal.SIGTERM)
+
+    proc_signalled = False
     try:
         proc.terminate()  # SIGTERM
+        proc_signalled = True
     except (ProcessLookupError, OSError):
+        pass
+
+    if not pg_signalled and not proc_signalled:
         return False
 
+    async def _wait_for_proc():
+        wait_fn = getattr(proc, "wait", None)
+        if not callable(wait_fn):
+            return None
+        if inspect.iscoroutinefunction(wait_fn):
+            return await wait_fn()
+        res = await asyncio.get_running_loop().run_in_executor(None, wait_fn)
+        if inspect.isawaitable(res):
+            return await res
+        return res
+
     async def _ensure_dead():
-        """Wait for the process to exit, escalate to SIGKILL if needed."""
+        """Wait for the process to exit, escalate to SIGKILL (and killpg) if needed."""
         try:
-            # Give it CANCEL_SIGKILL_GRACE_SECONDS to exit cleanly.
             await asyncio.wait_for(
-                asyncio.shield(
-                    asyncio.ensure_future(
-                        asyncio.get_event_loop().run_in_executor(
-                            None,
-                            lambda: proc.wait() if hasattr(proc, 'wait') and callable(proc.wait) else None,
-                        )
-                    )
-                ),
+                asyncio.shield(asyncio.ensure_future(_wait_for_proc())),
                 timeout=CANCEL_SIGKILL_GRACE_SECONDS,
             )
         except (asyncio.TimeoutError, Exception):
@@ -1676,58 +1738,71 @@ async def _terminate_with_sigkill_fallback(proc) -> bool:
             try:
                 if hasattr(proc, 'kill'):
                     proc.kill()  # SIGKILL to the process
-                elif hasattr(proc, 'pid'):
-                    process_control.force_kill_pid(proc.pid)
+                elif int_pid is not None:
+                    process_control.force_kill_pid(int_pid)
             except (ProcessLookupError, OSError):
                 pass
             # Kill the entire process group so children (e.g. a pytest run
             # spawned directly by the agent subprocess) are not left as
-            # ppid=1 orphans. With start_new_session=True the agent's pgid
-            # equals its own pid; os.getpgid raises OSError if already gone.
-            if hasattr(proc, 'pid') and process_control.is_windows():
-                await process_control.kill_process_tree_async(proc.pid)
-            elif hasattr(proc, 'pid'):
-                try:
-                    import os as _os
-                    _os.killpg(_os.getpgid(proc.pid), signal.SIGKILL)
-                except (ProcessLookupError, OSError):
-                    pass
+            # ppid=1 orphans.
+            if int_pid is not None and process_control.is_windows():
+                await process_control.kill_process_tree_async(int_pid)
+            else:
+                pgid = child_pgid or (_get_child_pgid(int_pid) if int_pid is not None else None)
+                _signal_pgid(pgid, signal.SIGKILL)
+        else:
+            # Leader exited within grace, but ensure no child processes linger
+            # in its process group.
+            if child_pgid is not None:
+                _signal_pgid(child_pgid, signal.SIGKILL)
 
     asyncio.create_task(_ensure_dead())
     return True
 
 
 async def _terminate_pid_with_sigkill_fallback(pid: int) -> bool:
-    """Signal a raw PID we no longer hold a Popen for: SIGTERM, then SIGKILL.
+    """Signal a raw PID and its process group: SIGTERM, then SIGKILL.
 
-    Used by ``cancel_agent`` when ``active_agents`` no longer holds a handle
-    for this agent (backend restarted between spawn and cancel, autocomplete
-    watcher removed the entry, etc.). Without this, cancel marked the row
-    ``cancelled`` but the subagent kept running because nothing ever sent a
-    signal to ``meta.get('pid')``. Repro: →1344, PID 94656 alive 7+ hours
-    after cancel returned ``process_killed: false``.
+    Used by ``cancel_agent`` and ``cancel_all_agents`` when ``active_agents``
+    no longer holds a handle for this agent (backend restarted between spawn
+    and cancel, autocomplete watcher removed the entry, etc.).
 
     Returns True if SIGTERM was successfully sent (process existed at the
     time of the call). Escalates to SIGKILL in the background after
     ``CANCEL_SIGKILL_GRACE_SECONDS``.
     """
+    import signal
+
     if not pid or pid <= 0 or not _is_pid_alive(pid):
         return False
+
+    child_pgid = _get_child_pgid(pid)
+    pg_signalled = _signal_pgid(child_pgid, signal.SIGTERM)
+
+    pid_signalled = False
     try:
         await asyncio.to_thread(process_control.terminate_pid, pid)
+        pid_signalled = True
     except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+    if not pg_signalled and not pid_signalled:
         return False
 
     async def _ensure_dead_pid():
-        deadline = asyncio.get_event_loop().time() + CANCEL_SIGKILL_GRACE_SECONDS
-        while asyncio.get_event_loop().time() < deadline:
+        deadline = asyncio.get_running_loop().time() + CANCEL_SIGKILL_GRACE_SECONDS
+        while asyncio.get_running_loop().time() < deadline:
             if not _is_pid_alive(pid):
+                if child_pgid is not None:
+                    _signal_pgid(child_pgid, signal.SIGKILL)
                 return
             await asyncio.sleep(0.1)
         try:
             await asyncio.to_thread(process_control.force_kill_pid, pid)
         except (ProcessLookupError, PermissionError, OSError):
             pass
+        if child_pgid is not None:
+            _signal_pgid(child_pgid, signal.SIGKILL)
 
     asyncio.create_task(_ensure_dead_pid())
     return True
@@ -3260,7 +3335,11 @@ def _recover_stale_agents():
         # - source="ui": orphan PIDs from old backend run — reparented to init
         #   but their drain/heartbeat tasks are gone. Let these fall to Case 3.
         _is_api_autonomous = source in ("api", "chat")
-        if pid and _is_pid_alive(pid) and (_is_pid_my_child(pid) or _is_api_autonomous):
+        # Agents spawned with file-backed stdout/stderr (stdout_log_path) write
+        # directly to disk instead of an inherited pipe, so they survive a
+        # backend restart without SIGPIPE and remain alive even after reparenting.
+        _is_file_backed = bool(meta.get("stdout_log_path"))
+        if pid and _is_pid_alive(pid) and (_is_pid_my_child(pid) or _is_api_autonomous or _is_file_backed):
             meta["stale_heartbeat"] = True
             meta["last_heartbeat_at"] = now.isoformat()  # →2488: refresh so autocomplete sweep doesn't fire
             changed = True
@@ -7957,16 +8036,26 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         # stdin.write can miss that window, producing 0-byte transcripts.
         # A pre-written file makes the data available the instant the
         # CLI starts reading, eliminating the race entirely.
+        # Write stdout and stderr directly to sibling log files instead of
+        # inherited pipes. When the backend restarts, pipe read ends close and
+        # the OS kills detached children with SIGPIPE on their next write;
+        # regular files on disk stay open across restarts and eliminate the
+        # 64KB pipe buffer stall.
+        stdout_log_path = transcript_path.with_suffix(transcript_path.suffix + ".stdout.log")
+        stderr_log_path = transcript_path.with_suffix(transcript_path.suffix + ".stderr.log")
         import tempfile as _tempfile
         _prompt_fh = None
         _prompt_temp_path = None
         _stdin_source = asyncio.subprocess.DEVNULL
+        _stdout_fh = open(str(stdout_log_path), "wb")
+        _stderr_fh = open(str(stderr_log_path), "wb")
+
         async def _start():
             return await asyncio.create_subprocess_exec(
                 *prepare_subprocess_argv(cmd),
                 stdin=_stdin_source,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stdout=_stdout_fh,
+                stderr=_stderr_fh,
                 cwd=_spawn_cwd,
                 env=_spawn_env,
                 **process_control.detached_subprocess_kwargs(),
@@ -7991,6 +8080,14 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                 cmd[0] = globals()["CLAUDE_BIN"] = _fresh
                 proc = await _start()
         finally:
+            # Close the parent's copies of the child's stdio file descriptors;
+            # the child process holds its own inherited file descriptors.
+            for _fh in (_stdout_fh, _stderr_fh):
+                if _fh is not None:
+                    try:
+                        _fh.close()
+                    except Exception:
+                        pass
             # The file holds everything the agent was told, private mail
             # included. It goes whether or not the agent started.
             if _prompt_fh is not None:
@@ -8007,37 +8104,36 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
 
         active_agents[body.name] = proc
 
-        # Continuously drain stderr to a sibling log file. Without this,
-        # the stderr=PIPE buffer fills (~64KB on darwin) and the subprocess
-        # blocks on its next stderr write. claude --print writes plugin
-        # sync, telemetry, and warning messages to stderr during start-up,
-        # so a busy run hits the buffer cap in seconds. When that happens
-        # the child stalls forever, transcript stays 0 bytes, and the 90s
-        # demo wall clock force-completes the agent with no output. This
-        # was the root cause of the e2e-roadmap-probe series hanging at
-        # 0 bytes through 70s+ even after stdin EOF was fixed.
-        # Also retains the fast-exit log: if the child dies in under 5s
-        # we mirror the captured stderr into the transcript so the operator
-        # can see the CLI error message without re-running under strace.
-        stderr_log_path = transcript_path.with_suffix(transcript_path.suffix + ".stderr.log")
-
         async def _drain_stderr(p, name: str, tpath: Path, slog: Path, template: str = "") -> None:
             buffered = bytearray()
             try:
-                with open(str(slog), "wb") as sfh:
-                    while True:
-                        if p.stderr is None:
-                            break
-                        chunk = await p.stderr.read(4096)
-                        if not chunk:
-                            break
+                if p.stderr is not None:
+                    # Fallback path for tests that mock proc with a pipe StreamReader.
+                    with open(str(slog), "wb") as sfh:
+                        while True:
+                            chunk = await p.stderr.read(4096)
+                            if not chunk:
+                                break
+                            try:
+                                sfh.write(chunk)
+                                sfh.flush()
+                            except Exception:
+                                pass
+                            if len(buffered) < 8192:
+                                buffered.extend(chunk[: 8192 - len(buffered)])
+                else:
+                    # File-backed stderr: wait for process exit, then read head of log.
+                    if p.returncode is None:
                         try:
-                            sfh.write(chunk)
-                            sfh.flush()
+                            await p.wait()
                         except Exception:
                             pass
-                        if len(buffered) < 8192:
-                            buffered.extend(chunk[: 8192 - len(buffered)])
+                    if slog.exists():
+                        try:
+                            with open(str(slog), "rb") as sfh:
+                                buffered.extend(sfh.read(8192))
+                        except Exception:
+                            pass
             except Exception as exc:
                 logger.warning("spawn.stderr_drain name=%s err=%s", name, exc)
             try:
@@ -8079,8 +8175,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                         _now_c = datetime.now(timezone.utc).isoformat()
                         _m = agent_metadata.get(name)
                         if _m and _m.get("status") == "running":
-                            _m["status"] = "completed"
-                            _m["completed_at"] = _now_c
+                            _set_agent_status(name, "completed", completed_at=_now_c)
                             await _save_agent_state_async()
                     except Exception as _qc_exc:
                         logger.warning("roadmap.quick_complete name=%s err=%s", name, _qc_exc)
@@ -8163,7 +8258,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                     name, _bq_finish_exc,
                 )
 
-        async def _drain_stdout(p, name: str, tpath: Path) -> None:
+        async def _drain_stdout(p, name: str, tpath: Path, slog_out: Optional[Path] = None) -> None:
             """Drain subprocess stdout to the transcript file, flushing after each chunk.
 
             Subprocess output is stream-json (--output-format stream-json --verbose).
@@ -8257,55 +8352,73 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             try:
                 with open(str(tpath), "ab") as tfh:
                     _json_buf = b""
-                    while True:
-                        if p.stdout is None:
-                            break
-                        chunk = await p.stdout.read(4096)
-                        if not chunk:
-                            break
-                        if not _had_any_byte:
-                            _first_any_byte_at[0] = time.monotonic()
-                        _had_any_byte = True
-                        _last_any_byte_at[0] = time.monotonic()
-                        _json_buf += chunk
-                        # Process complete newline-delimited JSON events
-                        while b"\n" in _json_buf:
-                            line, _json_buf = _json_buf.split(b"\n", 1)
-                            if not line.strip():
-                                continue
-                            if len(line) > 1_000_000:
-                                # Pathologically large stream line: skip parsing entirely to avoid
-                                # deep-recursion / huge-traceback event-loop wedges (->2018).
-                                continue
+                    _out_fh = None
+                    if p.stdout is None and slog_out is not None and slog_out.exists():
+                        _out_fh = open(str(slog_out), "rb")
+                    try:
+                        while True:
+                            if p.stdout is not None:
+                                chunk = await p.stdout.read(4096)
+                                if not chunk:
+                                    break
+                            elif _out_fh is not None:
+                                chunk = _out_fh.read(4096)
+                                if not chunk:
+                                    if p.returncode is not None:
+                                        break
+                                    await asyncio.sleep(0.05)
+                                    continue
+                            else:
+                                break
+                            if not _had_any_byte:
+                                _first_any_byte_at[0] = time.monotonic()
+                            _had_any_byte = True
+                            _last_any_byte_at[0] = time.monotonic()
+                            _json_buf += chunk
+                            # Process complete newline-delimited JSON events
+                            while b"\n" in _json_buf:
+                                line, _json_buf = _json_buf.split(b"\n", 1)
+                                if not line.strip():
+                                    continue
+                                if len(line) > 1_000_000:
+                                    # Pathologically large stream line: skip parsing entirely to avoid
+                                    # deep-recursion / huge-traceback event-loop wedges (->2018).
+                                    continue
+                                try:
+                                    event = json.loads(line.decode("utf-8", errors="replace"))
+                                    _chunks, _evt_model, _tool_delta = _extract_drain_stream_chunks(event)
+                                    if _evt_model:
+                                        _had_model_output = True
+                                        _last_model_output_at[0] = time.monotonic()
+                                    if _tool_delta:
+                                        _open_tool_calls[0] = max(0, _open_tool_calls[0] + _tool_delta)
+                                    for _text_chunk in _chunks:
+                                        _had_text_output = True
+                                        try:
+                                            tfh.write(_text_chunk.encode("utf-8", errors="replace"))
+                                            tfh.flush()
+                                        except Exception:
+                                            pass
+                                    # system/hook events: _had_any_byte already set; skip transcript
+                                except (json.JSONDecodeError, UnicodeDecodeError, RecursionError, ValueError):
+                                    # Non-JSON / pathological line. RecursionError + ValueError are caught here
+                                    # so a deeply-nested payload can never escape to uvloop's default exception
+                                    # handler and wedge the event loop with a huge traceback write (->2018).
+                                    if line.strip() and len(line) <= 1_000_000:
+                                        try:
+                                            tfh.write(line + b"\n")
+                                            tfh.flush()
+                                        except Exception:
+                                            pass
+                                        _had_model_output = True
+                                        _had_text_output = True
+                                        _last_model_output_at[0] = time.monotonic()
+                    finally:
+                        if _out_fh is not None:
                             try:
-                                event = json.loads(line.decode("utf-8", errors="replace"))
-                                _chunks, _evt_model, _tool_delta = _extract_drain_stream_chunks(event)
-                                if _evt_model:
-                                    _had_model_output = True
-                                    _last_model_output_at[0] = time.monotonic()
-                                if _tool_delta:
-                                    _open_tool_calls[0] = max(0, _open_tool_calls[0] + _tool_delta)
-                                for _text_chunk in _chunks:
-                                    _had_text_output = True
-                                    try:
-                                        tfh.write(_text_chunk.encode("utf-8", errors="replace"))
-                                        tfh.flush()
-                                    except Exception:
-                                        pass
-                                # system/hook events: _had_any_byte already set; skip transcript
-                            except (json.JSONDecodeError, UnicodeDecodeError, RecursionError, ValueError):
-                                # Non-JSON / pathological line. RecursionError + ValueError are caught here
-                                # so a deeply-nested payload can never escape to uvloop's default exception
-                                # handler and wedge the event loop with a huge traceback write (->2018).
-                                if line.strip() and len(line) <= 1_000_000:
-                                    try:
-                                        tfh.write(line + b"\n")
-                                        tfh.flush()
-                                    except Exception:
-                                        pass
-                                    _had_model_output = True
-                                    _had_text_output = True
-                                    _last_model_output_at[0] = time.monotonic()
+                                _out_fh.close()
+                            except Exception:
+                                pass
                     # Flush any partial line left in the buffer
                     if _json_buf.strip():
                         try:
@@ -8390,7 +8503,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                 pass
         try:
             asyncio.create_task(
-                _drain_stdout(proc, body.name, transcript_path)
+                _drain_stdout(proc, body.name, transcript_path, stdout_log_path)
             )
         except Exception:
             pass
@@ -8428,6 +8541,8 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             worktree_branch=_worktree_branch,
         )
         spawn_meta["plan_key"] = plan_key
+        spawn_meta["stdout_log_path"] = str(stdout_log_path)
+        spawn_meta["stderr_log_path"] = str(stderr_log_path)
         agent_metadata[body.name] = spawn_meta
         await _save_agent_state_async()
         _set_agent_status(body.name, "running")
@@ -9861,101 +9976,7 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
                 await _save_agent_state_async()
 
     # Save session summary to memory if provided
-    if body and body.summary:
-        try:
-            agent_memory_svc.append_summary(name, body.summary)
-        except Exception:
-            pass
-
-        # Files-tab artifact capture: every agent whose summary clears
-        # the length / name-filter bar gets its final output written to
-        # ~/.youros/files/<slug>-<timestamp>.md so Tori can find IA review
-        # / PRD / custom-build output alongside the roadmap on the Files
-        # tab. Roadmap-template runs also keep their stable roadmap.md
-        # copy so chat's "read the roadmap.md" shortcut still works.
-        # Persist the returned paths so /api/agents can expose them as
-        # clickable links on the finished card (→2485).
-        # Best-effort; a write failure must never block completion.
-        try:
-            _artifact_paths = _save_agent_output_to_files(name, body.summary)
-            if _artifact_paths and name in agent_metadata:
-                agent_metadata[name]["artifacts"] = [
-                    str(p) for p in _artifact_paths
-                ]
-        except Exception:
-            pass
-
-        # Round-trip bridge: mirror the completion summary into the nudge
-        # replies stream so it shows up in the inline agent chat. Without
-        # this bridge the UI never sees the agent's final word, because
-        # claude --print is one-shot and agents almost never remember to
-        # call POST /reply from inside their tool chain. The summary IS
-        # the agent's final user-facing text, so treating it as a reply
-        # closes the conversation for the user. We skip this only if the
-        # exact same text was already posted as a reply in the last
-        # minute, to avoid duplicating a reply the agent DID post.
-        try:
-            recent_replies = nudge_replies.get(name, [])
-            already_posted = False
-            if recent_replies:
-                cutoff = datetime.now(timezone.utc) - timedelta(seconds=60)
-                for r in recent_replies[-5:]:
-                    if r.get("message", "").strip() == body.summary.strip():
-                        ts = r.get("timestamp", "")
-                        try:
-                            if datetime.fromisoformat(ts) >= cutoff:
-                                already_posted = True
-                                break
-                        except (ValueError, TypeError):
-                            pass
-            if not already_posted:
-                reply_data = await ostk.append_nudge_reply(name, body.summary)
-                nudge_replies.setdefault(name, []).append(reply_data)
-                # Wake any long-pollers so the frontend renders the final
-                # reply within milliseconds of /complete landing.
-                _wake_nudge_waiters(name)
-        except Exception:
-            # Bridge is best-effort. A filesystem or storage error must
-            # not block the completion itself.
-            pass
-
-    meta = agent_metadata.get(name, {})
-    if meta.get("spawned_at"):
-        try:
-            start = datetime.fromisoformat(meta["spawned_at"])
-            duration = (datetime.now(timezone.utc) - start).total_seconds()
-            _save_duration(meta.get("model", ""), float(meta.get("budget", "0")), duration)
-        except (ValueError, TypeError):
-            pass
-
-    # Persist final completion status. The sentinel "completing" was set
-    # before the AC gate; now stamp the real terminal status and timestamp.
-    completed_at = datetime.now(timezone.utc).isoformat()
-    _completion_summary = (body.summary or "").strip() if body else ""
-    if name in agent_metadata:
-        agent_metadata[name]["completed_at"] = completed_at
-        agent_metadata[name]["status"] = "completed"
-        if _completion_summary:
-            agent_metadata[name]["summary"] = _completion_summary
-            # →2953: this /complete carries a newer summary than any copy
-            # parked by an earlier deferred /complete. Drop the parked one
-            # so _set_agent_status below does not resurrect it.
-            agent_metadata[name].pop("pending_summary", None)
-            agent_metadata[name].pop("pending_summary_at", None)
-        # Generate actionable_doc for template-run agents so the Recent tab
-        # can surface a plain-language one-liner of what the run produced.
-        _tpl = str(agent_metadata[name].get("template") or "").strip()
-        if _tpl and _completion_summary:
-            agent_metadata[name]["actionable_doc"] = _completion_summary
-    else:
-        # Metadata row vanished while the AC gate ran (cleared mid-flight).
-        # →2607: never recreate it — /complete must not upsert rows. The
-        # deleted-agents guard above already answers explicit deletions.
-        logger.warning(
-            "mark_agent_complete.row_vanished_mid_flight name=%s — not recreated",
-            name,
-        )
-    await _save_agent_state_async()
+    _summary_text = body.summary if body and body.summary else None
 
     # Scaffold-only + dirty worktree guard (→1346).
     # Block completion when the agent's worktree has ONLY scaffold commits AND
@@ -10011,28 +10032,123 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
                 "reason": _sc_reason,
             }
 
-    # Auto-merge worktree branch onto main when a bridge-spawned agent completes.
-    # The PostToolUse complete-agent.sh hook handles this for native Agent-tool spawns
-    # (source="claude-code"), but the bridge blocks those calls (exit 2) so PostToolUse
-    # never fires — leaving worktree commits stranded until manual cherry-pick. (→999)
+    await finish_agent(
+        name,
+        status="completed",
+        summary=_summary_text,
+        existing_meta=existing_meta,
+    )
+    return {"result": f"Agent '{name}' marked complete", "status": "completed"}
+
+
+async def finish_agent(
+    name: str,
+    *,
+    status: str = "completed",
+    summary: Optional[str] = None,
+    existing_meta: Optional[dict] = None,
+    light: bool = False,
+    attempt_merge: bool = True,
+    already_merged: bool = False,
+    merged_at: Optional[str] = None,
+    merged_sha: Optional[str] = None,
+    extra_task_ids: Optional[list[str]] = None,
+    save_output: bool = True,
+    notify: bool = True,
+    tokens_in: int = 0,
+    tokens_out: int = 0,
+) -> dict:
+    """Unified finish step for every agent: save output, merge, status, close tasks, notify.
+
+    Preserves all existing safety rules:
+      - Review gate holds worktree tasks until merge.
+      - Claude Code agents (source='claude-code') are merged by their own hooks,
+        not by this step.
+      - A crash/failure (status != 'completed') never closes any task.
+      - Quick chat turns (light=True) stay light: only status transition, token
+        bookkeeping, state save, and audit event (no merge, task close, file
+        output, or bell notification).
+    """
+    completed_at = datetime.now(timezone.utc).isoformat()
+    meta_snap = agent_metadata.get(name) or existing_meta or {}
+
+    if light:
+        total_tokens = int(tokens_in or 0) + int(tokens_out or 0)
+        extra_fields: dict = {"completed_at": completed_at, "last_heartbeat_at": completed_at}
+        if total_tokens and name in agent_metadata:
+            extra_fields["tokens_used"] = int(agent_metadata[name].get("tokens_used", 0) or 0) + total_tokens
+        _set_agent_status(name, status, **extra_fields)
+        await _save_agent_state_async()
+        _emit_audit_event(
+            "agent.completed" if status == "completed" else "agent.failed",
+            {"name": name, "source": meta_snap.get("source", "chat"), "tokens": total_tokens},
+        )
+        return {"status": status, "completed_at": completed_at}
+
+    # 1. Save output (summary memory, Files-tab artifacts, nudge reply bridge, duration).
+    _completion_summary = (summary or "").strip()
+    if save_output and _completion_summary:
+        try:
+            agent_memory_svc.append_summary(name, summary)
+        except Exception:
+            pass
+        try:
+            _artifact_paths = _save_agent_output_to_files(name, summary)
+            if _artifact_paths and name in agent_metadata:
+                agent_metadata[name]["artifacts"] = [str(p) for p in _artifact_paths]
+        except Exception:
+            pass
+        try:
+            recent_replies = nudge_replies.get(name, [])
+            already_posted = False
+            if recent_replies:
+                cutoff = datetime.now(timezone.utc) - timedelta(seconds=60)
+                for r in recent_replies[-5:]:
+                    if r.get("message", "").strip() == _completion_summary:
+                        ts = r.get("timestamp", "")
+                        try:
+                            if datetime.fromisoformat(ts) >= cutoff:
+                                already_posted = True
+                                break
+                        except (ValueError, TypeError):
+                            pass
+            if not already_posted:
+                reply_data = await ostk.append_nudge_reply(name, summary)
+                nudge_replies.setdefault(name, []).append(reply_data)
+                _wake_nudge_waiters(name)
+        except Exception:
+            pass
+
+    if not already_merged and meta_snap.get("spawned_at"):
+        try:
+            start = datetime.fromisoformat(meta_snap["spawned_at"])
+            duration = (datetime.now(timezone.utc) - start).total_seconds()
+            _save_duration(meta_snap.get("model", ""), float(meta_snap.get("budget", "0")), duration)
+        except (ValueError, TypeError):
+            pass
+
+    # 2. Merge (only when completed, review gate is off, worktree agent, and not claude-code).
     from services.settings_store import is_review_gate_enabled as _is_rg_enabled
     _rg_enabled = _is_rg_enabled()
-    _am_branch = existing_meta.get("worktree_branch") or existing_meta.get("branch_name")
-    _is_worktree_agent = bool(
-        existing_meta.get("isolation") == "worktree" or _am_branch
-    )
+    _am_branch = meta_snap.get("worktree_branch") or meta_snap.get("branch_name")
+    _is_worktree_agent = bool(meta_snap.get("isolation") == "worktree" or _am_branch)
+    _merged_here = False
+
     if (
-        not _rg_enabled
-        and existing_meta.get("isolation") == "worktree"
+        status == "completed"
+        and attempt_merge
+        and not already_merged
+        and not _rg_enabled
+        and meta_snap.get("isolation") == "worktree"
         and _am_branch
-        and existing_meta.get("source") != "claude-code"
+        and meta_snap.get("source") != "claude-code"
     ):
         try:
             from config import PROJECT_ROOT as _am_root
             import subprocess as _am_sub
             from services.spawn_pipeline import _worktree_is_dirty
 
-            _am_wt = existing_meta.get("worktree_path")
+            _am_wt = meta_snap.get("worktree_path")
             if _am_wt and os.path.isdir(_am_wt) and await asyncio.to_thread(
                 _worktree_is_dirty, Path(_am_wt)
             ):
@@ -10046,6 +10162,7 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
                 timeout=15,
             )
             if _am_result.returncode == 0:
+                _merged_here = True
                 if "Already up to date" in _am_result.stdout:
                     logger.info(
                         "mark_agent_complete.auto_merge name=%s branch=%s already_merged",
@@ -10056,16 +10173,6 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
                         "mark_agent_complete.auto_merge name=%s branch=%s merged",
                         name, _am_branch,
                     )
-                    # Close the needle associated with this agent on merge (→1714).
-                    _am_nid = existing_meta.get("needle_id")
-                    if _am_nid:
-                        try:
-                            await ostk.close_task(f"→{_am_nid}", closed_reason="completed")
-                        except Exception:
-                            logger.warning(
-                                "mark_agent_complete.auto_merge needle_close_failed name=%s nid=%s",
-                                name, _am_nid,
-                            )
             else:
                 logger.warning(
                     "mark_agent_complete.auto_merge_failed name=%s branch=%s stderr=%s",
@@ -10077,191 +10184,182 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
                 name, _am_branch,
             )
 
-    # Near-no-op completion signal (→2141). Compute the committed diff
-    # magnitude of the worktree and attach near_noop / work_size to the row.
-    # INFORMS, never blocks: an agent dispatched to "build X" that completes
-    # with an empty or sub-threshold diff is flagged so the orchestrator can
-    # look, but it still completes normally (torios informs, never blocks).
-    _nn_meta = agent_metadata.get(name)
-    if _nn_meta is not None:
-        _attach_near_noop_signal(name, _nn_meta)
-        await _save_agent_state_async()
-
-    _set_agent_status(name, "completed")
-
-    # Auto-close the needle(s) associated with this agent on completion (→2042).
-    # When the independent review gate is enabled for a worktree agent, defer
-    # closing both regular tasks and spec builder tasks until the work merges.
-    # Without review, work that is committed but not merged is not done either:
-    # the merge step closes its tasks.
-    _awaiting_merge = _is_worktree_agent and not _rg_enabled and (
-        await asyncio.to_thread(
-            _compute_worktree_work_size, existing_meta.get("worktree_path") or ""
-        )
-    )["commits"] > 0
-    if _awaiting_merge:
-        logger.info("mark_agent_complete.task_close_waits_for_merge name=%s", name)
-    elif not (_rg_enabled and _is_worktree_agent):
-        _cn_meta = agent_metadata.get(name) or existing_meta
-        _cn_nid = _cn_meta.get("needle_id")
-        _cn_extra = list(_cn_meta.get("needle_ids") or [])
-        _cn_all: list[str] = []
-        if _cn_nid:
-            _cn_all.append(str(_cn_nid))
-        for _n in _cn_extra:
-            if str(_n) not in _cn_all:
-                _cn_all.append(str(_n))
-        if _cn_all:
-            for _n in _cn_all:
-                try:
-                    _arrow_n = f"→{_n.lstrip('→')}"
-                    await ostk.close_task(_arrow_n, closed_reason="completed")
-                except Exception:
-                    pass  # best-effort; never block completion
-
-        # Auto-close the spec builder task if this agent was spawned from a
-        # Build it click. The spec_build prompt tells the agent to edit
-        # files directly and NOT run `ostk work close` itself, so /complete
-        # is the only signal we get. Without this, builder tasks stay open
-        # forever and the spec never advances past in-progress. Imported
-        # lazily to avoid a cross-router circular import at module load.
-        try:
-            from routers.specs import close_spec_builder_task
-            await close_spec_builder_task(name)
-        except Exception:
-            logger.exception(
-                "mark_agent_complete: spec builder auto-close failed for %s",
-                name,
-            )
-    else:
-        try:
-            from routers.agent_reviews import schedule_review_for_agent
-            schedule_review_for_agent(name)
-        except Exception:
-            logger.exception(
-                "mark_agent_complete: failed to schedule independent review for %s",
-                name,
-            )
-
-    # Log to audit so the audit_agents() helper also reflects completion
-    _emit_audit_event("agent.completed", {"name": name})
-    trace_event("agent_completed", agent_name=name)
-
-    # →2961: agent runs count toward the savings page. Chat sessions
-    # record per-turn via safe_record_chat_turn; board agents recorded
-    # nothing at completion, so the savings window only ever counted
-    # chat. Record the run's REAL token total (the board row's
-    # tokens_used counter) into the same metrics bookkeeping, tagged
-    # source="agent". Rows with source="chat" are inline chat tabs whose
-    # turns are already recorded per-turn — skip them so nothing is
-    # counted twice. Best-effort: a metrics outage never blocks /complete.
-    try:
-        _sv_meta = agent_metadata.get(name) or existing_meta or {}
-        if _sv_meta.get("source") != "chat":
-            from services.token_metrics import safe_record_agent_run
-            safe_record_agent_run(
-                agent_name=name,
-                model=_sv_meta.get("model", ""),
-                tokens_used=_sv_meta.get("tokens_used", 0) or 0,
-            )
-    except Exception:
-        pass
-
-    # Write a transcript marker so the status check finds it even on
-    # legacy rows. IMPORTANT: only write the stub if no real transcript
-    # source exists. Otherwise the stub would mask the real JSONL that
-    # ``_resolve_transcript_source`` would otherwise return and View
-    # Transcript would show "completed (registered externally)" forever.
-    from config import PROJECT_ROOT
-    transcript = get_transcripts_dir(PROJECT_ROOT) / f"{name}.md"
-    transcript.parent.mkdir(parents=True, exist_ok=True)
-    # Chat-attribution gate: a cancelled 0-token agent must not leave a
-    # stub that reads "completed" on disk. Downstream the inline chat
-    # assistant treats transcripts/<name>.md as authoritative work, and a
-    # happy-path stub confuses it into crediting work the agent never did.
-    _final_meta = agent_metadata.get(name, {})
-    if _terminated_without_work(_final_meta):
-        should_write_stub = False
-    else:
-        should_write_stub = not transcript.exists() or transcript.stat().st_size == 0
-        # Cleanup: if a previous terminated-without-work stub still lives
-        # here from an earlier cancel, overwrite it with the real stub so
-        # the stale banner does not mask a now-legitimate completion.
-        if not should_write_stub and _transcript_is_stub(transcript):
-            should_write_stub = True
-    if should_write_stub:
-        # Does the resolver already know where the real transcript lives?
-        # Run in a thread with a short timeout: scanning 100+ Claude session
-        # dirs can take several seconds on large installs, and we must not
-        # block the event loop or let the /complete endpoint hang indefinitely.
-        try:
-            real_source = await asyncio.wait_for(
-                asyncio.to_thread(_resolve_transcript_source, name),
-                timeout=2.0,
-            )
-            if real_source is not None and real_source != transcript:
-                should_write_stub = False
-        except (asyncio.TimeoutError, Exception):
-            pass
-    if should_write_stub:
-        import re as _re
-        if _re.match(r"^plan-\d+$", name):
-            transcript.unlink(missing_ok=True)
+    # 3. Single-owner status transition and metadata persistence.
+    if name in agent_metadata:
+        if status == "completed" and not already_merged:
+            _attach_near_noop_signal(name, agent_metadata[name])
+        status_extra: dict = {}
+        if already_merged:
+            if merged_at:
+                status_extra["merged_at"] = merged_at
+            if merged_sha is not None:
+                status_extra["merged_sha"] = merged_sha
+            for k, v in status_extra.items():
+                agent_metadata[name][k] = v
+            if agent_metadata[name].get("status") != status:
+                _set_agent_status(name, status, completed_at=completed_at)
         else:
-            transcript.write_text(f"Agent '{name}' completed (registered externally).\n")
-
-    # (→1147) Clean up orphan plan transcripts at completion. Covers:
-    # - "no plan needed" responses where transcript has content but no real plan
-    # - empty transcripts that were not caught by the should_write_stub path above
-    # The should_write_stub path already deletes plan-NNN.md when the file is
-    # missing/empty; this catch handles the case where it EXISTS with orphan text.
-    _close_orphan_plan_transcript(name)
-
-    # Fire a persistent notification so the bell lights up when an agent finishes.
-    # Skip internal housekeeping agents (infrastructure noise, not user work).
-    if not _is_test_artifact_agent_name(name):
-        try:
-            import re as _re_notif
-            from urllib.parse import quote
-            from services.notifications import notifications_service
-
-            description = agent_metadata.get(name, {}).get("description", "")
-            body = description if description else f"Agent '{name}' finished its work."
-            action_label = "View agents"
-            action_url = "/agents"
-            if _re_notif.match(r"^plan-\d+$", name) and transcript.is_file():
-                action_label = "View plan"
-                action_url = f"/chat?file={quote(f'transcripts/{name}.md', safe='')}"
-            notifications_service.add(
-                type="agent",
-                title=f"Agent done: {name}",
-                body=body,
-                action_label=action_label,
-                action_url=action_url,
-                metadata={"agent_name": name},
+            status_extra["completed_at"] = completed_at
+            if _merged_here:
+                status_extra["merged_at"] = completed_at
+            if _completion_summary:
+                status_extra["summary"] = _completion_summary
+                # →2953: newer /complete summary beats any parked deferred summary.
+                agent_metadata[name].pop("pending_summary", None)
+                agent_metadata[name].pop("pending_summary_at", None)
+                _tpl = str(agent_metadata[name].get("template") or "").strip()
+                if _tpl:
+                    status_extra["actionable_doc"] = _completion_summary
+            _set_agent_status(name, status, **status_extra)
+    else:
+        if not already_merged:
+            logger.warning(
+                "mark_agent_complete.row_vanished_mid_flight name=%s — not recreated",
+                name,
             )
+    await _save_agent_state_async()
+
+    # 4. Close tasks (never on failure/crash; review gate and unmerged worktrees hold tasks).
+    if status == "completed":
+        _cn_meta = agent_metadata.get(name) or meta_snap
+        _task_ids: list[str] = []
+        if _cn_meta.get("needle_id"):
+            _task_ids.append(str(_cn_meta["needle_id"]))
+        for _n in _cn_meta.get("needle_ids") or []:
+            if str(_n) not in _task_ids:
+                _task_ids.append(str(_n))
+        for _n in extra_task_ids or []:
+            if str(_n) not in _task_ids:
+                _task_ids.append(str(_n))
+
+        if already_merged or _merged_here:
+            _should_close_tasks = True
+        elif _rg_enabled and _is_worktree_agent:
+            _should_close_tasks = False
+            try:
+                from routers.agent_reviews import schedule_review_for_agent
+                schedule_review_for_agent(name)
+            except Exception:
+                logger.exception(
+                    "mark_agent_complete: failed to schedule independent review for %s",
+                    name,
+                )
+        elif _is_worktree_agent and not _rg_enabled and (
+            await asyncio.to_thread(
+                _compute_worktree_work_size, _cn_meta.get("worktree_path") or ""
+            )
+        )["commits"] > 0:
+            _should_close_tasks = False
+            logger.info("mark_agent_complete.task_close_waits_for_merge name=%s", name)
+        else:
+            _should_close_tasks = True
+
+        if _should_close_tasks:
+            for _n in _task_ids:
+                try:
+                    await ostk.close_task(f"→{_n.lstrip('→')}", closed_reason="completed")
+                except Exception:
+                    pass
+            try:
+                from routers.specs import close_spec_builder_task
+                await close_spec_builder_task(
+                    name,
+                    task_id=_task_ids[0] if (already_merged and _task_ids) else None,
+                )
+            except Exception:
+                logger.exception(
+                    "mark_agent_complete: spec builder auto-close failed for %s",
+                    name,
+                )
+
+    if already_merged:
+        return {"status": status, "merged_at": merged_at}
+
+    # 5. Audit, trace, savings, transcript stub, notification, cleanup.
+    _emit_audit_event(
+        "agent.completed" if status == "completed" else "agent.failed",
+        {"name": name},
+    )
+    trace_event("agent_completed" if status == "completed" else "agent_failed", agent_name=name)
+
+    if status == "completed":
+        try:
+            _sv_meta = agent_metadata.get(name) or meta_snap
+            if _sv_meta.get("source") != "chat":
+                from services.token_metrics import safe_record_agent_run
+                safe_record_agent_run(
+                    agent_name=name,
+                    model=_sv_meta.get("model", ""),
+                    tokens_used=_sv_meta.get("tokens_used", 0) or 0,
+                )
         except Exception:
             pass
 
-    # Drop the stdin writer on completion so future /nudge calls don't try
-    # to write to a dead pipe.
-    _agent_stdin_writers.pop(name, None)
+        from config import PROJECT_ROOT
+        transcript = get_transcripts_dir(PROJECT_ROOT) / f"{name}.md"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        _final_meta = agent_metadata.get(name, {})
+        if _terminated_without_work(_final_meta):
+            should_write_stub = False
+        else:
+            should_write_stub = not transcript.exists() or transcript.stat().st_size == 0
+            if not should_write_stub and _transcript_is_stub(transcript):
+                should_write_stub = True
+        if should_write_stub:
+            try:
+                real_source = await asyncio.wait_for(
+                    asyncio.to_thread(_resolve_transcript_source, name),
+                    timeout=2.0,
+                )
+                if real_source is not None and real_source != transcript:
+                    should_write_stub = False
+            except (asyncio.TimeoutError, Exception):
+                pass
+        if should_write_stub:
+            import re as _re
+            if _re.match(r"^plan-\d+$", name):
+                transcript.unlink(missing_ok=True)
+            else:
+                transcript.write_text(f"Agent '{name}' completed (registered externally).\n")
 
-    # Stop the ack bot: its job ends the moment the real agent reports
-    # complete. Leaving it running would ack late-arriving nudges on
-    # behalf of a dead agent.
+        _close_orphan_plan_transcript(name)
+
+        if notify and not _is_test_artifact_agent_name(name):
+            try:
+                import re as _re_notif
+                from urllib.parse import quote
+                from services.notifications import notifications_service
+
+                description = agent_metadata.get(name, {}).get("description", "")
+                notif_body = description if description else f"Agent '{name}' finished its work."
+                action_label = "View agents"
+                action_url = "/agents"
+                if _re_notif.match(r"^plan-\d+$", name) and transcript.is_file():
+                    action_label = "View plan"
+                    action_url = f"/chat?file={quote(f'transcripts/{name}.md', safe='')}"
+                notifications_service.add(
+                    type="agent",
+                    title=f"Agent done: {name}",
+                    body=notif_body,
+                    action_label=action_label,
+                    action_url=action_url,
+                    metadata={"agent_name": name},
+                )
+            except Exception:
+                pass
+
+    _agent_stdin_writers.pop(name, None)
     try:
         chat_ack_bot.stop(name)
     except Exception as _ack_exc:
         logger.warning("failed to stop ack bot for %s: %s", name, _ack_exc)
-
     try:
         if _time_primitive is not None:
-            _time_primitive.finish(op_id=name, status="completed")
+            _time_primitive.finish(op_id=name, status=status)
     except Exception:
         pass
 
-    return {"result": f"Agent '{name}' marked complete", "status": "completed"}
+    return {"status": status, "completed_at": completed_at}
 
 
 @router.post("/agents/{name}/gem")
@@ -10634,8 +10732,25 @@ async def cancel_agent(
     reason = body.reason if body and body.reason else "user cancelled"
     now_iso = _now_iso()
     meta = agent_metadata[name]
-    _set_agent_status(name, "cancelled", terminated_at=now_iso, terminated_reason=reason)
+    was_queued = meta.get("status") == "queued" or meta.get("build_state") == "queued"
+    cancel_extra: dict = {"terminated_at": now_iso, "terminated_reason": reason}
+    if was_queued:
+        cancel_extra["build_state"] = "cancelled"
+    _set_agent_status(name, "cancelled", **cancel_extra)
     await _save_agent_state_async()
+
+    # Cancel any queued build for this agent so it never starts later.
+    try:
+        from services.build_queue import cancel_queued_build as _cancel_queued_build
+        _removed_from_queue = _cancel_queued_build(name)
+    except Exception:
+        _removed_from_queue = False
+    if was_queued or _removed_from_queue:
+        try:
+            from services.spawn_isolation import release_spawn_locks as _release_spawn_locks
+            _release_spawn_locks(spawn_id=name)
+        except Exception:
+            pass
 
     # Terminate the subprocess if we hold one.
     proc = active_agents.pop(name, None)
@@ -10755,7 +10870,11 @@ async def cancel_all_agents():
                 if age_seconds < CANCEL_ALL_GRACE_SECONDS:
                     continue
 
-        _set_agent_status(name, "cancelled", terminated_at=now_iso, terminated_reason="bulk cancel")
+        was_queued = status == "queued" or meta.get("build_state") == "queued"
+        cancel_extra: dict = {"terminated_at": now_iso, "terminated_reason": "bulk cancel"}
+        if was_queued:
+            cancel_extra["build_state"] = "cancelled"
+        _set_agent_status(name, "cancelled", **cancel_extra)
         cancelled_names.append(name)
 
     if cancelled_names:
@@ -10765,15 +10884,35 @@ async def cancel_all_agents():
                 "agent.cancelled",
                 {"name": name, "reason": "bulk cancel"},
             )
-        # Also terminate any in-process subprocess handles so the process does
-        # not stay alive and cause GET /agents to flip the status back to
-        # "running" on the next poll. Uses the SIGKILL fallback so resilient
-        # processes do not survive the cancel.
+        # Cancel any queued builds and release their spawn locks.
+        try:
+            from services.build_queue import cancel_queued_build as _cancel_queued_build
+            from services.spawn_isolation import release_spawn_locks as _release_spawn_locks
+            for name in cancelled_names:
+                _removed_q = _cancel_queued_build(name)
+                if _removed_q or (agent_metadata.get(name) or {}).get("build_state") == "cancelled":
+                    try:
+                        _release_spawn_locks(spawn_id=name)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        # Also terminate any in-process subprocess handles (or orphaned PIDs)
+        # so processes do not stay alive and cause GET /agents to flip the
+        # status back to "running" on the next poll. Uses the process-group
+        # SIGKILL fallback so resilient processes and children do not survive.
         for name in cancelled_names:
             proc = active_agents.pop(name, None)
             _agent_stdin_writers.pop(name, None)
             if proc is not None:
                 await _terminate_with_sigkill_fallback(proc)
+            else:
+                _pid = (agent_metadata.get(name) or {}).get("pid")
+                if _pid:
+                    try:
+                        await _terminate_pid_with_sigkill_fallback(int(_pid))
+                    except (TypeError, ValueError):
+                        pass
         # Chat-attribution gate: neutralize transcripts for any
         # bulk-cancelled row whose token counter stayed at zero. Without
         # this, a subprocess that was mid-stream when cancelled leaves
@@ -12101,7 +12240,7 @@ async def complete_chat_session(
     tokens_out: int = 0,
     status: str = "completed",
 ) -> None:
-    """Mark a chat-driven agent as completed and emit the audit event."""
+    """Mark a chat-driven agent as completed via the light unified finish step."""
     meta = agent_metadata.get(name)
     if meta is None:
         return
@@ -12111,20 +12250,13 @@ async def complete_chat_session(
     # Idempotency: already in a terminal completion state, skip re-emit.
     if meta.get("status") in ("completed", "failed"):
         return
-    _completed_at = datetime.now(timezone.utc).isoformat()
-    _set_agent_status(name, status, completed_at=_completed_at, last_heartbeat_at=_completed_at)
-    total_tokens = int(tokens_in or 0) + int(tokens_out or 0)
-    if total_tokens:
-        meta["tokens_used"] = int(meta.get("tokens_used", 0) or 0) + total_tokens
-    await _save_agent_state_async()
-    _emit_audit_event(
-        "agent.completed" if status == "completed" else "agent.failed",
-        {"name": name, "source": "chat", "tokens": total_tokens},
+    await finish_agent(
+        name,
+        status=status,
+        light=True,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
     )
-    try:
-        pass
-    except Exception:
-        pass
 
 
 # ---------------------------------------------------------------------------

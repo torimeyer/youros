@@ -416,3 +416,123 @@ async def test_list_shows_completed_not_running_when_proc_not_reaped(tmp_path):
         f"Root cause: 'completed' missing from _TERMINAL_FROM_META (→1182)."
     )
     assert agent_row.get("completed_at"), "completed_at must be present in the response"
+
+
+# ---------------------------------------------------------------------------
+# Batch 2B Item 17: single owner (_set_agent_status) for all status changes
+# ---------------------------------------------------------------------------
+
+def test_agent_reaper_apply_decisions_uses_single_status_owner():
+    """agent_reaper._apply_decisions must route status changes through _set_agent_status."""
+    import routers.agents as agents_mod
+    from lib.agent_reaper import _apply_decisions
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    registry = {
+        "stuck-1": {"status": "running", "pid": 111},
+        "stalled-1": {"status": "running", "pid": 222},
+        "zombie-1": {
+            "status": "running",
+            "pid": 333,
+            "pending_summary": "parked words from agent",
+        },
+        "bridge-1": {"status": "running", "pid": 444},
+    }
+    snapshot = {k: dict(v) for k, v in registry.items()}
+    decisions = {
+        "stuck": [("stuck-1", "dead pid")],
+        "stalled": ["stalled-1"],
+        "zombies": [("zombie-1", "quiet completer")],
+        "bridge": [("bridge-1", "bridge gone")],
+    }
+
+    calls: list[tuple] = []
+    real_set = agents_mod._set_agent_status
+
+    def spy_set(name, new_status, **kwargs):
+        calls.append((name, new_status))
+        return real_set(name, new_status, **kwargs)
+
+    with patch.object(agents_mod, "_set_agent_status", side_effect=spy_set):
+        applied = _apply_decisions(registry, snapshot, decisions, now_iso)
+
+    assert applied == 4
+    assert ("stuck-1", "failed") in calls
+    assert ("stalled-1", "stalled") in calls
+    assert ("zombie-1", "completed") in calls
+    assert ("bridge-1", "abandoned") in calls
+    # Going through _set_agent_status ensures pending_summary is attached on completion.
+    assert registry["zombie-1"].get("summary") == "parked words from agent"
+    assert "pending_summary" not in registry["zombie-1"]
+
+
+@pytest.mark.asyncio
+async def test_ghost_reaper_wallclock_uses_single_status_owner():
+    """ghost_reaper._sweep_wallclock_exceeded must route 'killed' through _set_agent_status."""
+    import routers.agents as agents_mod
+    from services import ghost_reaper
+
+    old_ts = (datetime.now(timezone.utc) - timedelta(hours=10)).isoformat()
+    meta = {
+        "wc-agent": {
+            "status": "running",
+            "pid": 54321,
+            "spawned_at": old_ts,
+            "source": "claude-code",
+        }
+    }
+    calls: list[tuple] = []
+    real_set = agents_mod._set_agent_status
+
+    def spy_set(name, new_status, **kwargs):
+        calls.append((name, new_status, kwargs))
+        return real_set(name, new_status, **kwargs)
+
+    with patch.object(agents_mod, "agent_metadata", meta), \
+         patch.object(agents_mod, "_set_agent_status", side_effect=spy_set), \
+         patch.object(agents_mod, "_save_agent_state"), \
+         patch.object(ghost_reaper, "SIGTERM_GRACE_SECONDS", 0.01), \
+         patch.object(ghost_reaper.process_control, "probe_pid"), \
+         patch.object(ghost_reaper.process_control, "terminate_pid"), \
+         patch.object(ghost_reaper.process_control, "force_kill_pid"):
+        killed = await ghost_reaper._sweep_wallclock_exceeded(Path("/tmp"))
+
+    assert killed == 1
+    assert any(c[0] == "wc-agent" and c[1] == "killed" for c in calls), (
+        f"Expected _set_agent_status('wc-agent', 'killed', ...), got {calls}"
+    )
+    assert meta["wc-agent"]["status"] == "killed"
+    assert meta["wc-agent"].get("killed_reason") == "exceeded max wallclock"
+
+
+# ---------------------------------------------------------------------------
+# Batch 2B Item 19: recovery spares file-backed spawned agents after restart
+# ---------------------------------------------------------------------------
+
+def test_recovery_spares_file_backed_spawned_agent_after_restart(tmp_path):
+    """A spawned agent writing to a file (stdout_log_path) survives restart and is spared."""
+    import routers.agents as agents_mod
+
+    now = datetime.now(timezone.utc).isoformat()
+    state_path = _make_state_path(tmp_path)
+    meta = {
+        "ui-file-backed": {
+            "spawned_at": now,
+            "budget": "1.0",
+            "model": "claude-sonnet-4-6",
+            "source": "ui",
+            "status": "running",
+            "pid": 88888,
+            "stdout_log_path": str(tmp_path / "ui-file-backed.md.stdout.log"),
+        }
+    }
+
+    with patch.object(agents_mod, "agent_metadata", meta), \
+         patch.object(agents_mod, "AGENT_STATE_PATH", state_path), \
+         patch.object(agents_mod, "_is_pid_alive", return_value=True), \
+         patch.object(agents_mod, "_is_pid_my_child", return_value=False):
+        agents_mod._recover_stale_agents()
+
+    assert meta["ui-file-backed"]["status"] == "running"
+    assert meta["ui-file-backed"].get("stale_heartbeat") is True
+

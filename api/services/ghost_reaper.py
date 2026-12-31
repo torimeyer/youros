@@ -288,7 +288,7 @@ async def _sweep_wallclock_exceeded(
     _now: Optional[datetime] = None,
 ) -> int:
     """SIGTERM then SIGKILL each agent past the wallclock ceiling; update rows."""
-    from routers.agents import agent_metadata, _save_agent_state
+    from routers.agents import agent_metadata, _save_agent_state, _set_agent_status
 
     now = _now if _now is not None else datetime.now(timezone.utc)
     victims = find_wallclock_exceeded(agent_metadata, transcripts_dir, now)
@@ -325,8 +325,7 @@ async def _sweep_wallclock_exceeded(
             logger.info("wallclock_reaper: SIGKILL name=%s pid=%d", name, pid)
         except (ProcessLookupError, OSError):
             pass
-        live_meta["status"] = "killed"
-        live_meta["killed_reason"] = "exceeded max wallclock"
+        _set_agent_status(name, "killed", killed_reason="exceeded max wallclock")
         killed += 1
 
     if killed:
