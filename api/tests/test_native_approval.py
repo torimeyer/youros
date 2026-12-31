@@ -253,3 +253,12 @@ async def test_webhook_prompt_describes_config_change(client, monkeypatch, tmp_p
                                 json={"enabled": False, "event_filter": "push", "confirm": True})
     assert result.status_code == 403
     assert "enabled" in reasons[0] and "push" in reasons[0] and rule["secret"] not in reasons[0]
+
+
+@pytest.mark.asyncio
+async def test_start_fresh_names_the_file_in_the_mac_prompt(monkeypatch):
+    from services import native_approval as a
+    asked = []
+    monkeypatch.setattr(a, "_authenticate", lambda reason: asked.append(reason) or True)
+    await a.authorize("storage.fresh", "start_records.json")
+    assert asked == ["Start fresh without a damaged file: start_records.json"]

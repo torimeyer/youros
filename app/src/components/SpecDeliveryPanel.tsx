@@ -85,6 +85,7 @@ interface ActiveHandoffToken {
 interface SpecReceiptsResponse {
   spec_id?: string;
   receipts?: DeliveryReceipt[];
+  progress_unavailable?: boolean;
   delivery_state?: string;
   spec_revision?: number;
   active_tokens?: ActiveHandoffToken[];
@@ -312,6 +313,7 @@ export default function SpecDeliveryPanel({
     doc.spec_revision ?? 1
   );
   const [loadingReceipts, setLoadingReceipts] = useState(false);
+  const [progressUnavailable, setProgressUnavailable] = useState(false);
 
   const [copyingHandoff, setCopyingHandoff] = useState(false);
   const [copiedHandoff, setCopiedHandoff] = useState(false);
@@ -353,6 +355,7 @@ export default function SpecDeliveryPanel({
 
       const list = Array.isArray(receiptsRes?.receipts) ? receiptsRes.receipts : [];
       setReceipts(list);
+      setProgressUnavailable(receiptsRes?.progress_unavailable === true);
 
       const tokens = Array.isArray(receiptsRes?.active_tokens)
         ? receiptsRes.active_tokens
@@ -713,14 +716,22 @@ export default function SpecDeliveryPanel({
               Delivery Activity
             </h5>
 
+            {progressUnavailable && (
+              <p className="mb-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+                Some progress for this plan could not be read
+              </p>
+            )}
+
             {loadingReceipts && chronologicalReceipts.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Loading delivery activity...
               </p>
             ) : chronologicalReceipts.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                No delivery activity recorded yet.
-              </p>
+              !progressUnavailable && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  No delivery activity recorded yet.
+                </p>
+              )
             ) : (
               <ol className="space-y-2.5" data-testid="delivery-activity-timeline">
                 {chronologicalReceipts.map((receipt) => {

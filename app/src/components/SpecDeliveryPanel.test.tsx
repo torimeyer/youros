@@ -345,4 +345,17 @@ describe('SpecDeliveryPanel', () => {
     expect(copied).toMatch(/current_revision/)
     expect(copied).toMatch(/receipt_id/)
   })
+
+  it('says when progress could not be read instead of looking unstarted', async () => {
+    mockedApiGet.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === '/projects/repos'
+          ? { repos: [] }
+          : { delivery_state: 'unstarted', receipts: [], progress_unavailable: true }
+      )
+    )
+    render(<SpecDeliveryPanel doc={basePromotedDoc} criteria={sampleCriteria} />)
+    expect(await screen.findByText('Some progress for this plan could not be read')).toBeInTheDocument()
+    expect(screen.queryByText('No delivery activity recorded yet.')).not.toBeInTheDocument()
+  })
 })

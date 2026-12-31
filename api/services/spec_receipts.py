@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import json
+import logging
 import re
 import secrets
 import threading
@@ -17,7 +17,10 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from services.atomic_io import atomic_write_json, exclusive_file_lock
+from services.damaged_files import damage_notice, load_json
 from services.youros_paths import youros_home
+
+logger = logging.getLogger(__name__)
 
 SPEC_ID_PATTERN = re.compile(r"^S\d{1,5}$")
 
@@ -162,18 +165,21 @@ def _locked_spec_file(path: Path) -> Iterator[None]:
 
 
 def _read_receipts_unlocked(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+    """Every receipt in the file. A damaged file is moved aside whole first.
+
+    Raises OSError when the file is there but cannot be read, so a save never
+    replaces it.
+    """
+    # Older files are a bare list and newer ones a dict. Both are fine.
+    default: Any = {}
+    with contextlib.suppress(FileNotFoundError, UnicodeDecodeError):
+        if path.read_text(encoding="utf-8").lstrip().startswith("["):
+            default = []
+    raw = load_json(path, default, keep_going=True)
     if isinstance(raw, dict):
         items = raw.get("receipts", [])
         return [entry for entry in items if isinstance(entry, dict)] if isinstance(items, list) else []
-    if isinstance(raw, list):
-        return [entry for entry in raw if isinstance(entry, dict)]
-    return []
+    return [entry for entry in raw if isinstance(entry, dict)]
 
 
 def _write_receipts_unlocked(path: Path, spec_id: str, receipts: list[dict]) -> None:
@@ -224,7 +230,28 @@ def list_receipts(
     if not path.exists():
         return []
     with _locked_spec_file(path):
-        return copy.deepcopy(_read_receipts_unlocked(path))
+        try:
+            return copy.deepcopy(_read_receipts_unlocked(path))
+        except OSError:
+            logger.exception("Could not read plan progress in %s", path)
+            return []
+
+
+def receipts_damaged(spec_id: str, *, receipts_dir: Optional[Path] = None) -> bool:
+    """True when some progress for this plan could not be read.
+
+    Damage is noticed while loading, so call this after ``list_receipts``.
+    """
+    path = _spec_file_path(spec_id, receipts_dir)
+    if damage_notice(path) is not None:
+        return True
+    try:
+        with path.open("rb"):
+            return False
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def compute_delivery_state(

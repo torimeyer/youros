@@ -39,6 +39,7 @@ from services import start_records
 from services.spec_receipts import (
     compute_delivery_state,
     list_receipts,
+    receipts_damaged,
     record_receipt,
 )
 from services.spec_report_tokens import (
@@ -1417,6 +1418,7 @@ async def get_spec_receipts_by_id(spec_id: str):
     norm_id = _normalize_spec_id_or_400(spec_id)
     spec_file = _resolve_active_spec_by_id(norm_id)
     receipts = list_receipts(norm_id)
+    progress_unavailable = receipts_damaged(norm_id)
     active_tokens = list_active_tokens(norm_id)
     completion_policy = get_spec_completion_policy()
 
@@ -1434,6 +1436,7 @@ async def get_spec_receipts_by_id(spec_id: str):
                 "repo_path": read_frontmatter_value(text, "repo_path") or None,
                 "target_branch": read_frontmatter_value(text, "target_branch") or None,
                 "receipts": receipts,
+                "progress_unavailable": progress_unavailable,
                 "claims": [],
                 "criteria": parse_acceptance_criteria(text),
                 "active_tokens": active_tokens,
@@ -1449,6 +1452,7 @@ async def get_spec_receipts_by_id(spec_id: str):
                 "repo_path": None,
                 "target_branch": None,
                 "receipts": receipts,
+                "progress_unavailable": progress_unavailable,
                 "claims": [],
                 "criteria": [],
                 "active_tokens": active_tokens,
@@ -1468,6 +1472,7 @@ async def get_spec_receipts_by_id(spec_id: str):
         "repo_path": read_frontmatter_value(text, "repo_path") or None,
         "target_branch": read_frontmatter_value(text, "target_branch") or None,
         "receipts": receipts,
+        "progress_unavailable": progress_unavailable,
         "claims": claims,
         "criteria": parse_acceptance_criteria(text),
         "active_tokens": active_tokens,

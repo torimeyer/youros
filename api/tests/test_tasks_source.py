@@ -7,6 +7,7 @@ Covers:
 - Back-compat: tasks without source entries read as null
 """
 
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -378,3 +379,58 @@ def test_many_changes_at_once_lose_nothing(tmp_path):
         list(pool.map(change, range(60)))
     assert [store.get_source(f"s{n}")["source_ref"] for n in range(60)] == [f"ref-{n}" for n in range(60)]
     assert [store.get_task_origin_plan(f"p{n}", repo_path=tmp_path) for n in range(60)] == [f"plan-{n}" for n in range(60)]
+
+
+async def _create_with_source(client, store):
+    with (
+        patch("routers.tasks.ostk") as mock_ostk,
+        patch("routers.tasks.task_labels_store") as mock_tls,
+        patch("routers.tasks.task_source_store", store),
+    ):
+        mock_ostk.cwd = "/tmp"
+        mock_ostk.add_task = AsyncMock(return_value="added →55: From Slack [P1]")
+        mock_ostk.list_tasks = AsyncMock(return_value=[])
+        mock_tls.get_all_assignments = MagicMock(return_value={})
+        mock_tls.get_labels_for_task = MagicMock(return_value=[])
+        mock_tls.get_auto_applied = MagicMock(return_value=[])
+        return await client.post(
+            "/api/tasks",
+            json={"title": "From Slack", "priority": "P1", "source": "slack", "origin_plan_id": "S1"},
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", ['{"1": {"source": "sla', "[]"])
+async def test_damaged_task_links_are_kept_and_creating_a_task_still_works(client, tmp_path, raw):
+    from services.damaged_files import damage_notice
+    from services.task_source_store import TaskSourceStore
+
+    path = tmp_path / "task_source.json"
+    path.write_text(raw)
+    store = TaskSourceStore(path=path)
+    resp = await _create_with_source(client, store)
+    assert resp.status_code == 200
+    assert "slack" in [v.get("source") for v in store.get_all().values()]
+    assert [k.read_text() for k in tmp_path.glob("task_source.json.corrupt.*")] == [raw]
+    assert damage_notice(path)["file"] == "task_source.json"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file permissions")
+async def test_unreadable_task_links_are_never_overwritten(client, tmp_path):
+    from services.task_source_store import TaskSourceStore
+
+    path = tmp_path / "task_source.json"
+    raw = '{"1": {"source": "gmail"}}'
+    path.write_text(raw)
+    store = TaskSourceStore(path=path)
+    path.chmod(0)
+    try:
+        resp = await _create_with_source(client, store)
+        store.remove_task("1")
+        assert store.get_all() == {}
+    finally:
+        path.chmod(0o600)
+    assert resp.status_code == 200
+    assert path.read_text() == raw
+    assert store.get_source("1")["source"] == "gmail"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
@@ -390,3 +391,65 @@ def test_settings_store_spec_completion_policy_constants_and_helper(tmp_path):
 
         with pytest.raises(ValueError):
             settings_store.settings_store.update({"spec_completion_policy": "bogus"})
+
+
+@pytest.fixture
+def receipts_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    (tmp_path / "spec_receipts").mkdir()
+    return tmp_path / "spec_receipts"
+
+
+@pytest.mark.parametrize("raw", ['{"receipts": [{"receipt_id": "old"', '[{"receipt_id": "old"', "", "null"])
+def test_damaged_receipts_are_kept_whole_and_flagged(receipts_home, raw):
+    path = receipts_home / "S7.json"
+    path.write_text(raw)
+    assert spec_receipts.list_receipts("S7") == []
+    assert spec_receipts.receipts_damaged("S7") is True
+
+    stored, created = spec_receipts.record_receipt("S7", {"receipt_id": "new"})
+    assert created and stored["receipt_id"] == "new"
+    assert [r["receipt_id"] for r in spec_receipts.list_receipts("S7")] == ["new"]
+    assert spec_receipts.receipts_damaged("S7") is True  # The old progress is still missing.
+    kept = list(receipts_home.glob("S7.json.corrupt.*"))
+    assert [k.read_text() for k in kept] == [raw]
+
+
+@pytest.mark.parametrize("raw", ['[{"receipt_id": "old"}]', ' {"receipts": [{"receipt_id": "old"}]}'])
+def test_both_older_receipt_shapes_still_load(receipts_home, raw):
+    (receipts_home / "S7.json").write_text(raw)
+    spec_receipts.record_receipt("S7", {"receipt_id": "new"})
+    assert [r["receipt_id"] for r in spec_receipts.list_receipts("S7")] == ["old", "new"]
+    assert spec_receipts.receipts_damaged("S7") is False
+    assert spec_receipts.receipts_damaged("S8") is False
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file permissions")
+def test_unreadable_receipts_are_never_overwritten(receipts_home):
+    path = receipts_home / "S7.json"
+    raw = '{"receipts": [{"receipt_id": "old"}]}'
+    path.write_text(raw)
+    path.chmod(0)
+    try:
+        assert spec_receipts.list_receipts("S7") == []
+        assert spec_receipts.receipts_damaged("S7") is True
+        with pytest.raises(OSError):
+            spec_receipts.record_receipt("S7", {"receipt_id": "new"})
+    finally:
+        path.chmod(0o600)
+    assert path.read_text() == raw
+
+
+@pytest.mark.asyncio
+async def test_receipts_response_says_when_progress_could_not_be_read(receipts_home, monkeypatch):
+    from routers import specs
+
+    spec = receipts_home.parent / "plan.md"
+    spec.write_text("---\ntitle: Plan\nstatus: spec\nspec_id: S7\n---\n")
+    monkeypatch.setattr(specs, "_resolve_active_spec_by_id", lambda _id: spec)
+    assert (await specs.get_spec_receipts_by_id("S7"))["progress_unavailable"] is False
+    (receipts_home / "S7.json").write_text("{bad")
+    assert (await specs.get_spec_receipts_by_id("S7"))["progress_unavailable"] is True
+    monkeypatch.setattr(specs, "_resolve_active_spec_by_id", lambda _id: None)
+    monkeypatch.setattr(specs, "_find_archived_spec_by_id", lambda _id: spec)
+    assert (await specs.get_spec_receipts_by_id("S7"))["progress_unavailable"] is True

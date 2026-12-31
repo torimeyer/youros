@@ -28,6 +28,7 @@ ACTIONS = {
     "webhook.edit": "Edit a webhook",
     "webhook.delete": "Delete a webhook",
     "review.disable": "Turn off independent review",
+    "storage.fresh": "Start fresh without a damaged file",
 }
 _prompt = threading.Lock()
 _lock = threading.RLock()

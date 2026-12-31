@@ -18,7 +18,7 @@ closes, and reopens.
 
 from __future__ import annotations
 
-import json
+import logging
 import os
 import threading
 from functools import wraps
@@ -26,7 +26,10 @@ from pathlib import Path
 from typing import Optional
 
 from services.atomic_io import atomic_write_json
+from services.damaged_files import load_json
 from services.youros_paths import youros_home
+
+logger = logging.getLogger(__name__)
 
 TASK_SOURCE_PATH = youros_home() / "task_source.json"
 
@@ -120,14 +123,18 @@ class TaskSourceStore:
         if not self._path.exists():
             atomic_write_json(self._path, {})
 
-    def _load(self) -> dict[str, dict]:
+    def _load(self) -> Optional[dict[str, dict]]:
+        """The saved links, or None when the file is there but cannot be read.
+
+        A damaged file is moved aside whole and flagged, then links start empty.
+        On None, never save: that would replace links that may still be fine.
+        """
         try:
-            data = json.loads(self._path.read_text())
-        except (json.JSONDecodeError, OSError):
-            return {}
-        if not isinstance(data, dict):
-            return {}
-        return data
+            with self._lock:
+                return load_json(self._path, {}, keep_going=True)
+        except OSError:
+            logger.exception("Could not read task links in %s", self._path)
+            return None
 
     def _save(self, data: dict[str, dict]) -> None:
         atomic_write_json(self._path, data)
@@ -142,6 +149,8 @@ class TaskSourceStore:
         if not task_id:
             return
         data = self._load()
+        if data is None:
+            return
         if source is None and source_ref is None:
             data.pop(task_id, None)
         else:
@@ -154,7 +163,7 @@ class TaskSourceStore:
         self._save(data)
 
     def get_source(self, task_id: str) -> dict:
-        data = self._load()
+        data = self._load() or {}
         entry = data.get(task_id, {})
         if not isinstance(entry, dict):
             entry = {}
@@ -176,6 +185,8 @@ class TaskSourceStore:
             return
         proj_key = normalize_project_key(repo_path)
         data = self._load()
+        if data is None:
+            return
         origin_plans = data.get(_ORIGIN_PLANS_KEY)
         if not isinstance(origin_plans, dict):
             origin_plans = {}
@@ -206,11 +217,11 @@ class TaskSourceStore:
         repo_path: Optional[str | Path] = None,
     ) -> Optional[str]:
         """Return the project-scoped origin_plan_id for task_id, or None."""
-        return resolve_origin_plan_id(self._load(), task_id, repo_path=repo_path)
+        return resolve_origin_plan_id(self._load() or {}, task_id, repo_path=repo_path)
 
     def get_all(self) -> dict[str, dict]:
         """Return the full store keyed by task_id."""
-        return self._load()
+        return self._load() or {}
 
     @_one_at_a_time
     def remove_task(
@@ -219,6 +230,8 @@ class TaskSourceStore:
         repo_path: Optional[str | Path] = None,
     ) -> None:
         data = self._load()
+        if data is None:
+            return
         data.pop(task_id, None)
         norm_tid = normalize_task_id(task_id)
         origin_plans = data.get(_ORIGIN_PLANS_KEY)

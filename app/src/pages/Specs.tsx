@@ -24,6 +24,7 @@ import ReceiptPanel from "../components/ReceiptPanel";
 import { copyTextSafely, encodeDocUrlPath } from "../lib/platform";
 import { normalizeReviewRecord, type ReviewRecord } from "../components/ReviewGate";
 import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
+import DamagedFilesNotice from "../components/DamagedFilesNotice";
 import { downloadAuthenticatedExport } from "../components/ExportButton";
 import { isDemoMode } from "../lib/demoMode";
 import { privacyEpoch } from "../lib/privacyEpoch";
@@ -2091,6 +2092,8 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
             </Button>
           }
         />
+
+        <DamagedFilesNotice />
 
         <PageExplainer
           testId="specs-onboarding"

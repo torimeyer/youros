@@ -49,6 +49,7 @@ import ipaddress
 from contextlib import asynccontextmanager, nullcontext
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from services.staticfiles_ws_guard import StaticFilesWSGuard, SPAStaticFiles
 from services.request_trace import TraceMiddleware
@@ -67,6 +68,7 @@ from services.remote_access import (
 from services.security_headers import SecurityHeadersMiddleware
 from services.slow_call_middleware import SlowCallMiddleware
 from services.app_paths import get_dist_dir
+from services.damaged_files import DamagedFileError
 from services.cli_paths import resolve_cli_binary
 
 from routers import tasks, dashboard, settings, agents, chat, status, projects, transcripts, costs, auth, onboarding, onboarding_pack, search, threads, secrets, activity, specs, guesswho, files, beautify, drive, notifications, upgrade, sync, calendar, gmail, gmail_reply, gmail_triage, meeting_prep, meeting_tasks as meeting_tasks_router, workspace, briefing, workflows, export, task_suggestions as task_suggestions_router, recurring_tasks as recurring_tasks_router, agent_patterns, agentfiles, indexing, knowledge, predictions, growth, task_audit, github, push, decisions, sessions, prototypes, models as models_router, trace, providers, since_you_last_looked, agent_undo, mcp_catalog, my_setup, gemini as gemini_router, inbox as inbox_router, spec_drive
@@ -109,6 +111,7 @@ from routers import nudges as nudges_router
 from routers import remote_access as remote_access_router
 from routers import agent_reviews as agent_reviews_router
 from routers import webhooks as webhooks_router
+from routers import damaged_files as damaged_files_router
 from routers import secret_proxy as secret_proxy_router
 from services.settings_store import is_enterprise_enabled, is_team_mode_enabled
 
@@ -654,6 +657,11 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="yourOS API", lifespan=lifespan)
 
 
+@app.exception_handler(DamagedFileError)
+async def _explain_damaged_file(_request: Request, exc: DamagedFileError) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
 def _keep(task):
     if task is not None:
         _STARTUP_TASKS.add(task)
@@ -898,6 +906,7 @@ app.include_router(agents.router, prefix="/api")
 app.include_router(agent_reviews_router.router, prefix="/api")
 app.include_router(webhooks_router.router, prefix="/api")
 app.include_router(secret_proxy_router.router, prefix="/api")
+app.include_router(damaged_files_router.router, prefix="/api")
 app.include_router(chat.router)
 app.include_router(tool_approvals_router.router, prefix="/api")
 app.include_router(status.router, prefix="/api")
