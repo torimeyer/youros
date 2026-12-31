@@ -10460,8 +10460,9 @@ async def recover_agent(name: str):
         if isinstance(e, HTTPException) and e.status_code == 409:
             # Turned down because it, or its files, are still in use. Nothing
             # was tried, so leave the row as it was and pass the reason on.
-            _set_agent_status(name, status, recovery_count=recovery_count)
-            await _save_agent_state_async()
+            if agent_metadata.get(name, {}).get("status") == "recovering":
+                _set_agent_status(name, status, recovery_count=recovery_count)
+                await _save_agent_state_async()
             raise
         # Roll back to the terminal state if spawn fails
         _set_agent_status(name, "failed", terminated_at=_now_iso(), terminated_reason=f"Recovery spawn failed: {e}")

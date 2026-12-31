@@ -774,7 +774,8 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
 
                 agent_process_ended(req.name, proc)
                 live_meta = agents_mod.agent_metadata.get(req.name)
-                if live_meta is not None and live_meta.get("status") == "running":
+                # A newer run may have this name by now. Its row is not ours to end.
+                if (live_meta or {}).get("pid") == pid and live_meta.get("status") == "running":
                     extra_done: dict[str, Any] = {
                         "completed_at": done_iso,
                         "last_heartbeat_at": done_iso,

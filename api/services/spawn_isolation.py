@@ -420,7 +420,6 @@ def acquire_spawn_locks(
     *,
     spawn_id: str,
     locks: Optional[Iterable[str]],
-    handed_off_from: Optional[str] = None,
 ) -> Tuple[bool, List[str], List[Tuple[str, str, str]]]:
     """Reserve every glob in ``locks`` for ``spawn_id``.
 
@@ -431,16 +430,13 @@ def acquire_spawn_locks(
     The wildcard glob ``"*"`` is a no-op. Callers pass it to signal a
     read-only spawn and we record nothing for it so two research
     spawns never conflict.
-
-    ``handed_off_from`` names the agent whose work this one continues. Its
-    paths never clash: this agent takes them over.
     """
     acquired: List[str] = []
     locks = list(locks or [])
     if not locks:
         return True, acquired, []
     with _spawn_lock_mutex:
-        contenders = _overlapping_holders(locks, (spawn_id, handed_off_from))
+        contenders = _overlapping_holders(locks, (spawn_id,))
         if contenders:
             return False, [], contenders
         for raw in locks:
@@ -503,7 +499,6 @@ async def reserve_spawn_locks(
     *,
     spawn_id: str,
     locks: Optional[List[str]],
-    handed_off_from: Optional[str] = None,
 ) -> None:
     """Reserve ``locks`` for ``spawn_id``, or refuse the start with a 409.
 
@@ -511,9 +506,7 @@ async def reserve_spawn_locks(
     """
     contenders = await manual_lock_conflicts(locks)
     if not contenders:
-        _, _, contenders = acquire_spawn_locks(
-            spawn_id=spawn_id, locks=locks, handed_off_from=handed_off_from
-        )
+        _, _, contenders = acquire_spawn_locks(spawn_id=spawn_id, locks=locks)
     if not contenders:
         return
     # Surface each contending spawn so the caller can decide whether to wait,
@@ -562,9 +555,9 @@ def _agent_process_is_live(name: str) -> bool:
         return False
     if pid <= 0 or not agents_mod._is_pid_alive(pid):
         return False
-    if row.get("status") not in agents_mod._TERMINAL_STATUSES:
+    if row.get("status") == "running":
         return True
-    # A finished row's number may belong to an unrelated program by now, so
+    # Any other row's number may belong to an unrelated program by now, so
     # only count it when it is provably this agent.
     worktree = str(row.get("worktree_path") or "")
     return agents_mod._is_pid_my_child(pid) or pid in find_pids_matching(worktree)
@@ -598,17 +591,13 @@ def guard_agent_start(spawn):
         # Claimed before the first await, so two starts at once cannot both pass.
         _starting_agents.add(name)
         try:
-            # A handoff deliberately continues in a worktree that exists.
-            if not extra.get("reuse_worktree_path") and await asyncio.to_thread(
-                _agent_process_is_live, name
-            ):
-                raise already_running
             try:
-                await reserve_spawn_locks(
-                    spawn_id=name,
-                    locks=extra.get("locks"),
-                    handed_off_from=extra.get("handed_off_from"),
-                )
+                # A handoff has its own name, so it is never held up by its builder.
+                if await asyncio.to_thread(_agent_process_is_live, name):
+                    raise already_running
+                # An earlier run may have ended while we looked. Start clean.
+                release_spawn_locks(spawn_id=name)
+                await reserve_spawn_locks(spawn_id=name, locks=extra.get("locks"))
                 return await spawn(self, req)
             except BaseException:
                 from routers import agents as agents_mod

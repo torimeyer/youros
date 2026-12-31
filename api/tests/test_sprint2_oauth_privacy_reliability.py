@@ -391,9 +391,10 @@ async def test_workflows_start_tracks_and_discards_background_task(client, tmp_p
     gate = asyncio.Event()
     started = asyncio.Event()
 
-    async def _slow_run(workflow_id: str):
+    async def _slow_run(workflow_id: str, start):
         started.set()
         await gate.wait()
+        start.finish()
 
     with patch("services.workflows.WORKFLOWS_FILE", wf_file), \
          patch("services.workflows.MYOS_DIR", tmp_path), \

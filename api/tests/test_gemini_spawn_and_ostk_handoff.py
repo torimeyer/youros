@@ -1323,7 +1323,8 @@ async def test_handoff_reuses_the_worktree_while_its_builder_still_holds_the_fil
 
 
 @pytest.mark.asyncio
-async def test_handoff_that_names_files_takes_them_over_from_its_builder_only(starts):
+async def test_handoff_that_names_files_waits_for_whoever_still_holds_them(starts):
+    """Even its builder: taking the files over would leave a live builder unprotected."""
     from fastapi import HTTPException
     from services.spawn_isolation import acquire_spawn_locks
 
@@ -1348,6 +1349,43 @@ async def test_handoff_that_names_files_takes_them_over_from_its_builder_only(st
         await repair(["src/b.py"])
     assert err.value.detail["conflicts"][0]["held_by_spawn"] == "someone-else"
 
+    with pytest.raises(HTTPException) as err:
+        await repair(["src/a.py"])
+    assert err.value.detail["conflicts"][0]["held_by_spawn"] == "builder"
+    assert _holders()["src/a.py"] == "builder"
+
+    await starts.finish(0)  # the builder ends, so the repair may have the file
     await repair(["src/a.py"])
-    await starts.finish(0)  # the builder ends; the repair keeps the file
     assert _holders() == {"src/b.py": "someone-else", "src/a.py": "builder-to-repair"}
+
+
+@pytest.mark.asyncio
+async def test_bringing_back_an_agent_ignores_a_reused_process_number(starts):
+    import routers.agents as agents_mod
+
+    # The old number now belongs to this test run, which is not the agent.
+    agents_mod.agent_metadata["back"] = {
+        "status": "recovering", "pid": os.getpid(), "worktree_path": "/gone/agent-back",
+    }
+    await starts.start("back")
+    assert len(starts.procs) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_new_run_does_not_inherit_the_files_of_the_last_one(starts):
+    from services.spawn_isolation import acquire_spawn_locks
+
+    acquire_spawn_locks(spawn_id="again", locks=["src/old.py"])  # left behind by a finished run
+    await starts.start("again", locks=["src/new.py"])
+    assert _holders() == {"src/new.py": "again"}
+
+
+@pytest.mark.asyncio
+async def test_an_old_run_ending_late_does_not_end_the_newer_runs_row(starts):
+    import routers.agents as agents_mod
+
+    await starts.start("again")
+    newer = {"status": "running", "pid": 90_000_501}
+    agents_mod.agent_metadata["again"] = newer
+    await starts.finish()
+    assert newer["status"] == "running"
