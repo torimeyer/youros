@@ -237,7 +237,7 @@ def provision_agent_worktree(
                 f"{worktree_path} holds unsaved work on another branch. Save or remove that work first."
             )
         _run_git(repo, "worktree", "unlock", str(worktree_path))
-        _run_git(repo, "worktree", "remove", str(worktree_path))
+        _remove_clean_worktree(repo, worktree_path)
         if worktree_path.exists():
             raise ValueError(f"Could not safely remove {worktree_path}. Worktree retained.")
         _run_git(repo, "worktree", "prune")
@@ -341,6 +341,17 @@ def _worktree_is_dirty(wt_path: Path) -> bool:
             continue
         return True
     return False
+
+
+def _remove_clean_worktree(repo: Path, wt_path: Path) -> subprocess.CompletedProcess:
+    """Remove a finished agent folder. Git still refuses if it holds unsaved work.
+
+    ``_worktree_is_dirty`` does not count the engine's own untracked ``.ostk``
+    logs, but ``git worktree remove`` does. Clear just those first, so a
+    project that does not ignore ``.ostk`` gets its finished folders cleaned up.
+    """
+    _run_git(wt_path, "clean", "-fd", "--", ".ostk")
+    return _run_git(repo, "worktree", "remove", str(wt_path), timeout=20.0)
 
 
 def merge_and_reap_worktree(
@@ -448,7 +459,7 @@ def merge_and_reap_worktree(
             if wt_path is not None:
                 _run_git(repo, "worktree", "unlock", str(wt_path))
                 if wt_path.exists():
-                    removal = _run_git(repo, "worktree", "remove", str(wt_path), timeout=20.0)
+                    removal = _remove_clean_worktree(repo, wt_path)
                     safe_to_reap = removal.returncode == 0 and not wt_path.exists()
             if safe_to_reap:
                 _run_git(repo, "worktree", "prune")

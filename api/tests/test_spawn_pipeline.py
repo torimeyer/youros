@@ -636,6 +636,33 @@ def test_leftover_config_and_links_are_kept(tmp_path):
     assert (kept[0] / ".mcp.json").read_text() == "private config"
 
 
+def test_engine_logs_do_not_keep_a_finished_folder_but_unsaved_work_does(tmp_path):
+    from services import spawn_pipeline as sp
+
+    app = tmp_path / "app"
+    _init_external_repo(app)
+    outside = tmp_path / "shared.txt"
+    outside.write_text("keep")
+
+    lease = sp.provision_agent_worktree(app, "worker")
+    logs = lease.worktree_path / ".ostk"
+    logs.mkdir()
+    (logs / "audit.jsonl").write_text("{}\n")
+    (logs / "shared").symlink_to(outside)
+    assert sp.merge_and_reap_worktree(app, lease.branch_name, lease.worktree_path)["reaped"]
+    assert not lease.worktree_path.exists()
+    assert outside.read_text() == "keep"
+
+    lease = sp.provision_agent_worktree(app, "worker")
+    (lease.worktree_path / ".ostk").mkdir()
+    (lease.worktree_path / ".ostk" / "audit.jsonl").write_text("{}\n")
+    (lease.worktree_path / "extra.py").write_text("not saved yet\n")
+    with pytest.raises(sp.MergeBlockedError):
+        sp.merge_and_reap_worktree(app, lease.branch_name, lease.worktree_path)
+    assert (lease.worktree_path / "extra.py").exists()
+    assert (lease.worktree_path / ".ostk" / "audit.jsonl").exists()
+
+
 def test_failed_git_removal_never_falls_back_to_recursive_delete(tmp_path, monkeypatch):
     from services import spawn_pipeline as sp
     app = tmp_path / "app"
