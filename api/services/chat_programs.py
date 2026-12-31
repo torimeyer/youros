@@ -288,12 +288,16 @@ class TabPrograms:
             "%s turn reused=%s total_ms=%.0f chars=%d",
             self.model_key, reuse, (time.perf_counter() - started) * 1000, len(reply),
         )
+        usage_payload = {
+            "input_tokens": int(usage.get("input_tokens") or 0),
+            "output_tokens": int(usage.get("output_tokens") or 0),
+        }
+        for cache_key in ("cache_read_input_tokens", "cache_creation_input_tokens"):
+            if cache_key in usage and usage.get(cache_key) is not None:
+                usage_payload[cache_key] = int(usage.get(cache_key) or 0)
         await websocket.send_json({
             "type": "done",
-            "usage": {
-                "input_tokens": int(usage.get("input_tokens") or 0),
-                "output_tokens": int(usage.get("output_tokens") or 0),
-            },
+            "usage": usage_payload,
         })
         return reply
 
