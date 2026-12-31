@@ -3617,16 +3617,16 @@ class ChatService:
         _check("github", github.is_connected)
         return connected
 
-    def _get_allowed_tool_definitions(self) -> list[dict[str, Any]]:
+    def _get_allowed_tool_definitions(self, *, read_only: bool = False) -> list[dict[str, Any]]:
         """Filter TOOL_DEFINITIONS so external integration tools are exposed only
         when that account is actually connected, and mutating tools are stripped
-        under sealed/locked isolation policies.
+        under sealed/locked isolation policies or read-only plan mode.
         """
         if not remote_tools_allowed():
             return []
         from services import policy_enforcement
 
-        sealed = policy_enforcement.get_isolation_level() in ("sealed", "locked")
+        sealed = read_only or policy_enforcement.get_isolation_level() in ("sealed", "locked")
         connected = self._connected_integrations()
         filtered: list[dict[str, Any]] = []
         for tool in TOOL_DEFINITIONS:
@@ -4402,8 +4402,8 @@ class ChatService:
         plan_mode: bool = False,
         **_: Any,
     ) -> str:
-        """Answer with Codex. Enables dynamicTools only when use_tools=True and not plan_mode."""
-        effective_tools = bool(use_tools and not plan_mode and remote_tools_allowed())
+        """Answer with Codex. Enables full dynamicTools normally, and read-only research/browsing tools in plan_mode."""
+        effective_tools = bool(use_tools and remote_tools_allowed())
         if system_instruction is None:
             system_instruction = _build_codex_system_prompt(messages, use_tools=effective_tools)
         chosen_model = _sanitize_model_id(model_id)
@@ -4421,7 +4421,7 @@ class ChatService:
         if chosen_model and _accepts_kwarg(codex_provider.stream_chat, "model"):
             codex_kwargs["model"] = chosen_model
         if effective_tools:
-            allowed_tools = self._get_allowed_tool_definitions()
+            allowed_tools = self._get_allowed_tool_definitions(read_only=plan_mode)
             dynamic_tools = [
                 {
                     "type": "function",

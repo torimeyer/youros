@@ -4904,7 +4904,6 @@ describe('ChatPanel', () => {
       )
 
       const toggle = screen.getByTestId('chat-workspace-toggle')
-      expect(toggle).toHaveTextContent('Steps & Files')
       expect(toggle).toHaveAttribute('aria-label', 'Toggle Steps & Files')
 
       const pane = await screen.findByTestId('chat-workspace-pane')

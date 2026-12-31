@@ -1606,7 +1606,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         if (nextActive === cur) return prev
         return { ...prev, [scope]: nextActive }
       })
-      if ((options?.autoOpenDesktop ?? true) && !isCompactViewport) {
+      const userClosedWorkspace = safeChatLsGet('myos-chat-workspace-open') === 'false'
+      if ((options?.autoOpenDesktop ?? true) && !isCompactViewport && !userClosedWorkspace) {
         setWorkspaceOpen(true)
         safeChatLsSet('myos-chat-workspace-open', 'true')
       }
@@ -7336,14 +7337,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 aria-label="Toggle Steps & Files"
                 title="Toggle Steps & Files (⌘\)"
                 data-testid="chat-workspace-toggle"
-                className={`hidden lg:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors cursor-pointer ${
                   workspaceOpen
-                    ? 'border-blue-300 dark:border-blue-500/40 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-white'
                 }`}
               >
-                <Icon name="view_sidebar" size={16} />
-                <span>Steps &amp; Files</span>
+                <Icon name={workspaceOpen ? 'chevron_right' : 'chevron_left'} className="text-xl" />
               </button>
             )}
             <button

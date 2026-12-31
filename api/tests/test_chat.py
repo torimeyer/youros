@@ -4560,7 +4560,8 @@ class TestUniversalPlanModeEnrichedLabelsAndPersistence:
         if provider == "claude":
             assert seen_kwargs.get("disable_tools") is True
         else:
-            assert seen_kwargs.get("use_tools") is False
+            assert seen_kwargs.get("use_tools") is True
+            assert seen_kwargs.get("plan_mode") is True
             assert seen_kwargs.get("plan_mode") is True
 
         banners = ws.get_messages_of_type("plan_banner")

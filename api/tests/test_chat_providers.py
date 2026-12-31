@@ -5079,10 +5079,19 @@ class TestCodexDynamicToolsWiring:
             await svc.stream_codex([{"role": "user", "content": "hi"}], FakeWebSocket(), tab_id="t1", use_tools=True, plan_mode=True)
 
         assert len(captured) == 2
-        for entry in captured:
-            assert entry["dynamic_tools"] is None
-            assert entry["tool_runner"] is None
-            assert "no tools on this turn" in (entry["system_prompt"] or "")
+        # Default (use_tools=False): no tools at all
+        assert captured[0]["dynamic_tools"] is None
+        assert captured[0]["tool_runner"] is None
+        assert "no tools on this turn" in (captured[0]["system_prompt"] or "")
+
+        # Plan mode (use_tools=True, plan_mode=True): read-only research & browsing tools only
+        from services.tool_executor import _MUTATING_TOOLS
+        plan_tools = captured[1]["dynamic_tools"] or []
+        plan_names = {t["name"] for t in plan_tools}
+        assert "read_file" in plan_names
+        assert "web_fetch" in plan_names
+        assert plan_names.isdisjoint(_MUTATING_TOOLS)
+        assert captured[1]["tool_runner"] is not None
 
     @pytest.mark.asyncio
     async def test_stream_codex_passes_dynamic_tools_and_sets_contexts_when_enabled(self):

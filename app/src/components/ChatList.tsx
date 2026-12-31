@@ -606,10 +606,9 @@ export function ChatList({
                           data-testid={`stop-session-${session.id}`}
                           aria-label={`Stop ${displayTitle}`}
                           title="Stop response"
-                          className="inline-flex items-center gap-1 rounded-md bg-red-500/10 px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-500/20 transition-colors cursor-pointer"
+                          className="inline-flex items-center justify-center rounded-md bg-red-500/10 p-1 text-red-600 dark:text-red-400 hover:bg-red-500/20 transition-colors cursor-pointer"
                         >
                           <Icon name="stop" className="text-xs" />
-                          <span>Stop</span>
                         </button>
                       )}
 

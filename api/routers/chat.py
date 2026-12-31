@@ -1061,7 +1061,7 @@ async def call_model(
                     if model_id is not None and _accepts_kwarg(chat_service.stream_gemini, "model_id"):
                         _plan_kwargs["model_id"] = model_id
                     if _accepts_kwarg(chat_service.stream_gemini, "use_tools"):
-                        _plan_kwargs["use_tools"] = False
+                        _plan_kwargs["use_tools"] = use_tools
                     if _accepts_kwarg(chat_service.stream_gemini, "plan_mode"):
                         _plan_kwargs["plan_mode"] = True
                     raw_plan_reply = await chat_service.stream_gemini(plan_messages, plan_ws, **_plan_kwargs)  # type: ignore[arg-type]
@@ -1070,7 +1070,7 @@ async def call_model(
                     if model_id is not None and _accepts_kwarg(chat_service.stream_codex, "model_id"):
                         _plan_kwargs["model_id"] = model_id
                     if _accepts_kwarg(chat_service.stream_codex, "use_tools"):
-                        _plan_kwargs["use_tools"] = False
+                        _plan_kwargs["use_tools"] = use_tools
                     if _accepts_kwarg(chat_service.stream_codex, "plan_mode"):
                         _plan_kwargs["plan_mode"] = True
                     raw_plan_reply = await chat_service.stream_codex(plan_messages, plan_ws, **_plan_kwargs)  # type: ignore[arg-type]
