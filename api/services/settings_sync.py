@@ -116,7 +116,12 @@ def _scrub_fragment(fragment: str) -> tuple[str, bool]:
     """Scrub sensitive key=value parameters from a URL fragment, or drop it if secret-like."""
     if not fragment:
         return fragment, False
-    if "=" in fragment and "?" not in fragment and "/" not in fragment:
+    if "?" in fragment:
+        route, frag_query = fragment.split("?", 1)
+        cleaned_q, q_changed = _scrub_query_params(frag_query)
+        if q_changed:
+            return "", True
+    if "=" in fragment:
         pairs = parse_qsl(fragment, keep_blank_values=True)
         if pairs:
             kept = [

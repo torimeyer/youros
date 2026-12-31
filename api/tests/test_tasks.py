@@ -5129,7 +5129,7 @@ async def test_write_commit_ref_and_autofix_use_shared_task_mutation(tmp_path, m
     active = [json.loads(l) for l in (needles_dir / "issues.jsonl").read_text().splitlines() if l.strip()]
     assert active[0]["description"] == "Plain description"
 
-    res = tasks_router._write_commit_ref("→88", "abc123def456")
+    res = await tasks_router._write_commit_ref("→88", "abc123def456")
     assert res == "commit reference updated"
     rotated = [json.loads(l) for l in (needles_dir / "issues.jsonl.1").read_text().splitlines() if l.strip()]
     assert rotated[0]["commit_ref"] == "abc123def456"

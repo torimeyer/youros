@@ -309,15 +309,17 @@ pid_is_youros_engine() {
         pid_cwd=$("$lsof_cmd" -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1 || true)
     fi
 
-    # 2. If an expected yourOS engine path is known, verify cmd or cwd belongs to it.
+    # 2. If an expected yourOS engine path is known, verify cmd or cwd belongs to it
+    #    using strict path boundaries so sibling dirs like api-old never match.
     if [ -n "$ENGINE_EXPECTED_PATH" ]; then
         local path_matched=0
-        case "$cmd" in
-            *"$ENGINE_EXPECTED_PATH"*) path_matched=1 ;;
+        local expected_clean="${ENGINE_EXPECTED_PATH%/}"
+        case " $cmd " in
+            *" $expected_clean "*|*" $expected_clean/"*|*"=$expected_clean "*|*"=$expected_clean/"*) path_matched=1 ;;
         esac
         if [ "$path_matched" = "0" ] && [ -n "$pid_cwd" ]; then
             case "$pid_cwd" in
-                "$ENGINE_EXPECTED_PATH"|"$ENGINE_EXPECTED_PATH"/*) path_matched=1 ;;
+                "$expected_clean"|"$expected_clean"/*) path_matched=1 ;;
             esac
         fi
         [ "$path_matched" = "1" ] || return 1

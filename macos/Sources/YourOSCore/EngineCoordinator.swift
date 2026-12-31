@@ -480,10 +480,19 @@ public struct BundledPythonBackupRunner: PreUpdateBackupRunning, Sendable {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            snapshotDir = try container.decode(String.self, forKey: .snapshotDir)
-            skippedOversized = try container.decodeIfPresent([String].self, forKey: .skippedOversized) ?? []
-            skippedBudget = try container.decodeIfPresent([String].self, forKey: .skippedBudget) ?? []
-            skippedCritical = try container.decodeIfPresent([String].self, forKey: .skippedCritical) ?? []
+            let rawSnapshotDir = try container.decode(String.self, forKey: .snapshotDir)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawSnapshotDir.isEmpty else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .snapshotDir,
+                    in: container,
+                    debugDescription: "snapshot_dir must be non-empty"
+                )
+            }
+            snapshotDir = rawSnapshotDir
+            skippedOversized = try container.decode([String].self, forKey: .skippedOversized)
+            skippedBudget = try container.decode([String].self, forKey: .skippedBudget)
+            skippedCritical = try container.decode([String].self, forKey: .skippedCritical)
         }
     }
 

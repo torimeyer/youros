@@ -1443,6 +1443,10 @@ interface QueuedMessage {
   note?: string
   /** The approved action this message reports on. */
   followUpOf?: string
+  /** Consented provider/model snapshot preserved while waiting in the queue. */
+  targetProvider?: string
+  targetModel?: string
+  effectiveSideBySide?: boolean
 }
 
 export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
@@ -4946,7 +4950,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (next === undefined) return
     let accepted = false
     try {
-      accepted = sendMessageRef.current(next.text, { queued: next, fromQueue: true })
+      accepted = sendMessageRef.current(next.text, {
+        queued: next,
+        fromQueue: true,
+        targetProvider: next.targetProvider,
+        targetModel: next.targetModel,
+        effectiveSideBySide: next.effectiveSideBySide,
+      })
     } catch {
       accepted = false
     }
@@ -5810,7 +5820,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // If a turn is already in flight, hold this message until done fires.
     if (turnInFlightRef.current) {
       const queue = (turnQueuesRef.current[activeTabId] ??= [])
-      const entry = queued ? { ...queued, id: queued.id ?? genId() } : { id: genId(), text, images, attachment, note, followUpOf, replyTo: replyingTo }
+      const snapshotFields = {
+        ...(options?.targetProvider !== undefined ? { targetProvider: options.targetProvider } : {}),
+        ...(options?.targetModel !== undefined ? { targetModel: options.targetModel } : {}),
+        ...(options?.effectiveSideBySide !== undefined ? { effectiveSideBySide: options.effectiveSideBySide } : {}),
+      }
+      const entry = queued
+        ? { ...queued, ...snapshotFields, id: queued.id ?? genId() }
+        : { id: genId(), text, images, attachment, note, followUpOf, replyTo: replyingTo, ...snapshotFields }
       queue.push(entry)
       setQueuedMessages([...queue])  // UAT item 11: reflect enqueue
       if (!note) {
@@ -6071,8 +6088,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     try {
       send(outgoingPayload)
     } catch {
-      const failedPlaceholderIds = new Set(placeholderMessages.map((m) => m.id))
-      setMessagesForTab(targetTabId, (prev) => prev.filter((m) => !failedPlaceholderIds.has(m.id)))
+      const failedMessageIds = new Set([userMessage.id, ...placeholderMessages.map((m) => m.id)])
+      setMessagesForTab(targetTabId, (prev) => prev.filter((m) => !failedMessageIds.has(m.id)))
       clearBubbleTrackingForTab(targetTabId)
       delete pendingOutgoingPayloadRef.current[targetTabId]
       delete replyIdByTabRef.current[targetTabId]
@@ -6627,7 +6644,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       if (next !== undefined) {
         let accepted = false
         try {
-          accepted = sendMessageRef.current(next.text, { queued: next, fromQueue: true })
+          accepted = sendMessageRef.current(next.text, {
+            queued: next,
+            fromQueue: true,
+            targetProvider: next.targetProvider,
+            targetModel: next.targetModel,
+            effectiveSideBySide: next.effectiveSideBySide,
+          })
         } catch {
           accepted = false
         }

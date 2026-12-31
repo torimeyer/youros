@@ -1529,7 +1529,7 @@ async def _resolve_commit_hash(commit_ref: str) -> str:
     return proc.stdout.strip().splitlines()[0]
 
 
-def _write_commit_ref(task_id: str, full_hash: str) -> str:
+async def _write_commit_ref(task_id: str, full_hash: str) -> str:
     """Stamp ``commit_ref`` on the task's row via the shared task mutation path.
 
     Intentionally works on closed rows: correcting the save point after
@@ -1541,7 +1541,7 @@ def _write_commit_ref(task_id: str, full_hash: str) -> str:
         return True
 
     try:
-        ostk._mutate_task_sync(task_id, _stamp)
+        await ostk.mutate_task(task_id, _stamp)
     except OstkError as exc:
         msg = str(exc)
         if "issues.jsonl not found" in msg:
@@ -1597,7 +1597,7 @@ async def update_task(task_id: str, body: TaskUpdate):
             # stored. Closed tasks are allowed on purpose: this is the
             # fix path for a wrong stamp from the board (→2972).
             full_hash = await _resolve_commit_hash(body.commit_ref)
-            results.append(_write_commit_ref(task_id, full_hash))
+            results.append(await _write_commit_ref(task_id, full_hash))
         if not results:
             raise HTTPException(status_code=400, detail="No update fields provided")
         return {"result": "; ".join(results)}

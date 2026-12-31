@@ -43,9 +43,32 @@ _TASK_STORE_ASYNC_OWNER_THREAD: Optional[int] = None
 
 @asynccontextmanager
 async def _hold_task_store_sync_lock():
-    """Acquire _TASK_STORE_SYNC_LOCK without blocking the event loop."""
+    """Acquire _TASK_STORE_SYNC_LOCK without blocking the event loop.
+
+    Cancellation-safe: if the awaiting coroutine is cancelled while the worker
+    thread is waiting on ``acquire()``, the worker immediately releases the
+    lock once acquired so it is never leaked without an owner.
+    """
     global _TASK_STORE_ASYNC_OWNER_THREAD
-    await asyncio.to_thread(_TASK_STORE_SYNC_LOCK.acquire)
+    state = {"cancelled": False, "mutex": threading.Lock()}
+
+    def _acquire_cancellable() -> bool:
+        _TASK_STORE_SYNC_LOCK.acquire()
+        with state["mutex"]:
+            if state["cancelled"]:
+                _TASK_STORE_SYNC_LOCK.release()
+                return False
+            return True
+
+    acquired = False
+    try:
+        acquired = await asyncio.to_thread(_acquire_cancellable)
+    except BaseException:
+        with state["mutex"]:
+            state["cancelled"] = True
+        raise
+    if not acquired:
+        raise asyncio.CancelledError()
     _TASK_STORE_ASYNC_OWNER_THREAD = threading.get_ident()
     try:
         yield
