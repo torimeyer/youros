@@ -87,24 +87,26 @@ class TestWriteStatusToFrontmatter:
 
 
 @pytest.mark.asyncio
-async def test_list_docs_writes_complete_status_to_frontmatter(
+async def test_list_docs_does_not_write_complete_status_to_frontmatter(
     tmp_path, monkeypatch
 ):
-    """RED (→1698): list_docs must persist 'complete' back to the spec file.
+    """Item 22: list_docs is a read and must NOT rewrite spec frontmatter on disk.
 
-    Scenario: a spec has status=building in its frontmatter and one linked
-    task that is now closed.  compute_spec_status returns 'complete'.
-    After list_docs returns, the spec file on disk must have status: complete
-    in its frontmatter.
+    Scenario: a user-local spec has status=building in its frontmatter and one
+    linked task that is now closed. compute_spec_status returns 'complete' for
+    display, but list_docs leaves the file on disk untouched.
     """
     from services import ostk as ostk_module
-    from services.ostk import OstkService
 
-    # Wire up a temp project directory
-    (tmp_path / "docs" / "spec").mkdir(parents=True, exist_ok=True)
+    specs_dir = tmp_path / "user_specs"
+    drafts_dir = tmp_path / "user_drafts"
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    drafts_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(ostk_module.ostk, "cwd", str(tmp_path))
+    monkeypatch.setattr(ostk_module, "USER_SPECS_DIR", specs_dir)
+    monkeypatch.setattr(ostk_module, "USER_DRAFTS_DIR", drafts_dir)
 
-    spec_file = tmp_path / "docs" / "spec" / "auto-close-test.md"
+    spec_file = specs_dir / "auto-close-test.md"
     spec_file.write_text(
         "---\ntitle: Auto Close Test\nstatus: building\ntasks:\n"
         '  - "42"\n---\n\n- [x] The thing is done\n'
@@ -116,23 +118,22 @@ async def test_list_docs_writes_complete_status_to_frontmatter(
 
     monkeypatch.setattr(ostk_module.ostk, "list_tasks", fake_list_tasks)
 
-    # list_docs is the entry point; run it
     docs = await ostk_module.ostk.list_docs()
 
-    # The in-memory doc must show complete
+    # The in-memory doc reflects computed complete status
     matching = [d for d in docs if "auto-close-test" in d.get("path", "")]
     assert matching, f"Spec not found in list_docs output; paths={[d.get('path') for d in docs]}"
     assert matching[0]["status"] == "complete", (
         f"In-memory status must be 'complete', got {matching[0]['status']!r}"
     )
 
-    # THE KEY ASSERTION: the file on disk must also have been updated
-    updated = spec_file.read_text()
-    assert "status: complete" in updated, (
-        f"list_docs must write 'complete' back to frontmatter, but got:\n{updated}"
+    # Opening/listing specs must NEVER mutate the spec file on disk
+    on_disk = spec_file.read_text()
+    assert "status: building" in on_disk, (
+        f"list_docs must not mutate frontmatter on disk, but got:\n{on_disk}"
     )
-    assert "status: building" not in updated, (
-        "Old 'building' status must be replaced, not duplicated"
+    assert "status: complete" not in on_disk, (
+        f"list_docs must not auto-write complete status on load, got:\n{on_disk}"
     )
 
 

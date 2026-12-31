@@ -10,7 +10,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Callable, Optional, Union
 
 from config import PROJECT_ROOT, OSTK_DIR as _OSTK_DIR
 from services.atomic_io import atomic_write_text
@@ -1375,30 +1375,153 @@ class OstkService:
                     atomic_write_text(rotated_path, "\n".join(rot_updated) + "\n")
             return result
 
+    def _task_store_files(self) -> list[tuple[int, Path]]:
+        """Return all existing issues.jsonl* files ordered active-first (0, 1, 2, ...)."""
+        needles_dir = Path(self.cwd) / ".ostk" / "needles"
+        if not needles_dir.is_dir():
+            return []
+        matched: list[tuple[int, Path]] = []
+        try:
+            for entry_path in needles_dir.iterdir():
+                m = _ISSUES_ARCHIVE_FILE_RE.match(entry_path.name)
+                if not m or not entry_path.is_file():
+                    continue
+                rot_num = int(m.group(1)) if m.group(1) is not None else 0
+                matched.append((rot_num, entry_path))
+        except OSError:
+            return []
+        matched.sort(key=lambda item: item[0])
+        return matched
+
+    def _mutate_task_sync(
+        self,
+        task_id: str,
+        mutator: Callable[[dict], Any],
+        *,
+        delete: bool = False,
+        anchor_if_rotated: bool = True,
+        raise_if_missing: bool = True,
+        not_found_message: Optional[str] = None,
+    ) -> bool:
+        """One shared synchronous path to update or remove a task across issues.jsonl*.
+
+        - Matches task IDs via ``_normalize_id`` (handles ``42``, ``"42"``, ``"→042"``, ``"t-1"``).
+        - Updates the active ``issues.jsonl`` and any rotated ``issues.jsonl.N`` archives.
+        - Preserves malformed lines safely and skips blank lines.
+        - Uses ``atomic_write_text`` for every modified file.
+        - Anchors rotated-only edits into ``issues.jsonl`` when ``anchor_if_rotated=True``
+          so last-occurrence-wins readers always see the updated record and cache mtime bumps.
+        - Invalidates ``list_tasks`` TTL cache whenever any write occurs.
+        - If ``mutator(entry)`` returns ``False``, that row is treated as unchanged.
+        """
+        store_files = self._task_store_files()
+        if not store_files:
+            if raise_if_missing:
+                raise OstkError("issues.jsonl not found")
+            return False
+
+        norm_target = _normalize_id(task_id)
+        if not norm_target:
+            if raise_if_missing:
+                raise OstkError(not_found_message or f"task '{task_id}' not found")
+            return False
+
+        found_any = False
+        found_in_active = False
+        changed_any = False
+        pending_writes: list[tuple[Path, str]] = []
+        latest_rotated_entry: Optional[dict] = None
+        active_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
+
+        for rot_num, fp in store_files:
+            raw_text = fp.read_text()
+            lines = raw_text.splitlines()
+            file_changed = False
+            updated: list[str] = []
+            for line in lines:
+                if not line.strip():
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    updated.append(line)
+                    continue
+                if _normalize_id(entry.get("id")) == norm_target:
+                    found_any = True
+                    if rot_num == 0:
+                        found_in_active = True
+                    if delete:
+                        file_changed = True
+                        changed_any = True
+                        continue
+                    res = mutator(entry)
+                    if res is not False:
+                        file_changed = True
+                        changed_any = True
+                        if rot_num > 0 and latest_rotated_entry is None:
+                            latest_rotated_entry = dict(entry)
+                updated.append(json.dumps(entry, ensure_ascii=False))
+            if file_changed:
+                payload = "\n".join(updated) + ("\n" if updated else "")
+                pending_writes.append((fp, payload))
+
+        if not found_any:
+            if raise_if_missing:
+                raise OstkError(not_found_message or f"task '{task_id}' not found")
+            return False
+
+        if not changed_any:
+            return False
+
+        for fp, payload in pending_writes:
+            atomic_write_text(fp, payload)
+
+        if (
+            not delete
+            and anchor_if_rotated
+            and not found_in_active
+            and latest_rotated_entry is not None
+        ):
+            existing_lines: list[str] = []
+            if active_path.exists():
+                existing_lines = [l for l in active_path.read_text().splitlines() if l.strip()]
+            existing_lines.append(json.dumps(latest_rotated_entry, ensure_ascii=False))
+            atomic_write_text(active_path, "\n".join(existing_lines) + "\n")
+
+        invalidate_ttl_cache("list_tasks")
+        return True
+
+    async def mutate_task(
+        self,
+        task_id: str,
+        mutator: Callable[[dict], Any],
+        *,
+        delete: bool = False,
+        anchor_if_rotated: bool = True,
+        raise_if_missing: bool = True,
+        not_found_message: Optional[str] = None,
+    ) -> bool:
+        """Serialized async wrapper around ``_mutate_task_sync``."""
+        async with _get_close_task_lock():
+            return self._mutate_task_sync(
+                task_id,
+                mutator,
+                delete=delete,
+                anchor_if_rotated=anchor_if_rotated,
+                raise_if_missing=raise_if_missing,
+                not_found_message=not_found_message,
+            )
+
     async def reopen_task(self, task_id: str) -> str:
-        """Reopen a closed task by editing the JSONL file directly."""
-        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-        if not issues_path.exists():
-            raise OstkError("issues.jsonl not found")
+        """Reopen a closed task through the shared task mutation path."""
+        def _reopen(entry: dict) -> bool:
+            entry["status"] = "open"
+            entry.pop("close_reason", None)
+            entry.pop("closed_at", None)
+            entry.pop("closed_reason", None)
+            return True
 
-        norm_target = self._normalize_task_id(task_id)
-        lines = issues_path.read_text().strip().splitlines()
-        found = False
-        updated = []
-        for line in lines:
-            entry = json.loads(line)
-            if self._normalize_task_id(entry.get("id", "")) == norm_target:
-                entry["status"] = "open"
-                entry.pop("close_reason", None)
-                entry.pop("closed_at", None)
-                entry.pop("closed_reason", None)
-                found = True
-            updated.append(json.dumps(entry, ensure_ascii=False))
-
-        if not found:
-            raise OstkError(f"task '{task_id}' not found")
-
-        atomic_write_text(issues_path, "\n".join(updated) + "\n")
+        await self.mutate_task(task_id, _reopen)
         return f"reopened {task_id}"
 
     async def set_task_in_progress(self, needle_id: str) -> bool:
@@ -1413,44 +1536,22 @@ class OstkService:
         surviving across agent completion until the branch merges to
         main and close_task is called.
         """
-        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-        if not issues_path.exists():
-            return False
-
-        norm_id = self._normalize_task_id(needle_id)
         now_iso = datetime.now(timezone.utc).isoformat()
 
-        def _sync_update() -> bool:
-            # All file I/O is in this sync helper so the async caller
-            # can delegate via asyncio.to_thread and never block the loop.
-            lines = issues_path.read_text().strip().splitlines()
-            found = False
-            changed = False
-            updated: list[str] = []
-            for line in lines:
-                if not line.strip():
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    updated.append(line)
-                    continue
-                raw_id = str(entry.get("id", ""))
-                if self._normalize_task_id(raw_id) == norm_id:
-                    found = True
-                    if entry.get("status") == "open":
-                        entry["status"] = "in_progress"
-                        entry["in_progress_at"] = now_iso
-                        changed = True
-                updated.append(json.dumps(entry, ensure_ascii=False))
-
-            if not found or not changed:
+        def _mark_in_progress(entry: dict) -> bool:
+            if entry.get("status") != "open":
                 return False
-
-            atomic_write_text(issues_path, "\n".join(updated) + "\n")
+            entry["status"] = "in_progress"
+            entry["in_progress_at"] = now_iso
             return True
 
-        return await asyncio.to_thread(_sync_update)
+        async with _get_close_task_lock():
+            return await asyncio.to_thread(
+                self._mutate_task_sync,
+                needle_id,
+                _mark_in_progress,
+                raise_if_missing=False,
+            )
 
     def release_needle_sync(self, needle_id: str) -> bool:
         """Synchronously reset a needle from in_progress back to open.
@@ -1462,126 +1563,67 @@ class OstkService:
         Called synchronously from _fire_release_needle_if_orphaned in agents.py
         so no asyncio task is created and no extra event loop cycles are added.
         """
-        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-        if not issues_path.exists():
-            return False
+        def _release(entry: dict) -> bool:
+            if entry.get("status") != "in_progress":
+                return False
+            entry["status"] = "open"
+            entry.pop("in_progress_at", None)
+            return True
 
-        norm_id = self._normalize_task_id(needle_id)
-        raw_content = issues_path.read_text()
-        # Fast path: skip JSON parsing when needle_id clearly absent.
-        bare = needle_id.lstrip("→").strip()
-        if needle_id not in raw_content and bare not in raw_content:
-            return False
-        lines = raw_content.strip().splitlines()
-        found = False
-        changed = False
-        updated: list[str] = []
-        for line in lines:
-            if not line.strip():
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                updated.append(line)
-                continue
-            raw_id = str(entry.get("id", ""))
-            if self._normalize_task_id(raw_id) == norm_id:
-                found = True
-                if entry.get("status") == "in_progress":
-                    entry["status"] = "open"
-                    entry.pop("in_progress_at", None)
-                    changed = True
-            updated.append(json.dumps(entry, ensure_ascii=False))
-
-        if not found or not changed:
-            return False
-
-        atomic_write_text(issues_path, "\n".join(updated) + "\n")
-        return True
+        return self._mutate_task_sync(
+            needle_id,
+            _release,
+            anchor_if_rotated=False,
+            raise_if_missing=False,
+        )
 
     async def release_needle(self, needle_id: str) -> bool:
-        """Async wrapper around release_needle_sync — used by tests and async callers."""
+        """Async wrapper around release_needle_sync, used by tests and async callers."""
         return self.release_needle_sync(needle_id)
 
     async def delete_task(self, task_id: str) -> str:
-        """Permanently remove a task from issues.jsonl.
+        """Permanently remove a task from active and rotated issues.jsonl* files.
 
         Always calls ``ostk work close`` first so the daemon's in-memory state
         is updated. Without this step list_tasks (which reads via the daemon
         socket) returns stale data and the row reappears on the next poll even
         after a full page refresh (→1502).
-
-        Two cases:
-        - Task in issues.jsonl: close notifies daemon, file edit removes entry.
-          Close errors are swallowed so the file removal always runs.
-        - Task not in issues.jsonl (older needle): close IS the delete. If close
-          fails the task truly doesn't exist and OstkError is raised.
         """
-        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-
         async with _get_close_task_lock():
+            norm_target = _normalize_id(task_id)
             found_in_file = False
-            if issues_path.exists():
-                for line in issues_path.read_text().strip().splitlines():
-                    if not line.strip():
-                        continue
-                    try:
-                        if json.loads(line).get("id") == task_id:
-                            found_in_file = True
-                            break
-                    except json.JSONDecodeError:
-                        pass
+            for _, fp in self._task_store_files():
+                try:
+                    for line in fp.read_text().splitlines():
+                        if not line.strip():
+                            continue
+                        try:
+                            if _normalize_id(json.loads(line).get("id")) == norm_target:
+                                found_in_file = True
+                                break
+                        except json.JSONDecodeError:
+                            pass
+                except OSError:
+                    pass
+                if found_in_file:
+                    break
 
-            # Notify the daemon. For tasks not in the file this is the primary
-            # delete path. Catch broadly so FileNotFoundError (ostk not in PATH
-            # in some test environments) is also handled gracefully.
             try:
                 await self._run("work", "close", task_id)
-                daemon_closed = True
             except Exception as exc:
-                daemon_closed = False
                 if not found_in_file:
                     raise OstkError(f"task '{task_id}' not found") from exc
                 raise OstkError(f"daemon close failed for '{task_id}': {exc}") from exc
 
-            if not issues_path.exists():
-                return f"deleted {task_id}"
-
             # Re-read after close (close may append a new closed line) then
-            # strip all occurrences of task_id so the entry is permanently gone.
-            lines = issues_path.read_text().strip().splitlines()
-            updated = []
-            for line in lines:
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    updated.append(line)
-                    continue
-                if entry.get("id") != task_id:
-                    updated.append(json.dumps(entry, ensure_ascii=False))
-
-            atomic_write_text(issues_path, "\n".join(updated) + ("\n" if updated else ""))
-
-            # →1694 resurrection fix: also remove from issues.jsonl.1 (rotated
-            # archive).  Without this, the entry survives in the rotated file
-            # and the daemon returns it again on the next ``ostk work list``,
-            # making the task reappear as if it was never deleted.
-            rotated_path = issues_path.with_suffix(".jsonl.1")
-            if rotated_path.exists():
-                rot_lines = rotated_path.read_text().strip().splitlines()
-                rot_updated = []
-                for line in rot_lines:
-                    try:
-                        entry = json.loads(line)
-                    except json.JSONDecodeError:
-                        rot_updated.append(line)
-                        continue
-                    if entry.get("id") != task_id:
-                        rot_updated.append(json.dumps(entry, ensure_ascii=False))
-                atomic_write_text(
-                    rotated_path,
-                    "\n".join(rot_updated) + ("\n" if rot_updated else ""),
-                )
+            # strip all normalized occurrences of task_id across active and
+            # rotated files so the entry is permanently gone.
+            self._mutate_task_sync(
+                task_id,
+                lambda _entry: True,
+                delete=True,
+                raise_if_missing=False,
+            )
 
         return f"deleted {task_id}"
 
@@ -1595,8 +1637,7 @@ class OstkService:
 
         When *reason* is provided, the change is logged via ``ostk work promote``
         so the audit trail captures why the priority was changed. Without a
-        reason the JSONL file is edited directly (preserving the existing
-        fast-path behaviour).
+        reason the shared task mutation path updates the JSONL store directly.
         """
         valid = {"P0", "P1", "P2", "P3"}
         if priority not in valid:
@@ -1607,25 +1648,11 @@ class OstkService:
                 "work", "promote", task_id, priority, "--reason", reason
             )
 
-        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-        if not issues_path.exists():
-            raise OstkError("issues.jsonl not found")
+        def _set_priority(entry: dict) -> bool:
+            entry["priority"] = priority
+            return True
 
-        norm_target = self._normalize_task_id(task_id)
-        lines = issues_path.read_text().strip().splitlines()
-        found = False
-        updated = []
-        for line in lines:
-            entry = json.loads(line)
-            if self._normalize_task_id(entry.get("id", "")) == norm_target:
-                entry["priority"] = priority
-                found = True
-            updated.append(json.dumps(entry, ensure_ascii=False))
-
-        if not found:
-            raise OstkError(f"task '{task_id}' not found")
-
-        atomic_write_text(issues_path, "\n".join(updated) + "\n")
+        await self.mutate_task(task_id, _set_priority)
         return f"updated {task_id} priority to {priority}"
 
     async def update_task_fields(
@@ -1637,37 +1664,23 @@ class OstkService:
     ) -> str:
         """Rename a task's title and/or description, or set notes.
 
-        ``ostk needle edit`` only supports ``--description`` today, so this
-        edits ``issues.jsonl`` directly for title changes. Description and
-        notes changes use the same fast path for consistency. All fields are
-        optional and any unset field is left untouched.
+        Uses the shared task mutation path so ID normalization, rotated archive
+        anchoring, atomic writes, locking, and cache invalidation apply to
+        every task.
         """
         if title is None and description is None and notes is None:
             raise OstkError("update_task_fields requires title, description, or notes")
 
-        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-        if not issues_path.exists():
-            raise OstkError("issues.jsonl not found")
+        def _update_fields(entry: dict) -> bool:
+            if title is not None:
+                entry["title"] = title
+            if description is not None:
+                entry["description"] = description
+            if notes is not None:
+                entry["notes"] = notes
+            return True
 
-        lines = issues_path.read_text().strip().splitlines()
-        found = False
-        updated = []
-        for line in lines:
-            entry = json.loads(line)
-            if entry.get("id") == task_id:
-                if title is not None:
-                    entry["title"] = title
-                if description is not None:
-                    entry["description"] = description
-                if notes is not None:
-                    entry["notes"] = notes
-                found = True
-            updated.append(json.dumps(entry, ensure_ascii=False))
-
-        if not found:
-            raise OstkError(f"task '{task_id}' not found")
-
-        atomic_write_text(issues_path, "\n".join(updated) + "\n")
+        await self.mutate_task(task_id, _update_fields)
         fields = []
         if title is not None:
             fields.append("title")
@@ -1691,96 +1704,43 @@ class OstkService:
                 f"invalid status '{status}', must be one of {valid}"
             )
 
-        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-        if not issues_path.exists():
-            raise OstkError("issues.jsonl not found")
+        def _set_status(entry: dict) -> bool:
+            current = entry.get("status")
+            # Closed and shelved tasks must not silently jump back to
+            # open through this path. The caller should reopen or unshelve
+            # first, which is a distinct user intent.
+            if current in ("closed", "shelved"):
+                raise OstkError(
+                    f"task '{task_id}' is {current}; reopen or unshelve it first"
+                )
+            entry["status"] = status
+            return True
 
-        lines = issues_path.read_text().strip().splitlines()
-        found = False
-        updated = []
-        for line in lines:
-            entry = json.loads(line)
-            if entry.get("id") == task_id:
-                current = entry.get("status")
-                # Closed and shelved tasks must not silently jump back to
-                # open through this path. The caller should reopen or unshelve
-                # first, which is a distinct user intent.
-                if current in ("closed", "shelved"):
-                    raise OstkError(
-                        f"task '{task_id}' is {current}; reopen or unshelve it first"
-                    )
-                entry["status"] = status
-                found = True
-            updated.append(json.dumps(entry, ensure_ascii=False))
-
-        if not found:
-            raise OstkError(f"task '{task_id}' not found")
-
-        atomic_write_text(issues_path, "\n".join(updated) + "\n")
+        await self.mutate_task(task_id, _set_status)
         return f"updated {task_id} status to {status}"
 
     async def shelve_task(self, task_id: str) -> str:
-        """Pause a task by writing 'shelved' status directly to issues.jsonl.
+        """Pause a task by writing 'shelved' status via the shared task mutation path."""
+        def _shelve(entry: dict) -> bool:
+            if entry.get("status") == "closed":
+                raise OstkError(f"task '{task_id}' is closed; reopen it first")
+            entry["status"] = "shelved"
+            return True
 
-        ``ostk work shelve`` does not exist in the installed CLI; we manage
-        the status field the same way update_task_status does.
-        """
-        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-        if not issues_path.exists():
-            raise OstkError("issues.jsonl not found")
-
-        lines = issues_path.read_text().strip().splitlines()
-        found = False
-        updated = []
-        norm_task_id = _normalize_id(task_id)
-        for line in lines:
-            entry = json.loads(line)
-            if _normalize_id(entry.get("id", "")) == norm_task_id:
-                if entry.get("status") == "closed":
-                    raise OstkError(f"task '{task_id}' is closed; reopen it first")
-                entry["status"] = "shelved"
-                found = True
-            updated.append(json.dumps(entry, ensure_ascii=False))
-
-        if not found:
-            raise OstkError(f"task '{task_id}' not found")
-
-        atomic_write_text(issues_path, "\n".join(updated) + "\n")
-        # →2018: this writer bypasses _run (writes issues.jsonl directly),
-        # so invalidate the cached task list here too.
-        invalidate_ttl_cache("list_tasks")
+        await self.mutate_task(task_id, _shelve)
         return f"shelved {task_id}"
 
     async def unshelve_task(self, task_id: str) -> str:
-        """Resume a shelved task by writing 'open' status directly to issues.jsonl.
+        """Resume a shelved task by writing 'open' status via the shared task mutation path."""
+        def _unshelve(entry: dict) -> bool:
+            if entry.get("status") != "shelved":
+                raise OstkError(
+                    f"task '{task_id}' is not shelved (status: {entry.get('status')})"
+                )
+            entry["status"] = "open"
+            return True
 
-        ``ostk work unshelve`` does not exist in the installed CLI.
-        """
-        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-        if not issues_path.exists():
-            raise OstkError("issues.jsonl not found")
-
-        lines = issues_path.read_text().strip().splitlines()
-        found = False
-        updated = []
-        norm_task_id = _normalize_id(task_id)
-        for line in lines:
-            entry = json.loads(line)
-            if _normalize_id(entry.get("id", "")) == norm_task_id:
-                if entry.get("status") != "shelved":
-                    raise OstkError(
-                        f"task '{task_id}' is not shelved (status: {entry.get('status')})"
-                    )
-                entry["status"] = "open"
-                found = True
-            updated.append(json.dumps(entry, ensure_ascii=False))
-
-        if not found:
-            raise OstkError(f"task '{task_id}' not found")
-
-        atomic_write_text(issues_path, "\n".join(updated) + "\n")
-        # →2018: bypasses _run; invalidate cached task list.
-        invalidate_ttl_cache("list_tasks")
+        await self.mutate_task(task_id, _unshelve)
         return f"unshelved {task_id}"
 
     async def link_tasks(self, source: str, relation: str, target: str) -> str:
@@ -1827,38 +1787,36 @@ class OstkService:
         }
 
     async def unlink_tasks(self, source: str, relation: str, target: str) -> str:
-        """Remove a link between two tasks by editing issues.jsonl directly.
-
-        ostk CLI does not have an unlink command, so we manipulate the
-        data file directly, similar to reopen_task and update_task_priority.
-        """
+        """Remove a link between two tasks via the shared task mutation path."""
         valid_relations = {"blocks", "depends-on"}
         if relation not in valid_relations:
             raise OstkError(
                 f"invalid relation \'{relation}\', must be one of {valid_relations}"
             )
 
-        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-        if not issues_path.exists():
-            raise OstkError("issues.jsonl not found")
-
         field = "blocks" if relation == "blocks" else "depends_on"
-        lines = issues_path.read_text().strip().splitlines()
-        found = False
-        updated = []
-        for line in lines:
-            entry = json.loads(line)
-            if entry.get("id") == source and target in entry.get(field, []):
-                entry[field] = [t for t in entry[field] if t != target]
-                if not entry[field]:
-                    del entry[field]
-                found = True
-            updated.append(json.dumps(entry, ensure_ascii=False))
+        norm_target = _normalize_id(target)
 
-        if not found:
+        def _unlink(entry: dict) -> bool:
+            existing = entry.get(field, [])
+            if not isinstance(existing, list):
+                return False
+            kept = [t for t in existing if t != target and _normalize_id(t) != norm_target]
+            if len(kept) == len(existing):
+                return False
+            if kept:
+                entry[field] = kept
+            else:
+                entry.pop(field, None)
+            return True
+
+        changed = await self.mutate_task(
+            source,
+            _unlink,
+            not_found_message=f"link not found: {source} {relation} {target}",
+        )
+        if not changed:
             raise OstkError(f"link not found: {source} {relation} {target}")
-
-        atomic_write_text(issues_path, "\n".join(updated) + "\n")
         return f"unlinked {source} {relation} {target}"
 
     async def next_task(self) -> str:
@@ -3566,25 +3524,6 @@ class OstkService:
             doc["status"] = self.compute_spec_status(
                 prior_status, norm_ids, task_status_map, ac_all_met=ac_all_met
             )
-            # Persist the transition to "complete" on active user-local specs so
-            # the spec durably closes on disk (→1698). Skip writeback on
-            # already-completed synonyms, archived files, and repo files.
-            if (
-                doc["status"] == "complete"
-                and str(prior_status or "").strip().lower() not in COMPLETED_SPEC_STATUSES
-                and doc.get("is_user_local")
-                and not doc.get("is_archived")
-            ):
-                doc_path_str = doc.get("path", "")
-                if doc_path_str:
-                    try:
-                        if doc_path_str.startswith("/") or doc_path_str.startswith("~"):
-                            _spec_path = Path(doc_path_str).expanduser()
-                        else:
-                            _spec_path = Path(self.cwd) / doc_path_str
-                        self._write_status_to_frontmatter(_spec_path, "complete")
-                    except Exception:
-                        pass  # best effort; stale state better than a 500
             doc.pop("_is_repo_completed", None)
 
         # Stage enrichment (→1512 / →1739): compute shipped/husk/stage per doc.

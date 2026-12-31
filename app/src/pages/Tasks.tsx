@@ -3059,19 +3059,6 @@ export default function Tasks() {
                               </ol>
                             </div>
                           )}
-                          {task.status !== 'in_progress' && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setOpenActionMenu(null);
-                                await api.patch(`/tasks/${task.id}`, { status: 'in_progress' });
-                              }}
-                              className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors text-slate-700 dark:text-slate-300"
-                            >
-                              <Icon name="play_arrow" className="text-sm text-green-600 dark:text-green-400" />
-                              Set to in progress
-                            </button>
-                          )}
                           <button
                             type="button"
                             data-testid="task-action-create-spec"

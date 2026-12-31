@@ -2474,6 +2474,7 @@ describe('Tasks page', () => {
         expect(screen.getByText('Comprehensive build')).toBeInTheDocument()
       })
       expect(screen.queryByTestId('task-action-pause')).not.toBeInTheDocument()
+      expect(screen.queryByText('Set to in progress')).not.toBeInTheDocument()
     })
 
     it('Pause button IS shown for an in_progress task', async () => {

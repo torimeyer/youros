@@ -3498,23 +3498,18 @@ async def test_ready_spec_effective_status_not_downgraded(client, tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_auto_archived_specs_not_surfaced(client, tmp_path, monkeypatch):
-    """GET /specs silently auto-archives specs that meet the shipped condition.
-
-    In the →1561 3-stage model there is no "shipped" stage — specs that have
-    all referenced files present and all linked needles closed are silently
-    moved to archive/ and excluded from the list. This test verifies that a
-    spec meeting those conditions (no file refs, no open needles, file exists)
-    does not appear in the docs list returned by GET /api/specs.
-    """
+async def test_get_specs_does_not_auto_archive_specs(client, tmp_path, monkeypatch):
+    """Item 22: GET /api/specs is a read and must NOT auto-archive specs on load."""
     from services import ostk as ostk_module
     from routers import specs as specs_router
 
+    specs_dir = tmp_path / "myos_specs"
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ostk_module, "USER_SPECS_DIR", specs_dir)
     monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(specs_router, "_is_test_artifact_spec", lambda *_: False)
 
-    # A real file on disk with no file refs and no needle refs — compute_shipped
-    # will return is_shipped=True, causing the endpoint to auto-archive it.
-    spec_file = tmp_path / "done-spec.md"
+    spec_file = specs_dir / "done-spec.md"
     spec_file.write_text(
         "---\ntitle: Done spec\nstatus: ready\n---\n\n"
         "All acceptance criteria met. No remaining work.\n"
@@ -3523,7 +3518,7 @@ async def test_auto_archived_specs_not_surfaced(client, tmp_path, monkeypatch):
     async def fake_list_docs(misfiled_out=None):
         return [
             {
-                "path": str(spec_file),  # absolute path bypasses PROJECT_ROOT join
+                "path": str(spec_file),
                 "title": "Done spec",
                 "status": "ready",
                 "task_ids": [],
@@ -3537,10 +3532,11 @@ async def test_auto_archived_specs_not_surfaced(client, tmp_path, monkeypatch):
     resp = await client.get("/api/specs")
     assert resp.status_code == 200
     docs = resp.json()["docs"]
-    # The spec meets auto-archive condition and must not appear in the list
-    assert len(docs) == 0, (
-        f"auto-archived spec should not appear in docs list, got: {docs}"
-    )
+    assert len(docs) == 1
+    assert spec_file.exists(), "GET /api/specs must not move specs to archive/"
+    assert "status: ready" in spec_file.read_text()
+    archive_dir = specs_dir / "archive"
+    assert not archive_dir.exists() or list(archive_dir.glob("*done-spec*")) == []
 
 
 @pytest.mark.asyncio
@@ -4250,3 +4246,92 @@ async def test_decompose_spec_is_noop_returns_200(client):
     data = resp.json()
     assert data["result"] == "ok"
     assert data["task_ids"] == []
+
+
+# --- Deliberate spec completion & read-only GET /api/specs (Item 22) ---
+
+
+@pytest.mark.asyncio
+async def test_get_specs_does_not_delete_closed_scratch_notes(client, tmp_path, monkeypatch):
+    """GET /api/specs must NOT delete scratch notes in docs/draft/ on page load."""
+    from services import ostk as ostk_module
+
+    draft_dir = tmp_path / "docs" / "draft"
+    draft_dir.mkdir(parents=True, exist_ok=True)
+    scratch = draft_dir / "123-finished-notes.md"
+    scratch.write_text("---\ntitle: Scratch note\nstatus: draft\n---\n\nNotes.\n")
+
+    monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+
+    async def fake_list_docs(misfiled_out=None):
+        return [
+            {
+                "path": "docs/draft/123-finished-notes.md",
+                "title": "Scratch note",
+                "status": "draft",
+                "task_ids": [],
+                "acceptance_criteria": [],
+                "task_summary": {"total": 0, "open": 0, "closed": 0},
+            }
+        ]
+
+    async def fake_list_tasks():
+        return [{"id": "→123", "status": "closed", "title": "Closed needle"}]
+
+    monkeypatch.setattr(ostk_module.ostk, "list_docs", fake_list_docs)
+    monkeypatch.setattr(ostk_module.ostk, "list_tasks", fake_list_tasks)
+
+    resp = await client.get("/api/specs")
+    assert resp.status_code == 200
+    assert scratch.exists(), "GET /api/specs must not delete scratch notes on load"
+
+
+@pytest.mark.asyncio
+async def test_complete_spec_endpoint_marks_complete_and_respects_review_gate(
+    client, tmp_path, monkeypatch
+):
+    """POST /api/specs/{path}/complete respects Require review (review_gate) and optionally archives."""
+    from services import ostk as ostk_module
+    from services import review_gate as rg
+    from services import settings_store as ss_mod
+
+    specs_dir = tmp_path / "user_specs"
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ostk_module, "USER_SPECS_DIR", specs_dir)
+    monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(ss_mod, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(rg, "reviews_dir", lambda: tmp_path / "reviews")
+
+    spec_file = specs_dir / "gated-feature.md"
+    spec_file.write_text(
+        "---\ntitle: Gated Feature\nstatus: building\ntasks:\n  - \"404\"\n---\n\n- [x] Done\n"
+    )
+
+    # Enable review gate and create an unmerged review record for task 404.
+    ss_mod.settings_store.update({"review_gate_enabled": True, "review_gate_reviewer": "codex"})
+    rg.create_or_load_record(
+        repo_path=tmp_path,
+        branch_name="feat/gated",
+        task_id="404",
+        spec_path=str(spec_file),
+    )
+
+    # Completing while review is still unmerged must be blocked with 409.
+    blocked = await client.post(f"/api/specs/{spec_file}/complete", json={})
+    assert blocked.status_code == 409, blocked.text
+    assert "review" in blocked.json()["detail"].lower()
+    assert "status: building" in spec_file.read_text()
+
+    # Once the review record is merged, deliberate completion succeeds and can archive.
+    rg.mark_record_merged(tmp_path, "feat/gated", "deadbeef1234")
+    ok = await client.post(f"/api/specs/{spec_file}/complete", json={"archive": True})
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["ok"] is True
+    assert body["status"] == "complete"
+    assert body["archived"] is True
+    assert not spec_file.exists()
+    archived_path = Path(body["path"])
+    assert archived_path.exists()
+    assert "status: complete" in archived_path.read_text()
+

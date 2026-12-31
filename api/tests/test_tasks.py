@@ -5017,3 +5017,120 @@ async def test_list_tasks_does_not_shell_out_per_task(client):
 
     assert resp.status_code == 200
     assert len(resp.json()["tasks"]) == 130
+
+
+# --- Shared task mutation path (Item 15) ---
+
+
+@pytest.mark.asyncio
+async def test_shared_task_mutation_renames_and_adds_notes_on_rotated_bare_int_id(tmp_path):
+    """update_task_fields normalizes IDs and works on tasks stored in rotated issues.jsonl.1."""
+    import json
+    from services.ostk import OstkService
+
+    needles_dir = tmp_path / ".ostk" / "needles"
+    needles_dir.mkdir(parents=True, exist_ok=True)
+    (needles_dir / "issues.jsonl").write_text(
+        json.dumps({"id": 100, "title": "Active task", "status": "open"}) + "\n"
+    )
+    (needles_dir / "issues.jsonl.1").write_text(
+        json.dumps({"id": 42, "title": "Older task", "status": "open"}) + "\n"
+    )
+
+    svc = OstkService(cwd=str(tmp_path))
+    result = await svc.update_task_fields("→042", title="Renamed older task", notes="Keep me")
+    assert "→042" in result
+
+    rotated = [json.loads(l) for l in (needles_dir / "issues.jsonl.1").read_text().splitlines() if l.strip()]
+    assert rotated[0]["title"] == "Renamed older task"
+    assert rotated[0]["notes"] == "Keep me"
+
+    active = [json.loads(l) for l in (needles_dir / "issues.jsonl").read_text().splitlines() if l.strip()]
+    anchored = [e for e in active if str(e.get("id")).lstrip("→") == "42"]
+    assert anchored, "Updated rotated task should be anchored in issues.jsonl"
+    assert anchored[-1]["title"] == "Renamed older task"
+    assert anchored[-1]["notes"] == "Keep me"
+
+
+@pytest.mark.asyncio
+async def test_shared_task_mutation_shelve_and_unshelve_rotated_task(tmp_path):
+    """shelve_task and unshelve_task work for tasks living in rotated issues.jsonl.1."""
+    import json
+    from services.ostk import OstkService
+
+    needles_dir = tmp_path / ".ostk" / "needles"
+    needles_dir.mkdir(parents=True, exist_ok=True)
+    (needles_dir / "issues.jsonl").write_text(
+        json.dumps({"id": 100, "title": "Active task", "status": "open"}) + "\n"
+    )
+    (needles_dir / "issues.jsonl.1").write_text(
+        json.dumps({"id": 55, "title": "Rotated task", "status": "open"}) + "\n"
+    )
+
+    svc = OstkService(cwd=str(tmp_path))
+    await svc.shelve_task("→55")
+    rotated = [json.loads(l) for l in (needles_dir / "issues.jsonl.1").read_text().splitlines() if l.strip()]
+    assert rotated[0]["status"] == "shelved"
+
+    await svc.unshelve_task("→55")
+    rotated = [json.loads(l) for l in (needles_dir / "issues.jsonl.1").read_text().splitlines() if l.strip()]
+    assert rotated[0]["status"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_shared_task_mutation_delete_normalizes_id_across_active_and_rotated(tmp_path):
+    """delete_task removes normalized ID matches from both active and rotated files."""
+    import json
+    from services.ostk import OstkService
+
+    needles_dir = tmp_path / ".ostk" / "needles"
+    needles_dir.mkdir(parents=True, exist_ok=True)
+    (needles_dir / "issues.jsonl").write_text(
+        json.dumps({"id": 77, "title": "Target active", "status": "open"}) + "\n"
+        + json.dumps({"id": 78, "title": "Keep active", "status": "open"}) + "\n"
+    )
+    (needles_dir / "issues.jsonl.1").write_text(
+        json.dumps({"id": "→077", "title": "Target rotated", "status": "open"}) + "\n"
+        + json.dumps({"id": 79, "title": "Keep rotated", "status": "open"}) + "\n"
+    )
+
+    svc = OstkService(cwd=str(tmp_path))
+    with patch.object(svc, "_run", new_callable=AsyncMock, return_value="closed →77"):
+        result = await svc.delete_task("→77")
+
+    assert result == "deleted →77"
+    active_ids = [json.loads(l)["id"] for l in (needles_dir / "issues.jsonl").read_text().splitlines() if l.strip()]
+    rotated_ids = [json.loads(l)["id"] for l in (needles_dir / "issues.jsonl.1").read_text().splitlines() if l.strip()]
+    assert active_ids == [78]
+    assert rotated_ids == [79]
+
+
+@pytest.mark.asyncio
+async def test_write_commit_ref_and_autofix_use_shared_task_mutation(tmp_path, monkeypatch):
+    """_write_commit_ref and task_autofix._save_description work on normalized IDs and rotated files."""
+    import json
+    from routers import tasks as tasks_router
+    from services import ostk as ostk_module
+    from services import task_autofix
+
+    needles_dir = tmp_path / ".ostk" / "needles"
+    needles_dir.mkdir(parents=True, exist_ok=True)
+    (needles_dir / "issues.jsonl").write_text(
+        json.dumps({"id": 99, "title": "Needs desc", "status": "open"}) + "\n"
+    )
+    (needles_dir / "issues.jsonl.1").write_text(
+        json.dumps({"id": 88, "title": "Archived closed", "status": "closed"}) + "\n"
+    )
+
+    monkeypatch.setattr(ostk_module.ostk, "cwd", str(tmp_path))
+    monkeypatch.setattr(tasks_router.ostk, "cwd", str(tmp_path))
+
+    await task_autofix._save_description("→99", "Plain description")
+    active = [json.loads(l) for l in (needles_dir / "issues.jsonl").read_text().splitlines() if l.strip()]
+    assert active[0]["description"] == "Plain description"
+
+    res = tasks_router._write_commit_ref("→88", "abc123def456")
+    assert res == "commit reference updated"
+    rotated = [json.loads(l) for l in (needles_dir / "issues.jsonl.1").read_text().splitlines() if l.strip()]
+    assert rotated[0]["commit_ref"] == "abc123def456"
+

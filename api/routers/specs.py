@@ -837,90 +837,9 @@ async def list_specs(clear_to_build: Optional[bool] = None):
             for d in docs:
                 d.update(_read_umbrella_fields(d.get("path", "")))
 
-            # Silent auto-archive: move specs that are fully done off the board.
-            try:
-                from services import ostk as _ostk_module
-                from services.spec_audit import _REPO_ROOT as _SPEC_REPO_ROOT
-                archive_dir = _ostk_module.USER_SPECS_DIR / "archive"
-                surviving: list[dict] = []
-                for d in docs:
-                    raw_path = d.get("path", "")
-                    if not raw_path:
-                        surviving.append(d)
-                        continue
-                    abs_path = (
-                        Path(raw_path) if raw_path.startswith("/") or raw_path.startswith("~")
-                        else _ostk_module.USER_SPECS_DIR / raw_path
-                    )
-                    # Only auto-archive top-level files in USER_SPECS_DIR.
-                    # Drafts in USER_DRAFTS_DIR and specs already inside
-                    # USER_SPECS_DIR/archive/ must never be moved by this loop.
-                    if d.get("is_archived"):
-                        surviving.append(d)
-                        continue
-                    try:
-                        if abs_path.parent.resolve() != _ostk_module.USER_SPECS_DIR.resolve():
-                            surviving.append(d)
-                            continue
-                    except Exception:
-                        surviving.append(d)
-                        continue
-                    shipped = compute_shipped(abs_path, _effective_repo_root(), needle_statuses)
-                    if shipped.is_shipped and abs_path.exists():
-                        # Move to archive and keep visible in History as complete (→3107)
-                        archive_dir.mkdir(parents=True, exist_ok=True)
-                        import datetime as _dt
-                        ts = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
-                        slug = abs_path.stem
-                        dest = archive_dir / f"{ts}-{slug}.md"
-                        try:
-                            abs_path.rename(dest)
-                            try:
-                                ostk._write_status_to_frontmatter(dest, "complete")
-                            except Exception:
-                                pass
-                            d["path"] = str(dest)
-                            d["filename"] = dest.name
-                            d["status"] = "complete"
-                            d["stage"] = "complete"
-                            d["husk"] = False
-                            d["husk_reason"] = ""
-                            d["is_archived"] = True
-                            surviving.append(d)
-                            trace_event("spec_auto_archive", slug=slug, path=str(dest))
-                            logger.info("auto-archived spec %s -> %s", slug, dest)
-                        except Exception as mv_err:
-                            logger.warning("auto-archive failed for %s: %s", raw_path, mv_err)
-                            surviving.append(d)
-                    else:
-                        surviving.append(d)
-                docs = surviving
-
-                # Lifecycle cleanup (→1749-b): delete scratch notes whose originating
-                # needle is now closed. They linger in docs/draft/ after needle close
-                # because nothing else removes them.
-                for _sn in _scratch_notes:
-                    _sn_path = _sn.get("path", "")
-                    if not _sn_path.startswith("docs/draft/"):
-                        continue
-                    _needle_match = _SCRATCH_NOTE_NEEDLE_PREFIX.search(_sn_path)
-                    if not _needle_match:
-                        continue
-                    # Extract the numeric needle ID from the capturing group.
-                    _nid = _needle_match.group(1)
-                    _needle_status = needle_statuses.get(_nid, "open")
-                    if _needle_status in ("open",):
-                        continue
-                    _abs_sn = _effective_repo_root() / _sn_path
-                    try:
-                        if _abs_sn.exists():
-                            _abs_sn.unlink()
-                            trace_event("scratch_note_auto_cleanup", path=_sn_path, needle_id=_nid)
-                            logger.info("auto-cleaned scratch note %s (needle →%s closed)", _sn_path, _nid)
-                    except OSError as _sn_err:
-                        logger.warning("scratch note cleanup failed for %s: %s", _sn_path, _sn_err)
-            except Exception as arch_err:
-                logger.warning("auto-archive scan failed: %s", arch_err)
+            # Item 22: GET /api/specs is strictly read-only. Completing specs,
+            # archiving them, and cleaning up scratch notes happen only through
+            # the deliberate POST /api/specs/{spec_path}/complete step.
 
             # Gemini-ready enrichment
             try:
@@ -4310,6 +4229,10 @@ async def _advance_spec_status_if_all_builder_tasks_closed_async(
         if effective not in ("closed", "deleted"):
             return None
 
+    # Item 22: respect Require review before marking the spec complete.
+    if _spec_has_pending_review(spec_path, sibling_ids):
+        return None
+
     # Every sibling closed. Rewrite the spec frontmatter.
     # Use expanduser so tilde-prefixed user-local paths (e.g. ~/.youros/specs/foo.md)
     # resolve correctly. Joining an absolute path onto PROJECT_ROOT yields the
@@ -5648,6 +5571,145 @@ _VALID_SPEC_STATUSES = {
 
 class SpecStatusUpdate(BaseModel):
     status: str
+
+
+class SpecCompleteRequest(BaseModel):
+    archive: bool = False
+
+
+def _spec_has_pending_review(spec_path: str, task_ids: list[str]) -> Optional[str]:
+    """Return a blocking reason if Require review is on and any linked review is unmerged."""
+    from services.review_gate import (
+        is_task_awaiting_review_merge,
+        list_all_records,
+    )
+    from services.settings_store import is_review_gate_enabled
+
+    if not is_review_gate_enabled():
+        return None
+
+    seen_tids: set[str] = set()
+    for raw_tid in task_ids:
+        norm = str(raw_tid or "").strip().lstrip("\u2192")
+        if not norm or norm in seen_tids:
+            continue
+        seen_tids.add(norm)
+        if is_task_awaiting_review_merge(norm):
+            return f"Task →{norm} is still awaiting review and merge before this spec can be completed."
+
+    try:
+        target_resolved = str((_effective_repo_root() / os.path.expanduser(spec_path)).resolve())
+    except OSError:
+        target_resolved = str(spec_path)
+
+    for rec in list_all_records():
+        if rec.get("state") == "merged":
+            continue
+        rec_spec = str(rec.get("spec_path") or "").strip()
+        if not rec_spec:
+            continue
+        try:
+            rec_resolved = str((_effective_repo_root() / os.path.expanduser(rec_spec)).resolve())
+        except OSError:
+            rec_resolved = rec_spec
+        if rec_spec == spec_path or rec_resolved == target_resolved:
+            branch = rec.get("branch_name") or "unknown branch"
+            return f"Review for branch '{branch}' is still awaiting approval and merge."
+
+    return None
+
+
+async def complete_spec_deliberately(
+    spec_path: str,
+    *,
+    archive: bool = False,
+) -> dict:
+    """Deliberately mark a spec complete (and optionally archive it), respecting Require review.
+
+    Raises HTTPException(404) if the spec file does not exist and
+    HTTPException(409) if Require review is enabled and a linked review is not
+    yet merged.
+    """
+    from datetime import datetime as _dt, timezone as _tz
+
+    _validate_doc_path(spec_path)
+    full = _effective_repo_root() / os.path.expanduser(spec_path)
+    if not full.exists() or not full.is_file():
+        raise HTTPException(status_code=404, detail="Spec not found")
+
+    parsed = ostk._parse_doc_frontmatter(full, fallback_status="spec")
+    linked_ids: list[str] = list(parsed.get("task_ids") or [])
+    for tid, origin_sp in _spec_task_origin.items():
+        if origin_sp == spec_path or origin_sp == str(full):
+            linked_ids.append(tid)
+
+    blocked_reason = _spec_has_pending_review(str(full), linked_ids)
+    if blocked_reason:
+        raise HTTPException(status_code=409, detail=blocked_reason)
+
+    completed_at = _dt.now(_tz.utc).isoformat()
+    prior_status = str(parsed.get("status") or "").strip().lower()
+    was_complete = prior_status in ostk_module.COMPLETED_SPEC_STATUSES
+
+    ostk._write_status_to_frontmatter(full, "complete")
+    try:
+        edit_spec_text(
+            full,
+            lambda text: _frontmatter_set_key(text, "journey_complete", completed_at),
+            bump_revision=False,
+        )
+    except OSError:
+        pass
+
+    final_path = full
+    archived = False
+    if archive:
+        try:
+            if full.parent.resolve() == ostk_module.USER_SPECS_DIR.resolve():
+                archive_dir = ostk_module.USER_SPECS_DIR / "archive"
+                archive_dir.mkdir(parents=True, exist_ok=True)
+                ts = _dt.now(_tz.utc).strftime("%Y-%m-%dT%H%M%SZ")
+                dest = archive_dir / f"{ts}-{full.stem}.md"
+                full.rename(dest)
+                final_path = dest
+                archived = True
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not archive spec: {exc}")
+
+    if not was_complete:
+        _fire_spec_complete_notification(str(final_path))
+
+    try:
+        spec_text = final_path.read_text()
+    except OSError:
+        spec_text = ""
+
+    trace_event(
+        "spec_complete",
+        spec_path=str(final_path),
+        archived=archived,
+    )
+    return {
+        "ok": True,
+        "status": "complete",
+        "path": str(final_path),
+        "archived": archived,
+        "unchecked_criteria": _parse_unchecked_ac_bullets(spec_text),
+    }
+
+
+@router.post("/specs/{spec_path:path}/complete")
+async def complete_spec_endpoint(
+    spec_path: str,
+    body: Optional[SpecCompleteRequest] = None,
+):
+    """Deliberately mark a spec complete (and optionally archive it).
+
+    Respects the Require review gate: returns 409 if any linked task or spec
+    review record is still unmerged.
+    """
+    archive = bool(body.archive) if body is not None else False
+    return await complete_spec_deliberately(spec_path, archive=archive)
 
 
 @router.post("/specs/reconcile-ids")

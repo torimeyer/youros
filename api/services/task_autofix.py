@@ -63,24 +63,8 @@ async def _generate_description(title: str) -> Optional[str]:
 
 
 async def _save_description(task_id: str, description: str) -> None:
-    """Write description into issues.jsonl for the given task ID."""
-    issues_path = Path(ostk.cwd) / ".ostk" / "needles" / "issues.jsonl"
-    if not issues_path.exists():
-        raise OstkError("issues.jsonl not found")
-    lines = issues_path.read_text().strip().splitlines()
-    found = False
-    updated = []
-    for line in lines:
-        if not line.strip():
-            continue
-        entry = json.loads(line)
-        if entry.get("id") == task_id:
-            entry["description"] = description
-            found = True
-        updated.append(json.dumps(entry, ensure_ascii=False))
-    if not found:
-        raise OstkError(f"task '{task_id}' not found in issues.jsonl")
-    issues_path.write_text("\n".join(updated) + "\n")
+    """Write description through the shared task mutation path."""
+    await ostk.update_task_fields(task_id, description=description)
 
 
 # --- individual handlers ---

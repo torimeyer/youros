@@ -1530,37 +1530,23 @@ async def _resolve_commit_hash(commit_ref: str) -> str:
 
 
 def _write_commit_ref(task_id: str, full_hash: str) -> str:
-    """Stamp ``commit_ref`` on the task's row in the active store.
+    """Stamp ``commit_ref`` on the task's row via the shared task mutation path.
 
-    Mirrors the direct-file fast path used by ostk.update_task_fields.
     Intentionally works on closed rows: correcting the save point after
     the board stamped the wrong one is the whole purpose (→2972). The
     task's status and every other field are left untouched.
     """
-    issues_path = Path(ostk.cwd) / ".ostk" / "needles" / "issues.jsonl"
-    if not issues_path.exists():
-        raise HTTPException(status_code=500, detail="The task store file is missing.")
+    def _stamp(entry: dict) -> bool:
+        entry["commit_ref"] = full_hash
+        return True
 
-    target = _normalize_task_id(task_id)
-    found = False
-    updated: list[str] = []
-    for line in issues_path.read_text().strip().splitlines():
-        if not line.strip():
-            continue
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            updated.append(line)
-            continue
-        if _normalize_task_id(str(entry.get("id", ""))) == target:
-            entry["commit_ref"] = full_hash
-            found = True
-        updated.append(json.dumps(entry, ensure_ascii=False))
-
-    if not found:
+    try:
+        ostk._mutate_task_sync(task_id, _stamp)
+    except OstkError as exc:
+        msg = str(exc)
+        if "issues.jsonl not found" in msg:
+            raise HTTPException(status_code=500, detail="The task store file is missing.")
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
-
-    issues_path.write_text("\n".join(updated) + "\n")
     return "commit reference updated"
 
 
