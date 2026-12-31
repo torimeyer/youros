@@ -1713,6 +1713,68 @@ class TestParagraphJoin:
             f"Single text block should not gain extra separators. Got: {assembled!r}"
         )
 
+    @pytest.mark.asyncio
+    async def test_mid_turn_non_delta_rate_limit_assistant_message_is_separated(self):
+        """A synthetic rate-limit assistant message after streamed deltas must not glue onto the previous word."""
+        lines = [
+            self._text_start(0),
+            self._text_delta(0, "Festival vs. yourOS competitive deep"),
+            self._stop(0),
+            (
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "content": [
+                                {"type": "text", "text": "Festival vs. yourOS competitive deep"},
+                                {"type": "tool_use", "id": "call_1", "name": "Bash", "input": {"command": "ls"}},
+                            ]
+                        },
+                    }
+                ).encode()
+                + b"\n"
+            ),
+            (
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "error": "rate_limit",
+                        "message": {
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": "You've hit your 5-hour limit · resets 4:10pm (America/Chicago)",
+                                }
+                            ]
+                        },
+                    }
+                ).encode()
+                + b"\n"
+            ),
+            self._result(),
+        ]
+
+        ws = FakeWebSocket()
+        with (
+            patch(
+                "services.claude_code_provider._find_claude_binary",
+                return_value="/usr/local/bin/claude",
+            ),
+            patch(
+                "asyncio.create_subprocess_exec",
+                new=AsyncMock(return_value=FakeProcess(stdout_lines=lines, return_code=0)),
+            ),
+        ):
+            assembled_return = await stream_chat([{"role": "user", "content": "hi"}], ws)
+
+        tokens = ws.of_type("token")
+        assembled = "".join(t["data"] for t in tokens)
+        assert assembled == (
+            "Festival vs. yourOS competitive deep\n\n"
+            "You've hit your 5-hour limit · resets 4:10pm (America/Chicago)"
+        )
+        assert assembled_return == assembled
+
 
 @pytest.mark.asyncio
 async def test_prewarm_cli_uses_version_flag_not_prompt_call():

@@ -317,3 +317,35 @@ def test_unrelated_numbered_list_with_estimates_does_not_overwrite_saved_plan(tm
     assert [r["subject"] for r in rows2] == ["First step", "Second step"]
     assert rows2[0]["status"] == "completed"
 
+
+@pytest.mark.asyncio
+async def test_concurrent_multi_ai_tokens_never_splice_into_plan_title(tmp_path, monkeypatch):
+    """Parallel group-chat bubbles must not splice a second model's usage-limit text mid-title."""
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    ws = _TerminalTrackingWS(AsyncMock(), tab_id="multi-tab", reply_id="rep-1")
+    await ws.send_json({"type": "multi_ai_turn_start", "data": {"model": "claude"}})
+    await ws.send_json({"type": "multi_ai_turn_start", "data": {"model": "codex"}})
+
+    await ws.send_json({
+        "type": "token",
+        "model": "codex",
+        "data": "# Task: Festival vs. yourOS competitive deep",
+    })
+    await ws.send_json({
+        "type": "token",
+        "model": "claude",
+        "data": "You've hit your 5-hour limit · resets 4:10pm (America/Chicago)",
+    })
+    await ws.send_json({
+        "type": "token",
+        "model": "codex",
+        "data": " dive\n\n- [ ] 1. Review Festival's README (~2m)\n",
+    })
+    await ws.send_json({"type": "done"})
+
+    saved = read_plan("chat", "multi-tab")
+    assert saved["title"] == "Festival vs. yourOS competitive deep dive"
+    assert "hit your 5-hour limit" not in saved["title"]
+    assert [t["subject"] for t in saved["todos"]] == ["Review Festival's README"]
+
+

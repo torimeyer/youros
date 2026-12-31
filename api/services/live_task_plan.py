@@ -107,9 +107,89 @@ class TaskStream:
         self.key = key
         self.buffer = self.group = self.title = ""
         self.fenced = False
+        self._streams: dict[str, tuple[str, bool]] = {}
         self.todos = []
         self._resumed = False
         self._saw_mismatched_item = False
+
+    def _stream_key(self, frame: dict) -> str:
+        msg_id = frame.get("message_id")
+        if isinstance(msg_id, str) and msg_id:
+            return f"id:{msg_id}"
+        model = frame.get("model")
+        if isinstance(model, str) and model:
+            return f"model:{model}"
+        return ""
+
+    def _consume_chunk(self, stream_key: str, chunk: str) -> bool:
+        buf, fenced = self._streams.get(stream_key, ("", False))
+        lines = (buf + chunk).split("\n")
+        next_buf = lines.pop()[-2048:]
+        changed = False
+        for raw in lines:
+            line = raw.strip()
+            if line.startswith(("```", "~~~")):
+                fenced = not fenced
+            if fenced:
+                continue
+            if line.startswith("# Task: "):
+                self.title = line[8:][:180]
+                self.todos = []
+                changed = False
+                self.group = ""
+                self._resumed = False
+                self._saw_mismatched_item = False
+            elif m := STEP.match(line):
+                changed = self._reach_step(int(m[1] or m[3]), int(m[2] or m[4])) or changed
+            elif self.title and line.startswith("## "):
+                self.group = line[3:][:120]
+            elif m := ITEM.match(line):
+                index = int(m[2]) - 1
+                candidate = _item(m[3], STATUS[m[1].lower()], "")
+                if not self.title:
+                    old = read_plan("chat", self.key)
+                    if not old["todos"]:
+                        continue
+                    if 0 <= index < len(old["todos"]):
+                        if old["todos"][index]["subject"] != candidate["subject"]:
+                            self._saw_mismatched_item = True
+                            continue
+                    elif (
+                        index == len(old["todos"])
+                        and TIME_SPLIT.search(m[3])
+                        and not self._saw_mismatched_item
+                    ):
+                        pass
+                    else:
+                        continue
+                    self.title, self.todos = old["title"], old["todos"]
+                    self._resumed = True
+                elif self._resumed:
+                    if 0 <= index < len(self.todos):
+                        if self.todos[index]["subject"] != candidate["subject"]:
+                            self._saw_mismatched_item = True
+                            continue
+                    elif (
+                        index == len(self.todos)
+                        and TIME_SPLIT.search(m[3])
+                        and not self._saw_mismatched_item
+                    ):
+                        pass
+                    else:
+                        continue
+                if not 0 <= index <= len(self.todos) or index >= 500:
+                    continue
+                group = self.todos[index]["group"] if index < len(self.todos) else self.group
+                candidate["group"] = group
+                self.todos[index:index+1] = [candidate]
+                changed = True
+        if stream_key not in self._streams and len(self._streams) >= 16:
+            oldest = next(iter(self._streams))
+            del self._streams[oldest]
+        self._streams[stream_key] = (next_buf, fenced)
+        if stream_key == "":
+            self.buffer, self.fenced = next_buf, fenced
+        return changed
 
     def _reach_step(self, step, total):
         """Reaching step N means the ones before it are done."""
@@ -142,69 +222,18 @@ class TaskStream:
                           and t.get("status") in MARK and isinstance(t.get("subject") or t.get("content"), str)]
             self.title = self.title or "Work plan"
             changed = True
-        elif kind in ("token", "text", "done", "error"):
-            chunk = frame.get("data") if kind in ("token", "text") else "\n"
+        elif kind in ("token", "text"):
+            chunk = frame.get("data")
             if not isinstance(chunk, str):
                 return
-            lines = (self.buffer + chunk).split("\n")
-            self.buffer = lines.pop()[-2048:]
-            for raw in lines:
-                line = raw.strip()
-                if line.startswith(("```", "~~~")):
-                    self.fenced = not self.fenced
-                if self.fenced:
-                    continue
-                if line.startswith("# Task: "):
-                    self.title = line[8:][:180]
-                    self.todos = []
-                    changed = False
-                    self.group = ""
-                    self._resumed = False
-                    self._saw_mismatched_item = False
-                elif m := STEP.match(line):
-                    changed = self._reach_step(int(m[1] or m[3]), int(m[2] or m[4])) or changed
-                elif self.title and line.startswith("## "):
-                    self.group = line[3:][:120]
-                elif m := ITEM.match(line):
-                    index = int(m[2]) - 1
-                    candidate = _item(m[3], STATUS[m[1].lower()], "")
-                    if not self.title:
-                        old = read_plan("chat", self.key)
-                        if not old["todos"]:
-                            continue
-                        if 0 <= index < len(old["todos"]):
-                            if old["todos"][index]["subject"] != candidate["subject"]:
-                                self._saw_mismatched_item = True
-                                continue
-                        elif (
-                            index == len(old["todos"])
-                            and TIME_SPLIT.search(m[3])
-                            and not self._saw_mismatched_item
-                        ):
-                            pass
-                        else:
-                            continue
-                        self.title, self.todos = old["title"], old["todos"]
-                        self._resumed = True
-                    elif self._resumed:
-                        if 0 <= index < len(self.todos):
-                            if self.todos[index]["subject"] != candidate["subject"]:
-                                self._saw_mismatched_item = True
-                                continue
-                        elif (
-                            index == len(self.todos)
-                            and TIME_SPLIT.search(m[3])
-                            and not self._saw_mismatched_item
-                        ):
-                            pass
-                        else:
-                            continue
-                    if not 0 <= index <= len(self.todos) or index >= 500:
-                        continue
-                    group = self.todos[index]["group"] if index < len(self.todos) else self.group
-                    candidate["group"] = group
-                    self.todos[index:index+1] = [candidate]
-                    changed = True
+            changed = self._consume_chunk(self._stream_key(frame), chunk)
+        elif kind in ("done", "error"):
+            sk = self._stream_key(frame)
+            if sk:
+                changed = self._consume_chunk(sk, "\n")
+            else:
+                for k in list(self._streams.keys()):
+                    changed = self._consume_chunk(k, "\n") or changed
         if changed and self.todos:
             _write(self.key, self.title, self.todos)
             return {"type": "todo-list", "title": self.title, "todos": self.todos, "tab_id": self.key}

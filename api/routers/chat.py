@@ -2219,20 +2219,6 @@ class _TerminalTrackingWS:
                 self.execution_providers.append(norm)
 
     async def send_json(self, data: dict) -> bool:
-        if self._plan and isinstance(data, dict):
-            try:
-                update = self._plan.consume(data)
-                if update and data.get("type") == "todo-list":
-                    data = update
-                elif update:
-                    if isinstance(update, dict):
-                        if self._tab_id and "tab_id" not in update:
-                            update = {**update, "tab_id": self._tab_id}
-                        if self._reply_id and "reply_id" not in update:
-                            update = {**update, "reply_id": self._reply_id}
-                    await self._deliver("send_json", update, is_text=False)
-            except (OSError, ValueError, TypeError):
-                _context_log.warning("Could not update task checklist", exc_info=True)
         # Inject tab_id into every streaming frame so the frontend can filter by tab
         is_terminal = (
             isinstance(data, dict) and data.get("type") in _TERMINAL_FRAME_TYPES
@@ -2257,6 +2243,20 @@ class _TerminalTrackingWS:
                 inner = data.get("data")
                 if isinstance(inner, dict):
                     self._record_execution_provider(inner.get("actor"))
+        if self._plan and isinstance(data, dict):
+            try:
+                update = self._plan.consume(data)
+                if update and data.get("type") == "todo-list":
+                    data = update
+                elif update:
+                    if isinstance(update, dict):
+                        if self._tab_id and "tab_id" not in update:
+                            update = {**update, "tab_id": self._tab_id}
+                        if self._reply_id and "reply_id" not in update:
+                            update = {**update, "reply_id": self._reply_id}
+                    await self._deliver("send_json", update, is_text=False)
+            except (OSError, ValueError, TypeError):
+                _context_log.warning("Could not update task checklist", exc_info=True)
         if isinstance(data, dict) and self._tab_id and "tab_id" not in data:
             data = {**data, "tab_id": self._tab_id}
         # Every word says which reply it belongs to, so a screen never has to guess.

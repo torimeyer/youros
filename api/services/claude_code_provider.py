@@ -1723,17 +1723,24 @@ async def stream_chat(
                     # When streaming deltas already forwarded it chunk-by-chunk,
                     # sending it again would duplicate the entire response.
                     if etype == "assistant" and saw_deltas:
-                        # Deltas already delivered this text chunk-by-chunk; skip
-                        # both accumulation (would double-count) and WebSocket send
-                        # (would duplicate the entire response to the frontend).
+                        # Deltas already delivered this assistant turn; skip
+                        # both accumulation and WebSocket send, then reset for
+                        # any subsequent assistant turn (e.g. a non-streamed
+                        # rate-limit notice after an earlier tool step).
                         pass
                     else:
+                        if etype == "assistant" and full_text and not full_text.endswith("\n\n"):
+                            sep = "\n" if full_text.endswith("\n") else "\n\n"
+                            full_text += sep
+                            await _send_safe(websocket, {"type": "token", "data": sep})
                         # Always accumulate regardless of saw_partial. The old
                         # `if not saw_partial` guard prevented full_text from being
                         # built in session mode (saw_partial=True), making
                         # stream_chat always return "" → empty bubble regression.
                         full_text += text
                         await _send_safe(websocket, {"type": "token", "data": text})
+                if etype == "assistant":
+                    saw_deltas = False
                 if extra_msg:
                     await _send_safe(websocket, extra_msg)
                 # Intercept TodoWrite calls to push live todo-list WS messages.
