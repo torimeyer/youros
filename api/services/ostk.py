@@ -9,6 +9,7 @@ import signal
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
@@ -36,7 +37,21 @@ def _parse_ostk_version(output: str) -> Optional[str]:
 
 _logger = logging.getLogger(__name__)
 _WARNED_MISFILED_SPECS: set[str] = set()
-_TASK_STORE_SYNC_LOCK = threading.RLock()
+_TASK_STORE_SYNC_LOCK = threading.Lock()
+_TASK_STORE_ASYNC_OWNER_THREAD: Optional[int] = None
+
+
+@asynccontextmanager
+async def _hold_task_store_sync_lock():
+    """Acquire _TASK_STORE_SYNC_LOCK without blocking the event loop."""
+    global _TASK_STORE_ASYNC_OWNER_THREAD
+    await asyncio.to_thread(_TASK_STORE_SYNC_LOCK.acquire)
+    _TASK_STORE_ASYNC_OWNER_THREAD = threading.get_ident()
+    try:
+        yield
+    finally:
+        _TASK_STORE_ASYNC_OWNER_THREAD = None
+        _TASK_STORE_SYNC_LOCK.release()
 
 PROJECT_DIR = os.environ.get("OSTK_PROJECT_ROOT", str(PROJECT_ROOT))
 OSTK_DIR = _OSTK_DIR
@@ -1277,106 +1292,119 @@ class OstkService:
                 f"invalid closed_reason '{closed_reason}', must be one of {sorted(allowed)}"
             )
         async with _get_close_task_lock():
-            result = await self._run("work", "close", task_id)
-            # ``ostk work close`` appends a new closed entry to issues.jsonl
-            # but leaves the original open entry intact — producing duplicate
-            # rows for the same ID.  The CLI reads first-occurrence (open);
-            # the API reads last-occurrence (closed).  Deduplicate now, keeping
-            # the last row per ID, then stamp closed_reason on the survivor so
-            # both readers see a single, consistent closed entry.
-            with _TASK_STORE_SYNC_LOCK:
-                issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
-                if issues_path.exists():
-                    norm_target = self._normalize_task_id(task_id)
-                    lines = issues_path.read_text().strip().splitlines()
-                    seen_order: list[str] = []
-                    entries: dict[str, dict] = {}
-                    for line in lines:
-                        try:
-                            entry = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        eid = entry.get("id", "")
-                        if eid and eid not in entries:
-                            seen_order.append(eid)
-                        if eid:
-                            entries[eid] = entry  # last occurrence wins
-                    # →2477: anchor archive-only closes in the active file.
-                    # If the task lives only in issues.jsonl.1 (archive), the
-                    # dedup above produces no entry to stamp or write. A daemon
-                    # rotation that later rewrites .1 would undo the archive flip
-                    # below, silently re-opening the task. Writing a closed record
-                    # to issues.jsonl makes the close durable regardless of what
-                    # the daemon does to .1, because last-occurrence-wins always
-                    # reads issues.jsonl after .1.
-                    _found_in_active = any(
-                        self._normalize_task_id(str(eid)) == norm_target
-                        for eid in seen_order
-                    )
-                    if not _found_in_active:
-                        _rot = issues_path.with_suffix(".jsonl.1")
-                        _anchor: dict = {"id": norm_target, "status": "closed"}
-                        if _rot.exists():
-                            for _line in _rot.read_text().splitlines():
-                                if not _line.strip():
-                                    continue
-                                try:
-                                    _e = json.loads(_line)
-                                except json.JSONDecodeError:
-                                    continue
-                                if self._normalize_task_id(str(_e.get("id", ""))) == norm_target:
-                                    _anchor = {**_e, "status": "closed"}
-                        if closed_reason is not None:
-                            _anchor["closed_reason"] = closed_reason
-                        _anchor_key = _anchor.get("id", norm_target)
-                        seen_order.append(_anchor_key)
-                        entries[_anchor_key] = _anchor
-
-                    if closed_reason is not None:
-                        for eid in seen_order:
-                            if self._normalize_task_id(eid) == norm_target:
-                                entries[eid]["closed_reason"] = closed_reason
-                    atomic_write_text(
-                        issues_path,
-                        "\n".join(
-                            json.dumps(entries[eid], ensure_ascii=False)
-                            for eid in seen_order
-                        ) + "\n",
-                    )
-
-                # Two-file consistency: a close must leave NO open record in the
-                # rotated archive either. The merged daemon read hides this (the
-                # active "closed" line overrides the archive "open" on a
-                # last-occurrence-wins scan), but the archive entry still reads
-                # "open", so a later store rotation can re-surface the stale open.
-                # That is the mechanism behind the board never clearing. Flip the
-                # matching archive entry to closed (mirrors delete_task's →1694
-                # archive handling, but preserves the record as closed for history).
-                rotated_path = issues_path.with_suffix(".jsonl.1")
-                if rotated_path.exists():
-                    rot_lines = rotated_path.read_text().strip().splitlines()
-                    rot_changed = False
-                    rot_updated: list[str] = []
-                    for line in rot_lines:
-                        if not line.strip():
-                            continue
-                        try:
-                            entry = json.loads(line)
-                        except json.JSONDecodeError:
-                            rot_updated.append(line)
-                            continue
-                        if (
-                            self._normalize_task_id(str(entry.get("id", ""))) == norm_target
-                            and entry.get("status") not in ("closed", "shelved")
-                        ):
-                            entry["status"] = "closed"
-                            if closed_reason is not None:
-                                entry["closed_reason"] = closed_reason
-                            rot_changed = True
-                        rot_updated.append(json.dumps(entry, ensure_ascii=False))
-                    if rot_changed:
-                        atomic_write_text(rotated_path, "\n".join(rot_updated) + "\n")
+            async with _hold_task_store_sync_lock():
+                result = await self._run("work", "close", task_id)
+                # ``ostk work close`` appends a new closed entry to issues.jsonl
+                # but leaves the original open entry intact — producing duplicate
+                # rows for the same ID.  The CLI reads first-occurrence (open);
+                # the API reads last-occurrence (closed).  Deduplicate now, keeping
+                # the last row per ID, then stamp closed_reason on the survivor so
+                # both readers see a single, consistent closed entry.
+                await asyncio.to_thread(
+                    self._finalize_close_files_unlocked,
+                    task_id,
+                    closed_reason,
+                )
             return result
+
+    def _finalize_close_files_unlocked(
+        self, task_id: str, closed_reason: Optional[str] = None
+    ) -> None:
+        """Deduplicate active issues.jsonl and flip rotated archive entries after close.
+
+        Caller MUST already hold ``_TASK_STORE_SYNC_LOCK``.
+        """
+        issues_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
+        if issues_path.exists():
+            norm_target = self._normalize_task_id(task_id)
+            lines = issues_path.read_text().strip().splitlines()
+            seen_order: list[str] = []
+            entries: dict[str, dict] = {}
+            for line in lines:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                eid = entry.get("id", "")
+                if eid and eid not in entries:
+                    seen_order.append(eid)
+                if eid:
+                    entries[eid] = entry  # last occurrence wins
+            # →2477: anchor archive-only closes in the active file.
+            # If the task lives only in issues.jsonl.1 (archive), the
+            # dedup above produces no entry to stamp or write. A daemon
+            # rotation that later rewrites .1 would undo the archive flip
+            # below, silently re-opening the task. Writing a closed record
+            # to issues.jsonl makes the close durable regardless of what
+            # the daemon does to .1, because last-occurrence-wins always
+            # reads issues.jsonl after .1.
+            _found_in_active = any(
+                self._normalize_task_id(str(eid)) == norm_target
+                for eid in seen_order
+            )
+            if not _found_in_active:
+                _rot = issues_path.with_suffix(".jsonl.1")
+                _anchor: dict = {"id": norm_target, "status": "closed"}
+                if _rot.exists():
+                    for _line in _rot.read_text().splitlines():
+                        if not _line.strip():
+                            continue
+                        try:
+                            _e = json.loads(_line)
+                        except json.JSONDecodeError:
+                            continue
+                        if self._normalize_task_id(str(_e.get("id", ""))) == norm_target:
+                            _anchor = {**_e, "status": "closed"}
+                if closed_reason is not None:
+                    _anchor["closed_reason"] = closed_reason
+                _anchor_key = _anchor.get("id", norm_target)
+                seen_order.append(_anchor_key)
+                entries[_anchor_key] = _anchor
+
+            if closed_reason is not None:
+                for eid in seen_order:
+                    if self._normalize_task_id(eid) == norm_target:
+                        entries[eid]["closed_reason"] = closed_reason
+            atomic_write_text(
+                issues_path,
+                "\n".join(
+                    json.dumps(entries[eid], ensure_ascii=False)
+                    for eid in seen_order
+                ) + "\n",
+            )
+
+        # Two-file consistency: a close must leave NO open record in the
+        # rotated archive either. The merged daemon read hides this (the
+        # active "closed" line overrides the archive "open" on a
+        # last-occurrence-wins scan), but the archive entry still reads
+        # "open", so a later store rotation can re-surface the stale open.
+        # That is the mechanism behind the board never clearing. Flip the
+        # matching archive entry to closed (mirrors delete_task's →1694
+        # archive handling, but preserves the record as closed for history).
+        rotated_path = issues_path.with_suffix(".jsonl.1")
+        if rotated_path.exists():
+            rot_lines = rotated_path.read_text().strip().splitlines()
+            rot_changed = False
+            rot_updated: list[str] = []
+            for line in rot_lines:
+                if not line.strip():
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    rot_updated.append(line)
+                    continue
+                if (
+                    self._normalize_task_id(str(entry.get("id", ""))) == norm_target
+                    and entry.get("status") not in ("closed", "shelved")
+                ):
+                    entry["status"] = "closed"
+                    if closed_reason is not None:
+                        entry["closed_reason"] = closed_reason
+                    rot_changed = True
+                rot_updated.append(json.dumps(entry, ensure_ascii=False))
+            if rot_changed:
+                atomic_write_text(rotated_path, "\n".join(rot_updated) + "\n")
 
     def _task_store_files(self) -> list[tuple[int, Path]]:
         """Return all existing issues.jsonl* files ordered active-first (0, 1, 2, ...)."""
@@ -1417,87 +1445,133 @@ class OstkService:
         - Invalidates ``list_tasks`` TTL cache whenever any write occurs.
         - If ``mutator(entry)`` returns ``False``, that row is treated as unchanged.
         """
-        with _TASK_STORE_SYNC_LOCK:
-            store_files = self._task_store_files()
-            if not store_files:
-                if raise_if_missing:
-                    raise OstkError("issues.jsonl not found")
-                return False
+        acquired = _TASK_STORE_SYNC_LOCK.acquire(blocking=False)
+        if not acquired:
+            if _TASK_STORE_ASYNC_OWNER_THREAD == threading.get_ident():
+                # Avoid deadlocking the event loop if an async task store op
+                # (like close_task) on this thread currently holds the lock
+                # across an await: hand off to a worker thread that will wait
+                # cleanly for the lock to release.
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(
+                        asyncio.to_thread(
+                            self._mutate_task_sync,
+                            task_id,
+                            mutator,
+                            delete=delete,
+                            anchor_if_rotated=anchor_if_rotated,
+                            raise_if_missing=raise_if_missing,
+                            not_found_message=not_found_message,
+                        )
+                    )
+                    return False
+                except RuntimeError:
+                    pass
+            _TASK_STORE_SYNC_LOCK.acquire()
+        try:
+            return self._mutate_task_sync_unlocked(
+                task_id,
+                mutator,
+                delete=delete,
+                anchor_if_rotated=anchor_if_rotated,
+                raise_if_missing=raise_if_missing,
+                not_found_message=not_found_message,
+            )
+        finally:
+            _TASK_STORE_SYNC_LOCK.release()
 
-            norm_target = _normalize_id(task_id)
-            if not norm_target:
-                if raise_if_missing:
-                    raise OstkError(not_found_message or f"task '{task_id}' not found")
-                return False
+    def _mutate_task_sync_unlocked(
+        self,
+        task_id: str,
+        mutator: Callable[[dict], Any],
+        *,
+        delete: bool = False,
+        anchor_if_rotated: bool = True,
+        raise_if_missing: bool = True,
+        not_found_message: Optional[str] = None,
+    ) -> bool:
+        """Internal implementation of ``_mutate_task_sync``; caller holds ``_TASK_STORE_SYNC_LOCK``."""
+        store_files = self._task_store_files()
+        if not store_files:
+            if raise_if_missing:
+                raise OstkError("issues.jsonl not found")
+            return False
 
-            found_any = False
-            found_in_active = False
-            changed_any = False
-            pending_writes: list[tuple[Path, str]] = []
-            latest_rotated_entry: Optional[dict] = None
-            latest_rotated_rot: Optional[int] = None
-            active_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
+        norm_target = _normalize_id(task_id)
+        if not norm_target:
+            if raise_if_missing:
+                raise OstkError(not_found_message or f"task '{task_id}' not found")
+            return False
 
-            for rot_num, fp in store_files:
-                raw_text = fp.read_text()
-                lines = raw_text.splitlines()
-                file_changed = False
-                updated: list[str] = []
-                for line in lines:
-                    if not line.strip():
+        found_any = False
+        found_in_active = False
+        changed_any = False
+        pending_writes: list[tuple[Path, str]] = []
+        latest_rotated_entry: Optional[dict] = None
+        latest_rotated_rot: Optional[int] = None
+        active_path = Path(self.cwd) / ".ostk" / "needles" / "issues.jsonl"
+
+        for rot_num, fp in store_files:
+            raw_text = fp.read_text()
+            lines = raw_text.splitlines()
+            file_changed = False
+            updated: list[str] = []
+            for line in lines:
+                if not line.strip():
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    updated.append(line)
+                    continue
+                if _normalize_id(entry.get("id")) == norm_target:
+                    found_any = True
+                    if rot_num == 0:
+                        found_in_active = True
+                    if delete:
+                        file_changed = True
+                        changed_any = True
                         continue
-                    try:
-                        entry = json.loads(line)
-                    except json.JSONDecodeError:
-                        updated.append(line)
-                        continue
-                    if _normalize_id(entry.get("id")) == norm_target:
-                        found_any = True
-                        if rot_num == 0:
-                            found_in_active = True
-                        if delete:
-                            file_changed = True
-                            changed_any = True
-                            continue
-                        res = mutator(entry)
-                        if res is not False:
-                            file_changed = True
-                            changed_any = True
-                            if rot_num > 0 and (
-                                latest_rotated_rot is None or rot_num == latest_rotated_rot
-                            ):
-                                latest_rotated_rot = rot_num
-                                latest_rotated_entry = dict(entry)
-                    updated.append(json.dumps(entry, ensure_ascii=False))
-                if file_changed:
-                    payload = "\n".join(updated) + ("\n" if updated else "")
-                    pending_writes.append((fp, payload))
+                    res = mutator(entry)
+                    if res is not False:
+                        file_changed = True
+                        changed_any = True
+                        if rot_num > 0 and (
+                            latest_rotated_rot is None or rot_num == latest_rotated_rot
+                        ):
+                            latest_rotated_rot = rot_num
+                            latest_rotated_entry = dict(entry)
+                updated.append(json.dumps(entry, ensure_ascii=False))
+            if file_changed:
+                payload = "\n".join(updated) + ("\n" if updated else "")
+                pending_writes.append((fp, payload))
 
-            if not found_any:
-                if raise_if_missing:
-                    raise OstkError(not_found_message or f"task '{task_id}' not found")
-                return False
+        if not found_any:
+            if raise_if_missing:
+                raise OstkError(not_found_message or f"task '{task_id}' not found")
+            return False
 
-            if not changed_any:
-                return False
+        if not changed_any:
+            return False
 
-            for fp, payload in pending_writes:
-                atomic_write_text(fp, payload)
+        for fp, payload in pending_writes:
+            atomic_write_text(fp, payload)
 
-            if (
-                not delete
-                and anchor_if_rotated
-                and not found_in_active
-                and latest_rotated_entry is not None
-            ):
-                existing_lines: list[str] = []
-                if active_path.exists():
-                    existing_lines = [l for l in active_path.read_text().splitlines() if l.strip()]
-                existing_lines.append(json.dumps(latest_rotated_entry, ensure_ascii=False))
-                atomic_write_text(active_path, "\n".join(existing_lines) + "\n")
+        if (
+            not delete
+            and anchor_if_rotated
+            and not found_in_active
+            and latest_rotated_entry is not None
+        ):
+            existing_lines: list[str] = []
+            if active_path.exists():
+                existing_lines = [l for l in active_path.read_text().splitlines() if l.strip()]
+            existing_lines.append(json.dumps(latest_rotated_entry, ensure_ascii=False))
+            atomic_write_text(active_path, "\n".join(existing_lines) + "\n")
 
-            invalidate_ttl_cache("list_tasks")
-            return True
+        invalidate_ttl_cache("list_tasks")
+        return True
 
     async def mutate_task(
         self,
@@ -1511,7 +1585,8 @@ class OstkService:
     ) -> bool:
         """Serialized async wrapper around ``_mutate_task_sync``."""
         async with _get_close_task_lock():
-            return self._mutate_task_sync(
+            return await asyncio.to_thread(
+                self._mutate_task_sync,
                 task_id,
                 mutator,
                 delete=delete,
@@ -1598,40 +1673,42 @@ class OstkService:
         after a full page refresh (→1502).
         """
         async with _get_close_task_lock():
-            norm_target = _normalize_id(task_id)
-            found_in_file = False
-            for _, fp in self._task_store_files():
+            async with _hold_task_store_sync_lock():
+                norm_target = _normalize_id(task_id)
+                found_in_file = False
+                for _, fp in self._task_store_files():
+                    try:
+                        for line in fp.read_text().splitlines():
+                            if not line.strip():
+                                continue
+                            try:
+                                if _normalize_id(json.loads(line).get("id")) == norm_target:
+                                    found_in_file = True
+                                    break
+                            except json.JSONDecodeError:
+                                pass
+                    except OSError:
+                        pass
+                    if found_in_file:
+                        break
+
                 try:
-                    for line in fp.read_text().splitlines():
-                        if not line.strip():
-                            continue
-                        try:
-                            if _normalize_id(json.loads(line).get("id")) == norm_target:
-                                found_in_file = True
-                                break
-                        except json.JSONDecodeError:
-                            pass
-                except OSError:
-                    pass
-                if found_in_file:
-                    break
+                    await self._run("work", "close", task_id)
+                except Exception as exc:
+                    if not found_in_file:
+                        raise OstkError(f"task '{task_id}' not found") from exc
+                    raise OstkError(f"daemon close failed for '{task_id}': {exc}") from exc
 
-            try:
-                await self._run("work", "close", task_id)
-            except Exception as exc:
-                if not found_in_file:
-                    raise OstkError(f"task '{task_id}' not found") from exc
-                raise OstkError(f"daemon close failed for '{task_id}': {exc}") from exc
-
-            # Re-read after close (close may append a new closed line) then
-            # strip all normalized occurrences of task_id across active and
-            # rotated files so the entry is permanently gone.
-            self._mutate_task_sync(
-                task_id,
-                lambda _entry: True,
-                delete=True,
-                raise_if_missing=False,
-            )
+                # Re-read after close (close may append a new closed line) then
+                # strip all normalized occurrences of task_id across active and
+                # rotated files so the entry is permanently gone.
+                await asyncio.to_thread(
+                    self._mutate_task_sync_unlocked,
+                    task_id,
+                    lambda _entry: True,
+                    delete=True,
+                    raise_if_missing=False,
+                )
 
         return f"deleted {task_id}"
 

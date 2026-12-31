@@ -146,3 +146,44 @@ def test_strip_secrets_scrubs_embedded_url_credentials_and_query_params(tmp_path
     assert pushed["mcp_servers"]["benign"]["url"] == (
         "https://docs.example.com/mcp?version=2&lang=en"
     )
+
+
+def test_scrub_url_strips_sensitive_fragment_params_and_preserves_benign_anchors():
+    """BLOCKER 1: Sensitive URL fragments (#access_token=, #token=, #key=) are scrubbed."""
+    oauth_url = "https://app.example.com/callback#access_token=oauth_secret_99&token_type=bearer&state=ok123"
+    scrubbed_oauth = settings_sync._scrub_single_url(oauth_url)
+    assert "oauth_secret_99" not in scrubbed_oauth
+    assert "access_token" not in scrubbed_oauth
+    assert "token_type" not in scrubbed_oauth
+    assert scrubbed_oauth == "https://app.example.com/callback#state=ok123"
+
+    spa_route_url = "https://app.example.com/#/auth?token=spa_tok_77&key=spa_key_88"
+    scrubbed_spa = settings_sync._scrub_single_url(spa_route_url)
+    assert "spa_tok_77" not in scrubbed_spa
+    assert "spa_key_88" not in scrubbed_spa
+    assert scrubbed_spa == "https://app.example.com/"
+
+    benign_url = "https://docs.example.com/guide?page=2#getting-started"
+    assert settings_sync._scrub_single_url(benign_url) == benign_url
+
+
+def test_scrub_url_fallback_handles_malformed_urls_with_credentials():
+    """BLOCKER 1: Malformed URLs that fail urlsplit still have user:pass@ and secret params stripped."""
+    malformed = (
+        "https://admin:top_secret_pw@[bad::ipv6/api?token=mal_tok_1&mode=ro"
+        "#access_token=mal_frag_2&tab=logs"
+    )
+    scrubbed = settings_sync._scrub_single_url(malformed)
+    for secret in ("admin", "top_secret_pw", "mal_tok_1", "mal_frag_2"):
+        assert secret not in scrubbed
+    assert scrubbed == "https://[bad::ipv6/api?mode=ro#tab=logs"
+
+    # Also verified through recursive settings stripping for embedded text.
+    nested = {
+        "notes": f"connect via {malformed} when debugging",
+    }
+    cleaned = settings_sync._strip_secrets_recursive(nested)
+    assert "top_secret_pw" not in cleaned["notes"]
+    assert "mal_tok_1" not in cleaned["notes"]
+    assert "mal_frag_2" not in cleaned["notes"]
+    assert "https://[bad::ipv6/api?mode=ro#tab=logs" in cleaned["notes"]

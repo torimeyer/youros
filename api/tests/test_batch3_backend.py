@@ -422,3 +422,75 @@ def test_reminders_quarantines_corrupt_file_and_stops_saving_on_io_error(tmp_pat
 
     monkeypatch.setattr(Path, "read_text", orig_read_text)
     assert store_path.read_text(encoding="utf-8") == orig_bytes
+
+
+@pytest.mark.asyncio
+async def test_tracking_ws_false_delivery_keeps_parked_task_pending_until_reconnect(
+    tmp_path, monkeypatch
+):
+    """BLOCKER 4: _TerminalTrackingWS.send_json returns False when delivery fails, keeping parked task pending."""
+    from routers.chat import _TerminalTrackingWS
+    from services import parked_tasks_store as pts_mod
+    from services.parked_tasks_store import ParkedTask, ParkedTasksStore
+
+    parked_file = tmp_path / "parked_tasks.json"
+    monkeypatch.setattr(pts_mod, "_PARKED_FILE", parked_file)
+    store = ParkedTasksStore()
+
+    class _DeadWS:
+        async def send_json(self, data: dict) -> None:
+            raise RuntimeError("socket closed")
+
+    class _LiveWS:
+        def __init__(self) -> None:
+            self.frames: list[dict] = []
+
+        async def send_json(self, data: dict) -> None:
+            self.frames.append(data)
+
+    dead_tracking_ws = _TerminalTrackingWS(_DeadWS(), tab_id="tab-b4")
+    # _TerminalTrackingWS swallows socket errors internally, so it MUST return False.
+    assert await dead_tracking_ws.send_json({"type": "ping"}) is False
+
+    task = ParkedTask(
+        id="wake-b4-1",
+        tab_id="tab-b4",
+        label="Reconnect check",
+        kind="wakeup",
+        wakeup_at=time.time() + 1.0,
+        command=None,
+        pattern=None,
+        timeout_s=0.0,
+        created_at=time.time(),
+    )
+    store.park(task)
+
+    delivered = await store._complete_and_deliver(
+        task,
+        dead_tracking_ws.send_json,
+        "Timer finished while socket was dead.",
+    )
+    assert delivered is False
+
+    # Task must remain pending_delivery=True with result_message on disk.
+    pending = store.get_pending_deliveries("tab-b4")
+    assert len(pending) == 1
+    assert pending[0].result_message == "Timer finished while socket was dead."
+    persisted = json.loads(parked_file.read_text(encoding="utf-8"))
+    assert len(persisted) == 1
+    assert persisted[0]["pending_delivery"] is True
+    assert persisted[0]["result_message"] == "Timer finished while socket was dead."
+
+    # Reconnect with a live _TerminalTrackingWS -> send_json returns True and clears the task.
+    live_inner = _LiveWS()
+    live_tracking_ws = _TerminalTrackingWS(live_inner, tab_id="tab-b4")
+    store.set_context("tab-b4", live_tracking_ws.send_json)
+
+    for _ in range(40):
+        if any(f.get("type") == "task_resumed" for f in live_inner.frames):
+            break
+        await asyncio.sleep(0.05)
+
+    assert any(f.get("type") == "task_resumed" for f in live_inner.frames)
+    assert store.get_pending_deliveries("tab-b4") == []
+    assert json.loads(parked_file.read_text(encoding="utf-8")) == []

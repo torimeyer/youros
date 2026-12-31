@@ -94,15 +94,80 @@ _SENSITIVE_QUERY_PARAM_RE = re.compile(
     r"(^|[_-])(token|key|api[_-]?key|secret|password|passwd|passphrase|auth|credential|signature|sig)($|[_-])",
     re.IGNORECASE,
 )
+_URL_USERINFO_FALLBACK_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s]+@")
+
+
+def _scrub_query_params(query: str) -> tuple[str, bool]:
+    """Remove sensitive key=value parameters from a URL query string."""
+    if not query:
+        return query, False
+    pairs = parse_qsl(query, keep_blank_values=True)
+    kept = [
+        (k, v)
+        for k, v in pairs
+        if not _is_secret_settings_key(k) and not _SENSITIVE_QUERY_PARAM_RE.search(k)
+    ]
+    if len(kept) != len(pairs):
+        return urlencode(kept, doseq=True), True
+    return query, False
+
+
+def _scrub_fragment(fragment: str) -> tuple[str, bool]:
+    """Scrub sensitive key=value parameters from a URL fragment, or drop it if secret-like."""
+    if not fragment:
+        return fragment, False
+    if "=" in fragment and "?" not in fragment and "/" not in fragment:
+        pairs = parse_qsl(fragment, keep_blank_values=True)
+        if pairs:
+            kept = [
+                (k, v)
+                for k, v in pairs
+                if not _is_secret_settings_key(k) and not _SENSITIVE_QUERY_PARAM_RE.search(k)
+            ]
+            if len(kept) != len(pairs):
+                cleaned = urlencode(kept, doseq=True)
+                if cleaned and (
+                    _SECRET_SETTINGS_KEY_RE.search(cleaned)
+                    or _SENSITIVE_QUERY_PARAM_RE.search(cleaned)
+                ):
+                    return "", True
+                return cleaned, True
+    if _SECRET_SETTINGS_KEY_RE.search(fragment) or _SENSITIVE_QUERY_PARAM_RE.search(fragment):
+        return "", True
+    return fragment, False
+
+
+def _scrub_url_fallback(url: str) -> str:
+    """Regex fallback for malformed URLs where urlsplit fails or lacks netloc."""
+    scrubbed = _URL_USERINFO_FALLBACK_RE.sub(r"\1", url)
+
+    fragment = ""
+    if "#" in scrubbed:
+        scrubbed, fragment = scrubbed.split("#", 1)
+    clean_fragment, _ = _scrub_fragment(fragment)
+
+    query = ""
+    if "?" in scrubbed:
+        scrubbed, query = scrubbed.split("?", 1)
+    clean_query, _ = _scrub_query_params(query)
+
+    result = scrubbed
+    if clean_query:
+        result += f"?{clean_query}"
+    if clean_fragment:
+        result += f"#{clean_fragment}"
+    return result
 
 
 def _scrub_single_url(url: str) -> str:
-    """Strip userinfo (user:pass@) and sensitive query parameters from a URL."""
+    """Strip userinfo (user:pass@) and sensitive query/fragment parameters from a URL."""
     try:
         parsed = urlsplit(url)
     except ValueError:
-        return url
+        return _scrub_url_fallback(url)
     if not parsed.scheme or not parsed.netloc:
+        if "://" in url:
+            return _scrub_url_fallback(url)
         return url
 
     changed = False
@@ -111,21 +176,17 @@ def _scrub_single_url(url: str) -> str:
         clean_netloc = clean_netloc.rsplit("@", 1)[1]
         changed = True
 
-    clean_query = parsed.query
-    if parsed.query:
-        pairs = parse_qsl(parsed.query, keep_blank_values=True)
-        kept = [
-            (k, v)
-            for k, v in pairs
-            if not _is_secret_settings_key(k) and not _SENSITIVE_QUERY_PARAM_RE.search(k)
-        ]
-        if len(kept) != len(pairs):
-            clean_query = urlencode(kept, doseq=True)
-            changed = True
+    clean_query, query_changed = _scrub_query_params(parsed.query)
+    if query_changed:
+        changed = True
+
+    clean_fragment, fragment_changed = _scrub_fragment(parsed.fragment)
+    if fragment_changed:
+        changed = True
 
     if not changed:
         return url
-    return urlunsplit((parsed.scheme, clean_netloc, parsed.path, clean_query, parsed.fragment))
+    return urlunsplit((parsed.scheme, clean_netloc, parsed.path, clean_query, clean_fragment))
 
 
 def _scrub_url_credentials(value: str) -> str:

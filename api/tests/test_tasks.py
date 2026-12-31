@@ -5212,3 +5212,70 @@ def test_mutate_task_sync_serializes_concurrent_threads(tmp_path):
     assert rows[0]["counter"] == 60
 
 
+@pytest.mark.asyncio
+async def test_close_task_holds_sync_lock_across_close_command_preventing_stale_release(tmp_path):
+    """BLOCKER 3: close_task holds _TASK_STORE_SYNC_LOCK across self._run so release_needle_sync cannot clobber the close."""
+    import asyncio
+    import json
+    import threading
+    from services.ostk import OstkService
+
+    needles_dir = tmp_path / ".ostk" / "needles"
+    needles_dir.mkdir(parents=True, exist_ok=True)
+    issues_path = needles_dir / "issues.jsonl"
+    issues_path.write_text(
+        json.dumps({"id": 301, "title": "Race target", "status": "in_progress"}) + "\n"
+    )
+
+    svc = OstkService(cwd=str(tmp_path))
+    entered_run = threading.Event()
+    release_started = threading.Event()
+    release_finished = threading.Event()
+    release_result: dict[str, object] = {}
+
+    async def _slow_close_run(*args, **kwargs):
+        entered_run.set()
+        # Give the background thread time to attempt release_needle_sync while
+        # close_task is mid-flight inside the external close command.
+        await asyncio.sleep(0.12)
+        assert not release_finished.is_set(), (
+            "release_needle_sync must wait for _TASK_STORE_SYNC_LOCK held by close_task"
+        )
+        # Simulate `ostk work close` appending the closed entry.
+        with issues_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"id": 301, "title": "Race target", "status": "closed"}) + "\n")
+        return "closed 301"
+
+    svc._run = _slow_close_run  # type: ignore[method-assign]
+
+    def _run_release():
+        assert entered_run.wait(timeout=2.0)
+        release_started.set()
+        release_result["changed"] = svc.release_needle_sync("301")
+        release_finished.set()
+
+    t = threading.Thread(target=_run_release)
+    t.start()
+    try:
+        res = await svc.close_task("301", closed_reason="completed")
+        t.join(timeout=3.0)
+    finally:
+        if t.is_alive():
+            t.join(timeout=1.0)
+
+    assert res == "closed 301"
+    assert release_started.is_set()
+    assert release_finished.is_set()
+    # After close_task released the lock, release_needle_sync saw status=="closed" and did nothing.
+    assert release_result.get("changed") is False
+
+    rows = [
+        json.loads(l)
+        for l in issues_path.read_text(encoding="utf-8").splitlines()
+        if l.strip()
+    ]
+    assert len(rows) == 1
+    assert rows[0]["status"] == "closed"
+    assert rows[0]["closed_reason"] == "completed"
+
+

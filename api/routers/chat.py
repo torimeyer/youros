@@ -2218,7 +2218,7 @@ class _TerminalTrackingWS:
             if norm not in self.execution_providers:
                 self.execution_providers.append(norm)
 
-    async def send_json(self, data: dict) -> None:
+    async def send_json(self, data: dict) -> bool:
         if self._plan and isinstance(data, dict):
             try:
                 update = self._plan.consume(data)
@@ -2279,6 +2279,7 @@ class _TerminalTrackingWS:
         if is_terminal:
             self._ending = self._ending or data
             self.terminal_sent = self.terminal_sent or got_it
+        return got_it
 
     async def send_text(self, data: str) -> None:
         # Best-effort peek at the type field so raw send_text callers are

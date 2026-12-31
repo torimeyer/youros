@@ -316,22 +316,27 @@ class ParkedTasksStore:
         if sender is None:
             return False
         try:
-            await sender({
-                "type": "task_resumed",
-                "data": {
-                    "id": task.id,
-                    "label": task.label,
-                    "message": resume_text,
+            for payload in (
+                {
+                    "type": "task_resumed",
+                    "data": {
+                        "id": task.id,
+                        "label": task.label,
+                        "message": resume_text,
+                    },
+                    "tab_id": task.tab_id,
                 },
-                "tab_id": task.tab_id,
-            })
-            # Inject the resume text as a chat message so the user sees it.
-            await sender({
-                "type": "token",
-                "data": resume_text,
-                "tab_id": task.tab_id,
-            })
-            await sender({"type": "done", "tab_id": task.tab_id})
+                # Inject the resume text as a chat message so the user sees it.
+                {
+                    "type": "token",
+                    "data": resume_text,
+                    "tab_id": task.tab_id,
+                },
+                {"type": "done", "tab_id": task.tab_id},
+            ):
+                delivered = await sender(payload)
+                if delivered is False:
+                    return False
             return True
         except Exception:
             return False

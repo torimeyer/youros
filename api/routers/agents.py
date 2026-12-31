@@ -1932,24 +1932,44 @@ def _close_orphan_plan_transcript(name: str) -> bool:
         return False
 
 
-def _worktree_branch_has_commits(branch: str) -> bool:
-    """Return True when the agent's worktree branch has commits ahead of main.
+def _worktree_branch_has_commits(
+    branch: str,
+    target_branch: str = "main",
+    repo_root: Optional[str | Path] = None,
+    *,
+    default_on_error: bool = False,
+) -> bool:
+    """Return True when the agent's worktree branch has commits ahead of target_branch.
 
-    Uses a blocking subprocess call with a short timeout -- acceptable because
-    this is a best-effort guard on the cancel path, not a hot path.
+    When ``default_on_error=True`` (used on completion task-closure guards),
+    missing branch/repo paths or git failures return True (fail safe) so the
+    caller refuses to close a task when merge status cannot be verified.
     """
     if not branch:
-        return False
+        return default_on_error
+    target = (target_branch or "main").strip() or "main"
     try:
         import subprocess as _subprocess
         from config import PROJECT_ROOT as _PR
+
+        cwd = str(repo_root) if repo_root else str(_PR)
+        if not os.path.isdir(cwd):
+            return default_on_error
         result = _subprocess.run(
-            ["git", "log", f"main..{branch}", "--oneline"],
-            capture_output=True, text=True, timeout=5, cwd=str(_PR),
+            ["git", "rev-list", "--count", f"{target}..{branch}"],
+            capture_output=True, text=True, timeout=5, cwd=cwd,
         )
-        return bool(result.stdout.strip())
+        if isinstance(result.returncode, int) and result.returncode != 0:
+            return default_on_error
+        out = (result.stdout or "").strip()
+        if not out:
+            return False
+        try:
+            return int(out) > 0
+        except ValueError:
+            return True
     except Exception:
-        return False
+        return default_on_error
 
 
 def _compute_agent_badge(meta: dict) -> Optional[str]:
@@ -1980,7 +2000,14 @@ def _compute_agent_badge(meta: dict) -> Optional[str]:
         return "clean"
 
     # For non-completed terminal states, check if the worktree branch was merged
-    has_commits_ahead = bool(worktree_branch and _worktree_branch_has_commits(worktree_branch))
+    has_commits_ahead = bool(
+        worktree_branch
+        and _worktree_branch_has_commits(
+            worktree_branch,
+            target_branch=str(meta.get("target_branch") or "main"),
+            repo_root=meta.get("repo_path") or None,
+        )
+    )
 
     # salvaged: branch exists, was merged (no longer ahead of main), real transcript
     if worktree_branch and not has_commits_ahead and transcript_bytes > 100:
@@ -2177,12 +2204,12 @@ def _is_scaffold_only_with_dirty_worktree(
 NEAR_NOOP_LINE_THRESHOLD = 50
 
 
-def _compute_worktree_work_size(worktree_path: str) -> dict:
-    """Measure the committed work magnitude of a worktree vs ``main``.
+def _compute_worktree_work_size(worktree_path: str, target_branch: str = "main") -> dict:
+    """Measure the committed work magnitude of a worktree vs ``target_branch``.
 
     Returns a dict with integer keys ``commits``, ``insertions``,
     ``deletions``, ``files_changed``. All zero when the path is missing,
-    not a git repo, or has no commits ahead of main. Best-effort: any git
+    not a git repo, or has no commits ahead of target_branch. Best-effort: any git
     error degrades to zeros so this never raises on the completion path.
 
     Why magnitude and not presence: the prior completion path only checked
@@ -2200,12 +2227,13 @@ def _compute_worktree_work_size(worktree_path: str) -> dict:
     wt = _P(worktree_path)
     if not wt.exists():
         return out
+    target = (target_branch or "main").strip() or "main"
     try:
-        # Commit count ahead of the merge-base with main. rev-list with the
-        # symmetric-difference base keeps the count accurate even when main
+        # Commit count ahead of the merge-base with target_branch. rev-list with the
+        # symmetric-difference base keeps the count accurate even when target_branch
         # has advanced underneath the branch.
         r_base = _sp.run(
-            ["git", "merge-base", "HEAD", "main"],
+            ["git", "merge-base", "HEAD", target],
             cwd=worktree_path, capture_output=True, text=True, timeout=5,
         )
         base = r_base.stdout.strip() if r_base.returncode == 0 else ""
@@ -2291,7 +2319,10 @@ def _attach_near_noop_signal(name: str, meta: dict) -> None:
         wt_path = meta.get("worktree_path")
         if not wt_path:
             return
-        ws = _compute_worktree_work_size(wt_path)
+        ws = _compute_worktree_work_size(
+            wt_path,
+            target_branch=str(meta.get("target_branch") or "main"),
+        )
         flagged, reason = _classify_near_noop(ws, summary=meta.get("summary") or "")
         meta["work_size"] = ws
         meta["near_noop"] = flagged
@@ -3188,7 +3219,11 @@ def _recover_stale_agents():
             if not _keep_alive:
                 _wt_branch = meta.get("worktree_branch")
                 _wt_path = meta.get("worktree_path")
-                if _wt_branch and _worktree_branch_has_commits(_wt_branch):
+                if _wt_branch and _worktree_branch_has_commits(
+                    _wt_branch,
+                    target_branch=str(meta.get("target_branch") or "main"),
+                    repo_root=meta.get("repo_path") or None,
+                ):
                     _keep_alive = True
                 elif _wt_path and _worktree_has_new_work(_wt_path):
                     _keep_alive = True
@@ -9979,10 +10014,33 @@ async def finish_agent(
                 )
         elif _is_worktree_agent and not _rg_enabled:
             from services.spawn_pipeline import _worktree_is_dirty as _wt_is_dirty
-            _wt_path_check = _cn_meta.get("worktree_path") or ""
-            _has_unmerged_commits = (
-                await asyncio.to_thread(_compute_worktree_work_size, _wt_path_check)
-            )["commits"] > 0
+            _wt_path_check = (_cn_meta.get("worktree_path") or "").strip()
+            _wt_branch_check = (_cn_meta.get("worktree_branch") or "").strip()
+            _wt_target_branch = (_cn_meta.get("target_branch") or "main").strip() or "main"
+            _wt_repo_root = (
+                _wt_path_check
+                if (_wt_path_check and os.path.isdir(_wt_path_check))
+                else (_cn_meta.get("repo_path") or None)
+            )
+            if _wt_branch_check:
+                _has_unmerged_commits = await asyncio.to_thread(
+                    _worktree_branch_has_commits,
+                    _wt_branch_check,
+                    _wt_target_branch,
+                    _wt_repo_root,
+                    default_on_error=True,
+                )
+            elif _wt_path_check and os.path.isdir(_wt_path_check):
+                _has_unmerged_commits = await asyncio.to_thread(
+                    _worktree_branch_has_commits,
+                    "HEAD",
+                    _wt_target_branch,
+                    _wt_path_check,
+                    default_on_error=True,
+                )
+            else:
+                # Missing worktree and branch cannot be verified; fail safe.
+                _has_unmerged_commits = True
             _has_dirty_wt = bool(
                 _wt_path_check
                 and os.path.isdir(_wt_path_check)
@@ -10539,7 +10597,11 @@ async def cancel_agent(
             from config import PROJECT_ROOT
             _t_path = get_transcripts_dir(PROJECT_ROOT) / f"{name}.md"
             _wt_branch = meta.get("worktree_branch") or ""
-            if not _transcript_has_real_content(_t_path) and not _worktree_branch_has_commits(_wt_branch):
+            if not _transcript_has_real_content(_t_path) and not _worktree_branch_has_commits(
+                _wt_branch,
+                target_branch=str(meta.get("target_branch") or "main"),
+                repo_root=meta.get("repo_path") or None,
+            ):
                 if _re.match(r"^plan-\d+$", name):
                     _t_path.unlink(missing_ok=True)
                 else:
@@ -10679,8 +10741,14 @@ async def cancel_all_agents():
                 if _terminated_without_work(meta_row):
                     _t_path = get_transcripts_dir(PROJECT_ROOT) / f"{name}.md"
                     _wt_branch = meta_row.get("worktree_branch") or ""
-                    if (not _transcript_has_real_content(_t_path)
-                            and not _worktree_branch_has_commits(_wt_branch)):
+                    if (
+                        not _transcript_has_real_content(_t_path)
+                        and not _worktree_branch_has_commits(
+                            _wt_branch,
+                            target_branch=str(meta_row.get("target_branch") or "main"),
+                            repo_root=meta_row.get("repo_path") or None,
+                        )
+                    ):
                         _write_terminated_banner(_t_path, name, "bulk cancel")
         except Exception:
             pass

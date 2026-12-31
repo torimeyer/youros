@@ -868,3 +868,97 @@ async def test_auto_merge_uses_recorded_repo_and_refuses_mismatched_target_branc
             mock_ostk.close_task.assert_awaited_once_with("→8805", closed_reason="completed")
     finally:
         agents_mod.agent_metadata.pop(name, None)
+
+
+@pytest.mark.asyncio
+async def test_finish_agent_fails_safe_on_missing_worktree_and_respects_target_branch(tmp_path):
+    """BLOCKER 2: Completion refuses to close tasks when worktree is missing/unverifiable or ahead of target_branch."""
+    import subprocess
+    import routers.agents as agents_mod
+    from services.spawn_pipeline import provision_agent_worktree
+
+    def _git(cwd, *args):
+        res = subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    # 1. Direct unit checks on _worktree_branch_has_commits fail-safe & target_branch.
+    missing_dir = tmp_path / "does-not-exist"
+    assert agents_mod._worktree_branch_has_commits(
+        "agent/x", target_branch="release/v2", repo_root=missing_dir, default_on_error=False
+    ) is False
+    assert agents_mod._worktree_branch_has_commits(
+        "agent/x", target_branch="release/v2", repo_root=missing_dir, default_on_error=True
+    ) is True
+    assert agents_mod._worktree_branch_has_commits(
+        "", target_branch="release/v2", repo_root=tmp_path, default_on_error=True
+    ) is True
+
+    # 2. Repo whose default branch is release/v2 (no "main" branch at all).
+    repo = tmp_path / "non_main_repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "release/v2")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    (repo / "base.txt").write_text("v2\n")
+    _git(repo, "add", "base.txt")
+    _git(repo, "commit", "-m", "base on release/v2")
+
+    lease = provision_agent_worktree(repo, "rel-worker")
+    (lease.worktree_path / "work.txt").write_text("unmerged work\n")
+    _git(lease.worktree_path, "add", "work.txt")
+    _git(lease.worktree_path, "commit", "-m", "feat: unmerged on release/v2")
+
+    assert agents_mod._worktree_branch_has_commits(
+        lease.branch_name, target_branch="release/v2", repo_root=repo, default_on_error=True
+    ) is True
+
+    mock_ostk = MagicMock()
+    mock_ostk.close_task = AsyncMock()
+
+    # Case A: Unmerged commit ahead of non-main target_branch -> must NOT close task.
+    name_unmerged = "rel-worker-unmerged"
+    agents_mod.agent_metadata[name_unmerged] = {
+        "status": "running",
+        "spawned_at": "2026-05-06T00:00:00+00:00",
+        "source": "claude-code",
+        "isolation": "worktree",
+        "repo_path": str(repo),
+        "worktree_path": str(lease.worktree_path),
+        "worktree_branch": lease.branch_name,
+        "target_branch": "release/v2",
+        "needle_id": "8806",
+    }
+
+    # Case B: Worktree and repo paths missing -> git cannot verify -> must NOT close task.
+    name_missing = "rel-worker-missing"
+    agents_mod.agent_metadata[name_missing] = {
+        "status": "running",
+        "spawned_at": "2026-05-06T00:00:00+00:00",
+        "source": "claude-code",
+        "isolation": "worktree",
+        "repo_path": str(missing_dir),
+        "worktree_path": str(tmp_path / "vanished-wt"),
+        "worktree_branch": "agent/vanished",
+        "target_branch": "release/v2",
+        "needle_id": "8807",
+    }
+
+    try:
+        with patch.object(agents_mod, "ostk", mock_ostk), \
+             patch.object(agents_mod, "_save_agent_state_async", new=AsyncMock()), \
+             patch.object(agents_mod, "_emit_audit_event"), \
+             patch.object(agents_mod, "_fire_unlock_worktree"), \
+             patch("services.settings_store.is_review_gate_enabled", return_value=False), \
+             patch("routers.specs.close_spec_builder_task", new=AsyncMock()):
+            await agents_mod.finish_agent(name_unmerged, status="completed", save_output=False, notify=False)
+            await agents_mod.finish_agent(name_missing, status="completed", save_output=False, notify=False)
+
+        mock_ostk.close_task.assert_not_awaited()
+    finally:
+        agents_mod.agent_metadata.pop(name_unmerged, None)
+        agents_mod.agent_metadata.pop(name_missing, None)
