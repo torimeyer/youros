@@ -9,15 +9,18 @@ from pydantic import BaseModel
 from services import recent_deletes
 from services.automation_templates import BUILTIN_AUTOMATION_TEMPLATES
 from services.workflows import (
+    WorkflowBusyError,
     WorkflowPlanError,
     check_steps,
+    claim_run,
     create_workflow,
     delete_workflow,
     get_workflow_runs,
     get_workflow_status,
     list_workflows,
-    normalise_steps,
     run_workflow,
+    save_template,
+    update_definition,
 )
 
 router = APIRouter(tags=["workflows"])
@@ -75,8 +78,11 @@ async def create_new_workflow(body: WorkflowCreate) -> dict[str, Any]:
 
 
 @router.post("/workflows/{workflow_id}/run")
-async def start_workflow(workflow_id: str) -> dict[str, Any]:
-    """Start executing a workflow.
+async def start_workflow(workflow_id: str, start_again: bool = False) -> dict[str, Any]:
+    """Start executing a workflow, unless it is already running (409).
+
+    ``start_again`` is a person saying to go ahead when yourOS cannot tell how
+    the last run ended. It never overrides a run that is still working.
 
     Steps run in parallel when they have no dependencies. Steps with
     dependencies wait for those to finish first. This endpoint fires
@@ -88,102 +94,60 @@ async def start_workflow(workflow_id: str) -> dict[str, Any]:
     can kick it off without manually opening the builder first.
     """
     wf = get_workflow_status(workflow_id)
-    # Built-in templates always re-materialise on /run so any updates to
-    # the template definition (model, per-step deadline, etc.) land on
-    # the next launch instead of being pinned to whatever the template
-    # looked like the very first time the user ever ran it.
-    # User-saved workflows (no built-in match) keep their persisted shape.
-    if wf is None or _is_builtin_template(workflow_id):
-        materialised_id = _materialise_template_if_match(workflow_id)
-        if materialised_id is None:
-            if wf is None:
-                raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
-        else:
-            workflow_id = materialised_id
-            wf = get_workflow_status(workflow_id)
-
+    template = _builtin_template(workflow_id)
+    if wf is None and template is None:
+        raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
+    if template is not None:
+        workflow_id = template["id"]
     try:
+        start = claim_run(workflow_id, start_again=start_again)
+    except WorkflowBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    try:
+        # Built-in templates are saved again on every run, so any updates to
+        # the template (model, prompts) land on the next launch. Workflows a
+        # person saved keep their own shape.
+        if template is not None:
+            _save_builtin(template)
+            wf = get_workflow_status(workflow_id)
         check_steps(wf["steps"])
     except WorkflowPlanError as exc:
+        start.finish()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except BaseException:
+        start.finish()
+        raise
 
     # Track the background task so it is never garbage-collected mid-run.
-    task = asyncio.create_task(run_workflow(workflow_id))
+    task = asyncio.create_task(run_workflow(workflow_id, start))
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_BACKGROUND_TASKS.discard)
 
     return {"result": f"Workflow '{workflow_id}' started", "workflow": wf}
 
 
-def _is_builtin_template(workflow_id: str) -> bool:
-    """Return True when workflow_id matches a built-in template id or alias.
-
-    Cheap probe used by start_workflow to decide whether to overwrite a
-    stale persisted copy with the current template definition. Same id
-    candidate set as ``_materialise_template_if_match`` so behaviour
-    stays in sync.
-    """
-    short = workflow_id
-    if short.startswith("builtin-"):
-        short = short[len("builtin-"):]
-    candidates = {workflow_id, f"builtin-{short}", short}
-    return any(t["id"] in candidates for t in BUILTIN_AUTOMATION_TEMPLATES)
+def _builtin_template(workflow_id: str) -> Optional[dict[str, Any]]:
+    """The built-in automation with this id, with or without ``builtin-``."""
+    wanted = {workflow_id, f"builtin-{workflow_id.removeprefix('builtin-')}"}
+    return next((t for t in BUILTIN_AUTOMATION_TEMPLATES if t["id"] in wanted), None)
 
 
-def _materialise_template_if_match(workflow_id: str) -> Optional[str]:
-    """If workflow_id matches a built-in template, save it as a runnable workflow.
-
-    Accepts both the full template id (``builtin-weekly-review``) and the short
-    alias without the ``builtin-`` prefix (``weekly-review``). Returns the
-    saved workflow id, or None if nothing matched.
-    """
-    short = workflow_id
-    if short.startswith("builtin-"):
-        short = short[len("builtin-"):]
-    candidates = {workflow_id, f"builtin-{short}", short}
-
-    template = next(
-        (t for t in BUILTIN_AUTOMATION_TEMPLATES if t["id"] in candidates),
-        None,
-    )
-    if template is None:
-        return None
-
-    # Convert template steps into the workflow step shape, with stable ids and
-    # agent_names derived from the step name so the run is human-readable on
-    # the Agents page.
-    from services.workflows import _load, _save, STEP_PENDING, WF_PENDING
-    from datetime import datetime, timezone
+def _save_builtin(template: dict[str, Any]) -> None:
+    """Save a built-in automation as a runnable workflow, steps in order."""
 
     def _slug(text: str) -> str:
         return "".join(ch.lower() if ch.isalnum() else "-" for ch in text).strip("-") or "step"
 
-    normalised_steps = []
-    for i, step in enumerate(template["steps"]):
-        normalised_steps.append({
+    save_template(template["id"], template["name"], [
+        {
+            **step,
             "id": f"step-{i + 1}",
+            # Named after the step so a run is readable on the Agents page.
             "agent_name": _slug(step["name"]),
-            "prompt": step["prompt"],
-            # Let the template pick its own model. Default to Sonnet when
-            # unset so materialised workflow steps run real LLM work.
-            "model": step.get("model", "sonnet"),
-            "budget": step.get("budget", 2.0),
             "depends_on": [f"step-{i}"] if i > 0 else [],
-            "status": STEP_PENDING,
-        })
-
-    saved_id = template["id"]
-    data = _load()
-    data[saved_id] = {
-        "id": saved_id,
-        "name": template["name"],
-        "steps": normalised_steps,
-        "status": WF_PENDING,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "completed_at": None,
-    }
-    _save(data)
-    return saved_id
+        }
+        for i, step in enumerate(template["steps"])
+    ])
 
 
 @router.get("/workflows/{workflow_id}/status")
@@ -211,36 +175,24 @@ async def workflow_runs(workflow_id: str) -> dict[str, Any]:
 @router.put("/workflows/{workflow_id}")
 async def update_workflow(workflow_id: str, body: WorkflowCreate) -> dict[str, Any]:
     """Replace an existing workflow's name and steps."""
-    from services.workflows import get_workflow, _load, _save
-
-    existing = get_workflow(workflow_id)
-    if existing is None:
-        raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
-
-    from services.workflows import WF_PENDING
-
-    normalised_steps = normalise_steps([s.model_dump() for s in body.steps])
     try:
-        check_steps(normalised_steps)
+        wf = update_definition(workflow_id, body.name, [s.model_dump() for s in body.steps])
     except WorkflowPlanError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    data = _load()
-    data[workflow_id] = {
-        **existing,
-        "name": body.name,
-        "steps": normalised_steps,
-        "status": WF_PENDING,
-        "completed_at": None,
-    }
-    _save(data)
-    return {"workflow": data[workflow_id]}
+    except WorkflowBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if wf is None:
+        raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
+    return {"workflow": wf}
 
 
 @router.delete("/workflows/{workflow_id}")
 async def delete_one_workflow(workflow_id: str) -> dict[str, Any]:
     """Delete a workflow by ID."""
-    deleted = delete_workflow(workflow_id)
+    try:
+        deleted = delete_workflow(workflow_id)
+    except WorkflowBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
     recent_deletes.record_id(f"workflow:{workflow_id}")

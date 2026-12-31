@@ -11,10 +11,13 @@ Covers:
 """
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 
 @pytest.mark.asyncio
@@ -4476,3 +4479,141 @@ async def test_patch_spec_status_enforces_review_gate_on_complete(
     assert "status: complete" in spec_file.read_text()
 
 
+
+
+# ---------------------------------------------------------------------------
+# Work starts once
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def slow_build(tmp_path, monkeypatch):
+    """A plan with no tasks yet, where making tasks and starting agents take time."""
+    from services import ostk as ostk_module
+    from routers import specs as specs_router
+    import routers.agents as agents_router
+
+    (tmp_path / "docs" / "spec").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ostk_module.ostk, "cwd", str(tmp_path))
+    monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(agents_router, "agent_metadata", {})
+    seen = {"tasks": 0, "started": [], "ticks": 0, "raise": None, "tmp": tmp_path}
+
+    async def add_task(**kwargs):
+        seen["tasks"] += 1
+        number = 900 + seen["tasks"]
+        await asyncio.sleep(0.03)
+        return f"\u2192{number}"
+
+    async def spawn(body):
+        seen["started"].append(body.name)
+        await asyncio.sleep(0.03)
+        if seen["raise"]:
+            raise seen["raise"]
+        agents_router.agent_metadata[body.name] = {
+            "status": "running", "spawned_at": datetime.now(timezone.utc).isoformat(),
+        }
+        return {}
+
+    monkeypatch.setattr(ostk_module.ostk, "spec_build", AsyncMock(return_value={"agents": []}))
+    monkeypatch.setattr(ostk_module.ostk, "doc_decompose", AsyncMock())
+    monkeypatch.setattr(ostk_module.ostk, "add_task", add_task)
+    monkeypatch.setattr(agents_router, "spawn_agent", spawn)
+    monkeypatch.setattr(specs_router, "_task_assignments", {})
+
+    def plan(front=""):
+        (tmp_path / "docs" / "spec" / "once.md").write_text(
+            f"---\ntitle: P\nstatus: spec\ntype: engineering\n{front}---\n\n- [ ] One\n"
+        )
+
+    def finish(status="completed"):
+        for meta in agents_router.agent_metadata.values():
+            meta["status"] = status
+
+    plan()
+    seen.update(plan=plan, finish=finish, metadata=agents_router.agent_metadata)
+    return seen
+
+
+ONCE = "/api/specs/docs/spec/once.md/build"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("front", ["", "produces: document\n"])
+async def test_two_builds_at_once_start_the_work_once(client, slow_build, front):
+    slow_build["plan"](front)
+
+    async def heartbeat():
+        while True:
+            await asyncio.sleep(0.005)
+            slow_build["ticks"] += 1
+
+    pulse = asyncio.create_task(heartbeat())
+    first, second = await asyncio.wait_for(
+        asyncio.gather(client.post(ONCE), client.post(ONCE)), timeout=10
+    )
+    pulse.cancel()
+
+    assert len(slow_build["started"]) == 1
+    assert slow_build["tasks"] == (0 if front else 1)
+    assert slow_build["ticks"] > 2, "the app stopped answering while a build was starting"
+    answers = sorted([first.json(), second.json()], key=lambda r: bool(r.get("already_building")))
+    assert answers[0]["agents"] == slow_build["started"]
+    assert answers[1]["already_building"] is True
+
+
+@pytest.mark.asyncio
+async def test_build_again_is_allowed_once_the_first_has_ended(client, slow_build):
+    await client.post(ONCE)
+    busy = (await client.post(ONCE)).json()
+    assert busy["already_building"] is True and busy["agents"] == slow_build["started"]
+    slow_build["finish"]()
+    again = (await client.post(ONCE)).json()
+    assert not again.get("already_building") and len(slow_build["started"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_request_gets_the_first_answer_even_after_the_build_ended(client, slow_build):
+    first = (await client.post(f"{ONCE}?request_id=press-1")).json()
+    slow_build["finish"]()
+    replay = (await client.post(f"{ONCE}?request_id=press-1")).json()
+    assert replay == first and len(slow_build["started"]) == 1
+    await client.post(f"{ONCE}?request_id=press-2")
+    assert len(slow_build["started"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_refused_start_can_be_tried_again(client, slow_build):
+    slow_build["raise"] = HTTPException(status_code=400, detail="no")
+    assert "Could not spawn" in (await client.post(ONCE)).json()["message"]
+    slow_build["raise"] = None
+    assert (await client.post(ONCE)).json()["agents"]
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_timed_out_is_never_repeated_without_asking(client, slow_build):
+    slow_build["raise"] = TimeoutError("no answer")
+    await client.post(ONCE)
+    slow_build["raise"] = None
+    asked = (await client.post(ONCE)).json()
+    assert asked["needs_check"] is True and asked["agents"] == []
+    assert "Agents" in asked["message"]
+    assert len(slow_build["started"]) == 1
+    assert (await client.post(f"{ONCE}?start_again=true")).json()["agents"]
+    assert len(slow_build["started"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_damaged_start_records_stop_new_builds_until_a_person_decides(client, slow_build):
+    from services import damaged_files, start_records
+
+    start_records.path().parent.mkdir(parents=True, exist_ok=True)
+    start_records.path().write_text("{broken")
+    for _ in range(2):
+        with pytest.raises(damaged_files.DamagedFileError):
+            from routers.specs import build_spec
+            await build_spec("docs/spec/once.md")
+    assert slow_build["started"] == [] and slow_build["tasks"] == 0
+    assert damaged_files.start_fresh("start_records.json")
+    assert (await client.post(ONCE)).json()["agents"]

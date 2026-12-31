@@ -9,13 +9,16 @@ Data is stored in ~/.youros/workflows.json, never in the repo.
 from __future__ import annotations
 
 import asyncio
-import json
+import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Iterator, Optional
 
-from services.atomic_io import atomic_write_json
+from services import start_records
+from services.atomic_io import atomic_write_json, exclusive_file_lock
+from services.damaged_files import load_json
 from services.workflow_events import bus as _wf_bus
 from services.youros_paths import youros_home
 
@@ -43,46 +46,35 @@ WF_INTERRUPTED = "interrupted"
 # ---------------------------------------------------------------------------
 
 
-# Process-wide lock for the workflows.json file. Two concurrent
-# ``run_workflow`` coroutines used to race on the load-modify-save
-# sequence: each loaded the full dict, mutated their own entry, and
-# saved the whole dict back. With no lock, the second writer would
-# overwrite the first writer's progress (e.g. the Daily Standup ending
-# would silently revert the Weekly Review status to "running" and the
-# weekly workflow would never reach a terminal state). Serialising
-# every load-modify-save through this lock keeps the file consistent
-# without forcing every per-workflow operation through one queue (the
-# lock is only held for the brief window of the actual mutation).
-_WORKFLOWS_LOCK = asyncio.Lock()
+# Every change is one short read, change and save under this lock, so two
+# changes at once both survive. The file lock covers a second copy of yourOS
+# during an update. Never ``await`` while holding it.
+_LOCK = threading.RLock()
 
 
 def _load() -> dict[str, Any]:
-    MYOS_DIR.mkdir(parents=True, exist_ok=True)
-    if not WORKFLOWS_FILE.exists():
-        return {}
-    try:
-        return json.loads(WORKFLOWS_FILE.read_text())
-    except (json.JSONDecodeError, OSError):
-        return {}
+    """Read every workflow. Raises DamagedFileError rather than losing them."""
+    return load_json(WORKFLOWS_FILE, {})
 
 
 def _save(data: dict[str, Any]) -> None:
     atomic_write_json(WORKFLOWS_FILE, data)
 
 
-async def _persist_workflow(workflow_id: str, wf: dict[str, Any]) -> None:
-    """Atomically merge a single workflow back into workflows.json.
-
-    Acquires ``_WORKFLOWS_LOCK`` so a concurrent run_workflow on a
-    different workflow cannot trample our entry by re-saving its own
-    stale snapshot. Reads the current on-disk dict, replaces only the
-    matching workflow_id, and writes the result back. Cheap; the lock
-    only spans the load-modify-save burst.
-    """
-    async with _WORKFLOWS_LOCK:
+@contextmanager
+def _changing() -> Iterator[dict[str, Any]]:
+    MYOS_DIR.mkdir(parents=True, exist_ok=True)
+    with _LOCK, exclusive_file_lock(WORKFLOWS_FILE.with_name(f".{WORKFLOWS_FILE.name}.lock")):
         data = _load()
-        data[workflow_id] = wf
+        yield data
         _save(data)
+
+
+async def _persist_workflow(workflow_id: str, wf: dict[str, Any]) -> None:
+    """Save one workflow's progress without touching the others."""
+    with _changing() as data:
+        if workflow_id in data:
+            data[workflow_id] = wf
 
 
 # ---------------------------------------------------------------------------
@@ -92,6 +84,10 @@ async def _persist_workflow(workflow_id: str, wf: dict[str, Any]) -> None:
 
 class WorkflowPlanError(ValueError):
     """The steps can never all run. The message names the ones involved."""
+
+
+class WorkflowBusyError(RuntimeError):
+    """This workflow is running, or nobody can say that its last run ended."""
 
 
 class _OutcomeUnknown(RuntimeError):
@@ -173,10 +169,51 @@ def create_workflow(name: str, steps: list[dict]) -> dict:
         "completed_at": None,
     }
 
-    data = _load()
-    data[wf_id] = workflow
-    _save(data)
+    with _changing() as data:
+        data[wf_id] = workflow
     return workflow
+
+
+def _refuse_if_running(workflow_id: str) -> None:
+    if start_records.is_active(_start_key(workflow_id)):
+        raise WorkflowBusyError("This workflow is running. Wait for it to finish, then try again.")
+
+
+def update_definition(workflow_id: str, name: str, steps: list[dict]) -> Optional[dict]:
+    """Replace a workflow's name and steps. None when it does not exist."""
+    if get_workflow(workflow_id) is None:
+        return None
+    steps = normalise_steps(steps)
+    check_steps(steps)
+    _refuse_if_running(workflow_id)
+    with _changing() as data:
+        if workflow_id not in data:
+            return None
+        data[workflow_id] = {
+            **data[workflow_id],
+            "name": name,
+            "steps": steps,
+            "status": WF_PENDING,
+            "completed_at": None,
+        }
+        return data[workflow_id]
+
+
+def save_template(template_id: str, name: str, steps: list[dict]) -> dict:
+    """Save a built-in automation so it can run, keeping its past runs."""
+    steps = normalise_steps(steps)
+    check_steps(steps)
+    with _changing() as data:
+        data[template_id] = {
+            "id": template_id,
+            "name": name,
+            "steps": steps,
+            "status": WF_PENDING,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "completed_at": None,
+            "run_history": data.get(template_id, {}).get("run_history", []),
+        }
+        return data[template_id]
 
 
 def list_workflows() -> list[dict]:
@@ -194,12 +231,9 @@ def get_workflow(workflow_id: str) -> Optional[dict]:
 
 def delete_workflow(workflow_id: str) -> bool:
     """Delete a workflow. Returns True if it existed."""
-    data = _load()
-    if workflow_id not in data:
-        return False
-    del data[workflow_id]
-    _save(data)
-    return True
+    _refuse_if_running(workflow_id)
+    with _changing() as data:
+        return data.pop(workflow_id, None) is not None
 
 
 def get_workflow_status(workflow_id: str) -> Optional[dict]:
@@ -303,7 +337,33 @@ async def _wait_for_agent(name: str, started_at: str) -> None:
         raise RuntimeError(f"The agent ended as {result}.")
 
 
-async def run_workflow(workflow_id: str) -> dict:
+def _start_key(workflow_id: str) -> str:
+    return f"workflow:{workflow_id}"
+
+
+def claim_run(workflow_id: str, *, start_again: bool = False) -> start_records.Start:
+    """Reserve the one run this workflow may have at a time."""
+    claim = start_records.claim(_start_key(workflow_id), start_again=start_again)
+    if claim.start is None:
+        raise WorkflowBusyError(
+            "This workflow is already running."
+            if claim.kind == "active"
+            else "yourOS cannot tell whether the last run is still working. "
+            "Check the Agents tab before starting it again."
+        )
+    return claim.start
+
+
+async def run_workflow(workflow_id: str, start: Optional[start_records.Start] = None) -> dict:
+    """Run a workflow once. Raises WorkflowBusyError while a run is active."""
+    start = start or claim_run(workflow_id)
+    try:
+        return await _run_steps(workflow_id, start)
+    finally:
+        start.finish()
+
+
+async def _run_steps(workflow_id: str, start: start_records.Start) -> dict:
     """Execute a workflow, running steps in dependency order.
 
     Steps with no unresolved deps run in parallel. Steps that depend on
@@ -355,7 +415,6 @@ async def run_workflow(workflow_id: str) -> dict:
         asyncio.create_task(_wf_bus.publish("delta", {"id": workflow_id}))
 
         try:
-            from routers.agents import spawn_agent
             from models.schemas import AgentSpawn
 
             body = AgentSpawn(
@@ -369,7 +428,7 @@ async def run_workflow(workflow_id: str) -> dict:
                 workflow_run_id=workflow_id,
                 source="api",
             )
-            await spawn_agent(body)
+            await start.spawn(body)
             # Starting can add a suffix to the name, so follow the one it got.
             spawned_agent_names.append(body.name)
             await _wait_for_agent(body.name, step["started_at"])

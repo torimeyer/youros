@@ -35,6 +35,7 @@ from services.spec_mutations import (
     read_spec_revision,
     upsert_frontmatter_key,
 )
+from services import start_records
 from services.spec_receipts import (
     compute_delivery_state,
     list_receipts,
@@ -4420,6 +4421,7 @@ async def _build_artifact_agent(
     spec_path: str,
     spec_full_path: "Path",
     template: str,
+    start: start_records.Start,
     model: Optional[str] = None,
 ) -> dict:
     """Spawn one artifact-drafter agent for a non-code spec (→1531).
@@ -4427,7 +4429,6 @@ async def _build_artifact_agent(
     Reads the full spec body, creates a single agent config using the
     given template, and spawns it. Returns the same shape as build_spec.
     """
-    from routers.agents import spawn_agent
     from models.schemas import AgentSpawn
 
     spec_text = spec_full_path.read_text()
@@ -4461,7 +4462,7 @@ async def _build_artifact_agent(
         locks=[f"specs/{spec_path}"],
     )
     try:
-        await spawn_agent(body)
+        await start.spawn(body)
     except HTTPException as exc:
         return {
             "agents": [],
@@ -4672,7 +4673,58 @@ async def _preview_build(spec_path: str, spec_text: str, artifact_template: Opti
 
 
 @router.post("/specs/{spec_path:path}/build")
-async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool = False):
+async def build_spec(
+    spec_path: str,
+    model: Optional[str] = None,
+    preview: bool = False,
+    request_id: Optional[str] = None,
+    start_again: bool = False,
+):
+    """Build a plan, once.
+
+    A second Build while the first is starting or working gets
+    ``already_building`` and starts nothing. ``request_id`` identifies one
+    press, so repeating the request returns the first answer. When yourOS
+    cannot tell how the last start ended it answers ``needs_check``, and only
+    ``start_again`` (a person saying so) goes ahead. See services.start_records.
+    """
+    if preview:
+        return await _build_spec(spec_path, model, None)
+
+    _validate_doc_path(spec_path)
+    full = (_effective_repo_root() / os.path.expanduser(spec_path)).resolve()
+    claim = start_records.claim(f"plan:{full}", request_id=request_id, start_again=start_again)
+    if claim.kind == "repeat":
+        return claim.answer
+    if claim.kind == "active":
+        return {
+            "agents": claim.agents,
+            "already_building": True,
+            "has_unchecked_acs": True,
+            "message": "This plan is already being built. Watch the Agents tab.",
+        }
+    if claim.kind == "unclear":
+        who = f" ({', '.join(claim.agents)})" if claim.agents else ""
+        return {
+            "agents": [],
+            "needs_check": True,
+            "has_unchecked_acs": True,
+            "message": (
+                f"yourOS cannot tell whether the last build{who} is still working. "
+                "Check the Agents tab before starting it again."
+            ),
+        }
+    answer = None
+    try:
+        answer = await _build_spec(spec_path, model, claim.start)
+        return answer
+    finally:
+        claim.start.finish(answer)
+
+
+async def _build_spec(
+    spec_path: str, model: Optional[str], start: Optional[start_records.Start]
+) -> dict:
     """One-click build: decompose if needed, then spawn a builder per open task.
 
     Loads open tasks from the spec's front matter, asks ostk for the
@@ -4691,6 +4743,7 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
     Returns ``{"agents": [names...], "message": "...",
     "has_unchecked_acs": bool}``.
     """
+    preview = start is None  # Nothing starts or changes without a start record.
     _validate_doc_path(spec_path)
     if model is not None and model not in _VALID_BUILD_MODELS:
         raise HTTPException(
@@ -4731,7 +4784,7 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
     if artifact_template:
         if preview:
             return await _preview_build(spec_path, spec_text, artifact_template)
-        return await _build_artifact_agent(spec_path, spec_full_path, artifact_template, model)
+        return await _build_artifact_agent(spec_path, spec_full_path, artifact_template, start, model)
     # Scale to size (phase 5): a spec type with no "build" phase (e.g. a vision
     # or roadmap) is a planning doc, not something to spawn builders for.
     from services.spec_types import get_spec_type
@@ -4824,7 +4877,6 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
         logger.exception("build_spec: failed to record build claim for %s", spec_path)
 
     import asyncio as _asyncio
-    from routers.agents import spawn_agent
     from models.schemas import AgentSpawn
 
     async def _spawn_one(cfg: dict) -> tuple[str, Optional[str]]:
@@ -4920,7 +4972,7 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
             _spec_task_origin[norm_tid] = spec_path
             _save_assignments()
         try:
-            await spawn_agent(body)
+            await start.spawn(body)
             return (name, None)
         except HTTPException as e:
             if norm_tid:

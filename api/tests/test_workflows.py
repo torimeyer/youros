@@ -19,7 +19,8 @@ def tmp_workflows_file(tmp_path):
     """Patch WORKFLOWS_FILE to a temp location so tests don't touch ~/.youros."""
     wf_file = tmp_path / "workflows.json"
     with patch("services.workflows.WORKFLOWS_FILE", wf_file), \
-         patch("services.workflows.MYOS_DIR", tmp_path):
+         patch("services.workflows.MYOS_DIR", tmp_path), \
+         patch.dict("os.environ", {"YOUROS_HOME": str(tmp_path)}):
         yield wf_file
 
 
@@ -27,6 +28,14 @@ def tmp_workflows_file(tmp_path):
 def client(tmp_workflows_file):
     transport = httpx.ASGITransport(app=app)
     return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+
+async def _finish_background_runs():
+    """Wait for runs started through the API."""
+    import asyncio
+    from routers.workflows import _BACKGROUND_TASKS
+
+    await asyncio.gather(*_BACKGROUND_TASKS)
 
 
 # ---------------------------------------------------------------------------
@@ -601,10 +610,7 @@ async def test_weekly_review_workflow_runs_end_to_end(client, tmp_workflows_file
             assert body["workflow"]["id"] == "builtin-weekly-review"
             assert body["workflow"]["name"] == "Weekly review"
 
-            # The async run_workflow task was scheduled. Drive it to
-            # completion synchronously so we can assert end-state.
-            from services.workflows import run_workflow
-            await run_workflow("builtin-weekly-review")
+            await _finish_background_runs()
 
             status_r = await c.get("/api/workflows/builtin-weekly-review/status")
             assert status_r.status_code == 200
@@ -639,8 +645,7 @@ async def test_weekly_review_step_agents_all_resolve(client, tmp_workflows_file)
             assert steps[1]["depends_on"] == ["step-1"]
             assert steps[2]["depends_on"] == ["step-2"]
 
-            from services.workflows import run_workflow
-            await run_workflow("builtin-weekly-review")
+            await _finish_background_runs()
 
             status_r = await c.get("/api/workflows/builtin-weekly-review/status")
             wf = status_r.json()["workflow"]
@@ -794,3 +799,98 @@ async def test_impossible_plan_saved_earlier_is_refused_without_rewriting_it(cli
     assert r.status_code == 422, r.text
     spawn.assert_not_awaited()
     assert tmp_workflows_file.read_bytes() == before
+
+
+# ---------------------------------------------------------------------------
+# One run at a time, and no lost or damaged workflows
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def held_agent():
+    """A fake agent that keeps working until released."""
+    import asyncio
+
+    release = asyncio.Event()
+    started: list[str] = []
+    active: dict = {}
+
+    async def fake_spawn(body):
+        started.append(body.name)
+        active[body.name] = MagicMock(wait=release.wait, returncode=0)
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), patch("routers.agents.active_agents", active):
+        yield started, release
+
+
+@pytest.mark.asyncio
+async def test_a_running_workflow_cannot_be_started_changed_or_deleted(client, tmp_workflows_file, held_agent):
+    import asyncio
+
+    started, release = held_agent
+    async with client as c:
+        wf = (await c.post("/api/workflows", json={"name": "One", "steps": _graph(A="", B="A")})).json()["workflow"]
+        url = f"/api/workflows/{wf['id']}"
+        first, second = await asyncio.gather(c.post(f"{url}/run"), c.post(f"{url}/run"))
+        assert sorted([first.status_code, second.status_code]) == [200, 409]
+        await asyncio.sleep(0.02)
+        assert (await c.put(url, json={"name": "New", "steps": _graph(Z="")})).status_code == 409
+        assert (await c.delete(url)).status_code == 409
+        assert (await c.post(f"{url}/run?start_again=true")).status_code == 409
+        assert started == ["A"]
+
+        release.set()
+        await _finish_background_runs()
+        assert started == ["A", "B"]
+        assert (await c.get(f"{url}/status")).json()["workflow"]["status"] == "done"
+        assert (await c.post(f"{url}/run")).status_code == 200
+        await _finish_background_runs()
+        assert started == ["A", "B", "A", "B"]
+        assert len((await c.get(f"{url}/runs")).json()["runs"]) == 2
+        assert (await c.delete(url)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_template_keeps_its_past_runs(client, tmp_workflows_file, held_agent):
+    _, release = held_agent
+    release.set()
+    async with client as c:
+        for _ in range(2):
+            assert (await c.post("/api/workflows/daily-standup/run")).status_code == 200
+            await _finish_background_runs()
+        assert len((await c.get("/api/workflows/builtin-daily-standup/runs")).json()["runs"]) == 2
+
+
+def test_two_saves_at_once_both_survive(tmp_workflows_file):
+    from concurrent.futures import ThreadPoolExecutor
+    from services.workflows import create_workflow, list_workflows
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda i: create_workflow(f"W{i}", _graph(A="")), range(40)))
+    assert len(list_workflows()) == 40
+
+
+@pytest.mark.asyncio
+async def test_damaged_workflows_are_kept_and_nothing_runs(tmp_workflows_file):
+    from services.damaged_files import DamagedFileError, start_fresh
+    from services.workflows import create_workflow, list_workflows, run_workflow
+
+    tmp_workflows_file.write_text('{"mine": {"id": "mi')
+    for attempt in (list_workflows, lambda: create_workflow("New", _graph(A=""))):
+        with pytest.raises(DamagedFileError):
+            attempt()
+    with patch("routers.agents.spawn_agent", new_callable=AsyncMock) as spawn:
+        with pytest.raises(DamagedFileError):
+            await run_workflow("builtin-daily-standup")
+    spawn.assert_not_awaited()
+    kept = list(tmp_workflows_file.parent.glob("workflows.json.corrupt.*"))
+    assert [k.read_text() for k in kept] == ['{"mine": {"id": "mi']
+
+    from routers.agents import _reconcile_workflow_step_agents, agent_metadata
+    with patch.dict(agent_metadata, {"s": {"status": "running", "workflow_run_id": "mine"}}, clear=True):
+        assert _reconcile_workflow_step_agents() is False
+        assert agent_metadata["s"]["status"] == "running"
+
+    assert start_fresh("workflows.json")
+    assert list_workflows() == []

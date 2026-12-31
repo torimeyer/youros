@@ -3364,6 +3364,7 @@ def _reconcile_workflow_step_agents() -> bool:
     Returns True if any record changed so the caller can persist once.
     """
     try:
+        from services.damaged_files import DamagedFileError
         from services.workflows import get_workflow, WF_DONE, WF_FAILED
     except ImportError:
         return False
@@ -3379,7 +3380,10 @@ def _reconcile_workflow_step_agents() -> bool:
         if not wf_run_id:
             continue
 
-        wf = get_workflow(wf_run_id)
+        try:
+            wf = get_workflow(wf_run_id)
+        except DamagedFileError:
+            return changed  # Cannot tell which runs ended, so leave agents alone.
         # Workflow was deleted entirely: treat as terminal.
         if wf is None:
             is_terminal = True
