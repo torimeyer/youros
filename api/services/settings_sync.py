@@ -124,12 +124,13 @@ def _scrub_fragment(fragment: str) -> tuple[str, bool]:
     if "=" in fragment:
         pairs = parse_qsl(fragment, keep_blank_values=True)
         if pairs:
-            kept = [
-                (k, v)
-                for k, v in pairs
-                if not _is_secret_settings_key(k.lstrip("/"))
-                and not _SENSITIVE_QUERY_PARAM_RE.search(k.lstrip("/"))
-            ]
+            def _is_sensitive_frag_key(raw_k: str) -> bool:
+                parts = [p for p in re.split(r"[/!?:;]+", raw_k) if p]
+                return any(
+                    _is_secret_settings_key(p) or bool(_SENSITIVE_QUERY_PARAM_RE.search(p))
+                    for p in parts
+                )
+            kept = [(k, v) for k, v in pairs if not _is_sensitive_frag_key(k)]
             if len(kept) != len(pairs):
                 cleaned = urlencode(kept, doseq=True)
                 if cleaned and (

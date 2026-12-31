@@ -1445,7 +1445,7 @@ interface QueuedMessage {
   followUpOf?: string
   /** Consented provider/model snapshot preserved while waiting in the queue. */
   targetProvider?: string
-  targetModel?: string
+  targetModel?: string | null
   effectiveSideBySide?: boolean
 }
 
@@ -1684,7 +1684,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         }
         providers: AiConsentProviderInfo[]
         targetProvider: string
-        targetModel?: string
+        targetModel?: string | null
         effectiveSideBySide: boolean
         fromComposer?: boolean
         fromQueue?: boolean
@@ -1694,7 +1694,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         gifUrl: string
         providers: AiConsentProviderInfo[]
         targetProvider: string
-        targetModel?: string
+        targetModel?: string | null
         effectiveSideBySide: boolean
       }
     | null
@@ -2169,7 +2169,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         fromComposer?: boolean
         fromQueue?: boolean
         targetProvider?: string
-        targetModel?: string
+        targetModel?: string | null
         effectiveSideBySide?: boolean
         queued?: QueuedMessage
         note?: string
@@ -5714,7 +5714,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       fromComposer?: boolean
       fromQueue?: boolean
       targetProvider?: string
-      targetModel?: string
+      targetModel?: string | null
       effectiveSideBySide?: boolean
       queued?: QueuedMessage
       note?: string
@@ -5770,7 +5770,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     ).toLowerCase()
     const previewTargetModel =
       !effectiveSideBySidePreview && isPickerProvider(previewTargetProvider)
-        ? (options?.targetModel ?? (selectedModels[previewTargetProvider] || undefined))
+        ? (options?.targetModel !== undefined
+            ? (options.targetModel || undefined)
+            : (selectedModels[previewTargetProvider] || undefined))
         : undefined
 
     // Apple Guideline 5.1.2: before sending the first chat message to a given
@@ -5822,7 +5824,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       const queue = (turnQueuesRef.current[activeTabId] ??= [])
       const snapshotFields = {
         targetProvider: resolvedDefaultModel,
-        ...(previewTargetModel !== undefined ? { targetModel: previewTargetModel } : {}),
+        targetModel: previewTargetModel ?? null,
         effectiveSideBySide: effectiveSideBySidePreview,
       }
       const entry = queued
@@ -5901,12 +5903,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     ).toLowerCase()
     const wsModel = `@${targetProviderKey}`
     const activeModelId = !effectiveSideBySide && isPickerProvider(targetProviderKey)
-      ? (options?.targetModel ?? (selectedModels[targetProviderKey] || undefined))
+      ? (options?.targetModel !== undefined
+          ? (options.targetModel || undefined)
+          : (selectedModels[targetProviderKey] || undefined))
       : undefined
     const optimisticProvider = mentionMatch ? detectedModel : targetProviderKey
     const optimisticModelId = !effectiveSideBySide && isPickerProvider(optimisticProvider)
-      ? ((optimisticProvider === targetProviderKey ? options?.targetModel : undefined) ??
-          (selectedModels[optimisticProvider] || undefined))
+      ? (optimisticProvider === targetProviderKey && options?.targetModel !== undefined
+          ? (options.targetModel || undefined)
+          : (selectedModels[optimisticProvider] || undefined))
       : undefined
     const optimisticModelLabel =
       resolveModelDisplayLabel(optimisticProvider, optimisticModelId) ?? undefined
@@ -6299,7 +6304,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     options?: {
       skipConsentCheck?: boolean
       targetProvider?: string
-      targetModel?: string
+      targetModel?: string | null
       effectiveSideBySide?: boolean
     },
   ) => {
@@ -6310,7 +6315,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       options?.effectiveSideBySide !== undefined ? options.effectiveSideBySide : sideBySideEnabled
     const gifProvider = resolvedGifProvider.toLowerCase()
     const gifModelId = !resolvedGifSideBySide && isPickerProvider(gifProvider)
-      ? (options?.targetModel ?? (selectedModels[gifProvider] || undefined))
+      ? (options?.targetModel !== undefined
+          ? (options.targetModel || undefined)
+          : (selectedModels[gifProvider] || undefined))
       : undefined
     if (isNativeIos() && !options?.skipConsentCheck) {
       const targetProviders = resolveAiConsentProviders({
