@@ -336,3 +336,15 @@ class TestBackfillScript:
 
         assert not backfill._needs_id(path), "File with spec_id should not need backfill"
         assert path.read_text() == original_text
+
+
+def test_a_deleted_plans_number_is_not_reused_while_its_progress_remains(tmp_path):
+    """Otherwise the next plan starts life with the old plan's history."""
+    specs, receipts = tmp_path / "specs", tmp_path / "receipts"
+    specs.mkdir()
+    receipts.mkdir()
+    (specs / "one.md").write_text("---\nspec_id: S002\n---\n")
+    (receipts / "S007.json").write_text("{}")
+    (receipts / "S008.json.corrupt.1").write_text("{")
+    assert OstkService._next_spec_id([specs], receipts) == "S009"
+    assert OstkService._next_spec_id([specs], tmp_path / "missing") == "S003"

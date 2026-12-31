@@ -2093,8 +2093,7 @@ class CompleteVerifiedBody(BaseModel):
 
 
 async def _default_auto_spawn_unblocked(task: dict) -> Optional[str]:
-    """Dispatch a background agent spawn for a newly unblocked task."""
-    import asyncio
+    """Start an agent for a newly unblocked task. None when it did not start."""
     from models.schemas import AgentSpawn
     from routers.agents import spawn_agent
 
@@ -2115,17 +2114,16 @@ async def _default_auto_spawn_unblocked(task: dict) -> Optional[str]:
         task_id=raw_tid,
         needle_id=bare_tid or None,
         isolation="worktree" if _is_rg_en() else "none",
-        locks=["*"],
+        # Reserve this task, the same way a plan build does. ["*"] means
+        # "read only" and is refused for work that edits files.
+        locks=[f"tasks/{bare_tid or raw_tid}"],
     )
-
-    async def _run_spawn() -> None:
-        try:
-            await spawn_agent(spawn_body)
-        except Exception:
-            logger.exception("auto-spawn failed for unblocked task %s", raw_tid)
-
-    asyncio.create_task(_run_spawn())
-    return agent_name
+    try:
+        await spawn_agent(spawn_body)
+    except Exception:
+        logger.exception("auto-spawn failed for unblocked task %s", raw_tid)
+        return None
+    return spawn_body.name
 
 
 # Hookable callback for auto-spawning newly unblocked tasks (task ->3092).

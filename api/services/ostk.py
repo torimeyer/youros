@@ -10,7 +10,9 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
@@ -352,6 +354,29 @@ def is_spec_shaped(text: str) -> bool:
             if key in _SPEC_MARKER_KEYS:
                 found_marker = True
     return False
+
+
+# The project one task change is working in. See ``_in_one_project``.
+_PROJECT_IN_USE: ContextVar[Optional[str]] = ContextVar("ostk_project_in_use", default=None)
+
+
+def _in_one_project(change):
+    """Finish a task change in the project it started in.
+
+    A change waits in line, runs the CLI, then edits the task file. Task numbers
+    repeat across projects, so looking up the active project again halfway
+    could close or delete a different project's task after a switch.
+    """
+
+    @wraps(change)
+    async def bound(self, *args, **kwargs):
+        token = _PROJECT_IN_USE.set(self.cwd)
+        try:
+            return await change(self, *args, **kwargs)
+        finally:
+            _PROJECT_IN_USE.reset(token)
+
+    return bound
 
 
 def get_effective_root() -> Path:
@@ -860,7 +885,7 @@ class OstkService:
 
         explicit = self.__dict__.get("cwd")
         if explicit is None or explicit == str(_config.PROJECT_ROOT):
-            return str(get_effective_root())
+            return _PROJECT_IN_USE.get() or str(get_effective_root())
         return explicit
 
     @cwd.setter
@@ -1300,6 +1325,7 @@ class OstkService:
             **run_kwargs,
         )
 
+    @_in_one_project
     async def close_task(self, task_id: str, closed_reason: Optional[str] = None) -> str:
         """Close a task and optionally tag it with a structured reason.
 
@@ -1604,6 +1630,7 @@ class OstkService:
         invalidate_ttl_cache("list_tasks")
         return True
 
+    @_in_one_project
     async def mutate_task(
         self,
         task_id: str,
@@ -1638,6 +1665,7 @@ class OstkService:
         await self.mutate_task(task_id, _reopen)
         return f"reopened {task_id}"
 
+    @_in_one_project
     async def set_task_in_progress(self, needle_id: str) -> bool:
         """Persist in_progress status for a needle in issues.jsonl.
 
@@ -1695,6 +1723,7 @@ class OstkService:
         """Async wrapper around release_needle_sync, used by tests and async callers."""
         return self.release_needle_sync(needle_id)
 
+    @_in_one_project
     async def delete_task(self, task_id: str) -> str:
         """Permanently remove a task from active and rotated issues.jsonl* files.
 
@@ -3165,7 +3194,7 @@ class OstkService:
                 Path(self.cwd) / "docs" / "spec",
                 USER_SPECS_DIR,
             ]
-            _existing_spec_id = self._next_spec_id(_scan_dirs)
+            _existing_spec_id = self._next_spec_id(_scan_dirs, youros_home() / "spec_receipts")
 
         # Assign a unique journey_id unless the draft already has one.
         # Format: jrn-<8 hex chars> — short enough to display, unique enough for traceability.
@@ -3872,11 +3901,13 @@ class OstkService:
         return norm_id, re.compile(expr, re.MULTILINE | re.IGNORECASE)
 
     @staticmethod
-    def _next_spec_id(scan_dirs: "list[Path]") -> str:
+    def _next_spec_id(scan_dirs: "list[Path]", receipts_dir: Optional[Path] = None) -> str:
         """Return the next sequential spec ID (S001, S002, ...).
 
         Scans all *.md files in scan_dirs and their archive/ subdirectories
         for ``spec_id: SXXX`` frontmatter lines so archived IDs are never reused.
+        A deleted plan leaves its progress in ``receipts_dir``, so those IDs are
+        skipped too. Otherwise a new plan would start with the old one's history.
         """
         _id_re = re.compile(r"^spec_id:\s*S(\d+)", re.MULTILINE | re.IGNORECASE)
         max_num = 0
@@ -3895,6 +3926,9 @@ class OstkService:
                             max_num = max(max_num, int(m.group(1)))
                     except OSError:
                         pass
+        for kept in receipts_dir.glob("S*.json*") if receipts_dir else ():
+            if m := re.match(r"S(\d+)\.json", kept.name):
+                max_num = max(max_num, int(m.group(1)))
         return f"S{max_num + 1:03d}"
 
     @staticmethod

@@ -2324,7 +2324,7 @@ async def create_spec_from_plan(body: SpecFromPlanRequest):
     title = " ".join(title.splitlines()).strip() or fallback_title
 
     identity = _resolve_creation_repo_identity(body.repo_path)
-    new_spec_id = OstkService._next_spec_id(_spec_scan_dirs())
+    new_spec_id = OstkService._next_spec_id(_spec_scan_dirs(), youros_home() / "spec_receipts")
     promoted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     clean_body = _strip_frontmatter(plan_markdown).strip()
@@ -5821,7 +5821,7 @@ async def reconcile_spec_ids():
         if _read_frontmatter_value(text, "spec_id"):
             skipped += 1
             continue
-        new_id = ostk_module.OstkService._next_spec_id([specs_dir])
+        new_id = ostk_module.OstkService._next_spec_id([specs_dir], youros_home() / "spec_receipts")
         new_text = _inject_frontmatter_key(text, "spec_id", new_id)
         if new_text == text:
             continue  # inject failed (malformed frontmatter)

@@ -307,3 +307,52 @@ async def test_specs_and_sessions_route_to_active_repo(client, tmp_path):
         assert sess_resp.status_code == 200
         session_ids = [s["session_id"] for s in sess_resp.json()["sessions"]]
         assert "ext-session-42" in session_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["close", "delete", "reopen"])
+async def test_switching_projects_mid_change_never_touches_the_other_project(tmp_path, monkeypatch, change):
+    """Both projects have a task 12. Only the one we started in may change."""
+    from services import ostk as ostk_module
+    from services.ostk import OstkService
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for repo, status in ((a, "closed" if change == "reopen" else "open"), (b, "closed")):
+        store = repo / ".ostk" / "needles"
+        store.mkdir(parents=True)
+        (store / "issues.jsonl").write_text(
+            json.dumps({"id": "\u219212", "title": repo.name, "status": status}) + "\n"
+        )
+    b_store = b / ".ostk" / "needles" / "issues.jsonl"
+    if change != "reopen":
+        b_store.write_text(json.dumps({"id": "\u219212", "title": "b", "status": "open"}) + "\n")
+    before = b_store.read_text()
+    active = {"repo": a}
+    monkeypatch.setattr(ostk_module, "get_effective_root", lambda: active["repo"])
+    service = OstkService()
+
+    async def switch_while_running(*args, **kwargs):
+        active["repo"] = b
+        return "ok"
+
+    monkeypatch.setattr(service, "_run", switch_while_running)
+    if change == "close":
+        await service.close_task("\u219212", "completed")
+    elif change == "delete":
+        await service.delete_task("\u219212")
+    else:
+        async with ostk_module._get_close_task_lock():  # wait in line, then switch
+            waiting = __import__("asyncio").create_task(service.reopen_task("\u219212"))
+            await __import__("asyncio").sleep(0.01)
+            active["repo"] = b
+        await waiting
+
+    assert b_store.read_text() == before
+    a_rows = [json.loads(r) for r in (a / ".ostk/needles/issues.jsonl").read_text().splitlines() if r]
+    if change == "delete":
+        assert a_rows == []
+    elif change == "close":
+        assert a_rows[0]["closed_reason"] == "completed"
+    else:
+        assert a_rows[0]["status"] == "open"
+    assert service.cwd == str(b)
