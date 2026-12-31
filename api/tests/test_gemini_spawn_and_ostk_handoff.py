@@ -1063,3 +1063,291 @@ async def test_spec_receipts_empty_tasks_is_not_verified(tmp_path, _isolated_you
     assert data["all_verified"] is False
     assert data["linked_task_count"] == 0
     assert data["missing_tasks_reason"]
+
+
+# ---------------------------------------------------------------------------
+# Codex and Gemini starts reserve files and names the way Claude starts do
+# ---------------------------------------------------------------------------
+
+
+class _Starts:
+    """Start pretend Codex or Gemini agents through the real spawn endpoint."""
+
+    def __init__(self, runtime: str, repo: Path) -> None:
+        self.runtime = runtime
+        self.repo = repo
+        self.procs: list[FakeSubprocess] = []
+        self.gates: list[asyncio.Event] = []
+        self.launch_error: Exception | None = None
+        self.launch_wait: asyncio.Event | None = None
+
+    async def launch(self, *args, **kwargs):
+        if self.launch_wait is not None:
+            await self.launch_wait.wait()
+        if self.launch_error is not None:
+            raise self.launch_error
+        gate = asyncio.Event()
+        # Above any real process number, so it never matches a live program.
+        proc = FakeSubprocess(stdout_lines=[], pid=90_000_000 + len(self.procs), finish_gate=gate)
+        self.gates.append(gate)
+        self.procs.append(proc)
+        return proc
+
+    async def start(self, name: str, **fields):
+        import routers.agents as agents_mod
+        from models.schemas import AgentSpawn
+
+        fields.setdefault("isolation", "none")
+        return await agents_mod.spawn_agent(AgentSpawn(name=name, prompt="Fix src/a.py", **fields))
+
+    async def refused(self, name: str, **fields) -> dict:
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as err:
+            await self.start(name, **fields)
+        assert err.value.status_code == 409
+        return err.value.detail
+
+    async def finish(self, index: int = -1) -> None:
+        self.gates[index].set()
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    def provider(self):
+        from services.codex_provider import CodexRuntimeProvider
+        from services.gemini_cli_provider import GeminiCliRuntimeProvider
+
+        return CodexRuntimeProvider() if self.runtime == "codex" else GeminiCliRuntimeProvider()
+
+
+def _holders() -> dict[str, str]:
+    from services import spawn_isolation
+
+    return {key: held[0] for key, held in spawn_isolation._spawn_lock_holders.items()}
+
+
+@pytest.fixture(params=["codex", "gemini"])
+def starts(request, tmp_path, monkeypatch):
+    from services import chatgpt_sign_in, codex_provider, gemini_cli_provider, spawn_isolation, spawn_throttle
+
+    repo = tmp_path / "locks_repo"
+    _init_git_repo(repo)
+    made = _Starts(request.param, repo)
+    monkeypatch.setenv("YOUROS_RUNTIME", request.param)
+    monkeypatch.setenv("OSTK_PROJECT_ROOT", str(repo))
+    monkeypatch.setattr(codex_provider, "find_program", lambda: "/fake/codex")
+    monkeypatch.setattr(chatgpt_sign_in, "access_token", AsyncMock(return_value="token"))
+    monkeypatch.setattr(gemini_cli_provider, "_find_gemini_binary", lambda: "/fake/gemini")
+    monkeypatch.setattr(gemini_cli_provider, "_gemini_signed_in", lambda: True)
+    monkeypatch.setattr(spawn_throttle, "acquire_spawn_slot", AsyncMock(return_value=0))
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+    spawn_isolation._reset_spawn_lock_registry_for_tests()
+    with patch("asyncio.create_subprocess_exec", side_effect=made.launch):
+        yield made
+    spawn_isolation._reset_spawn_lock_registry_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_start_is_refused_when_another_agent_holds_the_file(starts):
+    from services.spawn_isolation import acquire_spawn_locks
+
+    acquire_spawn_locks(spawn_id="claude-holder", locks=["src/a.py"])
+    detail = await starts.refused("lock-two", locks=["src/a.py"], isolation="worktree")
+
+    assert detail["error"] == "lock_conflict"
+    assert detail["conflicts"] == [
+        {"requested": "src/a.py", "held_by_spawn": "claude-holder", "held_path": "src/a.py"}
+    ]
+    assert starts.procs == []
+    assert not (starts.repo / ".youros" / "worktrees").exists(), "refused before a worktree is made"
+    assert _holders() == {"src/a.py": "claude-holder"}
+
+
+@pytest.mark.asyncio
+async def test_start_is_refused_when_a_person_holds_the_file(starts, monkeypatch):
+    from services import spawn_isolation
+
+    monkeypatch.setattr(
+        spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[("src/a.py", "tori", "src/a.py")])
+    )
+    detail = await starts.refused("lock-manual", locks=["src/a.py"])
+    assert detail["conflicts"][0]["held_by_spawn"] == "tori"
+    assert starts.procs == [] and _holders() == {}
+
+
+@pytest.mark.asyncio
+async def test_reservation_is_saved_on_the_row_kept_by_the_sweep_and_freed_on_exit(starts):
+    import routers.agents as agents_mod
+
+    await starts.start("lock-one", locks=["src/a.py"])
+    assert _holders() == {"src/a.py": "lock-one"}
+    assert agents_mod.agent_metadata["lock-one"]["locks"] == ["src/a.py"]
+    agents_mod._sweep_stale_locks_once()
+    assert _holders() == {"src/a.py": "lock-one"}
+
+    await starts.finish()
+    assert _holders() == {}
+    await starts.start("lock-next", locks=["src/a.py"])
+    assert _holders() == {"src/a.py": "lock-next"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("locks", [None, [], ["*"]])
+async def test_starts_that_reserve_nothing_keep_working(starts, locks):
+    await starts.start("free-one", locks=locks, isolation="worktree")
+    await starts.start("free-two", locks=locks, isolation="worktree")
+    assert len(starts.procs) == 2 and _holders() == {}
+
+
+@pytest.mark.asyncio
+async def test_failed_start_frees_its_files_and_its_name(starts):
+    starts.launch_error = OSError("could not launch")
+    with pytest.raises(OSError):
+        await starts.start("lock-fail", locks=["src/a.py"])
+    assert _holders() == {}
+
+    starts.launch_error = None
+    await starts.start("lock-fail", locks=["src/a.py"])
+    assert _holders() == {"src/a.py": "lock-fail"}
+
+
+@pytest.mark.asyncio
+async def test_same_name_is_refused_until_its_process_ends(starts):
+    await starts.start("twin", locks=["src/a.py"], isolation="worktree")
+    detail = await starts.refused("twin", locks=["src/b.py"], isolation="worktree")
+    assert detail["error"] == "agent_already_running" and "twin" in detail["message"]
+    assert len(starts.procs) == 1
+    assert _holders() == {"src/a.py": "twin"}, "the refusal must not touch the running agent's files"
+
+    await starts.finish()
+    await starts.start("twin", locks=["src/b.py"], isolation="worktree")
+    assert len(starts.procs) == 2
+
+
+@pytest.mark.asyncio
+async def test_same_name_twice_at_once_starts_one_and_the_sweep_leaves_it_alone(starts):
+    import routers.agents as agents_mod
+
+    starts.launch_wait = asyncio.Event()
+    first = asyncio.create_task(starts.start("double", locks=["src/a.py"]))
+    for _ in range(200):
+        if _holders():
+            break
+        await asyncio.sleep(0.01)
+    # No row exists yet, which the sweep would normally read as "nobody owns this".
+    agents_mod._sweep_stale_locks_once()
+    assert _holders() == {"src/a.py": "double"}
+    detail = await starts.refused("double", locks=["src/a.py"])
+    assert detail["error"] == "agent_already_running"
+    starts.launch_wait.set()
+    await first
+    assert len(starts.procs) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["running", "cancelled"])
+async def test_same_name_is_refused_while_only_its_process_number_is_known(starts, status):
+    """After a restart or a cancel yourOS has no handle, but the program may still run."""
+    import routers.agents as agents_mod
+
+    program = subprocess.Popen(["sleep", "30"])
+    try:
+        agents_mod.agent_metadata["survivor"] = {"status": status, "pid": program.pid}
+        assert (await starts.refused("survivor"))["error"] == "agent_already_running"
+    finally:
+        program.kill()
+        program.wait()
+    await starts.start("survivor")
+    assert len(starts.procs) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_program_that_outlived_a_restart_is_known_by_its_worktree(starts, monkeypatch):
+    import sys
+    import routers.agents as agents_mod
+
+    worktree = str(starts.repo / ".youros" / "worktrees" / "agent-outlived")
+    monkeypatch.setattr(agents_mod, "_is_pid_my_child", lambda pid: False)
+    program = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", worktree])
+    try:
+        agents_mod.agent_metadata["outlived"] = {
+            "status": "abandoned", "pid": program.pid, "worktree_path": worktree
+        }
+        assert (await starts.refused("outlived"))["error"] == "agent_already_running"
+    finally:
+        program.kill()
+        program.wait()
+
+
+@pytest.mark.asyncio
+async def test_a_reused_process_number_does_not_block_a_finished_name(starts):
+    import routers.agents as agents_mod
+
+    # This test run itself is alive and is not one of our agents.
+    agents_mod.agent_metadata["old-run"] = {"status": "completed", "pid": os.getpid(), "worktree_path": "/gone/agent-old-run"}
+    await starts.start("old-run")
+    assert len(starts.procs) == 1
+
+
+@pytest.mark.asyncio
+async def test_old_exit_does_not_free_a_newer_run(starts):
+    import routers.agents as agents_mod
+
+    await starts.start("again", locks=["src/a.py"])
+    newer = FakeSubprocess(stdout_lines=[], pid=90_000_500)
+    agents_mod.active_agents["again"] = newer
+    await starts.finish()
+    assert agents_mod.active_agents["again"] is newer
+    assert _holders() == {"src/a.py": "again"}
+
+
+@pytest.mark.asyncio
+async def test_handoff_reuses_the_worktree_while_its_builder_still_holds_the_files(starts):
+    from services.ostk_handoff import execute_runtime_handoff
+
+    built = await starts.start("builder", locks=["src/a.py"], isolation="worktree")
+    real_run = subprocess.run
+
+    def no_ostk(cmd, *args, **kwargs):
+        if cmd and cmd[0] == "ostk":
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr="")
+        return real_run(cmd, *args, **kwargs)
+
+    with patch("services.ostk_handoff.subprocess.run", side_effect=no_ostk):
+        out = await execute_runtime_handoff(target_runtime=starts.runtime, agent_name="builder")
+    assert out["worktree_path"] == built["worktree_path"]
+    assert len(starts.procs) == 2
+    assert _holders() == {"src/a.py": "builder"}
+
+
+@pytest.mark.asyncio
+async def test_handoff_that_names_files_takes_them_over_from_its_builder_only(starts):
+    from fastapi import HTTPException
+    from services.spawn_isolation import acquire_spawn_locks
+
+    built = await starts.start("builder", locks=["src/a.py"], isolation="worktree")
+
+    async def repair(locks):
+        return await starts.provider().spawn_subagent(
+            SpawnRequest(
+                name="builder-to-repair",
+                prompt="Fix the findings",
+                repo_path=str(starts.repo),
+                extra={
+                    "reuse_worktree_path": built["worktree_path"],
+                    "handed_off_from": "builder",
+                    "locks": locks,
+                },
+            )
+        )
+
+    acquire_spawn_locks(spawn_id="someone-else", locks=["src/b.py"])
+    with pytest.raises(HTTPException) as err:
+        await repair(["src/b.py"])
+    assert err.value.detail["conflicts"][0]["held_by_spawn"] == "someone-else"
+
+    await repair(["src/a.py"])
+    await starts.finish(0)  # the builder ends; the repair keeps the file
+    assert _holders() == {"src/b.py": "someone-else", "src/a.py": "builder-to-repair"}

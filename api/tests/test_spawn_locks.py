@@ -596,3 +596,21 @@ async def test_same_task_lock_prevents_duplicate_spawn(monkeypatch):
         agent_metadata.pop(second_name, None)
         active_agents.pop(second_name, None)
         _reset_registry()
+
+
+@pytest.mark.asyncio
+async def test_recovering_an_agent_that_is_still_working_changes_nothing(client):
+    """The start is refused, so it must not be marked failed or use up a try."""
+    from unittest.mock import AsyncMock, patch
+
+    from fastapi import HTTPException
+    from routers import agents as agents_mod
+
+    row = {"status": "cancelled", "recovery_count": 1, "prompt": "x"}
+    refused = HTTPException(409, {"error": "agent_already_running", "message": "still running"})
+    with patch.dict(agents_mod.agent_metadata, {"busy": row}), \
+         patch("routers.agents.spawn_agent", new=AsyncMock(side_effect=refused)):
+        resp = await client.post("/api/agents/busy/recover")
+        after = agents_mod.agent_metadata["busy"]
+        assert resp.status_code == 409 and "still running" in resp.text
+        assert (after["status"], after["recovery_count"]) == ("cancelled", 1)

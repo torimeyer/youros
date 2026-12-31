@@ -3452,6 +3452,7 @@ def _sweep_stale_locks_once() -> int:
     from services.spawn_isolation import (
         _spawn_lock_holders,
         _spawn_lock_mutex,
+        is_agent_starting,
         release_spawn_locks as _release_spawn_locks,
     )
 
@@ -3462,6 +3463,8 @@ def _sweep_stale_locks_once() -> int:
     released_count = 0
     for key, entry in snapshot:
         spawn_id, raw_glob, acquired_epoch = entry
+        if is_agent_starting(spawn_id):
+            continue  # its row is written once its process exists
         meta = agent_metadata.get(spawn_id)
         status = meta.get("status") if meta else None
 
@@ -7156,10 +7159,9 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     # otherwise picks "worktree" for code-edit verbs, "none" for
     # research-only verbs. See services/spawn_isolation.py.
     from services.spawn_isolation import (
-        acquire_spawn_locks as _acquire_spawn_locks,
         decide_isolation as _decide_isolation,
-        manual_lock_conflicts as _manual_lock_conflicts,
         release_spawn_locks as _release_spawn_locks,
+        reserve_spawn_locks as _reserve_spawn_locks,
         validate_locks_for_spawn as _validate_locks_for_spawn,
     )
     # If the caller named a template, honour the agentfile's ISOLATION
@@ -7260,35 +7262,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     )
     if not _locks_ok:
         raise HTTPException(status_code=400, detail=_locks_err)
-    _lock_contenders = await _manual_lock_conflicts(body.locks)
-    _lock_ok, _acquired_lock_keys = not _lock_contenders, []
-    if _lock_ok:
-        _lock_ok, _acquired_lock_keys, _lock_contenders = _acquire_spawn_locks(
-            spawn_id=body.name,
-            locks=body.locks,
-        )
-    if not _lock_ok:
-        # Surface each contending spawn so the caller can decide whether
-        # to wait, widen their own lock scope, or re-aim at different
-        # files. Plain language: no jargon, names the field, names the
-        # holder.
-        detail = {
-            "error": "lock_conflict",
-            "message": (
-                "Another agent is already holding one of the paths this "
-                "agent asked to edit. Wait for it to finish or retry with "
-                "a different path."
-            ),
-            "conflicts": [
-                {
-                    "requested": requested,
-                    "held_by_spawn": holder_id,
-                    "held_path": holder_raw,
-                }
-                for (requested, holder_id, holder_raw) in _lock_contenders
-            ],
-        }
-        raise HTTPException(status_code=409, detail=detail)
+    await _reserve_spawn_locks(spawn_id=body.name, locks=body.locks)
 
     from config import PROJECT_ROOT
     from services.policy_enforcement import (
@@ -10483,6 +10457,12 @@ async def recover_agent(name: str):
             "spawn_result": result,
         }
     except Exception as e:
+        if isinstance(e, HTTPException) and e.status_code == 409:
+            # Turned down because it, or its files, are still in use. Nothing
+            # was tried, so leave the row as it was and pass the reason on.
+            _set_agent_status(name, status, recovery_count=recovery_count)
+            await _save_agent_state_async()
+            raise
         # Roll back to the terminal state if spawn fails
         _set_agent_status(name, "failed", terminated_at=_now_iso(), terminated_reason=f"Recovery spawn failed: {e}")
         await _save_agent_state_async()

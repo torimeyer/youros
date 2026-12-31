@@ -392,6 +392,7 @@ from services.runtime_provider import (  # noqa: E402
     SpawnResult,
     _BaseRuntimeProvider,
 )
+from services.spawn_isolation import agent_process_ended, guard_agent_start  # noqa: E402
 
 # Gemini CLI streams JSONL events and spawns subagents inside .youros/worktrees/
 # managed by spawn_pipeline (->3095). Plan mode, hooks, and live monitor remain
@@ -414,6 +415,7 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
     _features = _GEMINI_CLI_FEATURES
     display_name = "Gemini"
 
+    @guard_agent_start
     async def spawn_subagent(self, request=None, /, **fields) -> SpawnResult:
         """Spawn a detached Gemini CLI subagent via spawn_pipeline (->3095).
 
@@ -667,6 +669,8 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
             meta_record["needle_id"] = extra["needle_id"]
         if extra.get("handed_off_from"):
             meta_record["handed_off_from"] = extra["handed_off_from"]
+        if extra.get("locks"):
+            meta_record["locks"] = list(extra["locks"])
 
         try:
             import routers.agents as agents_mod
@@ -768,7 +772,7 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
             try:
                 import routers.agents as agents_mod
 
-                agents_mod.active_agents.pop(req.name, None)
+                agent_process_ended(req.name, proc)
                 live_meta = agents_mod.agent_metadata.get(req.name)
                 if live_meta is not None and live_meta.get("status") == "running":
                     extra_done: dict[str, Any] = {

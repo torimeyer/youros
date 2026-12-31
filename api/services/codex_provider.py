@@ -34,6 +34,7 @@ from services.runtime_provider import (
     SpawnResult,
     _BaseRuntimeProvider,
 )
+from services.spawn_isolation import agent_process_ended, guard_agent_start
 from services.youros_paths import agent_desk, youros_home
 
 logger = logging.getLogger("myos.chat.codex")
@@ -794,6 +795,7 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
     _features = _CODEX_FEATURES
     display_name = "Codex"
 
+    @guard_agent_start
     async def spawn_subagent(self, request=None, /, **fields) -> SpawnResult:
         """Spawn a detached Codex CLI subagent via spawn_pipeline.
 
@@ -1023,6 +1025,8 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
             meta_record["needle_id"] = extra["needle_id"]
         if extra.get("handed_off_from"):
             meta_record["handed_off_from"] = extra["handed_off_from"]
+        if extra.get("locks"):
+            meta_record["locks"] = list(extra["locks"])
 
         try:
             import routers.agents as agents_mod
@@ -1101,7 +1105,7 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
             try:
                 import routers.agents as agents_mod
 
-                agents_mod.active_agents.pop(req.name, None)
+                agent_process_ended(req.name, proc)
                 live_meta = agents_mod.agent_metadata.get(req.name)
                 if live_meta is not None and live_meta.get("status") == "running":
                     extra_done: dict[str, Any] = {

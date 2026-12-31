@@ -24,13 +24,16 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import functools
 import logging
 import os
 import re
 import threading
 import time
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple
+from typing import Any, Iterable, List, Optional, Tuple
+
+from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
@@ -372,14 +375,14 @@ def compute_path_conflicts(
 
 
 def _overlapping_holders(
-    paths: Iterable[str], ignore_spawn: Optional[str] = None
+    paths: Iterable[str], ignore_spawns: Tuple[Optional[str], ...] = ()
 ) -> List[Tuple[str, str, str]]:
     """Held spawn locks that overlap ``paths``. Caller holds the mutex."""
     return [
         (str(raw).strip(), spawn_id, held)
         for raw in paths
         for spawn_id, held, _ in _spawn_lock_holders.values()
-        if spawn_id != ignore_spawn and paths_overlap(str(raw or ""), held)
+        if spawn_id not in ignore_spawns and paths_overlap(str(raw or ""), held)
     ]
 
 
@@ -417,6 +420,7 @@ def acquire_spawn_locks(
     *,
     spawn_id: str,
     locks: Optional[Iterable[str]],
+    handed_off_from: Optional[str] = None,
 ) -> Tuple[bool, List[str], List[Tuple[str, str, str]]]:
     """Reserve every glob in ``locks`` for ``spawn_id``.
 
@@ -427,13 +431,16 @@ def acquire_spawn_locks(
     The wildcard glob ``"*"`` is a no-op. Callers pass it to signal a
     read-only spawn and we record nothing for it so two research
     spawns never conflict.
+
+    ``handed_off_from`` names the agent whose work this one continues. Its
+    paths never clash: this agent takes them over.
     """
     acquired: List[str] = []
     locks = list(locks or [])
     if not locks:
         return True, acquired, []
     with _spawn_lock_mutex:
-        contenders = _overlapping_holders(locks, ignore_spawn=spawn_id)
+        contenders = _overlapping_holders(locks, (spawn_id, handed_off_from))
         if contenders:
             return False, [], contenders
         for raw in locks:
@@ -490,6 +497,140 @@ def release_spawn_locks(
         except RuntimeError:
             pass
     return released
+
+
+async def reserve_spawn_locks(
+    *,
+    spawn_id: str,
+    locks: Optional[List[str]],
+    handed_off_from: Optional[str] = None,
+) -> None:
+    """Reserve ``locks`` for ``spawn_id``, or refuse the start with a 409.
+
+    Every runtime goes through here, so they all give the same answer.
+    """
+    contenders = await manual_lock_conflicts(locks)
+    if not contenders:
+        _, _, contenders = acquire_spawn_locks(
+            spawn_id=spawn_id, locks=locks, handed_off_from=handed_off_from
+        )
+    if not contenders:
+        return
+    # Surface each contending spawn so the caller can decide whether to wait,
+    # widen their own lock scope, or re-aim at different files.
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "error": "lock_conflict",
+            "message": (
+                "Another agent is already holding one of the paths this "
+                "agent asked to edit. Wait for it to finish or retry with "
+                "a different path."
+            ),
+            "conflicts": [
+                {
+                    "requested": requested,
+                    "held_by_spawn": holder_id,
+                    "held_path": holder_raw,
+                }
+                for (requested, holder_id, holder_raw) in contenders
+            ],
+        },
+    )
+
+
+# Names being started right now: past the checks below, with no process yet.
+_starting_agents: set[str] = set()
+
+
+def is_agent_starting(name: str) -> bool:
+    return name in _starting_agents
+
+
+def _agent_process_is_live(name: str) -> bool:
+    """Is a process started under exactly this name still running?"""
+    from routers import agents as agents_mod
+    from services.process_control import find_pids_matching
+
+    if agents_mod._proc_handle_is_alive(name):
+        return True
+    # No handle after a restart or a cancel, but the row keeps the number.
+    row = agents_mod.agent_metadata.get(name) or {}
+    try:
+        pid = int(row.get("pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0 or not agents_mod._is_pid_alive(pid):
+        return False
+    if row.get("status") not in agents_mod._TERMINAL_STATUSES:
+        return True
+    # A finished row's number may belong to an unrelated program by now, so
+    # only count it when it is provably this agent.
+    worktree = str(row.get("worktree_path") or "")
+    return agents_mod._is_pid_my_child(pid) or pid in find_pids_matching(worktree)
+
+
+def guard_agent_start(spawn):
+    """Wrap a provider's ``spawn_subagent`` with the name and file checks.
+
+    Refuses a second live agent of the same name, reserves the files named in
+    ``extra["locks"]``, and frees them again when the start fails. Once the
+    process runs, the provider calls ``agent_process_ended`` when it exits.
+    """
+
+    @functools.wraps(spawn)
+    async def guarded(self, request=None, /, **fields):
+        req = self._coerce_request(request, fields)
+        extra = req.extra or {}
+        name = req.name
+        already_running = HTTPException(
+            status_code=409,
+            detail={
+                "error": "agent_already_running",
+                "message": (
+                    f"An agent named '{name}' is already running. Wait for it to "
+                    "finish, stop it, or use a different name."
+                ),
+            },
+        )
+        if name in _starting_agents:
+            raise already_running
+        # Claimed before the first await, so two starts at once cannot both pass.
+        _starting_agents.add(name)
+        try:
+            # A handoff deliberately continues in a worktree that exists.
+            if not extra.get("reuse_worktree_path") and await asyncio.to_thread(
+                _agent_process_is_live, name
+            ):
+                raise already_running
+            try:
+                await reserve_spawn_locks(
+                    spawn_id=name,
+                    locks=extra.get("locks"),
+                    handed_off_from=extra.get("handed_off_from"),
+                )
+                return await spawn(self, req)
+            except BaseException:
+                from routers import agents as agents_mod
+
+                # If the process did start, its files stay reserved.
+                if not agents_mod._proc_handle_is_alive(name):
+                    release_spawn_locks(spawn_id=name)
+                raise
+        finally:
+            _starting_agents.discard(name)
+
+    return guarded
+
+
+def agent_process_ended(name: str, proc: Any) -> None:
+    """Drop ``proc``'s handle and free its files, unless a newer run has the name."""
+    from routers import agents as agents_mod
+
+    if agents_mod.active_agents.get(name) is proc:
+        agents_mod.active_agents.pop(name, None)
+    if name not in agents_mod.active_agents and name not in _starting_agents:
+        release_spawn_locks(spawn_id=name)
 
 
 def _ostk_lock_name(spawn_id: str, key: str) -> str:
