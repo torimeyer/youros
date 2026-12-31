@@ -1,3 +1,4 @@
+import { privacyEpoch, subscribePrivacyEpoch } from '../lib/privacyEpoch'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import ProviderTag from './ProviderTag'
 import { seedPreviewCache } from './ChatWorkspacePane'
@@ -33,7 +34,7 @@ interface CachedArtifacts {
 }
 
 const liveChatPageCache = new Map<string, CachedLiveChat>()
-const inFlightLiveChatLoads = new Map<string, Promise<LiveChatPage>>()
+const inFlightLiveChatLoads = new Map<string, Promise<LiveChatPage | null>>()
 const artifactCache = new Map<string, CachedArtifacts>()
 const inFlightArtifactLoads = new Map<string, Promise<AntigravityArtifact[]>>()
 
@@ -67,6 +68,7 @@ export function clearLiveChatCache(): void {
   artifactCache.clear()
   inFlightArtifactLoads.clear()
 }
+subscribePrivacyEpoch(clearLiveChatCache)
 
 export async function fetchLiveChatMessages(
   source: LiveChat['source'],
@@ -94,15 +96,17 @@ export function prefetchLiveChat(
   }
   const existing = inFlightLiveChatLoads.get(key)
   if (existing) return existing
+  const epoch = privacyEpoch()
   const req = fetchLiveChatMessages(source, id)
     .then((latest) => {
+      if (epoch !== privacyEpoch()) return null
       const current = getCachedLiveChat(source, id)?.page ?? EMPTY
       const merged = mergeNewest(current, latest)
       putCachedLiveChat(source, id, merged)
       return merged
     })
     .finally(() => {
-      inFlightLiveChatLoads.delete(key)
+      if (epoch === privacyEpoch()) inFlightLiveChatLoads.delete(key)
     })
   inFlightLiveChatLoads.set(key, req)
   return req.catch(() => null)
@@ -137,11 +141,13 @@ export async function fetchAntigravityArtifacts(
   if (!sessionId || isDemoMode()) return []
   const existing = inFlightArtifactLoads.get(sessionId)
   if (existing) return existing
+  const epoch = privacyEpoch()
   const req = (async () => {
     try {
       const data = await api.get<{ artifacts?: AntigravityArtifact[] }>(
         `/chat/antigravity-artifacts?session_id=${encodeURIComponent(sessionId)}&include_content=true`,
       )
+      if (epoch !== privacyEpoch()) return []
       const found = Array.isArray(data?.artifacts) ? data.artifacts : []
       seedInlineArtifactPreviews(found)
       artifactCache.delete(sessionId)
@@ -155,7 +161,7 @@ export async function fetchAntigravityArtifacts(
     } catch {
       return []
     } finally {
-      inFlightArtifactLoads.delete(sessionId)
+      if (epoch === privacyEpoch()) inFlightArtifactLoads.delete(sessionId)
     }
   })()
   inFlightArtifactLoads.set(sessionId, req)
@@ -377,6 +383,7 @@ export default function LiveChatView({
   }, [loaded, page.messages])
 
   useEffect(() => {
+    const epoch = privacyEpoch()
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const load = async () => {
@@ -385,7 +392,7 @@ export default function LiveChatView({
           const key = liveChatCacheKey(chat.source, chat.id)
           const pending = inFlightLiveChatLoads.get(key)
           const latest = pending ? await pending : await fetchLiveChatMessages(chat.source, chat.id)
-          if (stopped) return
+          if (stopped || !latest || epoch !== privacyEpoch()) return
           setPage((shown) => {
             const merged = mergeNewest(shown, latest)
             putCachedLiveChat(chat.source, chat.id, merged)
@@ -429,7 +436,9 @@ export default function LiveChatView({
     if (page.earlier === null || loadingEarlier) return
     setLoadingEarlier(true)
     try {
+      const epoch = privacyEpoch()
       const older = await fetchLiveChatMessages(chat.source, chat.id, page.earlier)
+      if (epoch !== privacyEpoch()) return
       heightBeforeEarlier.current = scrollRef.current?.scrollHeight ?? null
       setPage((shown) => prependEarlier(shown, older))
     } catch {

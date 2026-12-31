@@ -1,3 +1,4 @@
+import { privacyEpoch, subscribePrivacyEpoch } from '../lib/privacyEpoch'
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import Icon from './Icon'
 import { api } from '../lib/api'
@@ -80,6 +81,7 @@ export function seedPreviewCache(path: string, data: WorkspaceFilePreview): void
 export function clearPreviewCache(): void {
   sharedPreviewCache.clear()
 }
+subscribePrivacyEpoch(clearPreviewCache)
 
 const EXTENSION_KIND_MAP: Record<string, WorkspaceFileKind> = {
   '.md': 'markdown',
@@ -281,6 +283,7 @@ export function ChatWorkspacePane({
 
   useEffect(() => {
     if (!open || !activeFilePath) return
+    const epoch = privacyEpoch()
     const existing = previewsRef.current[activeFilePath]
     const shared = readSharedPreview(activeFilePath)
 
@@ -307,7 +310,7 @@ export function ChatWorkspacePane({
       api.get<WorkspaceFilePreview>(`/chat/preview?path=${encodeURIComponent(activeFilePath)}`)
     ).then(
       (data) => {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || epoch !== privacyEpoch()) return
         const resolvedData = data ?? {}
         seedPreviewCache(activeFilePath, resolvedData)
         setPreviews((prev) => ({
@@ -316,7 +319,7 @@ export function ChatWorkspacePane({
         }))
       },
       () => {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || epoch !== privacyEpoch()) return
         // If we already have cached content on screen, keep it instead of flashing an error.
         if (shared) return
         setPreviews((prev) => ({
