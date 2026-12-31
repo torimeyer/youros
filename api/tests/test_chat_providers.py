@@ -5115,7 +5115,15 @@ class TestCodexDynamicToolsWiring:
             )
 
         assert out == "done"
-        assert observed["tool_runner"] is execute_tool
+        # Codex expects (text, is_error) back, while execute_tool returns text.
+        assert observed["tool_runner"] is not execute_tool
+        with patch.object(chat_providers, "execute_tool", new=AsyncMock(return_value="On branch main")):
+            assert await observed["tool_runner"]("git_status", {}) == ("On branch main", False)
+        with patch.object(chat_providers, "execute_tool", new=AsyncMock(return_value="Error: no such file")):
+            assert await observed["tool_runner"]("read_file", {}) == ("Error: no such file", True)
+        waiting = "Approval required before writing a file\n[approval_required tool=write_file approval_id=a1]"
+        with patch.object(chat_providers, "execute_tool", new=AsyncMock(return_value=waiting)):
+            assert await observed["tool_runner"]("write_file", {}) == (waiting, False)
         assert observed["parked_tab"] == "tab-codex-1"
         assert observed["exec_provider"] == "codex"
         assert observed["exec_tab"] == "tab-codex-1"

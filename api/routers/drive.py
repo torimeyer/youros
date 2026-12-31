@@ -854,6 +854,58 @@ async def drive_file_thumbnail(file_id: str):
     return {"thumbnailLink": None, "name": meta.get("name", "")}
 
 
+_PLAIN_TEXT = "text/plain; charset=utf-8"
+
+# Uploaded files the browser can show as they are: Drive type -> (cache file
+# ending, type we send). Web pages are sent as plain text: a page served from
+# yourOS's own address could otherwise read chats and start agents.
+_DIRECT_PREVIEW: dict[str, tuple[str, str]] = {
+    "application/pdf": (".pdf", "application/pdf"),
+    "image/png": (".png", "image/png"),
+    "image/jpeg": (".jpg", "image/jpeg"),
+    "image/gif": (".gif", "image/gif"),
+    "image/webp": (".webp", "image/webp"),
+    "image/svg+xml": (".svg", "image/svg+xml"),
+    "text/plain": (".txt", _PLAIN_TEXT),
+    "text/markdown": (".md", "text/markdown; charset=utf-8"),
+    "text/csv": (".csv", "text/csv; charset=utf-8"),
+    "application/json": (".json", "application/json"),
+}
+
+
+def _direct_preview_type(mime: str) -> Optional[tuple[str, str]]:
+    """How to show an uploaded file, or None when it cannot be shown as it is."""
+    if mime.startswith("text/"):
+        return _DIRECT_PREVIEW.get(mime, _DIRECT_PREVIEW["text/plain"])
+    return _DIRECT_PREVIEW.get(mime)
+
+
+def _preview_headers(media_type: str) -> dict[str, str]:
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if media_type == "image/svg+xml":
+        headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return headers
+
+
+def _read_cached_preview(file_id: str) -> Optional[tuple[bytes, str]]:
+    """The newest unexpired saved preview and its type, if there is one."""
+    found: Optional[tuple[float, bytes, str]] = None
+    for ending, media_type in _DIRECT_PREVIEW.values():
+        path = DRIVE_CACHE_DIR / f"{file_id}{ending}"
+        try:
+            saved_at = path.stat().st_mtime
+            if time.time() - saved_at >= _CACHE_TTL_SECONDS or (found and found[0] >= saved_at):
+                continue
+            content = path.read_bytes()
+        except OSError:
+            continue
+        # Older versions saved every type with a .pdf ending.
+        if ending == ".pdf" and not content.startswith(b"%PDF"):
+            continue
+        found = (saved_at, content, media_type)
+    return found[1:] if found else None
+
+
 @router.get("/drive/files/{file_id}/preview")
 async def drive_file_preview(file_id: str):
     """Export a Drive file as PDF and return it.
@@ -866,13 +918,14 @@ async def drive_file_preview(file_id: str):
     if not is_authenticated():
         raise HTTPException(status_code=401, detail="Not connected to Google Drive.")
 
+    import asyncio
+
     # Check disk cache first.
+    cached = await asyncio.to_thread(_read_cached_preview, file_id)
+    if cached is not None:
+        content, media_type = cached
+        return Response(content=content, media_type=media_type, headers=_preview_headers(media_type))
     cache_path = DRIVE_CACHE_DIR / f"{file_id}.pdf"
-    if cache_path.exists():
-        age = time.time() - cache_path.stat().st_mtime
-        if age < _CACHE_TTL_SECONDS:
-            pdf_bytes = cache_path.read_bytes()
-            return Response(content=pdf_bytes, media_type="application/pdf")
 
     # Fetch metadata and, for Google-native files, export as PDF in a single
     # executor call so we reuse the cached service and avoid a second thread-pool
@@ -903,25 +956,10 @@ async def drive_file_preview(file_id: str):
     # Only download if Drive reports a non-zero size.
     size = int(meta.get("size", 0))
     if size > 0:
-        # Files we can serve directly to the browser.
-        direct_serve = {
-            "application/pdf": "application/pdf",
-            "image/png": "image/png",
-            "image/jpeg": "image/jpeg",
-            "image/gif": "image/gif",
-            "image/webp": "image/webp",
-            "image/svg+xml": "image/svg+xml",
-            "text/plain": "text/plain; charset=utf-8",
-            "text/markdown": "text/markdown; charset=utf-8",
-            "text/csv": "text/csv; charset=utf-8",
-            "text/html": "text/html; charset=utf-8",
-            "application/json": "application/json",
-        }
-        response_mime = direct_serve.get(mime)
-        # Heuristic: anything with a text/* mime can be served as plain text.
-        if response_mime is None and mime.startswith("text/"):
-            response_mime = "text/plain; charset=utf-8"
-        if response_mime:
+        direct = _direct_preview_type(mime)
+        if direct:
+            ending, response_mime = direct
+            direct_cache_path = DRIVE_CACHE_DIR / f"{file_id}{ending}"
             collected: list[bytes] = []
 
             async def _stream_and_cache():
@@ -929,9 +967,13 @@ async def drive_file_preview(file_id: str):
                     collected.append(chunk)
                     yield chunk
                 DRIVE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-                cache_path.write_bytes(b"".join(collected))
+                direct_cache_path.write_bytes(b"".join(collected))
 
-            return StreamingResponse(_stream_and_cache(), media_type=response_mime)
+            return StreamingResponse(
+                _stream_and_cache(),
+                media_type=response_mime,
+                headers=_preview_headers(response_mime),
+            )
 
         # Office files: download and convert to PDF via Drive's upload+export trick.
         # Drive can convert .docx/.pptx/.xlsx to Google native, then export as PDF.

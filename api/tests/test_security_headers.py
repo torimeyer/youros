@@ -1,5 +1,7 @@
 """Security headers middleware tests."""
 
+from pathlib import Path
+
 import pytest
 
 
@@ -51,3 +53,25 @@ async def test_csp_production_allows_blob_previews(client, monkeypatch):
     assert "fonts.googleapis.com" not in csp
     assert "fonts.gstatic.com" not in csp
     assert directives["font-src"] == "'self'"
+
+
+@pytest.mark.asyncio
+async def test_csp_is_strict_unless_development_is_switched_on(client, monkeypatch):
+    """A launcher that forgets the setting must get the strict rules, not the loose ones."""
+    monkeypatch.delenv("MYOS_ENV", raising=False)
+    csp = (await client.get("/api/health")).headers["content-security-policy"]
+    assert "unsafe-eval" not in csp
+    assert "script-src 'self'" in csp
+    assert "script-src 'self' 'unsafe-inline'" not in csp
+
+    monkeypatch.setenv("MYOS_ENV", "development")
+    csp = (await client.get("/api/health")).headers["content-security-policy"]
+    assert "unsafe-eval" in csp
+
+
+def test_dev_backend_loosens_page_rules_only_outside_release_mode():
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "dev-backend.sh").read_text()
+    switch = 'export MYOS_ENV="${MYOS_ENV:-development}"'
+    assert script.count(switch) == 1
+    release_branch = script.index('if [ "${RELEASE_MODE:-0}" = "1" ]; then\n    echo "RELEASE_MODE=1 detected')
+    assert script.index(switch) > script.index("\nfi\n", release_branch)

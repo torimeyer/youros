@@ -465,6 +465,10 @@ if [ "${RELEASE_MODE:-0}" = "1" ]; then
         $SSL_ARGS
 fi
 
+# Everyday development only: the page rules loosen so hot reload works. Release
+# mode above and every other launcher get the strict rules.
+export MYOS_ENV="${MYOS_ENV:-development}"
+
 # →2777: keep idle connections open 75s (default is 5s). The vite proxy
 # pools connections for reuse; a backend that hangs up on any 5s-idle
 # connection turns that pool into a corpse farm, and saves written into a

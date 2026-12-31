@@ -3,8 +3,9 @@
 Adds a baseline set of security headers to every response coming out of
 the FastAPI app. Scoped to be safe for a localhost-first dev setup:
 * HSTS is only emitted over real HTTPS requests.
-* CSP relaxes in dev (Vite HMR) when `MYOS_ENV` != `production` so the
-  browser can load the dev server's eval-based hot reload bundle.
+* CSP is strict unless a developer launcher sets `MYOS_ENV=development`, which
+  lets the browser load the dev server's eval-based hot reload bundle. A
+  launcher that says nothing gets the strict rules.
 """
 
 from __future__ import annotations
@@ -45,9 +46,9 @@ _DEV_CSP = (
 
 
 def _csp_for_env() -> str:
-    if os.environ.get("MYOS_ENV", "").lower() == "production":
-        return _PROD_CSP
-    return _DEV_CSP
+    if os.environ.get("MYOS_ENV", "").strip().lower() == "development":
+        return _DEV_CSP
+    return _PROD_CSP
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):

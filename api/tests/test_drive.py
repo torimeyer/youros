@@ -884,6 +884,77 @@ async def test_drive_preview_native_pdf_cold_cache_streams_response(client, tmp_
     assert cached == fake_pdf
 
 
+async def _preview_native_file(client, tmp_path, mime, content, file_id="native-id"):
+    """Preview a non-Google Drive file twice: a fresh fetch, then from the cache."""
+    token_path = tmp_path / "google_token.json"
+    token_path.write_text(json.dumps({"access_token": "ya29.test"}))
+    cache_dir = tmp_path / "drive_cache"
+    cache_dir.mkdir(exist_ok=True)
+    fake_meta = {"id": file_id, "name": "f", "mimeType": mime, "webViewLink": "", "size": str(len(content))}
+
+    async def _fake_stream(_file_id: str):
+        yield content
+
+    fetch = AsyncMock(return_value=(fake_meta, None))
+    with (
+        patch("services.google_auth.TOKEN_PATH", token_path),
+        patch("routers.drive.DRIVE_CACHE_DIR", cache_dir),
+        patch("routers.drive._fetch_meta_and_pdf_if_exportable", new=fetch),
+        patch("routers.drive._stream_download_file", _fake_stream),
+    ):
+        fresh = await client.get(f"/api/drive/files/{file_id}/preview")
+        cached = await client.get(f"/api/drive/files/{file_id}/preview")
+    assert fetch.await_count == 1, "the second preview must come from the cache"
+    return fresh, cached
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mime", ["text/html", "text/xml"])
+async def test_drive_preview_never_serves_a_live_web_page(client, tmp_path, mime):
+    """A web page from Drive must never run with yourOS's own access."""
+    page = b"<html><script>fetch('/api/agents')</script></html>"
+    for resp in await _preview_native_file(client, tmp_path, mime, page):
+        assert resp.headers["content-type"] == "text/plain; charset=utf-8"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        assert resp.content == page
+
+
+@pytest.mark.asyncio
+async def test_drive_preview_svg_cannot_run_scripts(client, tmp_path):
+    svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"
+    for resp in await _preview_native_file(client, tmp_path, "image/svg+xml", svg):
+        assert resp.headers["content-type"].startswith("image/svg+xml")
+        assert resp.headers["content-security-policy"] == "default-src 'none'; sandbox"
+        assert resp.content == svg
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mime,expected",
+    [
+        ("image/png", "image/png"),
+        ("text/csv", "text/csv; charset=utf-8"),
+        ("text/x-python", "text/plain; charset=utf-8"),
+        ("application/json", "application/json"),
+    ],
+)
+async def test_drive_preview_reopened_from_cache_keeps_its_real_type(client, tmp_path, mime, expected):
+    for resp in await _preview_native_file(client, tmp_path, mime, b"not a pdf"):
+        assert resp.headers["content-type"] == expected
+        assert resp.content == b"not a pdf"
+
+
+@pytest.mark.asyncio
+async def test_drive_preview_ignores_old_cache_files_that_are_not_pdfs(client, tmp_path):
+    """Older versions saved every type as .pdf. Fetch those again."""
+    cache_dir = tmp_path / "drive_cache"
+    cache_dir.mkdir()
+    (cache_dir / "native-id.pdf").write_bytes(b"<html>old</html>")
+    fresh, _ = await _preview_native_file(client, tmp_path, "text/plain", b"hello")
+    assert fresh.content == b"hello"
+    assert fresh.headers["content-type"] == "text/plain; charset=utf-8"
+
+
 @pytest.mark.asyncio
 async def test_drive_preview_upload_uses_native_pdf_mimetype(client, tmp_path):
     """Uploading a PDF file must store it as application/pdf in Drive,

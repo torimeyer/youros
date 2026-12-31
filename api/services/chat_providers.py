@@ -2964,6 +2964,20 @@ def _add_conversation_prefix_cache(messages: list[dict]) -> list[dict]:
 _anthropic_log = logging.getLogger("myos.chat.anthropic")
 
 
+async def _run_tool_for_codex(tool_name: str, tool_args: dict[str, Any]) -> tuple[str, bool]:
+    """Run one yourOS tool and say whether it failed, as Codex expects.
+
+    ``execute_tool`` returns only text. Handing it to Codex directly made every
+    call look like an error after the action had already happened.
+    """
+    from services.tool_approvals import _tool_failed
+
+    result = await execute_tool(tool_name, tool_args)
+    # Waiting for the person's OK is not a failure, so Codex should not retry.
+    waiting = isinstance(result, str) and f"[approval_required tool={tool_name} " in result
+    return result, not waiting and _tool_failed(tool_name, result)
+
+
 class ChatService:
     async def stream_mock(self, messages: list[dict], websocket: WebSocket, tab_id: str = "") -> str:
         """Deterministic mock provider for CI smoke tests and clean-profile runs.
@@ -4397,7 +4411,7 @@ class ChatService:
             if _accepts_kwarg(codex_provider.stream_chat, "dynamic_tools"):
                 codex_kwargs["dynamic_tools"] = dynamic_tools
             if _accepts_kwarg(codex_provider.stream_chat, "tool_runner"):
-                codex_kwargs["tool_runner"] = execute_tool
+                codex_kwargs["tool_runner"] = _run_tool_for_codex
         try:
             if effective_tools:
                 from services.parked_tasks_store import parked_tasks_store as _pts
