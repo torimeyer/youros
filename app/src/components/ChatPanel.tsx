@@ -1679,12 +1679,19 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           followUpOf?: string
         }
         providers: AiConsentProviderInfo[]
+        targetProvider: string
+        targetModel?: string
+        effectiveSideBySide: boolean
         fromComposer?: boolean
+        fromQueue?: boolean
       }
     | {
         kind: 'gif'
         gifUrl: string
         providers: AiConsentProviderInfo[]
+        targetProvider: string
+        targetModel?: string
+        effectiveSideBySide: boolean
       }
     | null
   >(null)
@@ -2148,7 +2155,24 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const turnInFlightRef = useRef(false)
   // Stable ref to the latest sendMessage so the done-handler drain can
   // call it without capturing a stale closure.
-  const sendMessageRef = useRef<(text: string, options?: { queued?: QueuedMessage; note?: string; followUpOf?: string }) => void>(() => {})
+  const sendMessageRef = useRef<
+    (
+      text: string,
+      options?: {
+        modelOverride?: string
+        forceSingleModel?: boolean
+        skipConsentCheck?: boolean
+        fromComposer?: boolean
+        fromQueue?: boolean
+        targetProvider?: string
+        targetModel?: string
+        effectiveSideBySide?: boolean
+        queued?: QueuedMessage
+        note?: string
+        followUpOf?: string
+      },
+    ) => boolean
+  >(() => false)
   const tackKeyHandlerRef = useRef<((e: React.KeyboardEvent) => boolean) | null>(null)
   // Per-tab map from model name ("claude", "gemini") to the bubble id
   // currently receiving that model's tokens. Populated on multi_ai_turn_start
@@ -4922,7 +4946,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (next === undefined) return
     let accepted = false
     try {
-      accepted = Boolean(sendMessageRef.current(next.text, { queued: next }))
+      accepted = sendMessageRef.current(next.text, { queued: next, fromQueue: true })
     } catch {
       accepted = false
     }
@@ -5678,6 +5702,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       forceSingleModel?: boolean
       skipConsentCheck?: boolean
       fromComposer?: boolean
+      fromQueue?: boolean
+      targetProvider?: string
+      targetModel?: string
+      effectiveSideBySide?: boolean
       queued?: QueuedMessage
       note?: string
       followUpOf?: string
@@ -5711,6 +5739,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
     if (!text.trim() && images.length === 0 && !attachment && !retry?.user.gifUrl) return false
 
+    const resolvedDefaultModel = options?.targetProvider ?? defaultChatModel
     const effectiveReplyingToPreview = options?.modelOverride ? null : queued ? queued.replyTo : replyingTo
     const repliedToPreview = effectiveReplyingToPreview
       ? messages.find(m => m.id === effectiveReplyingToPreview)
@@ -5718,9 +5747,21 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const replyTargetPreview = repliedToPreview && isChatModel(repliedToPreview.model)
       ? repliedToPreview.model
       : null
-    const effectiveSideBySidePreview = options?.forceSingleModel
-      ? false
-      : (sideBySideEnabled && !replyTargetPreview)
+    const effectiveSideBySidePreview =
+      options?.effectiveSideBySide !== undefined
+        ? options.effectiveSideBySide
+        : options?.forceSingleModel
+          ? false
+          : (sideBySideEnabled && !replyTargetPreview)
+    const previewTargetProvider = (
+      options?.modelOverride
+        ? options.modelOverride
+        : (replyTargetPreview ?? resolvedDefaultModel)
+    ).toLowerCase()
+    const previewTargetModel =
+      !effectiveSideBySidePreview && isPickerProvider(previewTargetProvider)
+        ? (options?.targetModel ?? (selectedModels[previewTargetProvider] || undefined))
+        : undefined
 
     // Apple Guideline 5.1.2: before sending the first chat message to a given
     // third-party AI provider on native iOS, require explicit per-provider
@@ -5730,7 +5771,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         text,
         modelOverride: options?.modelOverride,
         replyTargetModel: replyTargetPreview,
-        defaultModel: defaultChatModel,
+        defaultModel: resolvedDefaultModel,
         effectiveSideBySide: effectiveSideBySidePreview,
         allModelKeys: modelsForAll(chatModels),
       })
@@ -5741,6 +5782,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         return safeChatLsGet(`${AI_CONSENT_LS_PREFIX}${p.companyKey}`) !== '1'
       })
       if (unconsented.length > 0) {
+        const isFromQueue = Boolean(
+          options?.fromQueue ||
+          (queued?.id && (turnQueuesRef.current[activeTabId] ?? []).some((item) => item.id === queued.id)),
+        )
         setPendingAiConsent({
           kind: 'message',
           text,
@@ -5752,7 +5797,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             followUpOf: options?.followUpOf,
           },
           providers: unconsented,
+          targetProvider: resolvedDefaultModel,
+          targetModel: previewTargetModel,
+          effectiveSideBySide: effectiveSideBySidePreview,
           fromComposer: options?.fromComposer,
+          fromQueue: isFromQueue,
         })
         return false
       }
@@ -5812,7 +5861,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       timestamp: nowIso,
     }
 
-    const targetModel = options?.modelOverride ?? defaultChatModel
+    const targetModel = options?.modelOverride ?? resolvedDefaultModel
     const mentionMatch = options?.modelOverride ? null : text.match(AI_SINGLE_MODEL_MENTION_RE)
     const detectedModel = (mentionMatch ? mentionMatch[1] : targetModel).toLowerCase()
 
@@ -5822,21 +5871,25 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const replyTargetModel = repliedToMsg && isChatModel(repliedToMsg.model)
       ? repliedToMsg.model
       : null
-    const effectiveSideBySide = options?.forceSingleModel
-      ? false
-      : (sideBySideEnabled && !replyTargetModel)
+    const effectiveSideBySide =
+      options?.effectiveSideBySide !== undefined
+        ? options.effectiveSideBySide
+        : options?.forceSingleModel
+          ? false
+          : (sideBySideEnabled && !replyTargetModel)
     const targetProviderKey = (
       options?.modelOverride
         ? options.modelOverride
-        : (replyTargetModel ?? defaultChatModel)
+        : (replyTargetModel ?? resolvedDefaultModel)
     ).toLowerCase()
     const wsModel = `@${targetProviderKey}`
     const activeModelId = !effectiveSideBySide && isPickerProvider(targetProviderKey)
-      ? (selectedModels[targetProviderKey] || undefined)
+      ? (options?.targetModel ?? (selectedModels[targetProviderKey] || undefined))
       : undefined
     const optimisticProvider = mentionMatch ? detectedModel : targetProviderKey
     const optimisticModelId = !effectiveSideBySide && isPickerProvider(optimisticProvider)
-      ? (selectedModels[optimisticProvider] || undefined)
+      ? ((optimisticProvider === targetProviderKey ? options?.targetModel : undefined) ??
+          (selectedModels[optimisticProvider] || undefined))
       : undefined
     const optimisticModelLabel =
       resolveModelDisplayLabel(optimisticProvider, optimisticModelId) ?? undefined
@@ -6018,10 +6071,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     try {
       send(outgoingPayload)
     } catch {
-      delete pendingOutgoingPayloadRef.current[activeTabId]
-      delete replyIdByTabRef.current[activeTabId]
+      const failedPlaceholderIds = new Set(placeholderMessages.map((m) => m.id))
+      setMessagesForTab(targetTabId, (prev) => prev.filter((m) => !failedPlaceholderIds.has(m.id)))
+      clearBubbleTrackingForTab(targetTabId)
+      delete pendingOutgoingPayloadRef.current[targetTabId]
+      delete replyIdByTabRef.current[targetTabId]
       turnInFlightRef.current = false
-      setTabAwaitingServer(activeTabId, false)
+      setTabStreaming(targetTabId, false)
+      setTabQueued(targetTabId, false)
+      setTabAwaitingServer(targetTabId, false)
+      setActiveStreamingBubbleIds(new Set())
+      setEtaMs(null)
+      turnStartRef.current = null
       return false
     }
     return true
@@ -6055,7 +6116,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     handoffTargets.length > 0
 
   const handleHandoff = (target: ChatModel) => {
-    if (hasOnlyUnverifiedCachedMessages || isStreaming || placeholderAwaitingServer) return
+    if (pendingAiConsent || hasOnlyUnverifiedCachedMessages || isStreaming || placeholderAwaitingServer) return
     setHandoffMenuOpen(false)
     const summary = buildHandoffSummary(messages, handoffSourceModel, target.label)
     setSideBySideEnabled(false)
@@ -6213,15 +6274,30 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     } })
   }
 
-  const sendGif = (gifUrl: string, options?: { skipConsentCheck?: boolean }) => {
+  const sendGif = (
+    gifUrl: string,
+    options?: {
+      skipConsentCheck?: boolean
+      targetProvider?: string
+      targetModel?: string
+      effectiveSideBySide?: boolean
+    },
+  ) => {
     picksRef.current += 1
     usedHereRef.current.add(activeTabId)
+    const resolvedGifProvider = options?.targetProvider ?? defaultChatModel
+    const resolvedGifSideBySide =
+      options?.effectiveSideBySide !== undefined ? options.effectiveSideBySide : sideBySideEnabled
+    const gifProvider = resolvedGifProvider.toLowerCase()
+    const gifModelId = !resolvedGifSideBySide && isPickerProvider(gifProvider)
+      ? (options?.targetModel ?? (selectedModels[gifProvider] || undefined))
+      : undefined
     if (isNativeIos() && !options?.skipConsentCheck) {
       const targetProviders = resolveAiConsentProviders({
         text: '',
         replyTargetModel: null,
-        defaultModel: defaultChatModel,
-        effectiveSideBySide: sideBySideEnabled,
+        defaultModel: resolvedGifProvider,
+        effectiveSideBySide: resolvedGifSideBySide,
         allModelKeys: modelsForAll(chatModels),
       })
       const unconsented = targetProviders.filter((p) => {
@@ -6236,6 +6312,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           kind: 'gif',
           gifUrl,
           providers: unconsented,
+          targetProvider: resolvedGifProvider,
+          targetModel: gifModelId,
+          effectiveSideBySide: resolvedGifSideBySide,
         })
         return
       }
@@ -6250,10 +6329,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       replyTo: replyingTo || undefined,
       timestamp: gifNowIso,
     }
-    const gifProvider = defaultChatModel.toLowerCase()
-    const gifModelId = !sideBySideEnabled && isPickerProvider(gifProvider)
-      ? (selectedModels[gifProvider] || undefined)
-      : undefined
     const gifModelLabel = resolveModelDisplayLabel(gifProvider, gifModelId) ?? undefined
     const assistantMessage: Message = {
       id: genId(),
@@ -6278,7 +6353,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setTabStreaming(targetTabId, true)
     }
     setTabAwaitingServer(targetTabId, true)
-    setTabModel(targetTabId, defaultChatModel)
+    setTabModel(targetTabId, gifProvider)
     setShowGiphy(false)
     setReplyingTo(null)
     receivedAnyServerEventByTabRef.current[targetTabId] = false
@@ -6303,14 +6378,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     clearBubbleTrackingForTab(activeTabId)
     replyIdByTabRef.current[activeTabId] = assistantMessage.id
     const outgoingGifPayload: Record<string, unknown> = {
-      model: `@${defaultChatModel}`,
+      model: `@${gifProvider}`,
       messages: apiMessages,
       assistant_message_id: assistantMessage.id,
       tools: true,
       tab_id: activeTabId,
       // All pill: when sideBySideEnabled is on, fan out to Claude
       // AND Gemini in parallel on the backend.
-      side_by_side: sideBySideEnabled,
+      side_by_side: resolvedGifSideBySide,
       ...(gifModelId ? { model_id: gifModelId } : {}),
       claude_tier: claudeTier,
       claude_pathway: claudePathway,
@@ -6380,14 +6455,27 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         safeChatLsSet(`${AI_CONSENT_LS_PREFIX}${provider.companyKey}`, '1')
       }
     }
+    const consentGranted = pending.providers.every((provider) =>
+      isDemoMode()
+        ? demoConsentedProvidersRef.current.has(provider.companyKey)
+        : safeChatLsGet(`${AI_CONSENT_LS_PREFIX}${provider.companyKey}`) === '1',
+    )
+    if (!consentGranted) return
     setPendingAiConsent(null)
     if (pending.kind === 'gif') {
-      sendGif(pending.gifUrl, { skipConsentCheck: true })
+      sendGif(pending.gifUrl, {
+        targetProvider: pending.targetProvider,
+        targetModel: pending.targetModel,
+        effectiveSideBySide: pending.effectiveSideBySide,
+      })
       return
     }
     const sent = sendMessage(pending.text, {
       ...pending.options,
-      skipConsentCheck: true,
+      fromQueue: pending.fromQueue,
+      targetProvider: pending.targetProvider,
+      targetModel: pending.targetModel,
+      effectiveSideBySide: pending.effectiveSideBySide,
     })
     if (sent && pending.options?.queued?.id) {
       const queue = turnQueuesRef.current[activeTabId] ?? []
@@ -6403,9 +6491,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleAiConsentCancel = () => {
-    // A message that was waiting goes back to the box instead of vanishing.
-    const waiting = pendingAiConsent?.kind === 'message' ? pendingAiConsent.options?.queued : undefined
-    if (waiting && !waiting.note && !input.trim()) {
+    // Only restore to the composer when the message was not already retained in the queue.
+    const pending = pendingAiConsent?.kind === 'message' ? pendingAiConsent : undefined
+    const waiting = pending?.options?.queued
+    const stillInQueue = Boolean(
+      pending?.fromQueue ||
+      (waiting?.id && (turnQueuesRef.current[activeTabId] ?? []).some((item) => item.id === waiting.id)),
+    )
+    if (waiting && !stillInQueue && !waiting.note && !input.trim()) {
       setInputForActiveTab(waiting.text)
       setPendingImages(waiting.images)
       setPendingAttachment(waiting.attachment)
@@ -6534,7 +6627,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       if (next !== undefined) {
         let accepted = false
         try {
-          accepted = Boolean(sendMessageRef.current(next.text, { queued: next }))
+          accepted = sendMessageRef.current(next.text, { queued: next, fromQueue: true })
         } catch {
           accepted = false
         }
@@ -8421,8 +8514,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 <button
                   key={m.key}
                   type="button"
-                  onClick={() => { setSideBySideEnabled(false); setDefaultChatModel(m.key); }}
-                  className={`${pill} ${active ? PILL_COLORS[m.key] ?? PILL_COLORS.claude : idle}`}
+                  disabled={Boolean(pendingAiConsent)}
+                  onClick={() => {
+                    if (pendingAiConsent) return
+                    setSideBySideEnabled(false)
+                    setDefaultChatModel(m.key)
+                  }}
+                  className={`${pill} ${active ? PILL_COLORS[m.key] ?? PILL_COLORS.claude : idle} disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100`}
                   title={`Chat with ${m.label} only`}
                   data-testid={`chat-pill-${m.key}`}
                 >
@@ -8432,8 +8530,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             })}
             <button
               type="button"
-              onClick={() => setSideBySideEnabled(true)}
-              className={`shrink-0 relative px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105 ${
+              disabled={Boolean(pendingAiConsent)}
+              onClick={() => {
+                if (pendingAiConsent) return
+                setSideBySideEnabled(true)
+              }}
+              className={`shrink-0 relative px-3 py-1.5 rounded-full border text-xs font-medium transition-all cursor-pointer hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100 ${
                 sideBySideEnabled
                   ? 'bg-purple-500/15 border-purple-500/40 text-purple-700 dark:text-purple-300'
                   : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-white'

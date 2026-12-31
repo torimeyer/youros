@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { ChatPanel } from './ChatPanel'
 import { useAppStore } from '../stores/app'
+import * as serverOrigin from '../lib/serverOrigin'
 
 const { mockGet, mockPut, mockPost, mockSend } = vi.hoisted(() => ({
   mockGet: vi.fn(),
@@ -103,6 +104,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
@@ -418,4 +420,75 @@ it('keeps assistant text outside the last roadmap step', async () => {
   saved.tabs[0].messages.push(reply('r', '- [/] 1. Verify (~2m)Here is my answer.'))
   render(<ChatPanel />)
   expect((await screen.findByText('Here is my answer.')).closest('li')).toBeNull()
+})
+
+it('rolls back streaming state and optimistic placeholder when send() throws', async () => {
+  await start()
+  mockSend.mockImplementationOnce(() => {
+    throw new Error('Socket write failed')
+  })
+
+  ask('Will this fail?')
+
+  expect(screen.queryByTestId('chat-stop-btn')).toBeNull()
+  expect(screen.getByTestId('chat-send-btn')).toBeInTheDocument()
+  expect(screen.getByTestId('chat-input')).toHaveValue('Will this fail?')
+
+  // Subsequent send works cleanly once the socket recovers
+  ask('Second try')
+  expect(questions()).toHaveLength(2)
+  expect(questions().at(-1)?.messages.at(-1)?.content).toBe('Second try')
+})
+
+it('does not copy a queued message back into the composer when cancelling AI consent', async () => {
+  vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+  localStorage.setItem('youros_ai_consent_anthropic', '1')
+  useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
+
+  const { frame } = await start()
+  ask('First turn')
+  const first = questions().at(-1)!
+  frame({ type: 'token', tab_id: 'one', reply_id: first.assistant_message_id, data: 'Working...' })
+
+  // Enqueue a follow-up while Claude is streaming (Anthropic already consented)
+  ask('Queued follow-up')
+  expect(screen.getByTestId('chat-queued-messages')).toHaveTextContent('Queued follow-up')
+  expect(screen.getByTestId('chat-input')).toHaveValue('')
+
+  // Switch provider to Gemini (Google not yet consented), then finish the first turn
+  fireEvent.click(screen.getByTestId('chat-pill-gemini'))
+  frame({ type: 'done', tab_id: 'one', reply_id: first.assistant_message_id })
+
+  // Queue drain prompts for Google consent; cancelling must keep the item in the queue without duplicating it into the composer
+  expect(screen.getByTestId('ai-provider-consent-prompt')).toHaveTextContent('Google')
+  fireEvent.click(screen.getByTestId('ai-consent-cancel'))
+  expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
+  expect(screen.getByTestId('chat-queued-messages')).toHaveTextContent('Queued follow-up')
+  expect(screen.getByTestId('chat-input')).toHaveValue('')
+})
+
+it('disables provider switching while AI consent is open and sends only to the consented provider snapshot', async () => {
+  vi.spyOn(serverOrigin, 'isNativeIos').mockReturnValue(true)
+  useAppStore.setState({ defaultChatModel: 'claude', sideBySideEnabled: false })
+
+  await start()
+  ask('Hello Anthropic')
+
+  const prompt = screen.getByTestId('ai-provider-consent-prompt')
+  expect(prompt).toHaveTextContent('Anthropic')
+  expect(screen.getByTestId('chat-pill-claude')).toBeDisabled()
+  expect(screen.getByTestId('chat-pill-gemini')).toBeDisabled()
+  expect(screen.getByTestId('chat-pill-all')).toBeDisabled()
+
+  // Even if the store provider changes externally before Continue, the consented snapshot is enforced
+  act(() => {
+    useAppStore.setState({ defaultChatModel: 'gemini', sideBySideEnabled: true })
+  })
+  fireEvent.click(screen.getByTestId('ai-consent-continue'))
+
+  expect(screen.queryByTestId('ai-provider-consent-prompt')).toBeNull()
+  expect(localStorage.getItem('youros_ai_consent_anthropic')).toBe('1')
+  expect(localStorage.getItem('youros_ai_consent_google')).toBeNull()
+  expect(questions()).toHaveLength(1)
+  expect(questions()[0]).toMatchObject({ model: '@claude', side_by_side: false })
 })
