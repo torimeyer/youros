@@ -6340,7 +6340,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           gifUrl,
           providers: unconsented,
           targetProvider: resolvedGifProvider,
-          targetModel: gifModelId,
+          targetModel: gifModelId ?? null,
           effectiveSideBySide: resolvedGifSideBySide,
         })
         return

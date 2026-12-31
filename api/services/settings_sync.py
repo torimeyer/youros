@@ -97,18 +97,19 @@ _SENSITIVE_QUERY_PARAM_RE = re.compile(
 _URL_USERINFO_FALLBACK_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s]+@")
 
 
+def _is_sensitive_frag_key(raw_k: str) -> bool:
+    parts = [p for p in re.split(r"[/!?:;]+", raw_k) if p]
+    return any(
+        _is_secret_settings_key(p) or bool(_SENSITIVE_QUERY_PARAM_RE.search(p))
+        for p in parts
+    )
+
+
 def _scrub_query_params(query: str) -> tuple[str, bool]:
     """Remove sensitive key=value parameters from a URL query string (handling & and ; separators)."""
     if not query:
         return query, False
-    raw_items = [item for item in re.split(r"[&;]", query) if item != ""]
-    pairs: list[tuple[str, str]] = []
-    for item in raw_items:
-        if "=" in item:
-            k, v = item.split("=", 1)
-        else:
-            k, v = item, ""
-        pairs.append((k, v))
+    pairs = parse_qsl(query.replace(";", "&"), keep_blank_values=True)
     kept = [
         (k, v)
         for k, v in pairs
@@ -124,27 +125,18 @@ def _scrub_fragment(fragment: str) -> tuple[str, bool]:
     if not fragment:
         return fragment, False
     if "?" in fragment:
-        _route, frag_query = fragment.split("?", 1)
+        route, frag_query = fragment.split("?", 1)
         _cleaned_q, q_changed = _scrub_query_params(frag_query)
         if q_changed:
             return "", True
+        if "=" in route:
+            route_pairs = parse_qsl(route.replace(";", "&"), keep_blank_values=True)
+            if any(_is_sensitive_frag_key(k) for k, _ in route_pairs):
+                return "", True
         return fragment, False
     if "=" in fragment:
-        raw_items = [item for item in re.split(r"[&;]", fragment) if item != ""]
-        pairs: list[tuple[str, str]] = []
-        for item in raw_items:
-            if "=" in item:
-                k, v = item.split("=", 1)
-            else:
-                k, v = item, ""
-            pairs.append((k, v))
+        pairs = parse_qsl(fragment.replace(";", "&"), keep_blank_values=True)
         if pairs:
-            def _is_sensitive_frag_key(raw_k: str) -> bool:
-                parts = [p for p in re.split(r"[/!?:;]+", raw_k) if p]
-                return any(
-                    _is_secret_settings_key(p) or bool(_SENSITIVE_QUERY_PARAM_RE.search(p))
-                    for p in parts
-                )
             kept = [(k, v) for k, v in pairs if not _is_sensitive_frag_key(k)]
             if len(kept) != len(pairs):
                 cleaned = urlencode(kept, doseq=True)

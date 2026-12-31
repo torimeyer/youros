@@ -171,6 +171,10 @@ def test_scrub_url_strips_sensitive_fragment_params_and_preserves_benign_anchors
     assert settings_sync._scrub_single_url("https://app.example.com/#/login/key=abc") == "https://app.example.com/"
     assert settings_sync._scrub_single_url("https://app.example.com/#!/key=abc") == "https://app.example.com/"
     assert settings_sync._scrub_single_url("https://app.example.com/#/auth?tab=profile") == "https://app.example.com/#/auth?tab=profile"
+    assert settings_sync._scrub_single_url("https://app.example.com/api?%73ig=abc") == "https://app.example.com/api"
+    assert settings_sync._scrub_single_url("https://app.example.com/#/route?%73ig=abc") == "https://app.example.com/"
+    assert settings_sync._scrub_single_url("https://app.example.com/#/login/key=abc?tab=profile") == "https://app.example.com/"
+    assert settings_sync._scrub_single_url("https://app.example.com/api?q=a%20b&sig=abc") == "https://app.example.com/api?q=a+b"
 
 
 def test_scrub_url_fallback_handles_malformed_urls_with_credentials():
