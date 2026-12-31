@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import ProviderTag from './ProviderTag'
+import { seedPreviewCache } from './ChatWorkspacePane'
 import { api, ApiError } from '../lib/api'
 import { isDemoMode } from '../lib/demoMode'
 import { renderMarkdown } from '../lib/markdown'
@@ -18,6 +19,54 @@ import {
 const POLL_MS = 5000
 const NEAR_BOTTOM_PX = 120
 const EMPTY: LiveChatPage = { messages: [], earlier: null }
+const MAX_LIVE_CHAT_CACHE = 30
+const PREFETCH_COOLDOWN_MS = 3000
+
+interface CachedLiveChat {
+  page: LiveChatPage
+  fetchedAt: number
+}
+
+interface CachedArtifacts {
+  artifacts: AntigravityArtifact[]
+  fetchedAt: number
+}
+
+const liveChatPageCache = new Map<string, CachedLiveChat>()
+const inFlightLiveChatLoads = new Map<string, Promise<LiveChatPage>>()
+const artifactCache = new Map<string, CachedArtifacts>()
+const inFlightArtifactLoads = new Map<string, Promise<AntigravityArtifact[]>>()
+
+function liveChatCacheKey(source: LiveChat['source'], id: string): string {
+  return `${source}:${id}`
+}
+
+function getCachedLiveChat(source: LiveChat['source'], id: string): CachedLiveChat | undefined {
+  const key = liveChatCacheKey(source, id)
+  const hit = liveChatPageCache.get(key)
+  if (!hit) return undefined
+  liveChatPageCache.delete(key)
+  liveChatPageCache.set(key, hit)
+  return hit
+}
+
+function putCachedLiveChat(source: LiveChat['source'], id: string, page: LiveChatPage): void {
+  const key = liveChatCacheKey(source, id)
+  liveChatPageCache.delete(key)
+  liveChatPageCache.set(key, { page, fetchedAt: Date.now() })
+  while (liveChatPageCache.size > MAX_LIVE_CHAT_CACHE) {
+    const oldest = liveChatPageCache.keys().next().value
+    if (oldest === undefined) break
+    liveChatPageCache.delete(oldest)
+  }
+}
+
+export function clearLiveChatCache(): void {
+  liveChatPageCache.clear()
+  inFlightLiveChatLoads.clear()
+  artifactCache.clear()
+  inFlightArtifactLoads.clear()
+}
 
 export async function fetchLiveChatMessages(
   source: LiveChat['source'],
@@ -33,25 +82,93 @@ export async function fetchLiveChatMessages(
   }
 }
 
+export function prefetchLiveChat(
+  source: LiveChat['source'],
+  id: string,
+): Promise<LiveChatPage | null> {
+  if (!id || isDemoMode()) return Promise.resolve(null)
+  const key = liveChatCacheKey(source, id)
+  const cached = getCachedLiveChat(source, id)
+  if (cached && Date.now() - cached.fetchedAt < PREFETCH_COOLDOWN_MS) {
+    return Promise.resolve(cached.page)
+  }
+  const existing = inFlightLiveChatLoads.get(key)
+  if (existing) return existing
+  const req = fetchLiveChatMessages(source, id)
+    .then((latest) => {
+      const current = getCachedLiveChat(source, id)?.page ?? EMPTY
+      const merged = mergeNewest(current, latest)
+      putCachedLiveChat(source, id, merged)
+      return merged
+    })
+    .finally(() => {
+      inFlightLiveChatLoads.delete(key)
+    })
+  inFlightLiveChatLoads.set(key, req)
+  return req.catch(() => null)
+}
+
 export interface AntigravityArtifact {
   path: string
   name: string
   label: string
   kind: 'markdown'
+  content?: string
+  truncated?: boolean
+}
+
+function seedInlineArtifactPreviews(artifacts: AntigravityArtifact[]): void {
+  for (const artifact of artifacts) {
+    if (typeof artifact.content === 'string') {
+      seedPreviewCache(artifact.path, {
+        path: artifact.path,
+        name: artifact.name,
+        kind: artifact.kind,
+        content: artifact.content,
+        truncated: artifact.truncated,
+      })
+    }
+  }
 }
 
 export async function fetchAntigravityArtifacts(
   sessionId: string,
 ): Promise<AntigravityArtifact[]> {
   if (!sessionId || isDemoMode()) return []
-  try {
-    const data = await api.get<{ artifacts?: AntigravityArtifact[] }>(
-      `/chat/antigravity-artifacts?session_id=${encodeURIComponent(sessionId)}`,
-    )
-    return Array.isArray(data?.artifacts) ? data.artifacts : []
-  } catch {
-    return []
+  const existing = inFlightArtifactLoads.get(sessionId)
+  if (existing) return existing
+  const req = (async () => {
+    try {
+      const data = await api.get<{ artifacts?: AntigravityArtifact[] }>(
+        `/chat/antigravity-artifacts?session_id=${encodeURIComponent(sessionId)}&include_content=true`,
+      )
+      const found = Array.isArray(data?.artifacts) ? data.artifacts : []
+      seedInlineArtifactPreviews(found)
+      artifactCache.delete(sessionId)
+      artifactCache.set(sessionId, { artifacts: found, fetchedAt: Date.now() })
+      while (artifactCache.size > MAX_LIVE_CHAT_CACHE) {
+        const oldest = artifactCache.keys().next().value
+        if (oldest === undefined) break
+        artifactCache.delete(oldest)
+      }
+      return found
+    } catch {
+      return []
+    } finally {
+      inFlightArtifactLoads.delete(sessionId)
+    }
+  })()
+  inFlightArtifactLoads.set(sessionId, req)
+  return req
+}
+
+export function prefetchAntigravityArtifacts(sessionId: string): Promise<AntigravityArtifact[]> {
+  if (!sessionId || isDemoMode()) return Promise.resolve([])
+  const cached = artifactCache.get(sessionId)
+  if (cached && Date.now() - cached.fetchedAt < PREFETCH_COOLDOWN_MS) {
+    return Promise.resolve(cached.artifacts)
   }
+  return fetchAntigravityArtifacts(sessionId)
 }
 
 function clock(iso: string): string {
@@ -182,11 +299,18 @@ export default function LiveChatView({
   onOpenFileInWorkspace,
   onArtifactsChange,
 }: LiveChatViewProps) {
-  const [page, setPage] = useState<LiveChatPage>(EMPTY)
-  const [loaded, setLoaded] = useState(false)
+  const initialCached = getCachedLiveChat(chat.source, chat.id)
+  const [page, setPage] = useState<LiveChatPage>(() => initialCached?.page ?? EMPTY)
+  const [loaded, setLoaded] = useState<boolean>(() => Boolean(initialCached))
   const [error, setError] = useState('')
   const [loadingEarlier, setLoadingEarlier] = useState(false)
-  const [artifacts, setArtifacts] = useState<AntigravityArtifact[]>([])
+  const antigravitySessionId =
+    chat.source === 'antigravity'
+      ? ((chat as LiveChat & { sessionId?: string }).sessionId ?? chat.id)
+      : ''
+  const [artifacts, setArtifacts] = useState<AntigravityArtifact[]>(() =>
+    antigravitySessionId ? (artifactCache.get(antigravitySessionId)?.artifacts ?? []) : [],
+  )
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
@@ -198,14 +322,10 @@ export default function LiveChatView({
   const onArtifactsChangeRef = useRef(onArtifactsChange)
   onArtifactsChangeRef.current = onArtifactsChange
 
-  const antigravitySessionId =
-    chat.source === 'antigravity'
-      ? ((chat as LiveChat & { sessionId?: string }).sessionId ?? chat.id)
-      : ''
-
   useEffect(() => {
-    setPage(EMPTY)
-    setLoaded(false)
+    const cached = getCachedLiveChat(chat.source, chat.id)
+    setPage(cached?.page ?? EMPTY)
+    setLoaded(Boolean(cached))
     setError('')
     setLoadingEarlier(false)
     setExpandedSteps({})
@@ -215,11 +335,19 @@ export default function LiveChatView({
 
   useEffect(() => {
     let cancelled = false
-    setArtifacts([])
-    onArtifactsChangeRef.current?.([])
-
     if (chat.source !== 'antigravity' || !antigravitySessionId || isDemoMode()) {
+      setArtifacts([])
+      onArtifactsChangeRef.current?.([])
       return
+    }
+
+    const cachedArtifacts = artifactCache.get(antigravitySessionId)?.artifacts
+    if (cachedArtifacts) {
+      setArtifacts(cachedArtifacts)
+      onArtifactsChangeRef.current?.(cachedArtifacts)
+    } else {
+      setArtifacts([])
+      onArtifactsChangeRef.current?.([])
     }
 
     void fetchAntigravityArtifacts(antigravitySessionId).then((found) => {
@@ -254,9 +382,15 @@ export default function LiveChatView({
     const load = async () => {
       if (!document.hidden) {
         try {
-          const latest = await fetchLiveChatMessages(chat.source, chat.id)
+          const key = liveChatCacheKey(chat.source, chat.id)
+          const pending = inFlightLiveChatLoads.get(key)
+          const latest = pending ? await pending : await fetchLiveChatMessages(chat.source, chat.id)
           if (stopped) return
-          setPage((shown) => mergeNewest(shown, latest))
+          setPage((shown) => {
+            const merged = mergeNewest(shown, latest)
+            putCachedLiveChat(chat.source, chat.id, merged)
+            return merged
+          })
           setLoaded(true)
           setError('')
         } catch (err) {

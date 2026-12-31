@@ -48,6 +48,39 @@ type PreviewCacheEntry =
   | { status: 'ready'; data: WorkspaceFilePreview }
   | { status: 'error'; message: string }
 
+interface CachedPreviewRecord {
+  data: WorkspaceFilePreview
+  fetchedAt: number
+}
+
+const MAX_PREVIEW_CACHE = 40
+const PREVIEW_FRESH_MS = 4000
+const sharedPreviewCache = new Map<string, CachedPreviewRecord>()
+
+function readSharedPreview(path: string): CachedPreviewRecord | undefined {
+  const hit = sharedPreviewCache.get(path)
+  if (!hit) return undefined
+  // Refresh LRU order.
+  sharedPreviewCache.delete(path)
+  sharedPreviewCache.set(path, hit)
+  return hit
+}
+
+export function seedPreviewCache(path: string, data: WorkspaceFilePreview): void {
+  if (!path) return
+  sharedPreviewCache.delete(path)
+  sharedPreviewCache.set(path, { data, fetchedAt: Date.now() })
+  while (sharedPreviewCache.size > MAX_PREVIEW_CACHE) {
+    const oldest = sharedPreviewCache.keys().next().value
+    if (oldest === undefined) break
+    sharedPreviewCache.delete(oldest)
+  }
+}
+
+export function clearPreviewCache(): void {
+  sharedPreviewCache.clear()
+}
+
 const EXTENSION_KIND_MAP: Record<string, WorkspaceFileKind> = {
   '.md': 'markdown',
   '.markdown': 'markdown',
@@ -185,7 +218,14 @@ export function ChatWorkspacePane({
   onSelectTab,
   onCloseTab,
 }: ChatWorkspacePaneProps) {
-  const [previews, setPreviews] = useState<Record<string, PreviewCacheEntry>>({})
+  const [previews, setPreviews] = useState<Record<string, PreviewCacheEntry>>(() => {
+    const initial: Record<string, PreviewCacheEntry> = {}
+    for (const tab of tabs) {
+      const cached = readSharedPreview(tab.path)
+      if (cached) initial[tab.path] = { status: 'ready', data: cached.data }
+    }
+    return initial
+  })
   const previewsRef = useRef<Record<string, PreviewCacheEntry>>(previews)
   previewsRef.current = previews
 
@@ -242,27 +282,43 @@ export function ChatWorkspacePane({
   useEffect(() => {
     if (!open || !activeFilePath) return
     const existing = previewsRef.current[activeFilePath]
-    if (existing && (existing.status === 'ready' || existing.status === 'loading')) {
-      return
-    }
+    const shared = readSharedPreview(activeFilePath)
 
-    setPreviews((prev) => ({
-      ...prev,
-      [activeFilePath]: { status: 'loading' },
-    }))
+    if (shared) {
+      if (!existing || existing.status !== 'ready' || existing.data !== shared.data) {
+        setPreviews((prev) => ({
+          ...prev,
+          [activeFilePath]: { status: 'ready', data: shared.data },
+        }))
+      }
+      if (Date.now() - shared.fetchedAt < PREVIEW_FRESH_MS) {
+        return
+      }
+    } else if (existing && (existing.status === 'ready' || existing.status === 'loading')) {
+      return
+    } else {
+      setPreviews((prev) => ({
+        ...prev,
+        [activeFilePath]: { status: 'loading' },
+      }))
+    }
 
     void Promise.resolve(
       api.get<WorkspaceFilePreview>(`/chat/preview?path=${encodeURIComponent(activeFilePath)}`)
     ).then(
       (data) => {
         if (!mountedRef.current) return
+        const resolvedData = data ?? {}
+        seedPreviewCache(activeFilePath, resolvedData)
         setPreviews((prev) => ({
           ...prev,
-          [activeFilePath]: { status: 'ready', data: data ?? {} },
+          [activeFilePath]: { status: 'ready', data: resolvedData },
         }))
       },
       () => {
         if (!mountedRef.current) return
+        // If we already have cached content on screen, keep it instead of flashing an error.
+        if (shared) return
         setPreviews((prev) => ({
           ...prev,
           [activeFilePath]: { status: 'error', message: 'Could not open this file.' },
@@ -312,6 +368,7 @@ export function ChatWorkspacePane({
   }
 
   const handleRetryPreview = (filePath: string) => {
+    sharedPreviewCache.delete(filePath)
     setPreviews((prev) => {
       const next = { ...prev }
       delete next[filePath]
@@ -322,7 +379,10 @@ export function ChatWorkspacePane({
 
   if (!open) return null
 
-  const activeEntry = activeFilePath ? previews[activeFilePath] : undefined
+  const sharedActive = activeFilePath ? readSharedPreview(activeFilePath) : undefined
+  const activeEntry = activeFilePath
+    ? previews[activeFilePath] ?? (sharedActive ? { status: 'ready' as const, data: sharedActive.data } : undefined)
+    : undefined
   const activeKind: WorkspaceFileKind | null =
     activeFileTab ? activeEntry?.status === 'ready' && activeEntry.data.kind ? activeEntry.data.kind : activeFileTab.kind : null
 

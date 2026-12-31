@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import LiveChatView from './LiveChatView'
+import LiveChatView, { clearLiveChatCache } from './LiveChatView'
 import { api, ApiError } from '../lib/api'
 import type { LiveChat, LiveChatMessage } from '../lib/liveChats'
 
@@ -37,6 +37,7 @@ const msg = (
 
 describe('LiveChatView', () => {
   beforeEach(() => {
+    clearLiveChatCache()
     Object.defineProperty(document, 'hidden', { configurable: true, value: false })
   })
 
@@ -174,7 +175,7 @@ describe('LiveChatView', () => {
     const planPath = '/tmp/antigravity/brain/conv-12345678/implementation_plan.md'
 
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
-      if (path === '/chat/antigravity-artifacts?session_id=conv-12345678') {
+      if (path === '/chat/antigravity-artifacts?session_id=conv-12345678&include_content=true') {
         return {
           artifacts: [
             { path: taskPath, name: 'task.md', label: 'Task', kind: 'markdown' },
@@ -207,7 +208,7 @@ describe('LiveChatView', () => {
     const planPill = screen.getByTestId('antigravity-artifact-pill-implementation_plan.md')
     expect(taskPill).toHaveTextContent('Task')
     expect(planPill).toHaveTextContent('Plan')
-    expect(getSpy).toHaveBeenCalledWith('/chat/antigravity-artifacts?session_id=conv-12345678')
+    expect(getSpy).toHaveBeenCalledWith('/chat/antigravity-artifacts?session_id=conv-12345678&include_content=true')
     expect(onOpenFileInWorkspace).toHaveBeenCalledWith(planPath)
     expect(onOpenFileInWorkspace).toHaveBeenCalledWith(taskPath)
 

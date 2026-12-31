@@ -1502,8 +1502,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
     return WORKSPACE_DEFAULT_WIDTH
   })
-  const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceFileTab[]>([])
-  const [workspaceActiveTabId, setWorkspaceActiveTabId] = useState<string>('steps')
+  const [workspaceTabsByChat, setWorkspaceTabsByChat] = useState<Record<string, WorkspaceFileTab[]>>({})
+  const [workspaceActiveTabByChat, setWorkspaceActiveTabByChat] = useState<Record<string, string>>({})
+  const workspaceScopeRef = useRef<string>('tab:default')
   const [externalAntigravityArtifacts, setExternalAntigravityArtifacts] = useState<AntigravityArtifact[]>([])
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280
@@ -1530,36 +1531,58 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     safeChatLsSet('myos-chat-workspace-width', String(clamped))
   }, [])
 
+  const setWorkspaceActiveTabId = useCallback((next: string | ((cur: string) => string)) => {
+    const scope = workspaceScopeRef.current
+    setWorkspaceActiveTabByChat((prev) => {
+      const cur = prev[scope] ?? 'steps'
+      const resolved = typeof next === 'function' ? next(cur) : next
+      if (resolved === cur) return prev
+      return { ...prev, [scope]: resolved }
+    })
+  }, [])
+
   const openFileInWorkspace = useCallback((href: string): boolean => {
     const parsed = parsePreviewableFilePath(href)
     if (!parsed) return false
+    const scope = workspaceScopeRef.current
     const tabId = `file:${parsed.path}`
-    setWorkspaceTabs((prev) => {
-      if (prev.some((t) => t.id === tabId)) return prev
-      return [...prev, { id: tabId, path: parsed.path, name: parsed.name, kind: parsed.kind }]
+    setWorkspaceTabsByChat((prev) => {
+      const list = prev[scope] ?? []
+      if (list.some((t) => t.id === tabId)) return prev
+      return {
+        ...prev,
+        [scope]: [...list, { id: tabId, path: parsed.path, name: parsed.name, kind: parsed.kind }],
+      }
     })
-    setWorkspaceActiveTabId(tabId)
+    setWorkspaceActiveTabByChat((prev) => ({ ...prev, [scope]: tabId }))
     setWorkspaceOpen(true)
     safeChatLsSet('myos-chat-workspace-open', 'true')
     return true
   }, [])
 
   const openAntigravityArtifactsInWorkspace = useCallback(
-    (artifacts: AntigravityArtifact[], options?: { autoOpenDesktop?: boolean }) => {
+    (artifacts: AntigravityArtifact[], options?: { autoOpenDesktop?: boolean; scopeKey?: string }) => {
       if (!fullPage || artifacts.length === 0) return
+      const scope = options?.scopeKey ?? workspaceScopeRef.current
       const nextTabs: WorkspaceFileTab[] = artifacts.map((artifact) => ({
         id: `file:${artifact.path}`,
         path: artifact.path,
         name: artifact.name,
         kind: artifact.kind,
       }))
-      setWorkspaceTabs((prev) => {
-        const existingIds = new Set(prev.map((tab) => tab.id))
+      setWorkspaceTabsByChat((prev) => {
+        const list = prev[scope] ?? []
+        const existingIds = new Set(list.map((tab) => tab.id))
         const toAdd = nextTabs.filter((tab) => !existingIds.has(tab.id))
-        return toAdd.length > 0 ? [...prev, ...toAdd] : prev
+        return toAdd.length > 0 ? { ...prev, [scope]: [...list, ...toAdd] } : prev
       })
       const artifactIds = new Set(nextTabs.map((tab) => tab.id))
-      setWorkspaceActiveTabId((cur) => (artifactIds.has(cur) ? cur : nextTabs[0].id))
+      setWorkspaceActiveTabByChat((prev) => {
+        const cur = prev[scope] ?? 'steps'
+        const nextActive = artifactIds.has(cur) ? cur : nextTabs[0].id
+        if (nextActive === cur) return prev
+        return { ...prev, [scope]: nextActive }
+      })
       if ((options?.autoOpenDesktop ?? true) && !isCompactViewport) {
         setWorkspaceOpen(true)
         safeChatLsSet('myos-chat-workspace-open', 'true')
@@ -1579,13 +1602,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   )
 
   const handleCloseWorkspaceTab = useCallback((tabId: string) => {
-    setWorkspaceTabs((prev) => {
-      const next = prev.filter((t) => t.id !== tabId)
-      setWorkspaceActiveTabId((cur) => {
-        if (cur !== tabId) return cur
-        return next.length > 0 ? next[next.length - 1].id : 'steps'
+    const scope = workspaceScopeRef.current
+    setWorkspaceTabsByChat((prev) => {
+      const list = prev[scope] ?? []
+      const next = list.filter((t) => t.id !== tabId)
+      setWorkspaceActiveTabByChat((activePrev) => {
+        const cur = activePrev[scope] ?? 'steps'
+        if (cur !== tabId) return activePrev
+        return { ...activePrev, [scope]: next.length > 0 ? next[next.length - 1].id : 'steps' }
       })
-      return next
+      return { ...prev, [scope]: next }
     })
   }, [])
 
@@ -2693,6 +2719,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (!selectedExternalChatKey) return null
     return allExternalChats.find((c) => c.key === selectedExternalChatKey) ?? null
   }, [allExternalChats, selectedExternalChatKey])
+
+  const workspaceScopeKey = selectedExternalChat
+    ? `ext:${selectedExternalChat.key}`
+    : `tab:${activeTabId}`
+  workspaceScopeRef.current = workspaceScopeKey
+  const workspaceTabs = workspaceTabsByChat[workspaceScopeKey] ?? []
+  const workspaceActiveTabId = workspaceActiveTabByChat[workspaceScopeKey] ?? 'steps'
 
   useEffect(() => {
     setExternalMessages(null)
@@ -6772,7 +6805,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (continueDraft.kind === 'reopen') {
       handleSwitchTab(continueDraft.tabId)
       if (artifactsToPreserve.length > 0) {
-        openAntigravityArtifactsInWorkspace(artifactsToPreserve, { autoOpenDesktop: true })
+        openAntigravityArtifactsInWorkspace(artifactsToPreserve, {
+          autoOpenDesktop: true,
+          scopeKey: `tab:${continueDraft.tabId}`,
+        })
       }
       return
     }
@@ -6834,7 +6870,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setPendingImages([])
     setPendingAttachment(null)
     if (artifactsToPreserve.length > 0) {
-      openAntigravityArtifactsInWorkspace(artifactsToPreserve, { autoOpenDesktop: true })
+      openAntigravityArtifactsInWorkspace(artifactsToPreserve, {
+        autoOpenDesktop: true,
+        scopeKey: `tab:${newTabId}`,
+      })
     }
   }
 

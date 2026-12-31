@@ -4987,7 +4987,7 @@ describe('ChatPanel', () => {
             earlier: null,
           }) as never
         }
-        if (path === `/chat/antigravity-artifacts?session_id=${sessionId}`) {
+        if (path === `/chat/antigravity-artifacts?session_id=${sessionId}&include_content=true`) {
           return Promise.resolve({
             artifacts: [
               { path: taskPath, name: 'task.md', label: 'Task', kind: 'markdown' },

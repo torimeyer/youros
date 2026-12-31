@@ -30,6 +30,7 @@ import re
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
@@ -648,12 +649,21 @@ _FINDERS: dict[str, Callable[[float, float], list[dict]]] = {
 _list_lock = threading.Lock()
 _list_cache: Optional[tuple[float, Path, float, dict]] = None
 
+_read_lock = threading.Lock()
+_READ_CACHE_MAX = 64
+_read_cache: OrderedDict[
+    tuple[str, str, Optional[int], int],
+    tuple[tuple[str, int, int], dict],
+] = OrderedDict()
+
 
 def reset_cache() -> None:
     global _list_cache
     with _list_lock:
         _list_cache = None
         _facts_cache.clear()
+    with _read_lock:
+        _read_cache.clear()
 
 
 def list_chats(now: Optional[float] = None, window: float = WINDOW_SECONDS) -> dict:
@@ -824,10 +834,31 @@ def _read_jsonl_back(source: str, path: Path, before: Optional[int], limit: int)
     return messages, end or None
 
 
+def _copy_chat_result(result: dict) -> dict:
+    return {
+        **result,
+        "messages": [
+            {**msg, "steps": list(msg["steps"])}
+            for msg in result["messages"]
+        ],
+    }
+
+
 def read_chat(source: str, chat_id: str, before: Optional[int] = None, limit: int = DEFAULT_LIMIT) -> dict:
     """Return the newest messages of one chat, or the page that ends at *before*."""
     path = _locate(source, chat_id)
     limit = max(1, min(limit, MAX_LIMIT))
+    try:
+        st = path.stat()
+    except OSError as exc:
+        raise ChatNotFound from exc
+    signature = (str(path), st.st_mtime_ns, st.st_size)
+    cache_key = (source, chat_id, before, limit)
+    with _read_lock:
+        cached = _read_cache.get(cache_key)
+        if cached is not None and cached[0] == signature:
+            _read_cache.move_to_end(cache_key)
+            return _copy_chat_result(cached[1])
     try:
         if path.suffix == ".json":
             messages, earlier = _read_json_doc(path, before, limit)
@@ -840,7 +871,7 @@ def read_chat(source: str, chat_id: str, before: Optional[int] = None, limit: in
         messages = list({m["key"]: m for m in messages}.values())
     for msg in messages:
         msg.pop("at", None)
-    return {
+    result = {
         "source": source,
         "id": chat_id,
         "provider": _PROVIDER[source],
@@ -848,3 +879,9 @@ def read_chat(source: str, chat_id: str, before: Optional[int] = None, limit: in
         "messages": messages,
         "earlier": earlier,
     }
+    with _read_lock:
+        _read_cache[cache_key] = (signature, result)
+        _read_cache.move_to_end(cache_key)
+        while len(_read_cache) > _READ_CACHE_MAX:
+            _read_cache.popitem(last=False)
+    return _copy_chat_result(result)

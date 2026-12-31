@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import Icon from './Icon'
+import { prefetchAntigravityArtifacts, prefetchLiveChat } from './LiveChatView'
 import { formatRelative } from '../lib/time'
 import { quietLabel, type LiveChat } from '../lib/liveChats'
 import type { ChatSessionItem } from './ChatSessionsBar'
@@ -786,11 +787,21 @@ export function ChatList({
     const displayTitle = formatDisplayTitle(chat.title)
     const statusLabel = working ? 'Working' : quietLabel(chat.age_seconds)
 
+    const warmChat = () => {
+      void prefetchLiveChat(chat.source, chat.id)
+      if (chat.source === 'antigravity') {
+        const sid = (chat as LiveChat & { sessionId?: string }).sessionId ?? chat.id
+        if (sid) void prefetchAntigravityArtifacts(sid)
+      }
+    }
+
     return (
       <button
         key={`ext-${chat.key}`}
         type="button"
         data-testid={`external-chat-${chat.key}`}
+        onMouseEnter={warmChat}
+        onPointerDown={warmChat}
         onClick={() => onSelectExternalChat?.(chat)}
         className={`w-full rounded-lg border-l-2 px-2.5 py-2 text-left transition-colors cursor-pointer ${
           isActive

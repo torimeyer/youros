@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -123,9 +124,30 @@ def _allowed_roots(extra_roots: list[Path] | None = None) -> list[Path]:
     return roots
 
 
+_REPO_PLAN_DIRS_TTL_SECONDS = 30.0
+_repo_plan_dirs_cache: tuple[float, object, list[Path]] | None = None
+
+
+def reset_preview_caches() -> None:
+    """Clear in-memory preview caches (used by tests)."""
+    global _repo_plan_dirs_cache
+    _repo_plan_dirs_cache = None
+
+
 async def _authorized_repo_plan_dirs() -> list[Path]:
     """Return validated ``plans/`` directories for all authorized local repositories."""
+    global _repo_plan_dirs_cache
     from routers import projects as projects_router
+
+    loader = projects_router.list_git_repos
+    now = time.monotonic()
+    cached = _repo_plan_dirs_cache
+    if (
+        cached is not None
+        and cached[1] is loader
+        and (now - cached[0]) < _REPO_PLAN_DIRS_TTL_SECONDS
+    ):
+        return list(cached[2])
 
     plan_dirs: list[Path] = []
     seen: set[str] = set()
@@ -143,8 +165,10 @@ async def _authorized_repo_plan_dirs() -> list[Path]:
             seen.add(key)
             plan_dirs.append(plans_dir)
 
+    succeeded = False
     try:
-        repos_resp = await projects_router.list_git_repos()
+        repos_resp = await loader()
+        succeeded = True
     except Exception:
         repos_resp = {}
     discovered = repos_resp.get("repos", []) if isinstance(repos_resp, dict) else []
@@ -158,6 +182,8 @@ async def _authorized_repo_plan_dirs() -> list[Path]:
         for wt in repo.get("worktrees") or []:
             if isinstance(wt, str) and wt.strip():
                 _add_repo_root(Path(wt.strip()))
+    if succeeded:
+        _repo_plan_dirs_cache = (time.monotonic(), loader, list(plan_dirs))
     return plan_dirs
 
 
@@ -344,6 +370,10 @@ async def chat_preview_raw(path: str = Query(..., description="Local binary file
 @router.get("/chat/antigravity-artifacts")
 async def chat_antigravity_artifacts(
     session_id: str = Query(..., description="Antigravity conversation session ID"),
+    include_content: bool = Query(
+        default=False,
+        description="When true, include capped UTF-8 content and truncated flag inline for each artifact.",
+    ),
 ):
     """Return existing task.md and implementation_plan.md artifacts for an Antigravity session."""
     _require_local_or_control()
@@ -359,7 +389,7 @@ async def chat_antigravity_artifacts(
     if not session_dir.exists() or not session_dir.is_dir():
         return {"artifacts": []}
 
-    artifacts: list[dict[str, str]] = []
+    artifacts: list[dict[str, object]] = []
     for filename, label in _ANTIGRAVITY_ARTIFACTS:
         candidate = session_dir / filename
         try:
@@ -370,13 +400,16 @@ async def chat_antigravity_artifacts(
             continue
         if not resolved.is_file():
             continue
-        artifacts.append(
-            {
-                "path": str(resolved),
-                "name": filename,
-                "label": label,
-                "kind": "markdown",
-            }
-        )
+        item: dict[str, object] = {
+            "path": str(resolved),
+            "name": filename,
+            "label": label,
+            "kind": "markdown",
+        }
+        if include_content:
+            content, truncated = await asyncio.to_thread(_read_text_capped, resolved)
+            item["content"] = content
+            item["truncated"] = truncated
+        artifacts.append(item)
 
     return {"artifacts": artifacts}
