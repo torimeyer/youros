@@ -22,7 +22,10 @@ export function SpawnAgentModal({ path, title, checks, onClose, onSpawned }: Spa
     setError(null)
     try {
       const result = await buildSpec(path, undefined, model)
-      if (result.status === 'ok') {
+      if (result.status === 'ok' && (result.needs_check || result.already_building)) {
+        setError(result.message)
+        setLoading(false)
+      } else if (result.status === 'ok') {
         onSpawned?.(result.agents)
         onClose()
       } else if (result.status === 'conflict') {

@@ -95,6 +95,17 @@ describe('SpawnAgentModal', () => {
     await waitFor(() => expect(screen.getByText(/Lock conflict/i)).toBeInTheDocument())
   })
 
+  it.each(['needs_check', 'already_building'])('stays open and says why nothing started (%s)', async (flag) => {
+    mockedBuildSpec.mockResolvedValue({ status: 'ok', agents: [], message: 'Nothing new started.', [flag]: true })
+    const onClose = vi.fn()
+    const onSpawned = vi.fn()
+    render(<SpawnAgentModal path="p.md" title="T" onClose={onClose} onSpawned={onSpawned} />)
+    fireEvent.click(screen.getByRole('button', { name: /spawn claude agent/i }))
+    expect(await screen.findByText('Nothing new started.')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSpawned).not.toHaveBeenCalled()
+  })
+
   it('cancel button calls onClose', () => {
     const { props } = renderModal()
     fireEvent.click(screen.getByTestId('cancel-spawn-btn'))

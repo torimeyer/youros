@@ -7,7 +7,17 @@ export interface ConflictItem {
 }
 
 export type BuildResult =
-  | { status: 'ok'; agents: string[]; message: string; has_unchecked_acs?: boolean; journey_id?: string }
+  | {
+      status: 'ok'
+      agents: string[]
+      message: string
+      has_unchecked_acs?: boolean
+      journey_id?: string
+      /** An earlier Build is still working. Nothing new was started. */
+      already_building?: boolean
+      /** yourOS cannot tell how the last Build ended. Ask before `startAgain`. */
+      needs_check?: boolean
+    }
   | { status: 'conflict'; conflicts: ConflictItem[] }
 
 interface BuildResponse {
@@ -15,6 +25,8 @@ interface BuildResponse {
   message: string
   has_unchecked_acs?: boolean
   journey_id?: string
+  already_building?: boolean
+  needs_check?: boolean
 }
 
 export interface BuildCallbacks {
@@ -26,7 +38,8 @@ export interface BuildCallbacks {
 export async function buildSpec(
   path: string,
   callbacks?: BuildCallbacks,
-  model?: 'claude' | 'gemini'
+  model?: 'claude' | 'gemini',
+  options: { startAgain?: boolean } = {}
 ): Promise<BuildResult> {
   callbacks?.onOptimisticStart?.()
   try {
@@ -38,14 +51,19 @@ export async function buildSpec(
     if (preflight.conflicts.length > 0) {
       return { status: 'conflict', conflicts: preflight.conflicts }
     }
-    const modelParam = model ? `?model=${model}` : ''
-    const res = await api.post<BuildResponse>(`/specs/${encodedPath}/build${modelParam}`)
+    const params = new URLSearchParams()
+    if (model) params.set('model', model)
+    if (options.startAgain) params.set('start_again', 'true')
+    const query = params.toString() ? `?${params}` : ''
+    const res = await api.post<BuildResponse>(`/specs/${encodedPath}/build${query}`)
     const result: BuildResult = {
       status: 'ok',
       agents: res.agents || [],
       message: res.message || '',
       has_unchecked_acs: res.has_unchecked_acs,
       journey_id: res.journey_id,
+      already_building: res.already_building,
+      needs_check: res.needs_check,
     }
     callbacks?.onSuccess?.(result)
     return result

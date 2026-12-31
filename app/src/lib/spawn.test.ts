@@ -117,3 +117,18 @@ describe('buildSpec — error path', () => {
     await expect(buildSpec('docs/spec/foo.md')).rejects.toThrow()
   })
 })
+
+describe('buildSpec: work starts once', () => {
+  it('passes on that a plan is already being built', async () => {
+    mockedPost.mockResolvedValue({ agents: ['a'], message: 'Already being built.', already_building: true })
+    expect(await buildSpec('p.md')).toMatchObject({ status: 'ok', already_building: true })
+  })
+
+  it('only starts over an unclear build when a person says so', async () => {
+    mockedPost.mockResolvedValue({ agents: [], message: 'Check first.', needs_check: true })
+    expect(await buildSpec('p.md')).toMatchObject({ needs_check: true })
+    expect(mockedPost).toHaveBeenLastCalledWith('/specs/p.md/build')
+    await buildSpec('p.md', undefined, 'claude', { startAgain: true })
+    expect(mockedPost).toHaveBeenLastCalledWith('/specs/p.md/build?model=claude&start_again=true')
+  })
+})
