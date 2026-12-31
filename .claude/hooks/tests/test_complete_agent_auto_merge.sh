@@ -6,10 +6,19 @@ HOOK="$(cd "$(dirname "$0")/.." && pwd)/complete-agent.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-# Mock curl: always succeeds, avoids the 7s retry-backoff in the hook.
+# Mock curl: always succeeds, avoids the 7s retry-backoff in the hook. It says
+# the review step is off (the hook never merges otherwise), and on /complete it
+# records where main was, so the tests can see that the merge came first.
 BIN="$WORK/bin"
 mkdir -p "$BIN"
-printf '#!/bin/bash\nexit 0\n' > "$BIN/curl"
+cat > "$BIN/curl" <<'MOCK'
+#!/bin/bash
+case "$*" in
+    */api/review-gate/status*) echo '{"enabled": false}' ;;
+    */complete*) git -C "$CLAUDE_PROJECT_DIR" rev-parse main > "$HOME/main-at-complete" ;;
+esac
+exit 0
+MOCK
 chmod +x "$BIN/curl"
 
 FAIL=0
@@ -86,6 +95,35 @@ elif ! echo "$STDERR2" | grep -qi "skip\|not fast-forward"; then
 else
     echo "PASS: main unchanged, stderr mentions skip"
     echo "  hook says: $STDERR2"
+fi
+
+# ── Test 3: the merge lands before /complete is sent ────────────────────
+echo "=== test 3: merge before complete ==="
+if [ "$(cat "$WORK/home-$NAME1/main-at-complete" 2>/dev/null)" = "$WANT_TIP" ]; then
+    echo "PASS: the server saw the merged work"
+else
+    echo "FAIL: /complete was sent before the merge"
+    FAIL=1
+fi
+
+# ── Test 4: unsaved work in the agent's folder blocks the merge ─────────
+echo "=== test 4: unsaved work skip ==="
+REPO4="$WORK/repo4"
+git init -q -b main "$REPO4"
+git -C "$REPO4" config user.email "t@t.com"
+git -C "$REPO4" config user.name "T"
+git -C "$REPO4" commit --allow-empty -m "init" -q
+NAME4="test-dirty-$$"
+git -C "$REPO4" worktree add -q "$WORK/wt4" -b "worktree-agent-$NAME4"
+git -C "$WORK/wt4" commit --allow-empty -m "agent work" -q
+echo "not saved" > "$WORK/wt4/draft.txt"
+MAIN_BEFORE=$(git -C "$REPO4" rev-parse main)
+STDERR4=$(run_hook "$REPO4" "$NAME4")
+if [ "$(git -C "$REPO4" rev-parse main)" = "$MAIN_BEFORE" ] && echo "$STDERR4" | grep -q "unsaved work"; then
+    echo "PASS: main unchanged, hook says why"
+else
+    echo "FAIL: merged a folder with unsaved work. hook says: $STDERR4"
+    FAIL=1
 fi
 
 # ── Done ─────────────────────────────────────────────────────────────────

@@ -511,3 +511,145 @@ def test_compose_spawn_meta_records_repo_path_branch_name_and_base_sha(tmp_path)
     finally:
         _git(external_app, "worktree", "remove", "--force", str(lease.worktree_path), check=False)
         _git(external_app, "branch", "-D", lease.branch_name, check=False)
+
+
+# ---------------------------------------------------------------------------
+# Work that is not committed, or not merged, is never thrown away
+# ---------------------------------------------------------------------------
+
+
+def test_provision_refuses_to_replace_a_folder_with_unsaved_work(tmp_path):
+    from services.spawn_pipeline import provision_agent_worktree
+
+    app = tmp_path / "app"
+    _init_external_repo(app)
+    lease = provision_agent_worktree(app, "worker")
+    _git(lease.worktree_path, "checkout", "-q", "-b", "side")
+    (lease.worktree_path / "draft.py").write_text("keep me\n")
+
+    with pytest.raises(ValueError, match="unsaved work"):
+        provision_agent_worktree(app, "worker")
+    assert (lease.worktree_path / "draft.py").read_text() == "keep me\n"
+
+
+def test_provision_sets_aside_a_leftover_folder(tmp_path):
+    from services.spawn_pipeline import provision_agent_worktree
+
+    app = tmp_path / "app"
+    _init_external_repo(app)
+    leftover = app / ".youros" / "worktrees" / "agent-worker"
+    leftover.mkdir(parents=True)
+    (leftover / "draft.py").write_text("only copy\n")
+
+    lease = provision_agent_worktree(app, "worker")
+    assert lease.created is True
+    kept = list(leftover.parent.glob("agent-worker-kept-*/draft.py"))
+    assert len(kept) == 1 and kept[0].read_text() == "only copy\n"
+
+
+def test_provision_carries_on_from_a_branch_whose_folder_is_gone(tmp_path):
+    from services.spawn_pipeline import provision_agent_worktree
+
+    app = tmp_path / "app"
+    _init_external_repo(app)
+    lease = provision_agent_worktree(app, "worker")
+    (lease.worktree_path / "done.py").write_text("DONE = 1\n")
+    _git(lease.worktree_path, "add", "done.py")
+    _git(lease.worktree_path, "commit", "-q", "-m", "agent work")
+    _git(app, "worktree", "remove", "--force", str(lease.worktree_path))
+
+    again = provision_agent_worktree(app, "worker")
+    assert (again.worktree_path / "done.py").read_text() == "DONE = 1\n"
+
+
+def test_merge_refuses_unsaved_work_with_review_off(tmp_path):
+    from services.spawn_pipeline import (
+        MergeBlockedError,
+        merge_and_reap_worktree,
+        provision_agent_worktree,
+    )
+
+    app = tmp_path / "app"
+    _init_external_repo(app)
+    lease = provision_agent_worktree(app, "worker")
+    (lease.worktree_path / "done.py").write_text("DONE = 1\n")
+    _git(lease.worktree_path, "add", "done.py")
+    _git(lease.worktree_path, "commit", "-q", "-m", "agent work")
+    (lease.worktree_path / "extra.py").write_text("not saved yet\n")
+
+    with pytest.raises(MergeBlockedError, match="uncommitted"):
+        merge_and_reap_worktree(app, lease.branch_name, lease.worktree_path)
+    assert (lease.worktree_path / "extra.py").read_text() == "not saved yet\n"
+    assert not (app / "done.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_merge_endpoint_waits_for_a_working_agent_then_closes_its_task(client, tmp_path):
+    import routers.agents as agents_mod
+    from services.spawn_pipeline import provision_agent_worktree
+
+    app = tmp_path / "app"
+    _init_external_repo(app)
+    lease = provision_agent_worktree(app, "busy-worker")
+    (lease.worktree_path / "done.py").write_text("DONE = 1\n")
+    _git(lease.worktree_path, "add", "done.py")
+    _git(lease.worktree_path, "commit", "-q", "-m", "agent work")
+    meta = {
+        "status": "running",
+        "pid": os.getpid(),
+        "needle_id": "990101",
+        "repo_path": str(app),
+        "worktree_path": str(lease.worktree_path),
+        "branch_name": lease.branch_name,
+        "base_sha": lease.base_sha,
+        "isolation": "worktree",
+    }
+    agents_mod.agent_metadata["busy-worker"] = meta
+    try:
+        with patch.object(agents_mod.ostk, "close_task", new=AsyncMock()) as close:
+            busy = await client.post("/api/agents/busy-worker/merge-and-reap")
+            assert busy.status_code == 409
+            assert "still working" in busy.json()["detail"]
+            assert lease.worktree_path.exists()
+            close.assert_not_awaited()
+
+            meta["status"] = "completed"
+            done = await client.post("/api/agents/busy-worker/merge-and-reap")
+            assert done.status_code == 200, done.text
+            close.assert_awaited_once_with("→990101", closed_reason="completed")
+    finally:
+        agents_mod.agent_metadata.pop("busy-worker", None)
+
+
+def test_leftover_config_and_links_are_kept(tmp_path):
+    from services.spawn_pipeline import provision_agent_worktree
+    app = tmp_path / "app"
+    _init_external_repo(app)
+    folder = app / ".youros/worktrees/agent-worker"
+    folder.mkdir(parents=True)
+    (folder / ".mcp.json").write_text("private config")
+    (folder / "link").symlink_to("missing")
+    provision_agent_worktree(app, "worker")
+    kept = list(folder.parent.glob("agent-worker-kept-*"))
+    assert len(kept) == 1
+    assert (kept[0] / "link").is_symlink()
+    assert (kept[0] / ".mcp.json").read_text() == "private config"
+
+
+def test_failed_git_removal_never_falls_back_to_recursive_delete(tmp_path, monkeypatch):
+    from services import spawn_pipeline as sp
+    app = tmp_path / "app"
+    _init_external_repo(app)
+    lease = sp.provision_agent_worktree(app, "worker")
+    run = sp._run_git
+
+    def inject_edit(repo, *args, **kwargs):
+        if args[:2] == ("worktree", "remove"):
+            (lease.worktree_path / "late.txt").write_text("keep")
+            return run(repo, "worktree", "remove", str(lease.worktree_path))
+        return run(repo, *args, **kwargs)
+
+    monkeypatch.setattr(sp, "_run_git", inject_edit)
+    result = sp.merge_and_reap_worktree(app, lease.branch_name, lease.worktree_path)
+    assert not result["reaped"]
+    assert (lease.worktree_path / "late.txt").read_text() == "keep"

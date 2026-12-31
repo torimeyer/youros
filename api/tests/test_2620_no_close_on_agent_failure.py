@@ -222,35 +222,53 @@ def test_crashed_agent_path_b_does_not_queue_task_close():
 # ---------------------------------------------------------------------------
 
 
-def test_agent_with_landed_commits_still_queues_task_close(tmp_path):
+def _repo_with_agent_commit(tmp_path):
+    """A project and an agent worktree holding one commit that is not merged yet."""
+    import subprocess
+
+    def git(cwd, *args):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+    repo, wt = tmp_path / "repo", tmp_path / "wt"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "T")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+    git(repo, "worktree", "add", "-q", str(wt), "-b", "worktree-agent-x")
+    (wt / "work.py").write_text("WORK = 1\n")
+    git(wt, "add", "work.py")
+    git(wt, "commit", "-q", "-m", "agent work")
+    return repo, wt, git
+
+
+def test_only_merged_commits_queue_the_task_close(tmp_path):
+    """Commits waiting on the agent's own branch are not finished work."""
     name = _new_name("landed-work")
     needle = "990005"
     transcript = _make_idle_transcript(tmp_path)
+    repo, wt, git = _repo_with_agent_commit(tmp_path)
 
-    agent_metadata[name] = {
-        "source": "claude-code",
-        "status": "running",
-        "spawned_at": _stale_iso(),
-        "last_heartbeat_at": _stale_iso(),
-        "needle_id": needle,
-        "tokens_used": 90210,
-        "isolation": "worktree",
-        "worktree_path": str(tmp_path / "wt-landed"),
-    }
-    agents_module._pending_needle_closes.clear()
-    real_work = {"commits": 2, "insertions": 180, "deletions": 12, "files_changed": 5}
-    try:
-        patches = _sweep_patches(transcript)
-        patches.append(patch.object(
-            agents_module, "_compute_worktree_work_size", return_value=real_work,
-        ))
-        changed = _run_sweep_with(patches)
-        assert changed is True
+    def sweep():
+        agent_metadata[name] = {
+            "source": "claude-code",
+            "status": "running",
+            "spawned_at": _stale_iso(),
+            "last_heartbeat_at": _stale_iso(),
+            "needle_id": needle,
+            "tokens_used": 90210,
+            "isolation": "worktree",
+            "worktree_path": str(wt),
+        }
+        agents_module._pending_needle_closes.clear()
+        assert _run_sweep_with(_sweep_patches(transcript)) is True
         assert agent_metadata[name]["status"] == "completed"
-        assert needle in agents_module._pending_needle_closes, (
-            "an agent whose worktree has commits ahead of main DID land "
-            "work; →2207 auto-close must keep firing for it"
-        )
+        return needle in agents_module._pending_needle_closes
+
+    try:
+        assert sweep() is False, "unmerged commits must leave the task open"
+        git(repo, "merge", "-q", "--ff-only", "worktree-agent-x")
+        assert sweep() is True, "→2207 auto-close must keep firing for landed work"
     finally:
         agent_metadata.pop(name, None)
         agents_module._pending_needle_closes.clear()
@@ -270,19 +288,53 @@ def test_verified_gate_requires_worktree_commits(tmp_path):
     assert gate({"isolation": "worktree"}) is False  # no path
     assert gate(None) is False  # type: ignore[arg-type]
 
-    # Worktree with zero commits → unverified.
-    zero = {"commits": 0, "insertions": 0, "deletions": 0, "files_changed": 0}
-    with patch.object(agents_module, "_compute_worktree_work_size", return_value=zero):
-        assert gate({"isolation": "worktree", "worktree_path": str(tmp_path)}) is False
+    repo, wt, git = _repo_with_agent_commit(tmp_path)
+    meta = {"isolation": "worktree", "worktree_path": str(wt)}
 
-    # Worktree with a commit ahead of main → verified.
-    one = {"commits": 1, "insertions": 10, "deletions": 0, "files_changed": 1}
-    with patch.object(agents_module, "_compute_worktree_work_size", return_value=one):
-        assert gate({"isolation": "worktree", "worktree_path": str(tmp_path)}) is True
+    # A commit that is still waiting for a merge → unverified.
+    assert gate(meta) is False
+    # Merged, even after main moves on → verified.
+    git(repo, "merge", "-q", "--ff-only", "worktree-agent-x")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "main moved on")
+    assert gate(meta) is True
+
+    # Worktree with zero commits of its own → unverified.
+    git(repo, "worktree", "add", "-q", str(tmp_path / "idle"), "-b", "worktree-agent-idle")
+    assert gate({"isolation": "worktree", "worktree_path": str(tmp_path / "idle")}) is False
 
     # A git failure degrades to unverified, never raises.
     with patch.object(
-        agents_module, "_compute_worktree_work_size",
-        side_effect=RuntimeError("git exploded"),
+        agents_module, "_worktree_work_landed", side_effect=RuntimeError("git exploded"),
     ):
-        assert gate({"isolation": "worktree", "worktree_path": str(tmp_path)}) is False
+        assert gate(meta) is False
+
+
+@pytest.mark.asyncio
+async def test_complete_keeps_the_task_open_until_the_merge(client, tmp_path):
+    """/complete with the review step off must not close a task for unmerged work."""
+    from unittest.mock import AsyncMock
+
+    name = _new_name("awaiting-merge")
+    repo, wt, git = _repo_with_agent_commit(tmp_path)
+
+    async def complete():
+        agent_metadata[name] = {
+            "source": "claude-code",
+            "status": "running",
+            "needle_id": "990006",
+            "tokens_used": 10,
+            "isolation": "worktree",
+            "worktree_path": str(wt),
+            "worktree_branch": "worktree-agent-x",
+        }
+        with patch.object(agents_module.ostk, "close_task", new=AsyncMock()) as close:
+            resp = await client.post(f"/api/agents/{name}/complete", json={"summary": "done"})
+            assert resp.status_code == 200, resp.text
+        return [c.args[0] for c in close.await_args_list]
+
+    try:
+        assert await complete() == []
+        git(repo, "merge", "-q", "--ff-only", "worktree-agent-x")
+        assert await complete() == ["→990006"]
+    finally:
+        agent_metadata.pop(name, None)

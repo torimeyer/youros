@@ -700,6 +700,51 @@ async def _check_worktree_reuse_safe(
     return True, ""
 
 
+async def _has_unsaved_work(wt_path: str) -> bool:
+    """True when a worktree holds changes git has not saved in a commit.
+
+    Counts staged, unstaged and brand new files. A git error also counts, so a
+    folder we cannot read is never treated as safe to delete.
+    """
+    rc_unstaged, _, _ = await _run_git("diff", "--quiet", cwd=wt_path, timeout=5.0)
+    rc_staged, _, _ = await _run_git("diff", "--cached", "--quiet", cwd=wt_path, timeout=5.0)
+    # `git diff` cannot see files that were written but never added (→1342).
+    rc_untracked, untracked, _ = await _run_git(
+        "ls-files", "--others", "--exclude-standard", cwd=wt_path, timeout=5.0,
+    )
+    return rc_unstaged != 0 or rc_staged != 0 or rc_untracked != 0 or bool(untracked.strip())
+
+
+async def _is_own_worktree(wt_path) -> bool:
+    """True when git treats this folder itself as a checkout.
+
+    A leftover folder whose git link is gone would otherwise answer for the
+    repo around it.
+    """
+    from pathlib import Path as _P
+
+    rc, out, _ = await _run_git("rev-parse", "--show-toplevel", cwd=str(wt_path), timeout=5.0)
+    top = out.decode(errors="replace").strip()
+    return rc == 0 and bool(top) and _P(top).resolve() == _P(wt_path).resolve()
+
+
+def set_aside_leftover_folder(wt_path):
+    """Rename a leftover folder git no longer knows, so its files are kept.
+
+    Returns the new path, or None when there was nothing in it worth keeping.
+    """
+    import time as _time
+    from pathlib import Path as _P
+
+    wt = _P(wt_path)
+    if not wt.is_dir() or (not wt.is_symlink() and not any(wt.iterdir())):
+        return None
+    kept = wt.with_name(f"{wt.name}-kept-{int(_time.time() * 1000)}")
+    wt.rename(kept)
+    logger.warning("spawn.worktree.leftover_kept path=%s moved_to=%s", wt, kept)
+    return kept
+
+
 async def create_worktree(
     *,
     project_root,
@@ -767,6 +812,24 @@ async def create_worktree(
         )
         return False, f"safety: branch {branch} has unmerged commits; cherry-pick before re-spawning"
 
+    # The same care for work that never reached a commit. An agent that died
+    # mid-edit leaves its changes only here, and Recover comes through this path.
+    if wt.exists():
+        if not await _is_own_worktree(wt):
+            set_aside_leftover_folder(wt)
+        elif await _has_unsaved_work(str(wt)):
+            reuse_ok, reuse_reason = await _check_worktree_reuse_safe(str(wt), branch)
+            if reuse_ok:
+                logger.info(
+                    "spawn.worktree.reusing_unsaved name=%s path=%s branch=%s",
+                    agent_name, wt, branch,
+                )
+                return True, ""
+            return False, (
+                f"{wt} holds unsaved work and cannot be reused ({reuse_reason}). "
+                "Save or remove that work first."
+            )
+
     async with _worktree_git_mutex:
         # 1. Remove any existing registered worktree at this path.
         #    Worktrees are created with --lock, so a plain `git worktree remove
@@ -776,7 +839,7 @@ async def create_worktree(
             await _run_git("worktree", "unlock", str(wt), cwd=cwd, timeout=5.0)
             # Now remove the worktree registration and its directory.
             rc, _, err = await _run_git(
-                "worktree", "remove", "--force", str(wt),
+                "worktree", "remove", str(wt),
                 cwd=cwd, timeout=timeout,
             )
             if rc != 0:
@@ -784,14 +847,12 @@ async def create_worktree(
                     "spawn.worktree.pre_remove_nonzero path=%s rc=%s err=%s",
                     wt, rc, err.decode(errors="replace")[:120],
                 )
-            # If the directory survived (unregistered orphan), remove it from disk.
             if wt.exists():
-                import shutil as _shutil
-                try:
-                    _shutil.rmtree(str(wt))
-                except Exception as exc:
-                    logger.warning("spawn.worktree.orphan_rmtree_failed path=%s err=%s", wt, exc)
-                    return False, f"orphan dir {wt} could not be removed: {exc}"
+                if await _is_own_worktree(wt):
+                    return False, f"Could not safely remove {wt}. Worktree retained."
+                set_aside_leftover_folder(wt)
+                if wt.exists():
+                    wt.rmdir()
 
         # 2. Delete the branch if it still exists.
         rc, _, _ = await _run_git(
@@ -811,13 +872,7 @@ async def create_worktree(
             cwd=cwd, timeout=timeout,
         )
         if rc != 0:
-            # Clean up any partial directory left by git.
-            if wt.exists():
-                import shutil as _shutil
-                try:
-                    _shutil.rmtree(str(wt))
-                except Exception:
-                    pass
+            # Leave partial directories for safe recovery on the next attempt.
             err_msg = err.decode(errors="replace")[:200]
             logger.warning(
                 "spawn.worktree.add_failed name=%s rc=%s err=%s",
@@ -1072,24 +1127,7 @@ async def remove_worktree(
     # the same wt_dirty check; mirror it here so the Python cleanup path is
     # equally safe. Only meaningful when the directory exists.
     if wt.exists():
-        rc_unstaged, _, _ = await _run_git(
-            "diff", "--quiet",
-            cwd=str(wt), timeout=5.0,
-        )
-        rc_staged, _, _ = await _run_git(
-            "diff", "--cached", "--quiet",
-            cwd=str(wt), timeout=5.0,
-        )
-        # Also check for untracked new files (never staged). `git diff` only
-        # checks tracked-file changes; new files written but never `git add`-ed
-        # are invisible to it. Use `git ls-files --others --exclude-standard` so
-        # we catch the →1342 pattern: agent wrote files but exited before staging.
-        rc_untracked, _ut_out, _ = await _run_git(
-            "ls-files", "--others", "--exclude-standard",
-            cwd=str(wt), timeout=5.0,
-        )
-        _has_untracked = rc_untracked == 0 and bool(_ut_out.strip())
-        if rc_unstaged != 0 or rc_staged != 0 or _has_untracked:
+        if await _has_unsaved_work(str(wt)):
             logger.warning(
                 "spawn.worktree.dirty_safety branch=%s -- refusing removal (uncommitted changes)",
                 branch,

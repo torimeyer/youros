@@ -10,7 +10,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -226,23 +225,31 @@ def provision_agent_worktree(
                 base_sha=base_sha,
                 created=False,
             )
-        # Stale or broken directory at worktree_path: clean up before fresh add.
+        # Stale or broken directory at worktree_path: clean up before fresh add,
+        # but never delete work that exists only in this folder.
+        top = _run_git(worktree_path, "rev-parse", "--show-toplevel")
+        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != worktree_path.resolve():
+            from services.spawn_isolation import set_aside_leftover_folder
+
+            set_aside_leftover_folder(worktree_path)
+        elif _worktree_is_dirty(worktree_path):
+            raise ValueError(
+                f"{worktree_path} holds unsaved work on another branch. Save or remove that work first."
+            )
         _run_git(repo, "worktree", "unlock", str(worktree_path))
-        _run_git(repo, "worktree", "remove", "--force", str(worktree_path))
+        _run_git(repo, "worktree", "remove", str(worktree_path))
         if worktree_path.exists():
-            shutil.rmtree(worktree_path, ignore_errors=True)
+            raise ValueError(f"Could not safely remove {worktree_path}. Worktree retained.")
         _run_git(repo, "worktree", "prune")
 
     worktree_path.parent.mkdir(parents=True, exist_ok=True)
-    add_res = _run_git(
-        repo,
-        "worktree",
-        "add",
-        "-B",
-        branch_name,
-        str(worktree_path),
-        base_sha,
-    )
+    # A branch can outlive its folder. If it still has commits the project does
+    # not, carry on from them: resetting the branch would drop that work.
+    ahead = _run_git(repo, "rev-list", "--count", f"{base_sha}..refs/heads/{branch_name}")
+    if ahead.returncode == 0 and int(ahead.stdout.strip() or "0") > 0:
+        add_res = _run_git(repo, "worktree", "add", str(worktree_path), branch_name)
+    else:
+        add_res = _run_git(repo, "worktree", "add", "-B", branch_name, str(worktree_path), base_sha)
     if add_res.returncode != 0:
         raise ValueError(
             f"git worktree add failed for '{branch_name}' in {repo}: {add_res.stderr.strip()}"
@@ -342,7 +349,7 @@ def merge_and_reap_worktree(
     worktree_path: Optional[Path] = None,
     target_branch: Optional[str] = None,
     expected_sha: Optional[str] = None,
-    require_clean_worktree: bool = False,
+    require_clean_worktree: bool = True,  # Kept for callers. All merges require a clean checkout.
 ) -> dict:
     """Merge branch_name into repo_root's target branch and reap its worktree + branch.
 
@@ -381,7 +388,8 @@ def merge_and_reap_worktree(
             else _discover_worktree_for_branch(repo, branch)
         )
 
-        if require_clean_worktree and wt_path is not None and wt_path.exists():
+        # Merging also removes the folder, so unsaved work in it would be lost.
+        if wt_path is not None and wt_path.exists():
             if _worktree_is_dirty(wt_path):
                 raise MergeBlockedError(
                     "Worktree has uncommitted changes. Commit or clean them before merging."
@@ -396,7 +404,7 @@ def merge_and_reap_worktree(
                     f"Could not checkout target branch '{resolved_target}' in {repo}: {co.stderr.strip()}"
                 )
 
-        merge_ref = exp_sha or branch
+        merge_ref = exp_sha or current_branch_sha
         ahead_res = _run_git(repo, "rev-list", "--count", f"{resolved_target}..{merge_ref}")
         if ahead_res.returncode != 0:
             raise ValueError(
@@ -426,12 +434,9 @@ def merge_and_reap_worktree(
             merged_sha = head_res.stdout.strip()
 
         # Re-check branch head and cleanliness before reaping so late commits or edits are never destroyed.
-        safe_to_reap = True
-        if exp_sha:
-            recheck_branch = _run_git(repo, "rev-parse", "--verify", f"refs/heads/{branch}")
-            if recheck_branch.returncode != 0 or recheck_branch.stdout.strip() != exp_sha:
-                safe_to_reap = False
-        if safe_to_reap and (exp_sha or require_clean_worktree) and wt_path is not None and wt_path.exists():
+        recheck_branch = _run_git(repo, "rev-parse", "--verify", f"refs/heads/{branch}")
+        safe_to_reap = recheck_branch.returncode == 0 and recheck_branch.stdout.strip() == merge_ref
+        if safe_to_reap and wt_path is not None and wt_path.exists():
             if _worktree_is_dirty(wt_path):
                 safe_to_reap = False
 
@@ -439,11 +444,11 @@ def merge_and_reap_worktree(
             if wt_path is not None:
                 _run_git(repo, "worktree", "unlock", str(wt_path))
                 if wt_path.exists():
-                    _run_git(repo, "worktree", "remove", "--force", str(wt_path), timeout=20.0)
-                    if wt_path.exists():
-                        shutil.rmtree(wt_path, ignore_errors=True)
-            _run_git(repo, "worktree", "prune")
-            _run_git(repo, "branch", "-D", branch)
+                    removal = _run_git(repo, "worktree", "remove", str(wt_path), timeout=20.0)
+                    safe_to_reap = removal.returncode == 0 and not wt_path.exists()
+            if safe_to_reap:
+                _run_git(repo, "worktree", "prune")
+                safe_to_reap = _run_git(repo, "branch", "-d", branch).returncode == 0
 
         return {
             "merged": True,

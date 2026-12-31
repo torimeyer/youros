@@ -264,59 +264,9 @@ if [ -z "$BODY" ]; then
     BODY='{"summary":"Agent tool returned"}'
 fi
 
-# Retry with backoff. Transient backend unavailability (uvicorn reload,
-# MCP flap, brief socket error) is the direct cause of zombie rows
-# before this change. Three attempts total 7 seconds at most.
-COMPLETE_URL="${YOUROS_COMPLETE_URL_BASE:-https://127.0.0.1:8000/api/agents}/${AGENT_NAME}/complete"
-COMPLETE_OK=0
-for delay in 1 2 4; do
-    if curl -sSk --connect-timeout 2 -m 5 \
-            -X POST "$COMPLETE_URL" \
-            -H 'Content-Type: application/json' \
-            -d "$BODY" > /dev/null 2>&1; then
-        COMPLETE_OK=1
-        break
-    fi
-    sleep "$delay"
-done
-
-if [ "$COMPLETE_OK" -eq 0 ]; then
-    # Park the failed complete so a later hook or session-start
-    # replay can finish the job. Store the fields needed to replay:
-    # name (URL path) and the JSON body.
-    mkdir -p "$(dirname "$PENDING_COMPLETE")" 2>/dev/null || true
-    QUEUE_LINE=$(AGENT_NAME="$AGENT_NAME" BODY="$BODY" python3 -c '
-import os, json
-print(json.dumps({
-    "name": os.environ["AGENT_NAME"],
-    "body": os.environ["BODY"],
-}))
-' 2>/dev/null)
-    if [ -n "$QUEUE_LINE" ]; then
-        printf '%s\n' "$QUEUE_LINE" >> "$PENDING_COMPLETE" 2>/dev/null || true
-    fi
-fi
-
-mkdir -p "$HOME/.youros/subagents" 2>/dev/null || true
-printf '%s\t%s\tcompleted\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGENT_NAME" \
-    >> "$HOME/.youros/subagents/history.log" 2>/dev/null || true
-
-# Clear the per-tool-use pointer so a retry on the same id cannot
-# double-fire, and clear last.name so a stale value cannot misfire
-# the next /complete if the next Agent tool call fails before
-# register-agent.sh updates the file. Also clear the matching .bg
-# files so a stale bg marker cannot cause a later fg /complete to
-# be skipped.
-if [ -n "$PER_ID_FILE" ] && [ -f "$PER_ID_FILE" ]; then
-    rm -f "$PER_ID_FILE" 2>/dev/null || true
-fi
-if [ -n "$TOOL_USE_ID" ]; then
-    SAFE_TUI_CLEANUP=$(printf '%s' "$TOOL_USE_ID" | tr -c 'a-zA-Z0-9_-' '_' | cut -c1-128)
-    rm -f "$PER_ID_DIR/$SAFE_TUI_CLEANUP.bg" 2>/dev/null || true
-fi
-: > "$NAME_FILE" 2>/dev/null || true
-: > "$HOME/.youros/subagents/last.bg" 2>/dev/null || true
-
+# The merge runs before /complete: the server keeps a task open while its
+# work is still waiting for a merge, so it has to see the merged result.
+#
 # ── Auto-merge agent worktree branch onto main ────────────────────────────
 # When a subagent commits on worktree-agent-<name>, fast-forward that
 # branch onto main so commits are not orphaned before the reaper runs.
@@ -386,6 +336,15 @@ if [ "$_AM_SKIP" -eq 0 ] && [ -n "$_AM_PROJ" ]; then
         printf '%s\tATTN-BRANCH-NOT-FOUND\t%s\t%s\n' \
             "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_AM_BRANCH" "$AGENT_NAME" \
             >> "$_AM_DEBT_LOG" 2>/dev/null || true
+    elif _AM_WT=$(git -C "$_AM_PROJ" worktree list --porcelain 2>/dev/null \
+            | awk -v b="branch refs/heads/$_AM_BRANCH" '/^worktree /{w=substr($0,10)} $0==b{print w}') \
+            && [ -n "$_AM_WT" ] && [ -n "$(git -C "$_AM_WT" status --porcelain 2>&1 | grep -v ' \.ostk')" ]; then
+        # The agent stopped with work it never committed. Merging now would
+        # mark the job done and let the folder be cleaned up with that work in it.
+        echo "complete-agent: ATTN: $AGENT_NAME finished with unsaved work in $_AM_WT, not merging $_AM_BRANCH" >&2
+        printf '%s\tATTN-DIRTY-SKIP\t%s\t%s\n' \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_AM_BRANCH" "$AGENT_NAME" \
+            >> "$_AM_DEBT_LOG" 2>/dev/null || true
     else
         _AM_OUT=$(git -C "$_AM_PROJ" merge --ff-only "$_AM_BRANCH" 2>&1) && _AM_RC=0 || _AM_RC=$?
         if [ "$_AM_RC" -eq 0 ]; then
@@ -411,5 +370,58 @@ if [ "$_AM_SKIP" -eq 0 ] && [ -n "$_AM_PROJ" ]; then
         fi
     fi
 fi
+
+# Retry with backoff. Transient backend unavailability (uvicorn reload,
+# MCP flap, brief socket error) is the direct cause of zombie rows
+# before this change. Three attempts total 7 seconds at most.
+COMPLETE_URL="${YOUROS_COMPLETE_URL_BASE:-https://127.0.0.1:8000/api/agents}/${AGENT_NAME}/complete"
+COMPLETE_OK=0
+for delay in 1 2 4; do
+    if curl -sSk --connect-timeout 2 -m 5 \
+            -X POST "$COMPLETE_URL" \
+            -H 'Content-Type: application/json' \
+            -d "$BODY" > /dev/null 2>&1; then
+        COMPLETE_OK=1
+        break
+    fi
+    sleep "$delay"
+done
+
+if [ "$COMPLETE_OK" -eq 0 ]; then
+    # Park the failed complete so a later hook or session-start
+    # replay can finish the job. Store the fields needed to replay:
+    # name (URL path) and the JSON body.
+    mkdir -p "$(dirname "$PENDING_COMPLETE")" 2>/dev/null || true
+    QUEUE_LINE=$(AGENT_NAME="$AGENT_NAME" BODY="$BODY" python3 -c '
+import os, json
+print(json.dumps({
+    "name": os.environ["AGENT_NAME"],
+    "body": os.environ["BODY"],
+}))
+' 2>/dev/null)
+    if [ -n "$QUEUE_LINE" ]; then
+        printf '%s\n' "$QUEUE_LINE" >> "$PENDING_COMPLETE" 2>/dev/null || true
+    fi
+fi
+
+mkdir -p "$HOME/.youros/subagents" 2>/dev/null || true
+printf '%s\t%s\tcompleted\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AGENT_NAME" \
+    >> "$HOME/.youros/subagents/history.log" 2>/dev/null || true
+
+# Clear the per-tool-use pointer so a retry on the same id cannot
+# double-fire, and clear last.name so a stale value cannot misfire
+# the next /complete if the next Agent tool call fails before
+# register-agent.sh updates the file. Also clear the matching .bg
+# files so a stale bg marker cannot cause a later fg /complete to
+# be skipped.
+if [ -n "$PER_ID_FILE" ] && [ -f "$PER_ID_FILE" ]; then
+    rm -f "$PER_ID_FILE" 2>/dev/null || true
+fi
+if [ -n "$TOOL_USE_ID" ]; then
+    SAFE_TUI_CLEANUP=$(printf '%s' "$TOOL_USE_ID" | tr -c 'a-zA-Z0-9_-' '_' | cut -c1-128)
+    rm -f "$PER_ID_DIR/$SAFE_TUI_CLEANUP.bg" 2>/dev/null || true
+fi
+: > "$NAME_FILE" 2>/dev/null || true
+: > "$HOME/.youros/subagents/last.bg" 2>/dev/null || true
 
 _finish_complete

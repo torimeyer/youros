@@ -298,3 +298,64 @@ async def test_create_and_remove_roundtrip_enables_respawn(tmp_path):
     )
     assert ok2, f"post-remove respawn failed: {err2}"
     assert str(wt_path) in _worktree_list(repo)
+
+
+# ---------------------------------------------------------------------------
+# Respawn must never delete work that was not committed
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["edited", "staged", "new_file"])
+async def test_respawn_keeps_unsaved_work_from_an_agent_that_died(tmp_path, change):
+    """Recover respawns under the same name. The agent's edits must still be there."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    wt_path = repo / ".claude" / "worktrees" / "agent-gamma"
+    spawn = dict(project_root=repo, agent_name="gamma", branch="worktree-agent-gamma", wt_path=wt_path)
+    assert (await create_worktree(**spawn))[0]
+
+    target = wt_path / ("new.py" if change == "new_file" else "README.md")
+    target.write_text("half finished work\n")
+    if change == "staged":
+        _git(wt_path, "add", "README.md")
+
+    ok, err = await create_worktree(**spawn)
+    assert ok, err
+    assert target.read_text() == "half finished work\n"
+
+
+@pytest.mark.asyncio
+async def test_respawn_refuses_when_unsaved_work_is_on_another_branch(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    wt_path = repo / ".claude" / "worktrees" / "agent-delta"
+    spawn = dict(project_root=repo, agent_name="delta", branch="worktree-agent-delta", wt_path=wt_path)
+    assert (await create_worktree(**spawn))[0]
+    _git(wt_path, "checkout", "-q", "-b", "side")
+    (wt_path / "new.py").write_text("keep me\n")
+
+    ok, err = await create_worktree(**spawn)
+    assert not ok
+    assert "unsaved work" in err
+    assert (wt_path / "new.py").read_text() == "keep me\n"
+
+
+@pytest.mark.asyncio
+async def test_respawn_sets_aside_a_leftover_folder_git_no_longer_knows(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    wt_path = repo / ".claude" / "worktrees" / "agent-epsilon"
+    (wt_path / "src").mkdir(parents=True)
+    (wt_path / "src" / "notes.md").write_text("only copy\n")
+
+    ok, err = await create_worktree(
+        project_root=repo, agent_name="epsilon", branch="worktree-agent-epsilon", wt_path=wt_path,
+    )
+    assert ok, err
+    assert not (wt_path / "src" / "notes.md").exists(), "the new agent starts clean"
+    kept = list(wt_path.parent.glob("agent-epsilon-kept-*/src/notes.md"))
+    assert len(kept) == 1 and kept[0].read_text() == "only copy\n"

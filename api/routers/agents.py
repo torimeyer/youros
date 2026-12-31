@@ -2359,6 +2359,48 @@ def _attach_near_noop_signal(name: str, meta: dict) -> None:
         logger.debug("_attach_near_noop_signal: error name=%s err=%s", name, _exc)
 
 
+def _agent_is_still_working(meta: dict) -> bool:
+    """True when an agent may still be writing to its folder."""
+    status = str(meta.get("status") or "")
+    if status in _TERMINAL_STATUSES:
+        return False
+    pid = meta.get("pid")
+    if pid:
+        try:
+            return _is_pid_alive(int(pid))
+        except (TypeError, ValueError):
+            pass
+    return status == "running"
+
+
+def _worktree_work_landed(meta: dict) -> bool:
+    """True when the agent committed work and all of it is in the project.
+
+    Commits that sit only on the agent's own branch do not count. They still
+    need a merge, and the task stays open until then.
+    """
+    if meta.get("merged_at"):
+        return True
+    wt_path = meta.get("worktree_path")
+    if not wt_path or not os.path.isdir(wt_path):
+        return False
+    import subprocess as _sp
+
+    def _git(*args: str) -> "_sp.CompletedProcess[str]":
+        return _sp.run(["git", *args], cwd=wt_path, capture_output=True, text=True, timeout=5)
+
+    head = _git("rev-parse", "HEAD").stdout.strip()
+    # Where the branch began: recorded at spawn, or its first reflog entry.
+    start = str(meta.get("base_sha") or "").strip()
+    if not start:
+        reflog = _git("reflog", "show", "--format=%H", "HEAD").stdout.split()
+        start = reflog[-1] if reflog else ""
+    if not head or not start or head == start:
+        return False
+    target = str(meta.get("target_branch") or "main")
+    return _git("merge-base", "--is-ancestor", "HEAD", target).returncode == 0
+
+
 def _sweep_close_verified(meta: dict) -> bool:
     """→2620: True only when the idle sweep has landing evidence for the agent.
 
@@ -2370,11 +2412,11 @@ def _sweep_close_verified(meta: dict) -> bool:
     liveness signals a crashed agent is indistinguishable from a finished
     one.
 
-    Verified success for an agent that never called /complete means its
-    isolated worktree has at least one commit ahead of main — committed
-    work is the only landing evidence available here. Everything else
-    (no worktree metadata, missing path, zero commits, git errors) reads
-    as unverified and the task stays open; ``_set_agent_status`` has
+    Verified success for an agent that never called /complete means it
+    committed work in its isolated worktree and that work is merged.
+    Everything else (no worktree metadata, missing path, zero commits,
+    commits still waiting for a merge, git errors) reads as unverified
+    and the task stays open; ``_set_agent_status`` has
     already reset the needle from in_progress back to open via
     ``_fire_release_needle_if_orphaned`` (→2039). Explicit success paths
     are unaffected: POST /complete (mark_agent_complete) and the verified
@@ -2388,8 +2430,7 @@ def _sweep_close_verified(meta: dict) -> bool:
         wt_path = meta.get("worktree_path")
         if not wt_path:
             return False
-        ws = _compute_worktree_work_size(wt_path)
-        return int(ws.get("commits") or 0) > 0
+        return _worktree_work_landed(meta)
     except Exception:  # noqa: BLE001 — verification must never break the sweep
         return False
 
@@ -9989,6 +10030,13 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
         try:
             from config import PROJECT_ROOT as _am_root
             import subprocess as _am_sub
+            from services.spawn_pipeline import _worktree_is_dirty
+
+            _am_wt = existing_meta.get("worktree_path")
+            if _am_wt and os.path.isdir(_am_wt) and await asyncio.to_thread(
+                _worktree_is_dirty, Path(_am_wt)
+            ):
+                raise RuntimeError("the agent's folder still holds unsaved work")
             _am_result = await asyncio.to_thread(
                 _am_sub.run,
                 ["git", "merge", "--ff-only", _am_branch],
@@ -10044,7 +10092,16 @@ async def mark_agent_complete(name: str, body: Optional[AgentComplete] = None):
     # Auto-close the needle(s) associated with this agent on completion (→2042).
     # When the independent review gate is enabled for a worktree agent, defer
     # closing both regular tasks and spec builder tasks until the work merges.
-    if not (_rg_enabled and _is_worktree_agent):
+    # Without review, work that is committed but not merged is not done either:
+    # the merge step closes its tasks.
+    _awaiting_merge = _is_worktree_agent and not _rg_enabled and (
+        await asyncio.to_thread(
+            _compute_worktree_work_size, existing_meta.get("worktree_path") or ""
+        )
+    )["commits"] > 0
+    if _awaiting_merge:
+        logger.info("mark_agent_complete.task_close_waits_for_merge name=%s", name)
+    elif not (_rg_enabled and _is_worktree_agent):
         _cn_meta = agent_metadata.get(name) or existing_meta
         _cn_nid = _cn_meta.get("needle_id")
         _cn_extra = list(_cn_meta.get("needle_ids") or [])

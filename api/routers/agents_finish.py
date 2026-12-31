@@ -68,6 +68,13 @@ async def merge_and_reap_agent_endpoint(
         if gate_on or body is None or not body.branch_name:
             raise HTTPException(status_code=404, detail=f"Agent {name!r} not found")
 
+    # Merging removes the agent's folder, so it must not be working in it.
+    if meta is not None and core._agent_is_still_working(meta):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Agent '{canonical}' is still working. Stop it or wait for it to finish, then merge.",
+        )
+
     if gate_on and meta is not None:
         # Trust server-recorded git locations when the review gate is on and reject caller mismatches.
         recorded_repo = meta.get("repo_path")
@@ -157,7 +164,6 @@ async def merge_and_reap_agent_endpoint(
             worktree_path=wt_path,
             target_branch=target_branch,
             expected_sha=expected_sha,
-            require_clean_worktree=gate_on,
         )
     except MergeBlockedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -176,28 +182,29 @@ async def merge_and_reap_agent_endpoint(
 
     if gate_on:
         mark_record_merged(repo_root, branch_name, str(result.get("merged_sha") or ""))
-        # Close delayed tasks and spec builder tasks now that the work has actually merged.
-        task_ids_to_close: list[str] = []
-        if meta:
-            if meta.get("needle_id"):
-                task_ids_to_close.append(str(meta["needle_id"]))
-            for extra_nid in meta.get("needle_ids") or []:
-                if str(extra_nid) not in task_ids_to_close:
-                    task_ids_to_close.append(str(extra_nid))
-        if gate_record and gate_record.get("task_id"):
-            rec_tid = str(gate_record["task_id"])
-            if rec_tid not in task_ids_to_close:
-                task_ids_to_close.append(rec_tid)
-        for tid in task_ids_to_close:
-            try:
-                await core.ostk.close_task(f"→{tid.lstrip('→')}", closed_reason="completed")
-            except Exception:
-                pass
+
+    # Tasks wait for the merge whether or not review is on, so close them here.
+    task_ids_to_close: list[str] = []
+    if meta:
+        if meta.get("needle_id"):
+            task_ids_to_close.append(str(meta["needle_id"]))
+        for extra_nid in meta.get("needle_ids") or []:
+            if str(extra_nid) not in task_ids_to_close:
+                task_ids_to_close.append(str(extra_nid))
+    if gate_record and gate_record.get("task_id"):
+        rec_tid = str(gate_record["task_id"])
+        if rec_tid not in task_ids_to_close:
+            task_ids_to_close.append(rec_tid)
+    for tid in task_ids_to_close:
         try:
-            from routers.specs import close_spec_builder_task
-            await close_spec_builder_task(canonical, task_id=task_ids_to_close[0] if task_ids_to_close else None)
+            await core.ostk.close_task(f"→{tid.lstrip('→')}", closed_reason="completed")
         except Exception:
             pass
+    try:
+        from routers.specs import close_spec_builder_task
+        await close_spec_builder_task(canonical, task_id=task_ids_to_close[0] if task_ids_to_close else None)
+    except Exception:
+        pass
 
     return {"agent": canonical, "merged_at": merged_at, **result}
 
