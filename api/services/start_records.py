@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import threading
 import uuid
 from contextlib import contextmanager
@@ -69,12 +70,12 @@ def _records(*, save: bool = True) -> Iterator[dict]:
 
 
 def _find_agent(name: str, since: str) -> Optional[dict]:
-    """The agent this start made, even if it was given a suffix."""
+    """The agent this start made, even if spawning added its ``-rxxxx`` suffix."""
     from routers.agents import agent_metadata
 
     started = _parse(since)
     for found, meta in list(agent_metadata.items()):
-        if found != name and not found.startswith(f"{name}-r"):
+        if not re.fullmatch(re.escape(name) + r"(-r[a-z0-9]{4})?", found):
             continue
         spawned = _parse(meta.get("spawned_at"))
         if spawned and started and spawned >= started:

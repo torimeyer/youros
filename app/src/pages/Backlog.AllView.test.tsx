@@ -157,6 +157,13 @@ describe('AllView kanban (→1478)', () => {
     await waitFor(() => expect(mockedBuildSpec).toHaveBeenCalledWith(READY_SPEC.path))
   })
 
+  it('says why Build started nothing', async () => {
+    mockedBuildSpec.mockResolvedValueOnce({ status: 'ok', agents: [], message: 'Check the Agents tab.', needs_check: true })
+    setup()
+    fireEvent.click(await screen.findByTestId('card-build-button'))
+    expect(await screen.findByText('Check the Agents tab.')).toBeInTheDocument()
+  })
+
   it('RED 11: Build button has rounded-md class (button, not pill) (→1482)', async () => {
     setup()
     await waitFor(() => expect(screen.getByTestId('card-build-button')).toBeInTheDocument())

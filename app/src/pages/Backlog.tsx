@@ -239,6 +239,7 @@ function AllView() {
   const [specs, setSpecs] = useState<Spec[]>(() => readCache<Spec>(KANBAN_SPECS_CACHE_KEY))
   const [tasks, setTasks] = useState<BacklogTask[]>(() => readCache<BacklogTask>(KANBAN_TASKS_CACHE_KEY))
   const [conflicts, setConflicts] = useState<ConflictItem[]>([])
+  const [buildNote, setBuildNote] = useState('')
   const [search, setSearch] = useState('')
 
   useEffect(() => {
@@ -258,6 +259,8 @@ function AllView() {
     if (!spec.path) return
     const result = await buildSpec(spec.path)
     if (result?.status === 'conflict') setConflicts(result.conflicts)
+    const held = result?.status === 'ok' && (result.already_building || result.needs_check)
+    setBuildNote(held ? result.message : '')
   }
 
   const q = search.toLowerCase()
@@ -301,6 +304,10 @@ function AllView() {
           className="text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 placeholder-slate-500 rounded-lg px-3 py-1 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-slate-500"
         />
       </div>
+
+      {buildNote && (
+        <p role="status" className="text-sm text-slate-700 dark:text-slate-300">{buildNote}</p>
+      )}
 
       <div className="flex gap-4">
         <KanbanColumn

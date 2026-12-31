@@ -79,6 +79,12 @@ async def test_an_agent_that_got_a_suffix_is_still_recognised(agents):
     assert (claim.kind, claim.agents) == ("active", ["a-r1b2c"])
 
 
+def test_a_different_agent_with_a_similar_name_does_not_count(agents):
+    start = sr.claim("plan:x").start
+    agents["a-reviewer"] = agents["a-rename"] = {"status": "running", "spawned_at": _now()}
+    assert sr._find_agent("a", start.started_at) is None
+
+
 @pytest.mark.asyncio
 async def test_an_agent_whose_process_is_gone_no_longer_holds_the_plan(agents):
     start = sr.claim("plan:x").start

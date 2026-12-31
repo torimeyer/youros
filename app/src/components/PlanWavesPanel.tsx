@@ -144,7 +144,10 @@ export default function PlanWavesPanel({ open, onClose }: Props) {
       if (result.status === 'conflict') {
         setConflicts(result.conflicts)
         setPendingConflictPath(path)
+      } else if (result.already_building || result.needs_check) {
+        setSpecsError(result.message)
       } else {
+        setSpecsError(null)
         // Refresh the specs list so the just-built spec flips to Building.
         api.get<SpecsResponse>('/specs').then((r) => setSpecs(r.docs || [])).catch(() => {})
       }

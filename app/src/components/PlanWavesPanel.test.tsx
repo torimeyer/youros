@@ -253,6 +253,14 @@ describe('PlanWavesPanel — Specs subtab', () => {
     expect(mockedBuildSpec.mock.calls[0][0]).toBe('docs/spec/ready-feature.md')
   })
 
+  it('says why Build started nothing', async () => {
+    mockedBuildSpec.mockResolvedValue({ status: 'ok', agents: ['a'], message: 'Already being built.', already_building: true })
+    render(<PlanWavesPanel open={true} onClose={() => {}} />)
+    fireEvent.click(screen.getByTestId('plan-waves-subtab-specs'))
+    fireEvent.click(await screen.findByTestId('spec-build-button-docs/spec/ready-feature.md'))
+    expect(await screen.findByText('Already being built.')).toBeInTheDocument()
+  })
+
   it('shows ConflictDialog when buildSpec returns a conflict', async () => {
     mockedBuildSpec.mockResolvedValue({
       status: 'conflict',
