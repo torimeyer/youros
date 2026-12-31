@@ -414,4 +414,75 @@ describe('PhoneAccessSettings', () => {
     expect(funnelWarning).toHaveTextContent(/Tailscale Funnel is public/i);
     expect(funnelWarning).toHaveTextContent(/Tailscale Serve/i);
   });
+
+  it('clears the QR code and refreshes the device list once the phone pairs', async () => {
+    let deviceFetchCount = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/remote-access/status') {
+        return jsonResponse({
+          enabled: true,
+          port: 8010,
+          tailscale_host: 'my-mac.tail1234.ts.net',
+          device_count: 1,
+          listening: true,
+        });
+      }
+      if (url === '/api/remote-access/devices') {
+        deviceFetchCount += 1;
+        const base = [
+          {
+            device_id: 'dev_old',
+            label: 'Old iPhone',
+            permission: 'control',
+            created_at: '2026-04-01T10:00:00Z',
+            last_seen_at: '2026-04-01T10:00:00Z',
+            expires_at: '2027-04-01T10:00:00Z',
+            revoked: false,
+          },
+        ];
+        if (deviceFetchCount >= 2) {
+          return jsonResponse({
+            devices: [
+              ...base,
+              {
+                device_id: 'dev_new',
+                label: 'New iPhone',
+                permission: 'control',
+                created_at: '2026-04-02T12:01:00Z',
+                last_seen_at: '2026-04-02T12:01:00Z',
+                expires_at: '2027-04-02T12:01:00Z',
+                revoked: false,
+              },
+            ],
+          });
+        }
+        return jsonResponse({ devices: base });
+      }
+      if (url === '/api/remote-access/pairing-code' && init?.method === 'POST') {
+        return jsonResponse({
+          code: '745233',
+          label: 'New iPhone',
+          permission: 'control',
+          created_at: '2026-04-02T12:00:00Z',
+          expires_at: '2026-04-02T12:05:00Z',
+          ttl_seconds: 300,
+          qr_payload: 'youros://pair?host=my-mac.tail1234.ts.net&code=745233',
+          funnel_public: false,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PhoneAccessSettings />);
+    await screen.findByText('Old iPhone');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pair a device' }));
+    expect(await screen.findByTestId('pairing-code-value')).toHaveTextContent('745233');
+
+    // Wait for the 2s pairing poll to detect the new device
+    expect(await screen.findByText('New iPhone', {}, { timeout: 4500 })).toBeInTheDocument();
+    expect(screen.queryByTestId('pairing-code-display')).toBeNull();
+    expect(screen.getByText('Paired New iPhone!')).toBeInTheDocument();
+  });
 });

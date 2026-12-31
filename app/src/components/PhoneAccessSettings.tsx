@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { apiFetch } from '../lib/remoteCsrf';
 
@@ -89,6 +89,7 @@ export function PhoneAccessSettings() {
   const [activeCode, setActiveCode] = useState<PairingCodeResponse | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const knownDeviceIdsRef = useRef<Set<string>>(new Set());
 
   const [busyDevices, setBusyDevices] = useState<Record<string, boolean>>({});
 
@@ -134,6 +135,46 @@ export function PhoneAccessSettings() {
     }, 1000);
     return () => clearInterval(timer);
   }, [activeCode, secondsLeft]);
+
+  // Poll for the newly paired device while a single-use pairing code is active
+  // so the QR card clears automatically and the device list updates right away.
+  const isCodeActive = Boolean(activeCode) && secondsLeft > 0;
+  useEffect(() => {
+    if (!isCodeActive) return;
+    let cancelled = false;
+    const pollForPairing = async () => {
+      try {
+        const res = await apiFetch('/api/remote-access/devices');
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { devices?: PairedDevice[] };
+        const nextDevices = Array.isArray(data.devices) ? data.devices : [];
+        const newlyPaired = nextDevices.find(
+          (d) => !knownDeviceIdsRef.current.has(d.device_id),
+        );
+        if (newlyPaired && !cancelled) {
+          knownDeviceIdsRef.current = new Set(nextDevices.map((d) => d.device_id));
+          setDevices(nextDevices);
+          setStatus((prev) => ({ ...prev, device_count: nextDevices.length }));
+          setActiveCode(null);
+          setSecondsLeft(0);
+          setQrDataUrl(null);
+          setStatusMessage({
+            kind: 'success',
+            text: `Paired ${newlyPaired.label || 'device'}!`,
+          });
+        }
+      } catch {
+        // Ignore transient polling errors while waiting for the phone to pair.
+      }
+    };
+    const interval = setInterval(() => {
+      void pollForPairing();
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [activeCode, isCodeActive]);
 
   useEffect(() => {
     const payload = activeCode?.qr_payload?.trim();
@@ -313,6 +354,7 @@ export function PhoneAccessSettings() {
         qr_payload: typeof body.qr_payload === 'string' ? body.qr_payload : null,
         funnel_public: Boolean(body.funnel_public),
       };
+      knownDeviceIdsRef.current = new Set(devices.map((d) => d.device_id));
       setActiveCode(nextCode);
       setSecondsLeft(nextCode.ttl_seconds);
     } catch (err) {
