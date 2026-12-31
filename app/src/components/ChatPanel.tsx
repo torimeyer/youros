@@ -403,6 +403,7 @@ interface Message {
   thread_id?: string | null
   gifUrl?: string
   imageUrl?: string
+  imageUrls?: string[]
   reactions?: Record<string, number>
   /** True when this bubble is rendering a WebSocket-level error. The UI
    *  shows an inline Retry button that re-sends the last user turn so
@@ -522,6 +523,18 @@ function normalizeMessages(messages: Message[]): Message[] {
   return reconcileLegacyReplies(messages.map(normalizeMessageMetadata))
 }
 
+function getMessageImages(msg: Pick<Message, 'imageUrl' | 'imageUrls'>): string[] {
+  if (msg.imageUrls && msg.imageUrls.length > 0) return msg.imageUrls
+  return msg.imageUrl ? [msg.imageUrl] : []
+}
+
+function stripMessageImages(msg: Message): Message {
+  if (!msg.imageUrl && !msg.imageUrls?.length) return msg
+  return { ...msg, imageUrl: undefined, imageUrls: undefined }
+}
+
+const MAX_PENDING_IMAGES = 10
+
 function mergeTabMessages(localMessages: Message[], serverMessages: Message[]): Message[] {
   const reconciledServer = normalizeMessages(serverMessages)
   const reconciledLocal = normalizeMessages(localMessages)
@@ -540,6 +553,7 @@ function mergeTabMessages(localMessages: Message[], serverMessages: Message[]): 
       merged.push({
         ...srvMsg,
         ...(localMatch.imageUrl && !srvMsg.imageUrl ? { imageUrl: localMatch.imageUrl } : {}),
+        ...(localMatch.imageUrls?.length && !srvMsg.imageUrls?.length ? { imageUrls: localMatch.imageUrls } : {}),
         ...(localMatch.model_id && !srvMsg.model_id ? { model_id: localMatch.model_id } : {}),
         ...(localMatch.model_label && !srvMsg.model_label ? { model_label: localMatch.model_label } : {}),
         ...(localMatch.execution_providers?.length && !srvMsg.execution_providers?.length
@@ -560,7 +574,7 @@ function mergeTabMessages(localMessages: Message[], serverMessages: Message[]): 
         !localMsg.content?.trim() &&
         !localMsg.toolCalls?.length &&
         !localMsg.gifUrl &&
-        !localMsg.imageUrl
+        getMessageImages(localMsg).length === 0
       if (isEmptyAssistant) {
         const lastMerged = merged[merged.length - 1]
         if (lastMerged && lastMerged.role === 'assistant' && lastMerged.content?.trim()) {
@@ -1404,7 +1418,7 @@ const CHAT_SOCKET_OPTIONS = { repliesSurviveDrops: true }
 /** A message typed while a reply is still being written. */
 interface QueuedMessage {
   text: string
-  image: string | null
+  images: string[]
   attachment: AttachmentFile | null
   /** Set for messages the app writes itself, shown as a small note. */
   note?: string
@@ -2153,7 +2167,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }, [])
   const [showGiphy, setShowGiphy] = useState(false)
   const [giphyInitialSearch, setGiphyInitialSearch] = useState('')
-  const [pendingImage, setPendingImage] = useState<string | null>(null)
+  const [pendingImages, setPendingImages] = useState<string[]>([])
   // Slash command popover state
   const [slashQuery, setSlashQuery] = useState<string | null>(null) // null = closed, '' = open with no filter
   const [slashActiveIndex, setSlashActiveIndex] = useState(0)
@@ -2178,7 +2192,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // any in-flight WebSocket frames tagged with the old tab_id still land cleanly.
   const rekeyedTabIdRef = useRef<Record<string, string>>({})
   const draftsRef = useRef<{ writing: boolean; tabIds: string[] }>({ writing: false, tabIds: [] })
-  draftsRef.current = { writing: Boolean(input || pendingImage || pendingAttachment), tabIds: Object.keys(draftByTab) }
+  draftsRef.current = { writing: Boolean(input || pendingImages.length > 0 || pendingAttachment), tabIds: Object.keys(draftByTab) }
 
   /**
    * Reconciles chats saved on the server with local state for both startup
@@ -2428,14 +2442,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         activeTabIdRef.current = fallbackTab.id
         setActiveTabId(fallbackTab.id)
         setInput('')
-        setPendingImage(null)
+        setPendingImages([])
         setPendingAttachment(null)
       } else if (droppedDeletedIds.has(open)) {
         const nextId = remaining[0].id
         activeTabIdRef.current = nextId
         setActiveTabId(nextId)
         setInput(draftByTabRef.current[nextId] ?? '')
-        setPendingImage(null)
+        setPendingImages([])
         setPendingAttachment(null)
       } else if (effectiveOpen !== open) {
         setActiveTabId(effectiveOpen)
@@ -2516,7 +2530,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setActiveTabId(nextActive)
       if (nextActive !== open) {
         setInput(draftByTabRef.current[nextActive] ?? '')
-        setPendingImage(null)
+        setPendingImages([])
         setPendingAttachment(null)
       }
       return
@@ -2538,7 +2552,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         setActiveTabId(nextActive)
         if (nextActive !== open) {
           setInput(draftByTabRef.current[nextActive] ?? '')
-          setPendingImage(null)
+          setPendingImages([])
           setPendingAttachment(null)
         }
       }
@@ -4954,7 +4968,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setAwaitingServerByTab({})
     setDraftByTab({})
     setInput('')
-    setPendingImage(null)
+    setPendingImages([])
     setPendingAttachment(null)
     clearAllDoneGraceTimers()
 
@@ -4996,7 +5010,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setAwaitingServerByTab({})
       setDraftByTab({})
       setInput('')
-      setPendingImage(null)
+      setPendingImages([])
       setPendingAttachment(null)
       clearAllDoneGraceTimers()
       clearAllChatCacheKeys()
@@ -5019,7 +5033,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const origin = getActiveChatCacheOrigin()
     if (!origin) return
     try {
-      const toSave = messages.map((m) => (m.imageUrl ? { ...m, imageUrl: undefined } : m))
+      const toSave = messages.map(stripMessageImages)
       const cacheKey = getChatCacheKeyForOrigin(origin)
       safeChatLsSet(cacheKey, JSON.stringify({ origin, tabId: activeTabId, messages: toSave }))
     } catch {
@@ -5043,7 +5057,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // server payload limit.
       let tabsToSave = tabs.map((tab) => ({
         ...tab,
-        messages: tab.messages.map((m) => (m.imageUrl ? { ...m, imageUrl: undefined } : m)),
+        messages: tab.messages.map(stripMessageImages),
       }))
       // Prune tabs older than 30 days.
       const cutoff = new Date()
@@ -5467,38 +5481,60 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   if (!fullPage && !chatOpen) return null
 
+  const appendImageFiles = (files: File[]) => {
+    const imageFiles = files.filter((file) => !file.type || file.type.startsWith('image/'))
+    if (imageFiles.length === 0) return
+    const targetTab = activeTabIdRef.current
+    const fromEpoch = privacyEpoch()
+    void Promise.all(
+      imageFiles.map(
+        (file) =>
+          new Promise<string | null>((resolve) => {
+            const reader = new FileReader()
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null)
+            reader.onerror = () => resolve(null)
+            reader.readAsDataURL(file)
+          }),
+      ),
+    ).then((loaded) => {
+      if (activeTabIdRef.current !== targetTab || privacyEpoch() !== fromEpoch) return
+      const valid = loaded.filter((url): url is string => Boolean(url))
+      if (valid.length === 0) return
+      setPendingImages((prev) => [...prev, ...valid].slice(0, MAX_PENDING_IMAGES))
+    })
+  }
+
   const handlePaste = (e: React.ClipboardEvent) => {
     const items = e.clipboardData.items
+    const files: File[] = []
     for (let i = 0; i < items.length; i++) {
       if (items[i].type.startsWith('image/')) {
-        e.preventDefault()
         const file = items[i].getAsFile()
-        if (!file) return
-        const targetTab = activeTabIdRef.current
-        const fromEpoch = privacyEpoch()
-        const reader = new FileReader()
-        reader.onload = () => {
-          if (activeTabIdRef.current !== targetTab || privacyEpoch() !== fromEpoch) return
-          setPendingImage(reader.result as string)
-        }
-        reader.readAsDataURL(file)
-        return
+        if (file) files.push(file)
       }
     }
+    if (files.length === 0) return
+    e.preventDefault()
+    appendImageFiles(files)
   }
 
   const handleImageFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const targetTab = activeTabIdRef.current
-    const fromEpoch = privacyEpoch()
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (activeTabIdRef.current !== targetTab || privacyEpoch() !== fromEpoch) return
-      setPendingImage(reader.result as string)
-    }
-    reader.readAsDataURL(file)
+    const files = Array.from(e.target.files ?? [])
     e.target.value = ''
+    appendImageFiles(files)
+  }
+
+  const handleComposerDragOver = (e: React.DragEvent) => {
+    if (Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault()
+    }
+  }
+
+  const handleComposerDrop = (e: React.DragEvent) => {
+    const files = Array.from(e.dataTransfer.files ?? []).filter((f) => f.type.startsWith('image/'))
+    if (files.length === 0) return
+    e.preventDefault()
+    appendImageFiles(files)
   }
 
   const computeEta = () => {
@@ -5521,7 +5557,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   ): boolean => {
     // Only the composer, or a message that waited, carries a picture or file.
     const queued = options?.queued
-    const image = queued ? queued.image : options?.note ? null : pendingImage
+    const images = queued ? queued.images : options?.note ? [] : pendingImages
     const attachment = queued ? queued.attachment : options?.note ? null : pendingAttachment
     const note = queued?.note ?? options?.note
     const followUpOf = queued?.followUpOf ?? options?.followUpOf
@@ -5544,7 +5580,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return true
     }
 
-    if (!text.trim() && !image && !attachment) return false
+    if (!text.trim() && images.length === 0 && !attachment) return false
 
     const effectiveReplyingToPreview = options?.modelOverride ? null : replyingTo
     const repliedToPreview = effectiveReplyingToPreview
@@ -5596,10 +5632,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     // If a turn is already in flight, hold this message until done fires.
     if (turnInFlightRef.current) {
       const queue = (turnQueuesRef.current[activeTabId] ??= [])
-      queue.push({ text, image, attachment, note, followUpOf })
+      queue.push({ text, images, attachment, note, followUpOf })
       setQueuedMessages([...queue])  // UAT item 11: reflect enqueue
       if (!note) {
-        setPendingImage(null)
+        setPendingImages([])
         setPendingAttachment(null)
       }
       return true
@@ -5639,7 +5675,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       content: msgContent,
       replyTo: effectiveReplyingTo || undefined,
       thread_id: replyThreadId,
-      imageUrl: image || undefined,
+      imageUrl: images.length === 1 ? images[0] : undefined,
+      imageUrls: images.length > 0 ? images : undefined,
       ...(note ? { note } : {}),
       timestamp: nowIso,
     }
@@ -5731,7 +5768,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setTabModel(targetTabId, optimisticProvider)
     setReplyingTo(null)
     if (!queued && !note) {
-      setPendingImage(null)
+      setPendingImages([])
       setPendingAttachment(null)
     }
     // Reset turn-level tracking for the new message so stale state
@@ -5756,7 +5793,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const apiMessages = apiSourceMessages.map(m => {
       const base: Record<string, string> = { role: m.role, content: m.content || '' }
       if (m.model) base.model = m.model
-      if (m.imageUrl) { base.content = m.content || '[image]'; (base as any).image = m.imageUrl }
+      const msgImages = getMessageImages(m)
+      if (msgImages.length > 0) {
+        base.content = m.content || (msgImages.length === 1 ? '[image]' : '[images]')
+        ;(base as any).images = msgImages
+        if (msgImages.length === 1) (base as any).image = msgImages[0]
+      }
       if (m.gifUrl) base.content = `[gif:${m.gifUrl}]`
       // Include id and thread_id so the backend's build_thread_context can
       // isolate the AI's context to the correct thread (→1243).
@@ -5923,7 +5965,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         if (activeTabIdRef.current === chatId) {
           sendMessageRef.current(text, { note, followUpOf: id })
         } else {
-          ;(turnQueuesRef.current[chatId] ??= []).push({ text, image: null, attachment: null, note, followUpOf: id })
+          ;(turnQueuesRef.current[chatId] ??= []).push({ text, images: [], attachment: null, note, followUpOf: id })
         }
         return
       }
@@ -6215,14 +6257,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const waiting = pendingAiConsent?.kind === 'message' ? pendingAiConsent.options?.queued : undefined
     if (waiting && !waiting.note && !input.trim()) {
       setInputForActiveTab(waiting.text)
-      setPendingImage(waiting.image)
+      setPendingImages(waiting.images)
       setPendingAttachment(waiting.attachment)
     }
     setPendingAiConsent(null)
   }
 
   const handleSend = () => {
-    if (!input.trim() && !pendingImage && !pendingAttachment) return
+    if (!input.trim() && pendingImages.length === 0 && !pendingAttachment) return
     if (input.trim()) {
       setCommandHistory(prev => [...prev, input.trim()])
       setHistoryIndex(-1)
@@ -6360,7 +6402,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       const now = Date.now()
       if (now - lastEscRef.current < 500) {
         setInput('')
-        setPendingImage(null)
+        setPendingImages([])
         setReplyingTo(null)
         lastEscRef.current = 0
       } else {
@@ -6424,7 +6466,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
-    setPendingImage(null)
+    setPendingImages([])
     setPendingAttachment(null)
   }
 
@@ -6468,7 +6510,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setDraftByTab({})
     receivedAnyServerEventByTabRef.current = {}
     setInput('')
-    setPendingImage(null)
+    setPendingImages([])
     setPendingAttachment(null)
     setReplyingTo(null)
     setShowGiphy(false)
@@ -6524,7 +6566,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (tabId === activeTabId || nextActiveId !== activeTabId) {
       setReplyingTo(null)
       setShowGiphy(false)
-      setPendingImage(null)
+      setPendingImages([])
       setPendingAttachment(null)
       clearAllDoneGraceTimers()
     }
@@ -6556,7 +6598,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
-    setPendingImage(null)
+    setPendingImages([])
     setPendingAttachment(null)
   }
 
@@ -6616,7 +6658,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         setActiveTabId(newTab.id)
         setReplyingTo(null)
         setShowGiphy(false)
-        setPendingImage(null)
+        setPendingImages([])
         setPendingAttachment(null)
         return
       }
@@ -6789,7 +6831,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
-    setPendingImage(null)
+    setPendingImages([])
     setPendingAttachment(null)
     if (artifactsToPreserve.length > 0) {
       openAntigravityArtifactsInWorkspace(artifactsToPreserve, { autoOpenDesktop: true })
@@ -7359,7 +7401,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             isThread: boolean,
             inBroadcastColumn: boolean = false,
           ) => {
-            const isEmpty = !msg.content?.trim() && !msg.toolCalls?.length && !msg.gifUrl && !msg.imageUrl && !msg.prReview
+            const msgImages = getMessageImages(msg)
+            const isEmpty = !msg.content?.trim() && !msg.toolCalls?.length && !msg.gifUrl && msgImages.length === 0 && !msg.prReview
             if (isEmpty && msg.role === 'assistant' && multiAiStatus && globalIdx === messages.length - 1) return null
             // Suppress empty assistant bubbles once both streaming flags are clear.
             // isStreaming=false means the stream ended; placeholderAwaitingServer=false
@@ -7504,14 +7547,30 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                       />
                     )}
 
-                    {/* Pasted image display */}
-                    {msg.imageUrl && (
+                    {/* Pasted or selected image display */}
+                    {msgImages.length === 1 && (
                       <img
-                        src={msg.imageUrl}
+                        src={msgImages[0]}
                         alt="Image"
                         className="rounded-lg max-w-full max-h-[400px] object-contain mb-1"
                         loading="lazy"
                       />
+                    )}
+                    {msgImages.length > 1 && (
+                      <div
+                        data-testid="message-image-grid"
+                        className="grid grid-cols-2 gap-1.5 mb-1.5"
+                      >
+                        {msgImages.map((src, idx) => (
+                          <img
+                            key={idx}
+                            src={src}
+                            alt={`Image ${idx + 1}`}
+                            className="rounded-lg max-w-full max-h-[240px] object-contain bg-black/5 dark:bg-white/5"
+                            loading="lazy"
+                          />
+                        ))}
+                      </div>
                     )}
 
                     {msg.role === 'user' ? (
@@ -7912,6 +7971,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         ref={imageFileInputRef}
         type="file"
         accept="image/*"
+        multiple
         className="hidden"
         aria-hidden="true"
         tabIndex={-1}
@@ -7972,18 +8032,26 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           </div>
         )}
 
-        {/* Pasted image preview */}
-        {pendingImage && (
-          <div className="mb-2 relative inline-block">
-            <img src={pendingImage} alt="Pasted" className="max-h-32 rounded-lg border border-slate-200 dark:border-slate-700" />
-            <button
-              type="button"
-              onClick={() => setPendingImage(null)}
-              aria-label="Remove image"
-              className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-slate-200 dark:bg-slate-700 hover:bg-red-500 rounded-full flex items-center justify-center transition-colors"
-            >
-              <Icon name="close" className="text-xs text-white" />
-            </button>
+        {/* Pasted or selected image previews */}
+        {pendingImages.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-2" data-testid="pending-images-preview">
+            {pendingImages.map((imgSrc, idx) => (
+              <div key={idx} className="relative inline-block">
+                <img
+                  src={imgSrc}
+                  alt={pendingImages.length === 1 ? 'Pasted' : `Pasted ${idx + 1}`}
+                  className={`${pendingImages.length === 1 ? 'max-h-32' : 'max-h-24'} rounded-lg border border-slate-200 dark:border-slate-700`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setPendingImages((prev) => prev.filter((_, i) => i !== idx))}
+                  aria-label={pendingImages.length === 1 ? 'Remove image' : `Remove image ${idx + 1}`}
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-slate-200 dark:bg-slate-700 hover:bg-red-500 rounded-full flex items-center justify-center transition-colors"
+                >
+                  <Icon name="close" className="text-xs text-white" />
+                </button>
+              </div>
+            ))}
           </div>
         )}
 
@@ -8091,8 +8159,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   className="inline-flex items-center gap-1 max-w-[180px] px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[11px]"
                 >
                   <Icon name="schedule" className="text-[13px]" />
-                  {m.image && <Icon name="image" className="text-[13px]" />}
-                  <span className="truncate">{m.note ?? (m.text.trim() || (m.image ? 'Picture' : 'Attachment'))}</span>
+                  {m.images.length > 0 && <Icon name="image" className="text-[13px]" />}
+                  <span className="truncate">
+                    {m.note ??
+                      (m.text.trim() ||
+                        (m.images.length > 1
+                          ? `${m.images.length} pictures`
+                          : m.images.length === 1
+                            ? 'Picture'
+                            : 'Attachment'))}
+                  </span>
                 </span>
               ))}
             </div>
@@ -8135,6 +8211,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           {/* Row 2: stacked composer card (full-width input above action toolbar) */}
           <div
             data-testid="chat-composer"
+            onDragOver={handleComposerDragOver}
+            onDrop={handleComposerDrop}
             className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus-within:ring-2 focus-within:ring-blue-500/50 transition-shadow"
           >
             <div className="relative w-full">
@@ -8196,9 +8274,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 <button
                   type="button"
                   onClick={() => imageFileInputRef.current?.click()}
-                  className={`p-1.5 transition-colors rounded-lg ${pendingImage ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 dark:text-slate-300 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-                  aria-label="Add an image"
-                  title="Add an image"
+                  className={`p-1.5 transition-colors rounded-lg ${pendingImages.length > 0 ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10' : 'text-slate-500 dark:text-slate-300 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                  aria-label="Add images"
+                  title="Add images"
                   data-testid="image-upload-btn"
                 >
                   <Icon name="add_photo_alternate" className="text-lg" />
@@ -8309,11 +8387,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                     <span className="hidden sm:inline">Stop</span>
                   </button>
                 )}
-                {(!isStreaming || input.trim() || pendingImage || pendingAttachment) && (
+                {(!isStreaming || input.trim() || pendingImages.length > 0 || pendingAttachment) && (
                   <button
                     type="button"
                     onClick={handleSend}
-                    disabled={!input.trim() && !pendingImage && !pendingAttachment}
+                    disabled={!input.trim() && pendingImages.length === 0 && !pendingAttachment}
                     aria-label={isStreaming ? 'Send next' : 'Send message'}
                     title={isStreaming ? 'Send when this reply finishes' : 'Send message'}
                     data-testid="chat-send-btn"

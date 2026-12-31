@@ -624,6 +624,22 @@ def _extract_gif_frames(url: str, max_frames: int = 4) -> list[dict]:
         return [{"type": "image", "source": {"type": "url", "url": url}}]
 
 
+def _parse_data_uri_image_block(entry: Any) -> Optional[dict]:
+    """Parse a single data-URI image string into an Anthropic image block, or None."""
+    if not isinstance(entry, str) or not entry.startswith("data:") or "," not in entry:
+        return None
+    header, b64 = entry.split(",", 1)
+    if not b64:
+        return None
+    media_type = header[5:].split(";", 1)[0].strip()
+    if not media_type:
+        return None
+    return {
+        "type": "image",
+        "source": {"type": "base64", "media_type": media_type, "data": b64},
+    }
+
+
 def transform_image_messages(messages: list[dict]) -> list[dict]:
     """Convert image data (GIF URLs and pasted base64 images) into content blocks for Claude vision.
 
@@ -633,6 +649,7 @@ def transform_image_messages(messages: list[dict]) -> list[dict]:
     result = []
     for msg in messages:
         content = msg.get("content", "")
+        raw_images = msg.get("images")
         image_data = msg.get("image")
         # Preserve the model field so downstream providers (Gemini) can
         # label assistant messages by their source model. Without this,
@@ -640,16 +657,27 @@ def transform_image_messages(messages: list[dict]) -> list[dict]:
         # it has no access to Claude's prior responses.
         source_model = msg.get("model")
 
-        if image_data and isinstance(image_data, str) and image_data.startswith("data:"):
-            # Pasted image: data:image/png;base64,...
-            blocks: list[dict] = []
-            header, b64 = image_data.split(",", 1)
-            media_type = header.split(":")[1].split(";")[0]
-            blocks.append({
-                "type": "image",
-                "source": {"type": "base64", "media_type": media_type, "data": b64},
-            })
-            text = content if isinstance(content, str) and content.strip() else "The user pasted this image. Describe what you see."
+        if isinstance(raw_images, list) and raw_images:
+            candidates = raw_images
+        elif image_data is not None:
+            candidates = [image_data]
+        else:
+            candidates = []
+
+        blocks: list[dict] = [
+            block
+            for entry in candidates
+            if (block := _parse_data_uri_image_block(entry)) is not None
+        ]
+
+        if blocks:
+            stripped = content.strip() if isinstance(content, str) else ""
+            if stripped and stripped not in ("[image]", "[images]"):
+                text = content
+            elif len(blocks) > 1:
+                text = "The user pasted these images. Describe what you see."
+            else:
+                text = "The user pasted this image. Describe what you see."
             blocks.append({"type": "text", "text": text})
             new_msg: dict = {"role": msg["role"], "content": blocks}
             if source_model:
