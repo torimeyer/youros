@@ -225,6 +225,96 @@ async def test_build_preview_returns_breakdown_without_spawning(client, tmp_path
     assert data["breakdown"][0]["task_id"] == "1"
 
 
+@pytest.fixture
+def preview_guard(tmp_path, monkeypatch):
+    """A repo where anything Build could change is recorded."""
+    from services import ostk as ostk_module
+    from routers import specs as specs_router
+    import routers.agents as agents_router
+
+    (tmp_path / "docs" / "spec").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ostk_module.ostk, "cwd", str(tmp_path))
+    monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+    touched: list[str] = []
+
+    def record(name, result=None):
+        async def fake(*args, **kwargs):
+            touched.append(name)
+            return result
+        return fake
+
+    monkeypatch.setattr(agents_router, "spawn_agent", record("spawn", {}))
+    monkeypatch.setattr(ostk_module.ostk, "doc_decompose", record("decompose"))
+    monkeypatch.setattr(ostk_module.ostk, "add_task", record("add_task", "\u2192123"))
+    monkeypatch.setattr(
+        ostk_module.ostk, "_write_tasks_to_frontmatter", lambda *a: touched.append("write_links")
+    )
+    monkeypatch.setattr(specs_router, "_save_assignments", lambda: touched.append("assignments"))
+    monkeypatch.setattr(specs_router, "_spec_journey_ids", {})
+
+    async def preview(front: str, body: str):
+        spec = tmp_path / "docs" / "spec" / "guarded.md"
+        spec.write_text(f"---\ntitle: P\nstatus: spec\n{front}---\n\n{body}")
+        before = spec.read_bytes()
+        return spec, before
+
+    return preview, touched, specs_router
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("produces", ["document", "slides", "diagram", "agent", "skill"])
+async def test_previewing_a_document_plan_starts_nothing(client, preview_guard, produces):
+    write, touched, specs_router = preview_guard
+    spec, before = await write(f"type: engineering\nproduces: {produces}\njourney_id: J1\n", "- [ ] One\n")
+
+    data = (await client.post("/api/specs/docs/spec/guarded.md/build?preview=true")).json()
+
+    assert touched == []
+    assert spec.read_bytes() == before
+    assert specs_router._spec_journey_ids == {}
+    assert data["preview"] is True and data["agents"] == []
+    assert len(data["breakdown"]) == 1 and data["breakdown"][0]["task_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_previewing_a_code_plan_changes_nothing(client, preview_guard):
+    write, touched, specs_router = preview_guard
+    spec, before = await write("type: engineering\njourney_id: J1\n", "- [ ] One\n- [x] Two\n- [ ] Three\n")
+
+    data = (await client.post("/api/specs/docs/spec/guarded.md/build?preview=true")).json()
+
+    assert touched == []
+    assert spec.read_bytes() == before
+    assert specs_router._spec_journey_ids == {}
+    # No task exists yet, so none is invented.
+    assert data["breakdown"] == [
+        {"task_id": None, "task_title": "One"},
+        {"task_id": None, "task_title": "Three"},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "front,body,flag",
+    [
+        ("type: engineering\nfrozen: true\n", "- [ ] One\n", "locked"),
+        ("type: vision\n", "- [ ] One\n", "no_build_phase"),
+        ("type: engineering\n", "Nothing to do.\n", None),
+    ],
+)
+async def test_preview_of_a_plan_that_cannot_build_changes_nothing(client, preview_guard, front, body, flag):
+    write, touched, _ = preview_guard
+    spec, before = await write(front, body)
+
+    resp = await client.post("/api/specs/docs/spec/guarded.md/build?preview=true")
+
+    assert resp.status_code == 200 and resp.json()["agents"] == []
+    assert flag is None or resp.json()[flag] is True
+    assert touched == [] and spec.read_bytes() == before
+    missing = await client.post("/api/specs/docs/spec/nope.md/build?preview=true")
+    assert missing.status_code == 404
+
+
 @pytest.mark.asyncio
 async def test_create_draft_leaves_as_draft_when_ac_generation_fails(
     client, tmp_path, monkeypatch

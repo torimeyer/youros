@@ -4627,6 +4627,50 @@ async def ack_spec_drift(spec_path: str):
     return {"acked": True, "drift": {**compute_spec_drift(str(full)), "acked": True}}
 
 
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n.*?\n---[ \t]*(?:\n|\Z)", re.DOTALL)
+_NOTHING_TO_BUILD = {
+    "agents": [],
+    "message": (
+        "This plan has no unchecked acceptance criteria. Add "
+        "at least one, then click Build."
+    ),
+    "has_unchecked_acs": False,
+}
+
+
+async def _preview_build(spec_path: str, spec_text: str, artifact_template: Optional[str]) -> dict:
+    """Describe what Build would start, without starting or saving anything."""
+    if artifact_template:
+        breakdown = [{"task_id": None, "task_title": f"Draft {artifact_template} for {Path(spec_path).stem}"}]
+    else:
+        try:
+            # Read-only: looks up tasks already linked to the plan.
+            configs = (await ostk.spec_build(spec_path)).get("agents", []) or []
+        except OstkError as e:
+            logger.warning("build preview: could not read tasks for %s: %s", spec_path, e)
+            configs = []
+        breakdown = [
+            {"task_id": cfg.get("task_id"), "task_title": cfg.get("task_title", "")}
+            for cfg in configs
+        ] or [
+            # Build creates these tasks. A preview only lists them.
+            {"task_id": None, "task_title": bullet}
+            for bullet in _parse_unchecked_ac_bullets(_FRONTMATTER_RE.sub("", spec_text, count=1))
+        ]
+    count = len(breakdown)
+    if not count:
+        return {"preview": True, "breakdown": [], **_NOTHING_TO_BUILD}
+    return {
+        "preview": True,
+        "agents": [],
+        "breakdown": breakdown,
+        "message": (
+            f"This will start {count} builder{'s' if count != 1 else ''}. "
+            "Review the breakdown, then Build to begin."
+        ),
+    }
+
+
 @router.post("/specs/{spec_path:path}/build")
 async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool = False):
     """One-click build: decompose if needed, then spawn a builder per open task.
@@ -4668,7 +4712,7 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
 
     # Read journey_id from frontmatter and cache it for cost attribution (→2534).
     _build_journey_id = _read_frontmatter_value(spec_text, "journey_id") or ""
-    if _build_journey_id:
+    if _build_journey_id and not preview:
         _spec_journey_ids[spec_path] = _build_journey_id
 
     # Freeze/lock (phase 5): respect an explicit user lock. Informational, not
@@ -4685,6 +4729,8 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
     produces = _read_frontmatter_produces(spec_text)
     artifact_template = _PRODUCES_TEMPLATE.get(produces)
     if artifact_template:
+        if preview:
+            return await _preview_build(spec_path, spec_text, artifact_template)
         return await _build_artifact_agent(spec_path, spec_full_path, artifact_template, model)
     # Scale to size (phase 5): a spec type with no "build" phase (e.g. a vision
     # or roadmap) is a planning doc, not something to spawn builders for.
@@ -4700,6 +4746,10 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
             "has_unchecked_acs": False,
             "no_build_phase": True,
         }
+
+    # Breakdown-review gate (phase 5): stop here, before anything is created.
+    if preview:
+        return await _preview_build(spec_path, spec_text, None)
 
     agent_configs = await _resolve_task_configs(spec_path)
     # Builders run a Claude Code subprocess (claude --print), which cannot run
@@ -4721,32 +4771,7 @@ async def build_spec(spec_path: str, model: Optional[str] = None, preview: bool 
         # (Any transient failure mid-cascade either produced a config
         # list by step 3 or was logged above; there is no "gave up"
         # middle state.)
-        return {
-            "agents": [],
-            "message": (
-                "This plan has no unchecked acceptance criteria. Add "
-                "at least one, then click Build."
-            ),
-            "has_unchecked_acs": False,
-        }
-
-    # Breakdown-review gate (phase 5): when preview=true, return the planned
-    # task breakdown WITHOUT spawning, so the user can review what will be built
-    # before committing. Opt-in and informational; it never blocks a real build.
-    if preview:
-        return {
-            "preview": True,
-            "agents": [],
-            "breakdown": [
-                {"task_id": cfg.get("task_id"), "task_title": cfg.get("task_title", "")}
-                for cfg in agent_configs
-            ],
-            "message": (
-                f"This will start {len(agent_configs)} "
-                f"builder{'s' if len(agent_configs) != 1 else ''}. "
-                "Review the breakdown, then Build to begin."
-            ),
-        }
+        return dict(_NOTHING_TO_BUILD)
 
     # Spawn a Builder subagent for each open task. We call the in-process
     # spawn_agent() directly (same pattern as workflows.py) so we get the
