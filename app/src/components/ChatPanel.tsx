@@ -8376,8 +8376,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         <div ref={messagesEndRef} />
       </div>
 
-      {(historyHydrated || plans[activeTabId]) && !(fullPage && workspaceOpen && !isCompactViewport) && (
-        <div className={fullPage && workspaceOpen ? 'lg:hidden' : undefined}>
+      {(historyHydrated || plans[activeTabId]) && !(fullPage && !isCompactViewport) && (
+        <div className={fullPage ? 'lg:hidden' : undefined}>
           <LiveTaskPlan key={activeTabId} kind="chat" owner={activeTabId} live={isStreaming} frame={plans[activeTabId]} />
         </div>
       )}
