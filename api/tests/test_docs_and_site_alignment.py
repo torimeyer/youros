@@ -527,11 +527,13 @@ def test_comparison_page_covers_every_tool_with_official_sources() -> None:
         assert any(link.startswith(source) for link in links), source
 
 
-def test_screenshots_are_plain_images_without_zoom() -> None:
-    for name in ("site.js", "styles.css", "index.html"):
-        lower = _read_lower(SITE_DIR / name)
-        for word in ("lightbox", "tap image to zoom", "showcase-zoom", "zoom-in"):
-            assert word not in lower, f"{name}: {word}"
+def test_index_screenshots_stay_plain_and_demo_supports_zoom() -> None:
+    index_lower = _read_lower(INDEX_HTML_PATH)
+    for word in ("lightbox", "tap image to zoom", "showcase-zoom", "zoom-in"):
+        assert word not in index_lower, f"index.html: {word}"
+    demo_lower = _read_lower(SITE_DIR / "demo.html")
+    assert "data-zoom-src=" in demo_lower
+    assert "-mobile-v4.webp" in demo_lower
 
 
 def test_marketing_pages_and_llms_reflect_review_webhooks_and_secret_proxy() -> None:

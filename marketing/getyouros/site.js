@@ -107,6 +107,64 @@
     });
   });
 
+  // Tap-to-zoom full-screen screenshot viewer (desktop + mobile)
+  var zoomTriggers = document.querySelectorAll("[data-zoom-src]");
+  if (zoomTriggers.length > 0) {
+    var lightbox = document.createElement("div");
+    lightbox.className = "image-lightbox";
+    lightbox.setAttribute("role", "dialog");
+    lightbox.setAttribute("aria-modal", "true");
+    lightbox.setAttribute("aria-label", "Enlarged screenshot");
+    lightbox.hidden = true;
+    lightbox.innerHTML =
+      '<div class="image-lightbox-bar">' +
+      '<span class="image-lightbox-tip">Pinch or scroll to inspect</span>' +
+      '<button type="button" class="image-lightbox-close" aria-label="Close zoomed screenshot">Close</button>' +
+      "</div>" +
+      '<div class="image-lightbox-stage"><img alt=""></div>';
+    document.body.appendChild(lightbox);
+
+    var lightboxImg = lightbox.querySelector("img");
+    var lightboxStage = lightbox.querySelector(".image-lightbox-stage");
+    var lightboxClose = lightbox.querySelector(".image-lightbox-close");
+    var lastTrigger = null;
+
+    function closeLightbox() {
+      lightbox.hidden = true;
+      document.body.style.overflow = "";
+      if (lastTrigger && typeof lastTrigger.focus === "function") {
+        lastTrigger.focus();
+      }
+      lastTrigger = null;
+    }
+
+    zoomTriggers.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var src = btn.getAttribute("data-zoom-src");
+        if (!src) return;
+        var innerImg = btn.querySelector("img");
+        lightboxImg.src = src;
+        lightboxImg.alt = (innerImg && innerImg.alt) || "Enlarged screenshot";
+        lightbox.hidden = false;
+        lightboxStage.scrollLeft = 0;
+        lightboxStage.scrollTop = 0;
+        document.body.style.overflow = "hidden";
+        lastTrigger = btn;
+        lightboxClose.focus();
+      });
+    });
+
+    lightboxClose.addEventListener("click", closeLightbox);
+    lightbox.addEventListener("click", function (e) {
+      if (e.target === lightbox) closeLightbox();
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !lightbox.hidden) {
+        closeLightbox();
+      }
+    });
+  }
+
   // Homepage quick-start OS switcher (macOS/Linux vs Windows PowerShell)
   document.querySelectorAll("[data-os-switch]").forEach(function (box) {
     var buttons = Array.prototype.slice.call(box.querySelectorAll("[data-os-btn]"));
