@@ -5810,7 +5810,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           },
           providers: unconsented,
           targetProvider: resolvedDefaultModel,
-          targetModel: previewTargetModel,
+          targetModel: previewTargetModel ?? null,
           effectiveSideBySide: effectiveSideBySidePreview,
           fromComposer: options?.fromComposer,
           fromQueue: isFromQueue,

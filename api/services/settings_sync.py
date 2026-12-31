@@ -98,10 +98,17 @@ _URL_USERINFO_FALLBACK_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s]+@
 
 
 def _scrub_query_params(query: str) -> tuple[str, bool]:
-    """Remove sensitive key=value parameters from a URL query string."""
+    """Remove sensitive key=value parameters from a URL query string (handling & and ; separators)."""
     if not query:
         return query, False
-    pairs = parse_qsl(query, keep_blank_values=True)
+    raw_items = [item for item in re.split(r"[&;]", query) if item != ""]
+    pairs: list[tuple[str, str]] = []
+    for item in raw_items:
+        if "=" in item:
+            k, v = item.split("=", 1)
+        else:
+            k, v = item, ""
+        pairs.append((k, v))
     kept = [
         (k, v)
         for k, v in pairs
@@ -117,12 +124,20 @@ def _scrub_fragment(fragment: str) -> tuple[str, bool]:
     if not fragment:
         return fragment, False
     if "?" in fragment:
-        route, frag_query = fragment.split("?", 1)
-        cleaned_q, q_changed = _scrub_query_params(frag_query)
+        _route, frag_query = fragment.split("?", 1)
+        _cleaned_q, q_changed = _scrub_query_params(frag_query)
         if q_changed:
             return "", True
+        return fragment, False
     if "=" in fragment:
-        pairs = parse_qsl(fragment, keep_blank_values=True)
+        raw_items = [item for item in re.split(r"[&;]", fragment) if item != ""]
+        pairs: list[tuple[str, str]] = []
+        for item in raw_items:
+            if "=" in item:
+                k, v = item.split("=", 1)
+            else:
+                k, v = item, ""
+            pairs.append((k, v))
         if pairs:
             def _is_sensitive_frag_key(raw_k: str) -> bool:
                 parts = [p for p in re.split(r"[/!?:;]+", raw_k) if p]

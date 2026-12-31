@@ -166,6 +166,12 @@ def test_scrub_url_strips_sensitive_fragment_params_and_preserves_benign_anchors
     benign_url = "https://docs.example.com/guide?page=2#getting-started"
     assert settings_sync._scrub_single_url(benign_url) == benign_url
 
+    # Semicolon-separated and routed fragment credentials are scrubbed while benign hash routes survive.
+    assert settings_sync._scrub_single_url("https://app.example.com/#/route?view=one;sig=abc") == "https://app.example.com/"
+    assert settings_sync._scrub_single_url("https://app.example.com/#/login/key=abc") == "https://app.example.com/"
+    assert settings_sync._scrub_single_url("https://app.example.com/#!/key=abc") == "https://app.example.com/"
+    assert settings_sync._scrub_single_url("https://app.example.com/#/auth?tab=profile") == "https://app.example.com/#/auth?tab=profile"
+
 
 def test_scrub_url_fallback_handles_malformed_urls_with_credentials():
     """BLOCKER 1: Malformed URLs that fail urlsplit still have user:pass@ and secret params stripped."""
