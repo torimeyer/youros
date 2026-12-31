@@ -69,7 +69,7 @@ async def merge_and_reap_agent_endpoint(
             raise HTTPException(status_code=404, detail=f"Agent {name!r} not found")
 
     # Merging removes the agent's folder, so it must not be working in it.
-    if meta is not None and core._agent_is_still_working(meta):
+    if meta is not None and core._agent_is_still_working(meta, name=canonical):
         raise HTTPException(
             status_code=409,
             detail=f"Agent '{canonical}' is still working. Stop it or wait for it to finish, then merge.",
@@ -173,6 +173,19 @@ async def merge_and_reap_agent_endpoint(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    cleanly_merged = (
+        result.get("merged", True) is not False
+        and not result.get("unmerged_work_remaining", False)
+    )
+    if not cleanly_merged:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Agent '{canonical}' still has unmerged late commits or unsaved files. "
+                "The worktree was preserved; review and merge the remaining work before closing."
+            ),
+        )
 
     merged_at = datetime.now(timezone.utc).isoformat()
     if gate_on:

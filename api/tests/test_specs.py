@@ -4335,3 +4335,54 @@ async def test_complete_spec_endpoint_marks_complete_and_respects_review_gate(
     assert archived_path.exists()
     assert "status: complete" in archived_path.read_text()
 
+
+@pytest.mark.asyncio
+async def test_patch_spec_status_enforces_review_gate_on_complete(
+    client, tmp_path, monkeypatch
+):
+    """BLOCKER 2: PATCH /api/specs/{path}/status cannot bypass Require review."""
+    from services import ostk as ostk_module
+    from services import review_gate as rg
+    from services import settings_store as ss_mod
+
+    specs_dir = tmp_path / "user_specs"
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ostk_module, "USER_SPECS_DIR", specs_dir)
+    monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(ss_mod, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(rg, "reviews_dir", lambda: tmp_path / "reviews")
+
+    spec_file = specs_dir / "patch-gated.md"
+    spec_file.write_text(
+        "---\ntitle: Patch Gated\nstatus: building\ntasks:\n  - \"505\"\n---\n\n- [x] Done\n"
+    )
+
+    ss_mod.settings_store.update({"review_gate_enabled": True, "review_gate_reviewer": "codex"})
+    rg.create_or_load_record(
+        repo_path=tmp_path,
+        branch_name="feat/patch-gated",
+        task_id="505",
+        spec_path=str(spec_file),
+    )
+
+    # Both "complete" and synonym "done" must be blocked with 409 while review is unmerged.
+    for attempted_status in ("complete", "done"):
+        blocked = await client.patch(
+            f"/api/specs/{spec_file}/status",
+            json={"status": attempted_status},
+        )
+        assert blocked.status_code == 409, blocked.text
+        assert "review" in blocked.json()["detail"].lower()
+        assert "status: building" in spec_file.read_text()
+
+    # Once merged, PATCH status -> complete succeeds.
+    rg.mark_record_merged(tmp_path, "feat/patch-gated", "cafebabe9999")
+    ok = await client.patch(
+        f"/api/specs/{spec_file}/status",
+        json={"status": "complete"},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["status"] == "complete"
+    assert "status: complete" in spec_file.read_text()
+
+

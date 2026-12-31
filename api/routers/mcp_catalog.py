@@ -14,6 +14,7 @@ from services import slack as slack_service
 from services.cli_paths import augmented_subprocess_env, resolve_cli_binary
 from services.native_approval import authorize
 from services.remote_access import is_remote_request
+from services.settings_sync import _scrub_url_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -695,6 +696,22 @@ async def get_installed():
     return {"installed": installed}
 
 
+def _format_approval_reason(entry: dict, config_value: Optional[str]) -> str:
+    """Build a clear Touch ID reason string including requested folder or URL scope."""
+    base = f"Add {entry['name']}"
+    input_kind = entry.get("input_kind")
+    if input_kind == "path":
+        folder = (config_value or "").strip() or str(entry.get("default_value") or Path.home())
+        expanded_folder = str(Path(folder).expanduser())
+        return f"{base} for folder {expanded_folder}"
+    if input_kind == "url":
+        raw_url = (config_value or "").strip()
+        if raw_url:
+            safe_url = _scrub_url_credentials(raw_url)
+            return f"{base} for {safe_url}"
+    return base
+
+
 @router.post("/mcp/install")
 async def install_mcp(body: dict):
     if is_remote_request():
@@ -711,7 +728,7 @@ async def install_mcp(body: dict):
         return {"ok": False, "message": "Invalid setup value provided."}
     if extra_config_value is not None and not isinstance(extra_config_value, str):
         return {"ok": False, "message": "Invalid setup value provided."}
-    await authorize("settings.tools", f"Add {entry['name']}")
+    await authorize("settings.tools", _format_approval_reason(entry, config_value))
     ok, message = await asyncio.to_thread(
         _run_mcp_add, entry, config_value, extra_config_value
     )

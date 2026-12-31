@@ -5134,3 +5134,81 @@ async def test_write_commit_ref_and_autofix_use_shared_task_mutation(tmp_path, m
     rotated = [json.loads(l) for l in (needles_dir / "issues.jsonl.1").read_text().splitlines() if l.strip()]
     assert rotated[0]["commit_ref"] == "abc123def456"
 
+
+def test_mutate_task_sync_anchors_last_occurrence_from_rotated_archive(tmp_path):
+    """SHOULD 4: Anchoring a rotated-only task copies its LAST occurrence, not the first."""
+    import json
+    from services.ostk import OstkService
+
+    needles_dir = tmp_path / ".ostk" / "needles"
+    needles_dir.mkdir(parents=True, exist_ok=True)
+    (needles_dir / "issues.jsonl").write_text(
+        json.dumps({"id": 200, "title": "Active row", "status": "open"}) + "\n"
+    )
+    (needles_dir / "issues.jsonl.1").write_text(
+        json.dumps({"id": 42, "title": "Old title", "notes": "v1", "status": "open"}) + "\n"
+        + json.dumps({"id": 42, "title": "Latest title", "notes": "v2", "status": "open"}) + "\n"
+    )
+    (needles_dir / "issues.jsonl.2").write_text(
+        json.dumps({"id": 42, "title": "Ancient title", "notes": "v0", "status": "open"}) + "\n"
+    )
+
+    svc = OstkService(cwd=str(tmp_path))
+
+    def _stamp(entry: dict) -> bool:
+        entry["commit_ref"] = "deadbeef"
+        return True
+
+    assert svc._mutate_task_sync("→42", _stamp) is True
+    active_rows = [
+        json.loads(l)
+        for l in (needles_dir / "issues.jsonl").read_text().splitlines()
+        if l.strip()
+    ]
+    anchored = [r for r in active_rows if r.get("id") == 42]
+    assert len(anchored) == 1
+    assert anchored[0]["title"] == "Latest title"
+    assert anchored[0]["notes"] == "v2"
+    assert anchored[0]["commit_ref"] == "deadbeef"
+
+
+def test_mutate_task_sync_serializes_concurrent_threads(tmp_path):
+    """SHOULD 3: Concurrent thread calls to _mutate_task_sync serialize via RLock."""
+    import json
+    import threading
+    from services.ostk import OstkService
+
+    needles_dir = tmp_path / ".ostk" / "needles"
+    needles_dir.mkdir(parents=True, exist_ok=True)
+    (needles_dir / "issues.jsonl").write_text(
+        json.dumps({"id": 300, "title": "Concurrent target", "status": "open", "counter": 0}) + "\n"
+    )
+
+    svc = OstkService(cwd=str(tmp_path))
+    errors: list[Exception] = []
+
+    def _worker() -> None:
+        try:
+            for _ in range(15):
+                def _inc(entry: dict) -> bool:
+                    entry["counter"] = int(entry.get("counter", 0)) + 1
+                    return True
+                svc._mutate_task_sync("300", _inc)
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    rows = [
+        json.loads(l)
+        for l in (needles_dir / "issues.jsonl").read_text().splitlines()
+        if l.strip()
+    ]
+    assert rows[0]["counter"] == 60
+
+

@@ -188,7 +188,7 @@ describe('SpecDeliveryPanel', () => {
 
   it('renders chronological delivery timeline with short SHA, branch, source, evidence pills, test results, criteria chips, Confirm Complete, and Revoke tokens', async () => {
     const onUpdated = vi.fn()
-    mockedApiPatch.mockResolvedValue({ ok: true, status: 'complete' })
+    mockedApiPost.mockResolvedValue({ ok: true, status: 'complete' })
     mockedApiDelete.mockResolvedValue({ revoked: 2 })
 
     mockedApiGet.mockImplementation((path: string) => {
@@ -259,15 +259,15 @@ describe('SpecDeliveryPanel', () => {
     expect(items[1].textContent).toContain('18 passed, 0 failed')
     expect(items[1].textContent).toContain('ac_1')
 
-    // Confirm Complete button calls PATCH /specs/{encodedPath}/status
+    // Confirm Complete button calls POST /specs/{encodedPath}/complete
     const confirmBtn = screen.getByTestId('confirm-complete-button')
     expect(confirmBtn).toHaveTextContent('Confirm Complete')
     fireEvent.click(confirmBtn)
 
     await waitFor(() => {
-      expect(mockedApiPatch).toHaveBeenCalledWith(
-        '/specs//Users/dev/.youros/specs/2026-12-25-sync.md/status',
-        { status: 'complete' }
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/specs//Users/dev/.youros/specs/2026-12-25-sync.md/complete',
+        { archive: false }
       )
     })
     expect(onUpdated).toHaveBeenCalled()

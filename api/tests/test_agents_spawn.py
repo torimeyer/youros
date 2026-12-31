@@ -646,3 +646,225 @@ async def test_cancel_all_cancels_queued_builds_and_spares_user_and_brand_new(ag
     finally:
         for n in names:
             agents_mod.agent_metadata.pop(n, None)
+
+
+# ---------------------------------------------------------------------------
+# Track B regression tests: cancel/merge race, late unmerged work, auto-merge repo/branch
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_merge_and_reap_blocks_cancelled_agent_while_process_or_pid_still_alive(agent_app):
+    """Cancelled agents must still block merge-and-reap until their subprocess/PID exits."""
+    import os
+    import routers.agents as agents_mod
+
+    name = "test-cancelled-still-running"
+    agents_mod.agent_metadata[name] = {
+        "status": "cancelled",
+        "spawned_at": "2026-05-06T00:00:00+00:00",
+        "source": "api",
+        "isolation": "worktree",
+        "branch_name": f"worktree-agent-{name}",
+        "pid": os.getpid(),
+    }
+
+    class _AliveProc:
+        returncode = None
+
+    try:
+        with patch("services.settings_store.is_review_gate_enabled", return_value=False), \
+             patch("services.spawn_pipeline.merge_and_reap_worktree") as mock_merge:
+            async with agent_app as client:
+                # Case 1: live handle in active_agents with returncode is None.
+                agents_mod.active_agents[name] = _AliveProc()
+                r1 = await client.post(f"/api/agents/{name}/merge-and-reap")
+                assert r1.status_code == 409
+                assert "still working" in r1.json()["detail"]
+                mock_merge.assert_not_called()
+
+                # Case 2: handle removed from active_agents, but PID is still alive.
+                agents_mod.active_agents.pop(name, None)
+                r2 = await client.post(f"/api/agents/{name}/merge-and-reap")
+                assert r2.status_code == 409
+                assert "still working" in r2.json()["detail"]
+                mock_merge.assert_not_called()
+
+                # Case 3: PID has exited -> merge-and-reap is allowed.
+                mock_merge.return_value = {
+                    "merged": True,
+                    "unmerged_work_remaining": False,
+                    "merged_sha": "deadbeef",
+                    "reaped": True,
+                }
+                with patch.object(agents_mod, "_is_pid_alive", return_value=False), \
+                     patch.object(agents_mod, "_save_agent_state_async", new=AsyncMock()), \
+                     patch.object(agents_mod.ostk, "close_task", new=AsyncMock()), \
+                     patch("routers.specs.close_spec_builder_task", new=AsyncMock()):
+                    r3 = await client.post(f"/api/agents/{name}/merge-and-reap")
+                assert r3.status_code == 200, r3.text
+                mock_merge.assert_called_once()
+    finally:
+        agents_mod.active_agents.pop(name, None)
+        agents_mod.agent_metadata.pop(name, None)
+
+
+@pytest.mark.asyncio
+async def test_merge_and_reap_late_work_refuses_marking_merged_or_closing_task(
+    agent_app, tmp_path, monkeypatch
+):
+    """If late commits or dirty files appear during merge-and-reap, do not mark merged or close task."""
+    import subprocess
+    import routers.agents as agents_mod
+    from services import spawn_pipeline as sp
+
+    def _git(cwd, *args):
+        res = subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    (repo / "README.md").write_text("init\n")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-m", "init")
+
+    lease = sp.provision_agent_worktree(repo, "late-writer")
+    (lease.worktree_path / "feature.py").write_text("X = 1\n")
+    _git(lease.worktree_path, "add", "feature.py")
+    _git(lease.worktree_path, "commit", "-m", "feat: initial work")
+
+    real_run_git = sp._run_git
+
+    def _inject_late_commit(target_repo, *args, **kwargs):
+        res = real_run_git(target_repo, *args, **kwargs)
+        # Right after merge finishes, simulate a late commit landing on the branch before reap.
+        if "merge" in args and "--no-edit" in args and res.returncode == 0:
+            (lease.worktree_path / "late.py").write_text("LATE = 1\n")
+            real_run_git(lease.worktree_path, "add", "late.py")
+            real_run_git(
+                lease.worktree_path,
+                "-c", "user.name=Test",
+                "-c", "user.email=test@example.com",
+                "commit", "-m", "late commit",
+            )
+        return res
+
+    monkeypatch.setattr(sp, "_run_git", _inject_late_commit)
+
+    # Direct check on merge_and_reap_worktree return contract.
+    direct_res = sp.merge_and_reap_worktree(repo, lease.branch_name, lease.worktree_path)
+    assert direct_res["merged"] is False
+    assert direct_res["unmerged_work_remaining"] is True
+    assert direct_res["reaped"] is False
+    assert (lease.worktree_path / "late.py").exists()
+
+    # Endpoint check: must return 409, skip mark_record_merged, and leave the task open.
+    name = "late-writer"
+    agents_mod.agent_metadata[name] = {
+        "status": "completed",
+        "spawned_at": "2026-05-06T00:00:00+00:00",
+        "source": "api",
+        "isolation": "worktree",
+        "repo_path": str(repo),
+        "worktree_path": str(lease.worktree_path),
+        "branch_name": lease.branch_name,
+        "needle_id": "8804",
+    }
+    try:
+        with patch("services.settings_store.is_review_gate_enabled", return_value=False), \
+             patch("services.review_gate.mark_record_merged") as mock_mark_merged, \
+             patch.object(agents_mod.ostk, "close_task", new=AsyncMock()) as mock_close, \
+             patch(
+                 "services.spawn_pipeline.merge_and_reap_worktree",
+                 return_value=direct_res,
+             ):
+            async with agent_app as client:
+                resp = await client.post(f"/api/agents/{name}/merge-and-reap")
+
+        assert resp.status_code == 409
+        assert "unmerged" in resp.json()["detail"].lower()
+        mock_mark_merged.assert_not_called()
+        mock_close.assert_not_awaited()
+        assert not agents_mod.agent_metadata[name].get("merged_at")
+    finally:
+        agents_mod.agent_metadata.pop(name, None)
+
+
+@pytest.mark.asyncio
+async def test_auto_merge_uses_recorded_repo_and_refuses_mismatched_target_branch(tmp_path):
+    """finish_agent auto-merge must run in repo_path and refuse when current branch != target_branch."""
+    import subprocess
+    import routers.agents as agents_mod
+    from services.spawn_pipeline import provision_agent_worktree
+
+    def _git(cwd, *args):
+        res = subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    ext_repo = tmp_path / "ext_repo"
+    ext_repo.mkdir()
+    _git(ext_repo, "init", "-b", "main")
+    _git(ext_repo, "config", "user.name", "Test")
+    _git(ext_repo, "config", "user.email", "test@example.com")
+    (ext_repo / "app.txt").write_text("base\n")
+    _git(ext_repo, "add", "app.txt")
+    _git(ext_repo, "commit", "-m", "base")
+
+    lease = provision_agent_worktree(ext_repo, "ext-worker")
+    (lease.worktree_path / "feature.txt").write_text("from-agent\n")
+    _git(lease.worktree_path, "add", "feature.txt")
+    _git(lease.worktree_path, "commit", "-m", "feat: ext agent commit")
+
+    # Switch external repo to a different branch than target_branch ("main").
+    _git(ext_repo, "checkout", "-b", "other-branch")
+
+    name = "ext-worker"
+    agents_mod.agent_metadata[name] = {
+        "status": "running",
+        "spawned_at": "2026-05-06T00:00:00+00:00",
+        "source": "task-bridge",
+        "isolation": "worktree",
+        "repo_path": str(ext_repo),
+        "worktree_path": str(lease.worktree_path),
+        "worktree_branch": lease.branch_name,
+        "target_branch": "main",
+        "needle_id": "8805",
+    }
+
+    mock_ostk = MagicMock()
+    mock_ostk.close_task = AsyncMock()
+
+    try:
+        with patch.object(agents_mod, "ostk", mock_ostk), \
+             patch.object(agents_mod, "_save_agent_state_async", new=AsyncMock()), \
+             patch.object(agents_mod, "_emit_audit_event"), \
+             patch.object(agents_mod, "_fire_unlock_worktree"), \
+             patch("services.settings_store.is_review_gate_enabled", return_value=False), \
+             patch("routers.specs.close_spec_builder_task", new=AsyncMock()):
+            # Mismatched target branch: must refuse auto-merge and keep task open.
+            await agents_mod.finish_agent(name, status="completed", save_output=False, notify=False)
+            assert not (ext_repo / "feature.txt").exists()
+            assert not agents_mod.agent_metadata[name].get("merged_at")
+            mock_ostk.close_task.assert_not_awaited()
+
+            # Switch external repo back to target_branch ("main"): auto-merge must succeed in ext_repo.
+            _git(ext_repo, "checkout", "main")
+            agents_mod.agent_metadata[name]["status"] = "running"
+            await agents_mod.finish_agent(name, status="completed", save_output=False, notify=False)
+            assert (ext_repo / "feature.txt").read_text() == "from-agent\n"
+            assert agents_mod.agent_metadata[name].get("merged_at")
+            mock_ostk.close_task.assert_awaited_once_with("→8805", closed_reason="completed")
+    finally:
+        agents_mod.agent_metadata.pop(name, None)

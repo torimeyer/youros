@@ -108,6 +108,8 @@ class TaskStream:
         self.buffer = self.group = self.title = ""
         self.fenced = False
         self.todos = []
+        self._resumed = False
+        self._saw_mismatched_item = False
 
     def _reach_step(self, step, total):
         """Reaching step N means the ones before it are done."""
@@ -116,6 +118,7 @@ class TaskStream:
             if len(saved["todos"]) != total:
                 return False
             self.title, self.todos = saved["title"], saved["todos"]
+            self._resumed = True
         if len(self.todos) != total or not 1 <= step <= total:
             return False
         if all(t["status"] == "completed" for t in self.todos[step - 1:]):
@@ -156,28 +159,51 @@ class TaskStream:
                     self.todos = []
                     changed = False
                     self.group = ""
+                    self._resumed = False
+                    self._saw_mismatched_item = False
                 elif m := STEP.match(line):
                     changed = self._reach_step(int(m[1] or m[3]), int(m[2] or m[4])) or changed
                 elif self.title and line.startswith("## "):
                     self.group = line[3:][:120]
                 elif m := ITEM.match(line):
                     index = int(m[2]) - 1
+                    candidate = _item(m[3], STATUS[m[1].lower()], "")
                     if not self.title:
                         old = read_plan("chat", self.key)
                         if not old["todos"]:
                             continue
                         if 0 <= index < len(old["todos"]):
-                            if old["todos"][index]["subject"] != _item(m[3], "pending")["subject"]:
+                            if old["todos"][index]["subject"] != candidate["subject"]:
+                                self._saw_mismatched_item = True
                                 continue
-                        elif index == len(old["todos"]) and TIME_SPLIT.search(m[3]):
+                        elif (
+                            index == len(old["todos"])
+                            and TIME_SPLIT.search(m[3])
+                            and not self._saw_mismatched_item
+                        ):
                             pass
                         else:
                             continue
                         self.title, self.todos = old["title"], old["todos"]
+                        self._resumed = True
+                    elif self._resumed:
+                        if 0 <= index < len(self.todos):
+                            if self.todos[index]["subject"] != candidate["subject"]:
+                                self._saw_mismatched_item = True
+                                continue
+                        elif (
+                            index == len(self.todos)
+                            and TIME_SPLIT.search(m[3])
+                            and not self._saw_mismatched_item
+                        ):
+                            pass
+                        else:
+                            continue
                     if not 0 <= index <= len(self.todos) or index >= 500:
                         continue
                     group = self.todos[index]["group"] if index < len(self.todos) else self.group
-                    self.todos[index:index+1] = [_item(m[3], STATUS[m[1].lower()], group)]
+                    candidate["group"] = group
+                    self.todos[index:index+1] = [candidate]
                     changed = True
         if changed and self.todos:
             _write(self.key, self.title, self.todos)

@@ -15,6 +15,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
 from services.youros_paths import youros_home
@@ -88,8 +89,54 @@ def _is_protected_local_setting(key: object) -> bool:
     )
 
 
+_URL_IN_TEXT_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>]+")
+_SENSITIVE_QUERY_PARAM_RE = re.compile(
+    r"(^|[_-])(token|key|api[_-]?key|secret|password|passwd|passphrase|auth|credential|signature|sig)($|[_-])",
+    re.IGNORECASE,
+)
+
+
+def _scrub_single_url(url: str) -> str:
+    """Strip userinfo (user:pass@) and sensitive query parameters from a URL."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return url
+    if not parsed.scheme or not parsed.netloc:
+        return url
+
+    changed = False
+    clean_netloc = parsed.netloc
+    if "@" in clean_netloc:
+        clean_netloc = clean_netloc.rsplit("@", 1)[1]
+        changed = True
+
+    clean_query = parsed.query
+    if parsed.query:
+        pairs = parse_qsl(parsed.query, keep_blank_values=True)
+        kept = [
+            (k, v)
+            for k, v in pairs
+            if not _is_secret_settings_key(k) and not _SENSITIVE_QUERY_PARAM_RE.search(k)
+        ]
+        if len(kept) != len(pairs):
+            clean_query = urlencode(kept, doseq=True)
+            changed = True
+
+    if not changed:
+        return url
+    return urlunsplit((parsed.scheme, clean_netloc, parsed.path, clean_query, parsed.fragment))
+
+
+def _scrub_url_credentials(value: str) -> str:
+    """Scrub embedded credentials from any URLs contained in a string value."""
+    if "://" not in value:
+        return value
+    return _URL_IN_TEXT_RE.sub(lambda m: _scrub_single_url(m.group(0)), value)
+
+
 def _strip_secrets_recursive(obj: object) -> object:
-    """Recursively omit every secret/password/token key from dicts and lists."""
+    """Recursively omit secret keys and scrub embedded URL credentials."""
     if isinstance(obj, dict):
         return {
             k: _strip_secrets_recursive(v)
@@ -98,6 +145,8 @@ def _strip_secrets_recursive(obj: object) -> object:
         }
     if isinstance(obj, list):
         return [_strip_secrets_recursive(item) for item in obj]
+    if isinstance(obj, str):
+        return _scrub_url_credentials(obj)
     return obj
 
 
@@ -387,10 +436,17 @@ def pull() -> dict:
                 if dest.exists():
                     try:
                         parsed_local = json.loads(dest.read_text())
-                        if isinstance(parsed_local, dict):
-                            local_data = parsed_local
-                    except (json.JSONDecodeError, OSError):
-                        pass
+                    except (json.JSONDecodeError, OSError) as exc:
+                        raise RuntimeError(
+                            f"Could not read local settings.json during sync pull; "
+                            f"aborting to preserve local settings: {exc}"
+                        ) from exc
+                    if not isinstance(parsed_local, dict):
+                        raise RuntimeError(
+                            "Local settings.json must be a JSON object; "
+                            "aborting sync pull to preserve local settings."
+                        )
+                    local_data = parsed_local
                 merged_settings = _merge_preserving_local_secrets(
                     local_data, incoming_non_secret
                 )

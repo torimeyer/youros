@@ -530,6 +530,8 @@ async def _run_autonomous_background_loops() -> None:
     _keep(await start_reminder_scheduler())
     from services.briefing import start_briefing_scheduler
     _keep(await start_briefing_scheduler())
+    from services.parked_tasks_store import parked_tasks_store
+    parked_tasks_store.start_restored_monitors()
     await _start_optional_enterprise_schedulers(_keep)
 
 

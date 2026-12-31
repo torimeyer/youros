@@ -435,10 +435,14 @@ def merge_and_reap_worktree(
 
         # Re-check branch head and cleanliness before reaping so late commits or edits are never destroyed.
         recheck_branch = _run_git(repo, "rev-parse", "--verify", f"refs/heads/{branch}")
-        safe_to_reap = recheck_branch.returncode == 0 and recheck_branch.stdout.strip() == merge_ref
-        if safe_to_reap and wt_path is not None and wt_path.exists():
-            if _worktree_is_dirty(wt_path):
-                safe_to_reap = False
+        late_commit_detected = (
+            recheck_branch.returncode != 0 or recheck_branch.stdout.strip() != merge_ref
+        )
+        dirty_worktree_detected = (
+            wt_path is not None and wt_path.exists() and _worktree_is_dirty(wt_path)
+        )
+        safe_to_reap = not late_commit_detected and not dirty_worktree_detected
+        unmerged_work_remaining = late_commit_detected or dirty_worktree_detected
 
         if safe_to_reap:
             if wt_path is not None:
@@ -450,8 +454,18 @@ def merge_and_reap_worktree(
                 _run_git(repo, "worktree", "prune")
                 safe_to_reap = _run_git(repo, "branch", "-d", branch).returncode == 0
 
+        # If reaping failed, check whether late commits or dirty files appeared during removal.
+        if not safe_to_reap and not unmerged_work_remaining:
+            if wt_path is not None and wt_path.exists() and _worktree_is_dirty(wt_path):
+                unmerged_work_remaining = True
+            else:
+                recheck_after = _run_git(repo, "rev-parse", "--verify", f"refs/heads/{branch}")
+                if recheck_after.returncode == 0 and recheck_after.stdout.strip() != merge_ref:
+                    unmerged_work_remaining = True
+
         return {
-            "merged": True,
+            "merged": not unmerged_work_remaining,
+            "unmerged_work_remaining": unmerged_work_remaining,
             "merged_sha": merged_sha,
             "branch_name": branch,
             "target_branch": resolved_target,

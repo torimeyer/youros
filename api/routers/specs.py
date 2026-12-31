@@ -5773,13 +5773,24 @@ async def patch_spec_status(spec_path: str, body: SpecStatusUpdate):
             detail=f"Invalid status '{body.status}'. Allowed: {sorted(_VALID_SPEC_STATUSES)}",
         )
     _validate_doc_path(spec_path)
+    from services.ostk import COMPLETED_SPEC_STATUSES as _COMPLETED_SPEC_STATUSES
+    if new_status in _COMPLETED_SPEC_STATUSES:
+        full = _effective_repo_root() / os.path.expanduser(spec_path)
+        if full.exists() and full.is_file():
+            parsed = ostk._parse_doc_frontmatter(full, fallback_status="spec")
+            linked_ids: list[str] = list(parsed.get("task_ids") or [])
+            for tid, origin_sp in _spec_task_origin.items():
+                if origin_sp == spec_path or origin_sp == str(full):
+                    linked_ids.append(tid)
+            blocked_reason = _spec_has_pending_review(str(full), linked_ids)
+            if blocked_reason:
+                raise HTTPException(status_code=409, detail=blocked_reason)
     # _set_spec_status joins spec_path onto PROJECT_ROOT; an absolute user-local
     # path wins that join (Path('/root') / '/abs' == '/abs'), so both repo-relative
     # and ~/.youros absolute paths resolve correctly.
     result = _set_spec_status(spec_path, new_status)
     if result is None:
         raise HTTPException(status_code=404, detail="Spec not found or has no status line")
-    from services.ostk import COMPLETED_SPEC_STATUSES as _COMPLETED_SPEC_STATUSES
     response: dict = {"ok": True, "status": new_status}
     if new_status in _COMPLETED_SPEC_STATUSES:
         # →2231 →2234: marking done with unchecked criteria always succeeds;

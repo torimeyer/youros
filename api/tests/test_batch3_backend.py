@@ -196,16 +196,139 @@ async def test_monitor_survives_restart_and_resumes_from_disk(tmp_path, monkeypa
     )
 
     # Simulate backend restart by constructing a brand new ParkedTasksStore.
+    # load() must be pure read-only and must NOT auto-spawn the monitor yet.
     restarted_store = ParkedTasksStore()
+    await asyncio.sleep(0.1)
+    assert not marker.exists(), "ParkedTasksStore.__init__/_load must not auto-start monitors"
+    assert len(restarted_store.get_active()) == 1
+    await asyncio.sleep(0.05)
+    assert not marker.exists(), "Passive get_active() read must not auto-start monitors"
+
+    # Explicitly start restored monitors (called by main.py only after lock acquisition).
+    started = restarted_store.start_restored_monitors()
+    assert started == ["mon-restart-1"]
 
     for _ in range(40):
         if marker.exists() and restarted_store.get_active() == []:
             break
         await asyncio.sleep(0.05)
 
-    assert marker.exists(), "Persisted monitor did not resume after restart"
+    assert marker.exists(), "Persisted monitor did not resume after start_restored_monitors()"
     assert "RESUMED" in marker.read_text(encoding="utf-8")
     assert restarted_store.get_active() == []
+
+
+@pytest.mark.asyncio
+async def test_expired_monitor_does_not_spawn_command(tmp_path, monkeypatch):
+    """BLOCKER 6: Already-expired persisted monitors must not spawn their command."""
+    from services import parked_tasks_store as pts_mod
+    from services.parked_tasks_store import ParkedTask, ParkedTasksStore
+
+    marker = tmp_path / "should_not_run.txt"
+    parked_file = tmp_path / "parked_tasks.json"
+    monkeypatch.setattr(pts_mod, "_PARKED_FILE", parked_file)
+
+    expired_task = ParkedTask(
+        id="mon-expired-1",
+        tab_id="tab-exp",
+        label="Already expired",
+        kind="monitor",
+        wakeup_at=None,
+        command=f"echo RAN > {marker}",
+        pattern="RAN",
+        timeout_s=10.0,
+        created_at=time.time() - 60.0,
+        folder=str(tmp_path),
+    )
+    parked_file.write_text(json.dumps([expired_task.__dict__]), encoding="utf-8")
+
+    store = ParkedTasksStore()
+    store.start_restored_monitors()
+    await asyncio.sleep(0.15)
+
+    assert not marker.exists(), "Expired monitor must never spawn its command"
+    assert store.get_active() == []
+    pending = store.get_pending_deliveries("tab-exp")
+    assert len(pending) == 1
+    assert "expired" in (pending[0].result_message or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_monitor_result_delivers_only_to_owning_tab_and_persists_until_delivered(
+    tmp_path, monkeypatch
+):
+    """SHOULD 8: Never deliver to another tab; keep persisted until owning tab receives it."""
+    from services import parked_tasks_store as pts_mod
+    from services.parked_tasks_store import ParkedTask, ParkedTasksStore
+
+    parked_file = tmp_path / "parked_tasks.json"
+    monkeypatch.setattr(pts_mod, "_PARKED_FILE", parked_file)
+
+    store = ParkedTasksStore()
+
+    other_tab_frames: list[dict] = []
+    owner_tab_frames: list[dict] = []
+
+    async def other_ws(msg: dict) -> None:
+        other_tab_frames.append(msg)
+
+    fail_first = {"fail": True}
+
+    async def owner_ws(msg: dict) -> None:
+        if fail_first["fail"]:
+            raise RuntimeError("socket disconnected")
+        owner_tab_frames.append(msg)
+
+    # Connect an unrelated tab first.
+    store.set_context("tab-other", other_ws)
+
+    task = ParkedTask(
+        id="mon-owner-1",
+        tab_id="tab-owner",
+        label="Owner build",
+        kind="monitor",
+        wakeup_at=None,
+        command="echo READY_OK",
+        pattern="READY_OK",
+        timeout_s=10.0,
+        created_at=time.time(),
+        folder=str(tmp_path),
+    )
+    store.park(task)
+    store.schedule_monitor_timer(task, None)
+
+    for _ in range(40):
+        if store.get_pending_deliveries("tab-owner"):
+            break
+        await asyncio.sleep(0.05)
+
+    # Unrelated tab must NEVER receive the monitor result.
+    assert other_tab_frames == []
+    # Result must remain persisted on disk while owning tab is disconnected.
+    persisted = json.loads(parked_file.read_text(encoding="utf-8"))
+    assert len(persisted) == 1
+    assert persisted[0]["id"] == "mon-owner-1"
+    assert persisted[0]["pending_delivery"] is True
+
+    # Owning tab connects, but first delivery attempt fails -> must stay persisted!
+    store.set_context("tab-owner", owner_ws)
+    await asyncio.sleep(0.1)
+    assert owner_tab_frames == []
+    persisted_after_fail = json.loads(parked_file.read_text(encoding="utf-8"))
+    assert len(persisted_after_fail) == 1
+
+    # Owning tab reconnects and succeeds -> delivered and removed from persistent storage!
+    fail_first["fail"] = False
+    store.set_context("tab-owner", owner_ws)
+    for _ in range(40):
+        if any(m.get("type") == "task_resumed" for m in owner_tab_frames):
+            break
+        await asyncio.sleep(0.05)
+
+    assert any(m.get("type") == "task_resumed" and m.get("tab_id") == "tab-owner" for m in owner_tab_frames)
+    assert other_tab_frames == []
+    assert store.get_pending_deliveries("tab-owner") == []
+    assert json.loads(parked_file.read_text(encoding="utf-8")) == []
 
 
 # ---------------------------------------------------------------------------

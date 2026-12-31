@@ -740,3 +740,56 @@ async def test_install_rejected_for_remote_phone_even_with_approval(client, monk
 
     assert resp.status_code == 403
     mock_run.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_install_touch_id_reason_includes_requested_folder_and_url_scope(client, monkeypatch):
+    """SHOULD 1: Touch ID reason includes requested folder/URL scope without leaking passwords."""
+    captured_reasons: list[str] = []
+
+    def _capture_auth(reason: str) -> bool:
+        captured_reasons.append(reason)
+        return True
+
+    mock_run = MagicMock(return_value=_mock_ok_result())
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", _capture_auth)
+
+    with (
+        patch("routers.mcp_catalog.resolve_cli_binary", side_effect=_resolve_stub),
+        patch("routers.mcp_catalog.subprocess.run", mock_run),
+        patch("routers.mcp_catalog._detect_existing_credential", return_value=None),
+    ):
+        resp_path = await client.post(
+            "/api/mcp/install",
+            json={"name": "Obsidian", "config_value": "/tmp/my-obsidian-vault"},
+        )
+        resp_url = await client.post(
+            "/api/mcp/install",
+            json={
+                "name": "Postgres",
+                "config_value": "postgresql://dbuser:topsecretpw@db.example.com:5432/prod?token=tok99",
+            },
+        )
+        resp_secret = await client.post(
+            "/api/mcp/install",
+            json={"name": "Supabase", "config_value": "sbp_never_echo_in_prompt"},
+        )
+
+    assert resp_path.status_code == 200 and resp_path.json()["ok"] is True
+    assert resp_url.status_code == 200 and resp_url.json()["ok"] is True
+    assert resp_secret.status_code == 200 and resp_secret.json()["ok"] is True
+
+    assert len(captured_reasons) == 3
+    assert "Obsidian" in captured_reasons[0]
+    assert "/tmp/my-obsidian-vault" in captured_reasons[0]
+
+    assert "Postgres" in captured_reasons[1]
+    assert "postgresql://db.example.com:5432/prod" in captured_reasons[1]
+    assert "topsecretpw" not in captured_reasons[1]
+    assert "tok99" not in captured_reasons[1]
+
+    assert "Supabase" in captured_reasons[2]
+    assert "sbp_never_echo_in_prompt" not in captured_reasons[2]
+

@@ -45,6 +45,8 @@ class ParkedTask:
     created_at: float
     cancelled: bool = False
     folder: str = ""             # monitor: project folder it was approved for
+    pending_delivery: bool = False
+    result_message: Optional[str] = None
 
 
 _PARKED_TASK_FIELDS: frozenset[str] = frozenset(f.name for f in dataclass_fields(ParkedTask))
@@ -56,7 +58,6 @@ class ParkedTasksStore:
         self._bg: set[asyncio.Task] = set()
         self._running: dict[str, asyncio.Task] = {}
         self._tab_ws_send: dict[str, Callable] = {}
-        self._last_ws_send: Optional[Callable] = None
         self._load()
 
     # ---- context ----
@@ -65,11 +66,9 @@ class ParkedTasksStore:
         """Call from agent_anthropic before the tool-execution loop."""
         _ctx_tab_id.set(tab_id)
         _ctx_ws_send.set(ws_send)
-        if ws_send is not None:
-            if tab_id:
-                self._tab_ws_send[tab_id] = ws_send
-            self._last_ws_send = ws_send
-        self.resume_active()
+        if ws_send is not None and tab_id:
+            self._tab_ws_send[tab_id] = ws_send
+            self.flush_pending_deliveries(tab_id)
 
     def ctx_tab_id(self) -> str:
         return _ctx_tab_id.get()
@@ -88,6 +87,7 @@ class ParkedTasksStore:
         if not t or t.cancelled:
             return None
         t.cancelled = True
+        t.pending_delivery = False
         self._persist()
         running = self._running.pop(task_id, None)
         if running is not None and not running.done():
@@ -95,8 +95,18 @@ class ParkedTasksStore:
         return t
 
     def get_active(self) -> list[ParkedTask]:
-        self.resume_active()
-        return [t for t in self._tasks.values() if not t.cancelled]
+        return [
+            t for t in self._tasks.values()
+            if not t.cancelled and not t.pending_delivery
+        ]
+
+    def get_pending_deliveries(self, tab_id: Optional[str] = None) -> list[ParkedTask]:
+        return [
+            t for t in self._tasks.values()
+            if not t.cancelled
+            and t.pending_delivery
+            and (tab_id is None or t.tab_id == tab_id)
+        ]
 
     def get(self, task_id: str) -> Optional[ParkedTask]:
         return self._tasks.get(task_id)
@@ -133,8 +143,12 @@ class ParkedTasksStore:
         bg = asyncio.create_task(self._run_monitor(task, ws_send))
         self._track_bg(task.id, bg)
 
-    def resume_active(self, ws_send: Optional[Callable] = None) -> list[str]:
-        """Start background runners for any active persisted tasks not yet running."""
+    def start_restored_monitors(self) -> list[str]:
+        """Explicitly start background runners for persisted active tasks.
+
+        Called by backend startup only after the background-work lock is held
+        (never during standby boot or passive reads).
+        """
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -142,16 +156,12 @@ class ParkedTasksStore:
 
         started: list[str] = []
         for task in list(self._tasks.values()):
-            if task.cancelled:
+            if task.cancelled or task.pending_delivery:
                 continue
             existing = self._running.get(task.id)
             if existing is not None and not existing.done():
                 continue
-            target_ws = (
-                ws_send
-                or (self._tab_ws_send.get(task.tab_id) if task.tab_id else None)
-                or self._last_ws_send
-            )
+            target_ws = self._tab_ws_send.get(task.tab_id) if task.tab_id else None
             if task.kind == "monitor":
                 self.schedule_monitor_timer(task, target_ws)
                 started.append(task.id)
@@ -160,6 +170,62 @@ class ParkedTasksStore:
                 started.append(task.id)
         return started
 
+    def resume_active(self) -> list[str]:
+        """Backwards-compatible alias for start_restored_monitors()."""
+        return self.start_restored_monitors()
+
+    def flush_pending_deliveries(self, tab_id: str) -> list[str]:
+        """Deliver completed monitor/wakeup results waiting for tab_id to reconnect."""
+        if not tab_id:
+            return []
+        ws_send = self._tab_ws_send.get(tab_id)
+        if ws_send is None:
+            return []
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return []
+
+        scheduled: list[str] = []
+        for task in self.get_pending_deliveries(tab_id):
+            existing = self._running.get(task.id)
+            if existing is not None and not existing.done():
+                continue
+            bg = asyncio.create_task(self._deliver_pending(task, ws_send))
+            self._track_bg(task.id, bg)
+            scheduled.append(task.id)
+        return scheduled
+
+    async def _deliver_pending(
+        self, task: ParkedTask, ws_send: Optional[Callable] = None
+    ) -> bool:
+        t = self._tasks.get(task.id)
+        if not t or t.cancelled or not t.pending_delivery:
+            return False
+        resume_text = t.result_message or f"Task '{t.label}' finished. Ready to continue."
+        delivered = await self._emit_resume(ws_send, t, resume_text)
+        if delivered:
+            t.cancelled = True
+            t.pending_delivery = False
+            self._persist()
+        return delivered
+
+    async def _complete_and_deliver(
+        self, task: ParkedTask, ws_send: Optional[Callable], resume_text: str
+    ) -> bool:
+        t = self._tasks.get(task.id)
+        if not t or t.cancelled:
+            return False
+        t.pending_delivery = True
+        t.result_message = resume_text
+        self._persist()
+        delivered = await self._emit_resume(ws_send, t, resume_text)
+        if delivered:
+            t.cancelled = True
+            t.pending_delivery = False
+            self._persist()
+        return delivered
+
     async def _fire_wakeup(
         self, delay: float, task: ParkedTask, ws_send: Optional[Callable] = None
     ) -> None:
@@ -167,20 +233,26 @@ class ParkedTasksStore:
         t = self._tasks.get(task.id)
         if not t or t.cancelled:
             return
-        t.cancelled = True
-        self._persist()
-        resume = f"I'm back — the '{task.label}' timer fired. Ready to continue."
-        await self._emit_resume(ws_send, task, resume)
+        resume = f"I'm back: the '{task.label}' timer fired. Ready to continue."
+        await self._complete_and_deliver(t, ws_send, resume)
 
     async def _run_monitor(
         self, task: ParkedTask, ws_send: Optional[Callable] = None
     ) -> None:
         """Run the command and watch stdout for the pattern (or timeout)."""
         t = self._tasks.get(task.id)
-        if not t or t.cancelled:
+        if not t or t.cancelled or t.pending_delivery:
             return
         base_ts = task.created_at if task.created_at and task.created_at > 0 else time.time()
         deadline = base_ts + task.timeout_s
+        if time.time() >= deadline:
+            resume = (
+                f"Monitor for '{task.label}' expired after {int(task.timeout_s)}s. "
+                "Ready to continue."
+            )
+            await self._complete_and_deliver(t, ws_send, resume)
+            return
+
         matched_line: Optional[str] = None
         proc = None
         try:
@@ -227,24 +299,22 @@ class ParkedTasksStore:
         t = self._tasks.get(task.id)
         if not t or t.cancelled:
             return
-        t.cancelled = True
-        self._persist()
         if matched_line is not None:
             resume = f"Monitor matched '{task.pattern}' in command output. Ready to continue."
         else:
             resume = f"Monitor for '{task.label}' timed out after {int(task.timeout_s)}s. Ready to continue."
-        await self._emit_resume(ws_send, task, resume)
+        await self._complete_and_deliver(t, ws_send, resume)
 
     async def _emit_resume(
         self, ws_send: Optional[Callable], task: ParkedTask, resume_text: str
-    ) -> None:
+    ) -> bool:
         sender = (
             ws_send
-            or (self._tab_ws_send.get(task.tab_id) if task.tab_id else None)
-            or self._last_ws_send
+            if ws_send is not None
+            else (self._tab_ws_send.get(task.tab_id) if task.tab_id else None)
         )
         if sender is None:
-            return
+            return False
         try:
             await sender({
                 "type": "task_resumed",
@@ -262,8 +332,9 @@ class ParkedTasksStore:
                 "tab_id": task.tab_id,
             })
             await sender({"type": "done", "tab_id": task.tab_id})
+            return True
         except Exception:
-            pass
+            return False
 
     # ---- persistence ----
 
@@ -275,6 +346,7 @@ class ParkedTasksStore:
             pass
 
     def _load(self) -> None:
+        """Pure read-only load of persisted tasks (never auto-schedules runners)."""
         try:
             if _PARKED_FILE.exists():
                 raw = json.loads(_PARKED_FILE.read_text(encoding="utf-8"))
@@ -290,7 +362,6 @@ class ParkedTasksStore:
                             self._tasks[t.id] = t
         except Exception:
             pass
-        self.resume_active()
 
 
 parked_tasks_store = ParkedTasksStore()

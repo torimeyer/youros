@@ -2308,17 +2308,26 @@ def _attach_near_noop_signal(name: str, meta: dict) -> None:
         logger.debug("_attach_near_noop_signal: error name=%s err=%s", name, _exc)
 
 
-def _agent_is_still_working(meta: dict) -> bool:
+def _agent_is_still_working(meta: dict, name: Optional[str] = None) -> bool:
     """True when an agent may still be writing to its folder."""
+    agent_name = name or meta.get("name")
+    if agent_name:
+        proc = active_agents.get(str(agent_name))
+        if proc is not None and getattr(proc, "returncode", None) is None:
+            return True
     status = str(meta.get("status") or "")
-    if status in _TERMINAL_STATUSES:
-        return False
     pid = meta.get("pid")
     if pid:
         try:
-            return _is_pid_alive(int(pid))
+            pid_int = int(pid)
         except (TypeError, ValueError):
-            pass
+            pid_int = None
+        if pid_int is not None:
+            if status != "completed":
+                return _is_pid_alive(pid_int)
+            return False
+    if status in _TERMINAL_STATUSES:
+        return False
     return status == "running"
 
 
@@ -9793,6 +9802,7 @@ async def finish_agent(
     _am_branch = meta_snap.get("worktree_branch") or meta_snap.get("branch_name")
     _is_worktree_agent = bool(meta_snap.get("isolation") == "worktree" or _am_branch)
     _merged_here = False
+    _merge_blocked_or_unmerged = False
 
     if (
         status == "completed"
@@ -9804,41 +9814,101 @@ async def finish_agent(
         and meta_snap.get("source") != "claude-code"
     ):
         try:
-            from config import PROJECT_ROOT as _am_root
             import subprocess as _am_sub
-            from services.spawn_pipeline import _worktree_is_dirty
-
-            _am_wt = meta_snap.get("worktree_path")
-            if _am_wt and os.path.isdir(_am_wt) and await asyncio.to_thread(
-                _worktree_is_dirty, Path(_am_wt)
-            ):
-                raise RuntimeError("the agent's folder still holds unsaved work")
-            _am_result = await asyncio.to_thread(
-                _am_sub.run,
-                ["git", "merge", "--ff-only", _am_branch],
-                cwd=str(_am_root),
-                capture_output=True,
-                text=True,
-                timeout=15,
+            from services.spawn_pipeline import (
+                _worktree_is_dirty,
+                resolve_target_repo,
             )
-            if _am_result.returncode == 0:
-                _merged_here = True
-                if "Already up to date" in _am_result.stdout:
-                    logger.info(
-                        "mark_agent_complete.auto_merge name=%s branch=%s already_merged",
-                        name, _am_branch,
-                    )
-                else:
-                    logger.info(
-                        "mark_agent_complete.auto_merge name=%s branch=%s merged",
-                        name, _am_branch,
-                    )
-            else:
-                logger.warning(
-                    "mark_agent_complete.auto_merge_failed name=%s branch=%s stderr=%s",
-                    name, _am_branch, _am_result.stderr.strip(),
+
+            _am_root = resolve_target_repo(meta_snap.get("repo_path"))
+            _am_target = (meta_snap.get("target_branch") or "").strip()
+            _am_branch_ok = True
+            if _am_target:
+                _cur_branch_res = await asyncio.to_thread(
+                    _am_sub.run,
+                    ["git", "symbolic-ref", "--short", "HEAD"],
+                    cwd=str(_am_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
                 )
+                _cur_branch = _cur_branch_res.stdout.strip() if _cur_branch_res.returncode == 0 else ""
+                if _cur_branch != _am_target:
+                    _am_branch_ok = False
+                    _merge_blocked_or_unmerged = True
+                    logger.warning(
+                        "mark_agent_complete.auto_merge_branch_mismatch name=%s repo=%s current=%s target=%s",
+                        name, _am_root, _cur_branch or "<detached>", _am_target,
+                    )
+
+            if _am_branch_ok:
+                _am_wt = meta_snap.get("worktree_path")
+                if _am_wt and os.path.isdir(_am_wt) and await asyncio.to_thread(
+                    _worktree_is_dirty, Path(_am_wt)
+                ):
+                    _merge_blocked_or_unmerged = True
+                    raise RuntimeError("the agent's folder still holds unsaved work")
+
+                _pre_sha_res = await asyncio.to_thread(
+                    _am_sub.run,
+                    ["git", "rev-parse", "--verify", f"refs/heads/{_am_branch}"],
+                    cwd=str(_am_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                _pre_sha = _pre_sha_res.stdout.strip() if _pre_sha_res.returncode == 0 else ""
+
+                _am_result = await asyncio.to_thread(
+                    _am_sub.run,
+                    ["git", "merge", "--ff-only", _am_branch],
+                    cwd=str(_am_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                if _am_result.returncode == 0:
+                    _late_dirty = bool(
+                        _am_wt
+                        and os.path.isdir(_am_wt)
+                        and await asyncio.to_thread(_worktree_is_dirty, Path(_am_wt))
+                    )
+                    _post_sha_res = await asyncio.to_thread(
+                        _am_sub.run,
+                        ["git", "rev-parse", "--verify", f"refs/heads/{_am_branch}"],
+                        cwd=str(_am_root),
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    _post_sha = _post_sha_res.stdout.strip() if _post_sha_res.returncode == 0 else ""
+                    _late_commit = bool(_pre_sha and _post_sha and _post_sha != _pre_sha)
+                    if _late_dirty or _late_commit:
+                        _merge_blocked_or_unmerged = True
+                        logger.warning(
+                            "mark_agent_complete.auto_merge_late_work name=%s branch=%s dirty=%s late_commit=%s",
+                            name, _am_branch, _late_dirty, _late_commit,
+                        )
+                    else:
+                        _merged_here = True
+                        if "Already up to date" in _am_result.stdout:
+                            logger.info(
+                                "mark_agent_complete.auto_merge name=%s branch=%s already_merged",
+                                name, _am_branch,
+                            )
+                        else:
+                            logger.info(
+                                "mark_agent_complete.auto_merge name=%s branch=%s merged",
+                                name, _am_branch,
+                            )
+                else:
+                    _merge_blocked_or_unmerged = True
+                    logger.warning(
+                        "mark_agent_complete.auto_merge_failed name=%s branch=%s stderr=%s",
+                        name, _am_branch, _am_result.stderr.strip(),
+                    )
         except Exception:
+            _merge_blocked_or_unmerged = True
             logger.exception(
                 "mark_agent_complete.auto_merge_error name=%s branch=%s",
                 name, _am_branch,
@@ -9894,6 +9964,9 @@ async def finish_agent(
 
         if already_merged or _merged_here:
             _should_close_tasks = True
+        elif _merge_blocked_or_unmerged:
+            _should_close_tasks = False
+            logger.info("mark_agent_complete.task_close_waits_for_merge name=%s", name)
         elif _rg_enabled and _is_worktree_agent:
             _should_close_tasks = False
             try:
@@ -9904,13 +9977,22 @@ async def finish_agent(
                     "mark_agent_complete: failed to schedule independent review for %s",
                     name,
                 )
-        elif _is_worktree_agent and not _rg_enabled and (
-            await asyncio.to_thread(
-                _compute_worktree_work_size, _cn_meta.get("worktree_path") or ""
+        elif _is_worktree_agent and not _rg_enabled:
+            from services.spawn_pipeline import _worktree_is_dirty as _wt_is_dirty
+            _wt_path_check = _cn_meta.get("worktree_path") or ""
+            _has_unmerged_commits = (
+                await asyncio.to_thread(_compute_worktree_work_size, _wt_path_check)
+            )["commits"] > 0
+            _has_dirty_wt = bool(
+                _wt_path_check
+                and os.path.isdir(_wt_path_check)
+                and await asyncio.to_thread(_wt_is_dirty, Path(_wt_path_check))
             )
-        )["commits"] > 0:
-            _should_close_tasks = False
-            logger.info("mark_agent_complete.task_close_waits_for_merge name=%s", name)
+            if _has_unmerged_commits or _has_dirty_wt:
+                _should_close_tasks = False
+                logger.info("mark_agent_complete.task_close_waits_for_merge name=%s", name)
+            else:
+                _should_close_tasks = True
         else:
             _should_close_tasks = True
 
@@ -10412,8 +10494,10 @@ async def cancel_agent(
         except Exception:
             pass
 
-    # Terminate the subprocess if we hold one.
-    proc = active_agents.pop(name, None)
+    # Terminate the subprocess if we hold one. Keep the handle in active_agents
+    # until termination finishes so merge-and-reap sees the live process and refuses
+    # to delete the worktree while it is still exiting.
+    proc = active_agents.get(name)
     _agent_stdin_writers.pop(name, None)
     # Stop the ack bot so it does not ack for a cancelled agent.
     try:
@@ -10422,7 +10506,11 @@ async def cancel_agent(
         logger.warning("failed to stop ack bot for %s: %s", name, _ack_exc)
     killed = False
     if proc is not None:
-        killed = await _terminate_with_sigkill_fallback(proc)
+        try:
+            killed = await _terminate_with_sigkill_fallback(proc)
+        finally:
+            if active_agents.get(name) is proc:
+                active_agents.pop(name, None)
     else:
         # (→1344) The bridge no longer holds a Popen handle for this agent.
         # Fall back to ``meta.get('pid')`` so a cancel from the UI actually

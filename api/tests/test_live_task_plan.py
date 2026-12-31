@@ -285,3 +285,35 @@ def test_extend_saved_plan_without_absorbing_reply(tmp_path, monkeypatch):
     rows = read_plan("chat","x")["todos"]
     assert [r["subject"] for r in rows] == ["First","Second"]
     assert rows[0]["status"] == "completed"
+
+
+def test_unrelated_numbered_list_with_estimates_does_not_overwrite_saved_plan(tmp_path, monkeypatch):
+    """SHOULD 13: Unrelated numbered lists with time estimates must not clobber saved plans."""
+    from services.live_task_plan import TaskStream
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+
+    # Save an initial 1-step plan.
+    TaskStream("p").consume({"type": "token", "data": "# Task: Ship Fix\n- [x] 1. First step (~1m)\n"})
+
+    # A fresh stream emits an unrelated numbered list with (~2m) estimates.
+    unrelated = TaskStream("p")
+    res = unrelated.consume({
+        "type": "token",
+        "data": "- [ ] 1. Buy coffee (~2m)\n- [ ] 2. Walk the dog (~3m)\n",
+    })
+    assert res is None
+    rows = read_plan("chat", "p")["todos"]
+    assert [r["subject"] for r in rows] == ["First step"]
+    assert rows[0]["status"] == "completed"
+
+    # Even if a resumed stream legitimately extends step 2, a later unrelated step 1
+    # must NOT overwrite the saved step 1 row.
+    resumed = TaskStream("p")
+    resumed.consume({
+        "type": "token",
+        "data": "- [ ] 2. Second step (~2m)\n- [ ] 1. Completely unrelated (~1m)\n",
+    })
+    rows2 = read_plan("chat", "p")["todos"]
+    assert [r["subject"] for r in rows2] == ["First step", "Second step"]
+    assert rows2[0]["status"] == "completed"
+

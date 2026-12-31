@@ -495,16 +495,20 @@ export default function SpecDeliveryPanel({
     setConfirmingComplete(true);
     setActionFeedback(null);
     try {
-      await api.patch(`/specs/${encodeDocPath(doc.path)}/status`, {
-        status: "complete",
+      await api.post(`/specs/${encodeDocPath(doc.path)}/complete`, {
+        archive: false,
       });
       setDeliveryState("complete");
       setActionFeedback({ ok: true, text: "Spec confirmed complete." });
       onMessage?.("Spec marked complete.", "success");
       onUpdated?.();
-    } catch {
-      setActionFeedback({ ok: false, text: "Could not mark spec complete." });
-      onMessage?.("Could not mark spec complete.", "error");
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : "Could not mark spec complete.";
+      setActionFeedback({ ok: false, text: msg });
+      onMessage?.(msg, "error");
     } finally {
       setConfirmingComplete(false);
     }
