@@ -174,6 +174,8 @@ def test_scrub_url_strips_sensitive_fragment_params_and_preserves_benign_anchors
     assert settings_sync._scrub_single_url("https://app.example.com/api?%73ig=abc") == "https://app.example.com/api"
     assert settings_sync._scrub_single_url("https://app.example.com/#/route?%73ig=abc") == "https://app.example.com/"
     assert settings_sync._scrub_single_url("https://app.example.com/#/login/key=abc?tab=profile") == "https://app.example.com/"
+    assert settings_sync._scrub_single_url("https://app.example.com/#/login/user=42/key=abc?tab=profile") == "https://app.example.com/"
+    assert settings_sync._scrub_single_url("https://app.example.com/#/auth/user=42?tab=profile") == "https://app.example.com/#/auth/user=42?tab=profile"
     assert settings_sync._scrub_single_url("https://app.example.com/api?q=a%20b&sig=abc") == "https://app.example.com/api?q=a+b"
 
 

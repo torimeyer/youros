@@ -120,6 +120,16 @@ def _scrub_query_params(query: str) -> tuple[str, bool]:
     return query, False
 
 
+def _route_has_sensitive_assignment(route: str) -> bool:
+    for seg in re.split(r"[/!]+", route):
+        if "=" not in seg:
+            continue
+        for k, _ in parse_qsl(seg.replace(";", "&"), keep_blank_values=True):
+            if _is_secret_settings_key(k) or _SENSITIVE_QUERY_PARAM_RE.search(k):
+                return True
+    return False
+
+
 def _scrub_fragment(fragment: str) -> tuple[str, bool]:
     """Scrub sensitive key=value parameters from a URL fragment, or drop it if secret-like."""
     if not fragment:
@@ -127,14 +137,12 @@ def _scrub_fragment(fragment: str) -> tuple[str, bool]:
     if "?" in fragment:
         route, frag_query = fragment.split("?", 1)
         _cleaned_q, q_changed = _scrub_query_params(frag_query)
-        if q_changed:
+        if q_changed or _route_has_sensitive_assignment(route):
             return "", True
-        if "=" in route:
-            route_pairs = parse_qsl(route.replace(";", "&"), keep_blank_values=True)
-            if any(_is_sensitive_frag_key(k) for k, _ in route_pairs):
-                return "", True
         return fragment, False
     if "=" in fragment:
+        if "/" in fragment and _route_has_sensitive_assignment(fragment):
+            return "", True
         pairs = parse_qsl(fragment.replace(";", "&"), keep_blank_values=True)
         if pairs:
             kept = [(k, v) for k, v in pairs if not _is_sensitive_frag_key(k)]
