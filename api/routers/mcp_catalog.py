@@ -6,12 +6,14 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from services import github as github_service
 from services import google_auth
 from services import slack as slack_service
 from services.cli_paths import augmented_subprocess_env, resolve_cli_binary
+from services.native_approval import authorize
+from services.remote_access import is_remote_request
 
 logger = logging.getLogger(__name__)
 
@@ -695,6 +697,8 @@ async def get_installed():
 
 @router.post("/mcp/install")
 async def install_mcp(body: dict):
+    if is_remote_request():
+        raise HTTPException(status_code=403, detail="This action requires the local Mac.")
     name: Optional[str] = body.get("name")
     if not name or not isinstance(name, str):
         return {"ok": False, "message": "No tool name provided."}
@@ -707,6 +711,7 @@ async def install_mcp(body: dict):
         return {"ok": False, "message": "Invalid setup value provided."}
     if extra_config_value is not None and not isinstance(extra_config_value, str):
         return {"ok": False, "message": "Invalid setup value provided."}
+    await authorize("settings.tools", f"Add {entry['name']}")
     ok, message = await asyncio.to_thread(
         _run_mcp_add, entry, config_value, extra_config_value
     )

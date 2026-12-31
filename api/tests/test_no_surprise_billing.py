@@ -297,3 +297,87 @@ async def test_a_lost_google_sign_in_is_explained(plan):
 async def test_a_key_still_works_for_someone_who_never_had_a_google_plan():
     _, _, used_key, _ = await _gemini("not_installed", seen=False)
     assert used_key
+
+
+# --- Item 12: limited phone never spends on Gemini key unexpectedly ------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pathway", ["auto", "antigravity", "gemini_cli"])
+@pytest.mark.parametrize("permission", ["view", "interact"])
+async def test_limited_phone_never_spends_on_gemini_key_without_permission(pathway, permission):
+    from services.remote_access import REMOTE_REQUEST_CTX
+
+    ws = _ws()
+    key = AsyncMock(return_value="AIza-saved-paid-key")
+    tok = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_limited", "permission": permission}
+    )
+    try:
+        with _settings(allow_paid_fallback=False, gemini_plan_seen=False), patch(
+            "services.provider_detection.detect_vertex_gemini",
+            new=AsyncMock(return_value={"available": False}),
+        ), patch.object(cp, "_resolve_api_key", new=key):
+            out = await cp.chat_service.stream_gemini(
+                [{"role": "user", "content": "hi"}],
+                ws,
+                system_instruction="x",
+                gemini_pathway=pathway,
+            )
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok)
+
+    assert out == ""
+    asked_for_key = any(c.args == ("gemini_api_key",) for c in key.await_args_list)
+    assert not asked_for_key, f"limited phone ({permission}) silently used gemini_api_key on pathway={pathway}"
+    assert any(m.get("type") == "error" and "Full control" in str(m.get("data", "")) for m in _sent(ws))
+
+
+@pytest.mark.asyncio
+async def test_limited_phone_can_use_gemini_key_when_explicitly_picked():
+    from services.remote_access import REMOTE_REQUEST_CTX
+
+    ws = _ws()
+    key = AsyncMock(return_value="")
+    tok = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_limited", "permission": "interact"}
+    )
+    try:
+        with _settings(allow_paid_fallback=False), patch.object(cp, "_resolve_api_key", new=key):
+            await cp.chat_service.stream_gemini(
+                [{"role": "user", "content": "hi"}],
+                ws,
+                system_instruction="x",
+                gemini_pathway="api_key",
+            )
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok)
+
+    assert any(c.args == ("gemini_api_key",) for c in key.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pathway", ["auto", "antigravity", "gemini_cli"])
+async def test_limited_phone_can_use_gemini_key_when_paid_fallback_allowed(pathway):
+    from services.remote_access import REMOTE_REQUEST_CTX
+
+    ws = _ws()
+    key = AsyncMock(return_value="")
+    tok = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_limited", "permission": "interact"}
+    )
+    try:
+        with _settings(allow_paid_fallback=True), patch(
+            "services.provider_detection.detect_vertex_gemini",
+            new=AsyncMock(return_value={"available": False}),
+        ), patch.object(cp, "_resolve_api_key", new=key):
+            await cp.chat_service.stream_gemini(
+                [{"role": "user", "content": "hi"}],
+                ws,
+                system_instruction="x",
+                gemini_pathway=pathway,
+            )
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok)
+
+    assert any(c.args == ("gemini_api_key",) for c in key.await_args_list)

@@ -4556,13 +4556,13 @@ class ChatService:
 
         if pathway == "antigravity":
             if not tools_allowed:
-                if not await _resolve_api_key("gemini_api_key"):
+                if not _paid_fallback_allowed() or not await _resolve_api_key("gemini_api_key"):
                     await websocket.send_json({
                         "type": "error",
                         "data": (
                             "Gemini via Antigravity requires Full control on this device. "
                             "Change this device to Full control in Settings on your Mac, "
-                            "or add a Gemini API key for text-only chat."
+                            "or choose API key in the chat panel (or allow paid fallback in Settings)."
                         ),
                     })
                     return ""
@@ -4593,13 +4593,13 @@ class ChatService:
 
         if pathway == "gemini_cli":
             if not tools_allowed:
-                if not await _resolve_api_key("gemini_api_key"):
+                if not _paid_fallback_allowed() or not await _resolve_api_key("gemini_api_key"):
                     await websocket.send_json({
                         "type": "error",
                         "data": (
                             "Gemini CLI requires Full control on this device. "
                             "Change this device to Full control in Settings on your Mac, "
-                            "or add a Gemini API key for text-only chat."
+                            "or choose API key in the chat panel (or allow paid fallback in Settings)."
                         ),
                     })
                     return ""
@@ -4730,6 +4730,16 @@ class ChatService:
                         await websocket.send_json({"type": "error", "data": _gemini_plan_problem(str(e))})
                         return ""
                     # They allowed a key to step in: continue to the API below.
+
+            if not tools_allowed and not _paid_fallback_allowed():
+                await websocket.send_json({
+                    "type": "error",
+                    "data": (
+                        "Gemini needs Full control on this device to use your Google plan or local CLI, "
+                        "or choose API key in the chat panel (or allow paid fallback in Settings)."
+                    ),
+                })
+                return ""
 
         # Priority 3 (or explicit "api_key" pathway): Gemini's public Generative Language API.
         # This path only accepts API keys. User OAuth tokens are rejected

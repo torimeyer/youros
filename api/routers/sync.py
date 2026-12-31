@@ -4,6 +4,8 @@ Endpoints for configuring and managing cross-device settings sync
 via a private git repo the user owns.
 """
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -28,7 +30,9 @@ async def configure_sync(body: ConfigureBody):
     if not body.repo_url.strip():
         raise HTTPException(status_code=400, detail="repo_url is required")
     try:
-        settings_sync.configure(body.repo_url.strip())
+        await asyncio.to_thread(settings_sync.configure, body.repo_url.strip())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return {"result": "configured", "repo_url": body.repo_url.strip()}
@@ -40,7 +44,7 @@ async def push_sync():
     if not settings_sync.is_configured():
         raise HTTPException(status_code=400, detail="Sync is not set up yet.")
     try:
-        result = settings_sync.push()
+        result = await asyncio.to_thread(settings_sync.push)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return result
@@ -52,7 +56,7 @@ async def pull_sync(request: Request = None):
     if not settings_sync.is_configured():
         raise HTTPException(status_code=400, detail="Sync is not set up yet.")
     try:
-        result = settings_sync.pull()
+        result = await asyncio.to_thread(settings_sync.pull)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     from services import chat_providers
@@ -70,5 +74,5 @@ async def pull_sync(request: Request = None):
 @router.post("/sync/disconnect")
 async def disconnect_sync():
     """Remove the sync configuration. Your remote repo is not deleted."""
-    settings_sync.disconnect()
+    await asyncio.to_thread(settings_sync.disconnect)
     return {"result": "disconnected"}

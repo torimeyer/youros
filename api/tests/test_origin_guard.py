@@ -286,3 +286,18 @@ def test_capacitor_origin_cors_and_guard_allowed_only_on_remote_8010(tmp_path, m
         )
         assert bad.status_code == 403
         assert bad.headers.get("access-control-allow-origin") is None
+
+
+def test_port_3000_origins_are_not_trusted(client):
+    """Other local dev apps on port 3000 must not be trusted by OriginGuard or CORS."""
+    from config import build_local_allowed_origins
+
+    origins = build_local_allowed_origins()
+    for untrusted in ("http://localhost:3000", "http://127.0.0.1:3000"):
+        assert untrusted not in origins
+        resp = client.get("/api/health", headers={"origin": untrusted})
+        assert resp.status_code == 403
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("/ws/chat", headers={"origin": untrusted}):
+                pass
+        assert exc.value.code == 1008

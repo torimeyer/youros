@@ -190,6 +190,7 @@ _MAC_ONLY_PATH_PATTERNS = (
     re.compile(r"^/api/agents/[^/]+/review/(?:override|confirm-requirement)/?$"),
     re.compile(r"^/api/secret-proxy(?:/.*)?$"),
     re.compile(r"^/api/webhooks(?:/(?!ingest/)[^/]+(?:/test)?)?/?$"),
+    re.compile(r"^/api/mcp/install/?$"),
 )
 
 _WEBHOOK_INGEST_PATH_RE = re.compile(r"^/api/webhooks/ingest/[A-Za-z0-9_-]+/?$")

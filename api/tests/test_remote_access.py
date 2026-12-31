@@ -58,6 +58,9 @@ class FakeClock:
 @pytest.fixture(autouse=True)
 def isolated_remote_access(tmp_path, monkeypatch):
     """Redirect YOUROS_HOME to a temp dir and reset remote_access runtime state."""
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)
     monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
     clock = FakeClock()
     monkeypatch.setattr(remote_access_service, "_clock", clock)
@@ -2310,3 +2313,101 @@ def test_remote_session_exposes_wol_only_when_authenticated(monkeypatch):
     assert auth_body["wake_mac"] == "aa:bb:cc:dd:ee:ff"
     assert auth_body["wake_broadcast"] == "192.168.1.255"
     assert auth_body["wake_ip"] == "192.168.1.42"
+
+
+# ---------------------------------------------------------------------------
+# Item 10: Touch ID for full control & phones can never add tools
+# ---------------------------------------------------------------------------
+
+
+def test_pairing_code_control_requires_touch_id(monkeypatch):
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+
+    # Denied Touch ID blocks full-control pairing code
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: False)
+    denied = local_client.post(
+        "/api/remote-access/pairing-code",
+        json={"label": "iPhone", "permission": "control"},
+    )
+    assert denied.status_code == 403
+
+    # Lower permissions do NOT require Touch ID
+    interact = local_client.post(
+        "/api/remote-access/pairing-code",
+        json={"label": "iPhone", "permission": "interact"},
+    )
+    assert interact.status_code == 200
+
+    # Approved Touch ID allows full-control pairing code
+    reasons: list[str] = []
+    monkeypatch.setattr(
+        "services.native_approval._authenticate",
+        lambda reason: reasons.append(reason) or True,
+    )
+    approved = local_client.post(
+        "/api/remote-access/pairing-code",
+        json={"label": "iPhone", "permission": "control"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["permission"] == "control"
+    assert len(reasons) == 1
+    assert "full control" in reasons[0].lower()
+
+
+def test_raising_phone_to_control_requires_touch_id(monkeypatch):
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+    paired = _pair_new_device(local_client, remote_client, permission="interact")
+    device_id = paired["device_id"]
+
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+
+    # Denied Touch ID prevents upgrading to full control
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: False)
+    denied = local_client.patch(
+        f"/api/remote-access/devices/{device_id}/permission",
+        json={"permission": "control"},
+    )
+    assert denied.status_code == 403
+    devices = local_client.get("/api/remote-access/devices").json()["devices"]
+    assert next(d for d in devices if d["device_id"] == device_id)["permission"] == "interact"
+
+    # Approved Touch ID allows upgrading to full control
+    reasons: list[str] = []
+    monkeypatch.setattr(
+        "services.native_approval._authenticate",
+        lambda reason: reasons.append(reason) or True,
+    )
+    approved = local_client.patch(
+        f"/api/remote-access/devices/{device_id}/permission",
+        json={"permission": "control"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["permission"] == "control"
+    assert len(reasons) == 1
+
+    # Lowering from control back to view does NOT require Touch ID
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: False)
+    downgraded = local_client.patch(
+        f"/api/remote-access/devices/{device_id}/permission",
+        json={"permission": "view"},
+    )
+    assert downgraded.status_code == 200
+    assert downgraded.json()["permission"] == "view"
+
+
+def test_remote_control_device_cannot_call_mcp_install(monkeypatch):
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)
+
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+    paired = _pair_new_device(local_client, remote_client, permission="control")
+    csrf = {CSRF_HEADER_NAME: paired["csrf_token"]}
+
+    resp = remote_client.post("/api/mcp/install", headers=csrf, json={"name": "Playwright"})
+    assert resp.status_code == 403

@@ -55,11 +55,21 @@ _EXPLICIT_SECRET_SETTINGS_KEYS: frozenset[str] = frozenset({
     "gemini_oauth",
     "gemini_oauth_token",
     "gemini_oauth_tokens",
+    "authorization",
+    "cookie",
+    "x-api-key",
 })
 _SECRET_SETTINGS_KEY_RE = re.compile(
-    r"(api[_-]?key|secret|oauth|password|credential|private[_-]?key|_token$|^token$)",
+    r"(api[_-]?key|secret|oauth|token|password|passwd|passphrase|credential|private[_-]?key)",
     re.IGNORECASE,
 )
+
+# Local-only security-critical settings that require explicit local Touch ID
+# approval to change and must never be overwritten by remote settings sync.
+_PROTECTED_LOCAL_SETTINGS_KEYS: frozenset[str] = frozenset({"mcp_servers"})
+_PROTECTED_LOCAL_SETTINGS_PREFIXES: tuple[str, ...] = ("review_gate_",)
+
+GIT_COMMAND_TIMEOUT_SECONDS = 30
 
 
 def _is_secret_settings_key(key: object) -> bool:
@@ -68,6 +78,50 @@ def _is_secret_settings_key(key: object) -> bool:
     if key.lower() in _EXPLICIT_SECRET_SETTINGS_KEYS:
         return True
     return bool(_SECRET_SETTINGS_KEY_RE.search(key))
+
+
+def _is_protected_local_setting(key: object) -> bool:
+    if not isinstance(key, str):
+        return False
+    return key in _PROTECTED_LOCAL_SETTINGS_KEYS or key.startswith(
+        _PROTECTED_LOCAL_SETTINGS_PREFIXES
+    )
+
+
+def _strip_secrets_recursive(obj: object) -> object:
+    """Recursively omit every secret/password/token key from dicts and lists."""
+    if isinstance(obj, dict):
+        return {
+            k: _strip_secrets_recursive(v)
+            for k, v in obj.items()
+            if not _is_secret_settings_key(k)
+        }
+    if isinstance(obj, list):
+        return [_strip_secrets_recursive(item) for item in obj]
+    return obj
+
+
+def _merge_preserving_local_secrets(local_obj: object, incoming_obj: object) -> object:
+    """Merge incoming sanitized settings over local data while keeping nested local secrets."""
+    if isinstance(local_obj, dict) and isinstance(incoming_obj, dict):
+        merged = dict(local_obj)
+        for k, v in incoming_obj.items():
+            if _is_secret_settings_key(k):
+                continue
+            if k in local_obj and isinstance(local_obj[k], dict) and isinstance(v, dict):
+                merged[k] = _merge_preserving_local_secrets(local_obj[k], v)
+            else:
+                merged[k] = v
+        return merged
+    return incoming_obj
+
+
+def _git_env() -> dict[str, str]:
+    """Return a non-interactive environment so git never hangs on prompts."""
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
+    return env
 
 
 def _validate_repo_url(repo_url: str) -> str:
@@ -80,25 +134,43 @@ def _validate_repo_url(repo_url: str) -> str:
         raise ValueError(f"Unsafe git remote URL rejected: {repo_url!r}")
     return cleaned
 
+
 def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    """Run a subprocess and return the result. Raises on non-zero exit."""
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    """Run a subprocess and return the result. Raises on non-zero exit or timeout."""
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=GIT_COMMAND_TIMEOUT_SECONDS,
+            env=_git_env(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Git sync command timed out after {GIT_COMMAND_TIMEOUT_SECONDS}s."
+        ) from exc
 
 
 def _run_quiet(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
     """Run a subprocess, returning result without raising."""
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-    )
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=GIT_COMMAND_TIMEOUT_SECONDS,
+            env=_git_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=124,
+            stdout="",
+            stderr=f"Git sync command timed out after {GIT_COMMAND_TIMEOUT_SECONDS}s.",
+        )
 
 
 def _load_config() -> dict:
@@ -188,9 +260,7 @@ def push() -> dict:
                     raise RuntimeError(f"Could not read local settings.json for sync: {exc}")
                 if not isinstance(raw_settings, dict):
                     raise RuntimeError("Local settings.json must be a JSON object")
-                sanitized_settings = {
-                    k: v for k, v in raw_settings.items() if not _is_secret_settings_key(k)
-                }
+                sanitized_settings = _strip_secrets_recursive(raw_settings)
                 atomic_write_json(dest, sanitized_settings)
             else:
                 shutil.copy2(src, dest)
@@ -306,25 +376,24 @@ def pull() -> dict:
                     incoming_raw = {}
                 if isinstance(incoming_raw, dict):
                     incoming_non_secret = {
-                        k: v for k, v in incoming_raw.items() if not _is_secret_settings_key(k)
+                        k: _strip_secrets_recursive(v)
+                        for k, v in incoming_raw.items()
+                        if not _is_secret_settings_key(k)
+                        and not _is_protected_local_setting(k)
                     }
                 else:
                     incoming_non_secret = {}
                 local_data: dict = {}
-                local_secrets: dict = {}
                 if dest.exists():
                     try:
                         parsed_local = json.loads(dest.read_text())
                         if isinstance(parsed_local, dict):
                             local_data = parsed_local
-                            local_secrets = {
-                                k: v
-                                for k, v in parsed_local.items()
-                                if _is_secret_settings_key(k)
-                            }
                     except (json.JSONDecodeError, OSError):
                         pass
-                merged_settings = {**local_data, **incoming_non_secret, **local_secrets}
+                merged_settings = _merge_preserving_local_secrets(
+                    local_data, incoming_non_secret
+                )
                 atomic_write_json(dest, merged_settings, mode=SECRET_FILE_MODE)
             else:
                 shutil.copy2(src, dest)

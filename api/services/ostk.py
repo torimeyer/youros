@@ -34,6 +34,7 @@ def _parse_ostk_version(output: str) -> Optional[str]:
     return f"v{match.group(1)}"
 
 _logger = logging.getLogger(__name__)
+_WARNED_MISFILED_SPECS: set[str] = set()
 
 PROJECT_DIR = os.environ.get("OSTK_PROJECT_ROOT", str(PROJECT_ROOT))
 OSTK_DIR = _OSTK_DIR
@@ -3269,17 +3270,24 @@ class OstkService:
             # is reported as misfiled - excluded but never silently invisible.
             def _misfiled(md: Path) -> bool:
                 try:
+                    path_key = str(md.resolve())
+                except OSError:
+                    path_key = str(md)
+                try:
                     text = md.read_text(errors="replace")
                 except OSError:
                     return False  # unreadable: let the parser's error surface
                 if is_spec_shaped(text):
+                    _WARNED_MISFILED_SPECS.discard(path_key)
                     return False
-                _logger.warning(
-                    "specs listing: %s in %s is not a spec "
-                    "(no spec frontmatter) - reported as misfiled",
-                    md.name,
-                    md.parent,
-                )
+                if path_key not in _WARNED_MISFILED_SPECS:
+                    _WARNED_MISFILED_SPECS.add(path_key)
+                    _logger.warning(
+                        "specs listing: %s in %s is not a spec "
+                        "(no spec frontmatter) - reported as misfiled",
+                        md.name,
+                        md.parent,
+                    )
                 if misfiled_out is not None:
                     misfiled_out.append(md.name)
                 return True

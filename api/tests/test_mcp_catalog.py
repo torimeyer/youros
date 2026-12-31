@@ -8,8 +8,13 @@ import pytest
 @pytest.fixture(autouse=True)
 def _unix_commands(monkeypatch):
     """These check the command itself. test_windows_providers.py covers how
-    Windows wraps it."""
+    Windows wraps it. Also mock Touch ID approval so happy-path install tests
+    do not invoke the real macOS biometric prompt; dedicated Touch ID tests
+    override _authenticate explicitly."""
     monkeypatch.setattr("services.cli_paths._is_windows", lambda: False)
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)
 
 
 def _mock_ok_result(stdout: str = "") -> MagicMock:
@@ -695,3 +700,43 @@ async def test_get_installed_cli_failure(client):
 
     assert resp.status_code == 200
     assert resp.json()["installed"] == []
+
+
+@pytest.mark.asyncio
+async def test_install_requires_touch_id_and_blocks_on_denial(client, monkeypatch):
+    mock_run = MagicMock(return_value=_mock_ok_result())
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: False)
+    with (
+        patch("routers.mcp_catalog.resolve_cli_binary", side_effect=_resolve_stub),
+        patch("routers.mcp_catalog.subprocess.run", mock_run),
+    ):
+        resp = await client.post("/api/mcp/install", json={"name": "Playwright"})
+
+    assert resp.status_code == 403
+    mock_run.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_install_rejected_for_remote_phone_even_with_approval(client, monkeypatch):
+    from services.remote_access import REMOTE_REQUEST_CTX
+
+    mock_run = MagicMock(return_value=_mock_ok_result())
+    monkeypatch.setattr("services.native_approval.platform", "darwin")
+    monkeypatch.setattr("services.native_approval._active_console", lambda: True)
+    monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)
+    tok = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_ctrl", "permission": "control"}
+    )
+    try:
+        with (
+            patch("routers.mcp_catalog.resolve_cli_binary", side_effect=_resolve_stub),
+            patch("routers.mcp_catalog.subprocess.run", mock_run),
+        ):
+            resp = await client.post("/api/mcp/install", json={"name": "Playwright"})
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok)
+
+    assert resp.status_code == 403
+    mock_run.assert_not_called()

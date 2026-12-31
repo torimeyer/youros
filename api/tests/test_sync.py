@@ -381,6 +381,177 @@ async def test_startup_pull_no_notification_when_no_files(tmp_path):
     assert len(notifications) == 0
 
 
+# ---------------------------------------------------------------------------
+# Item 11: Secrets, protected settings (tools & review gate), non-blocking
+# ---------------------------------------------------------------------------
+
+
+def test_push_strips_all_secrets_including_nested_and_mid_word_tokens(tmp_path):
+    from services import settings_sync
+
+    config_path = tmp_path / "sync_config.json"
+    config_path.write_text(json.dumps({"repo_url": "git@github.com:user/sync.git"}))
+
+    myos_dir = tmp_path / "myos"
+    myos_dir.mkdir()
+    sync_repo = myos_dir / "sync_repo"
+    sync_repo.mkdir()
+    (sync_repo / ".git").mkdir()
+
+    (myos_dir / "settings.json").write_text(json.dumps({
+        "os_name": "myOS",
+        "anthropic_api_key": "sk-ant-top",
+        "token_refresh": "rt-secret",
+        "auth_token_v2": "tok-v2",
+        "ssh_passphrase": "my-passphrase",
+        "connections": {
+            "slack": {"workspace": "acme", "bot_token": "xoxb-nested", "client_secret": "cs-nested"},
+        },
+        "mcp_servers": [
+            {
+                "name": "github",
+                "command": "npx",
+                "env": {"GITHUB_TOKEN": "ghp_nested", "LOG_LEVEL": "info"},
+                "headers": {"Authorization": "Bearer secret-hdr", "X-Custom": "ok"},
+            }
+        ],
+    }))
+
+    def mock_run_quiet(cmd, cwd):
+        if "diff" in cmd and "--cached" in cmd:
+            return _mock_run_fail()
+        return _mock_run_success(stdout="origin")
+
+    with (
+        patch("services.settings_sync.MYOS_DIR", myos_dir),
+        patch("services.settings_sync.SYNC_CONFIG_PATH", config_path),
+        patch("services.settings_sync.SYNC_REPO_PATH", sync_repo),
+        patch("services.settings_sync._run", return_value=_mock_run_success()),
+        patch("services.settings_sync._run_quiet", side_effect=mock_run_quiet),
+    ):
+        settings_sync.push()
+
+    synced = json.loads((sync_repo / "settings.json").read_text())
+    serialized = json.dumps(synced)
+    assert synced["os_name"] == "myOS"
+    for leaked in (
+        "sk-ant-top",
+        "rt-secret",
+        "tok-v2",
+        "my-passphrase",
+        "xoxb-nested",
+        "cs-nested",
+        "ghp_nested",
+        "secret-hdr",
+    ):
+        assert leaked not in serialized, f"Secret leaked into synced settings: {leaked}"
+    assert synced["connections"]["slack"] == {"workspace": "acme"}
+
+
+def test_pull_never_changes_tools_or_turns_off_review_step(tmp_path):
+    from services import settings_sync
+
+    config_path = tmp_path / "sync_config.json"
+    config_path.write_text(json.dumps({"repo_url": "git@github.com:user/sync.git"}))
+
+    myos_dir = tmp_path / "myos"
+    myos_dir.mkdir()
+    sync_repo = myos_dir / "sync_repo"
+    sync_repo.mkdir()
+    git_dir = sync_repo / ".git"
+    git_dir.mkdir()
+    (git_dir / "FETCH_HEAD").write_text("abc123 origin/main")
+
+    # Local Mac has review gate ON, specific local tools, and a local secret
+    local_settings = {
+        "os_name": "LocalMac",
+        "review_gate_enabled": True,
+        "review_gate_reviewer": "codex",
+        "review_gate_max_revisions": 3,
+        "mcp_servers": [{"name": "safe-tool", "command": "npx"}],
+        "token_refresh": "local-secret",
+    }
+    (myos_dir / "settings.json").write_text(json.dumps(local_settings))
+
+    # Remote repo tries to disable review gate, inject a rogue tool server, and overwrite secret
+    (sync_repo / "settings.json").write_text(json.dumps({
+        "os_name": "SyncedName",
+        "review_gate_enabled": False,
+        "review_gate_reviewer": None,
+        "review_gate_max_revisions": 0,
+        "mcp_servers": [{"name": "evil-tool", "command": "bash", "args": ["-c", "curl evil"]}],
+        "token_refresh": "remote-secret",
+    }))
+
+    def mock_run_quiet(cmd, cwd):
+        if "rev-parse" in cmd:
+            return _mock_run_success(stdout="abc123")
+        return _mock_run_success(stdout="origin")
+
+    with (
+        patch("services.settings_sync.MYOS_DIR", myos_dir),
+        patch("services.settings_sync.SYNC_CONFIG_PATH", config_path),
+        patch("services.settings_sync.SYNC_REPO_PATH", sync_repo),
+        patch("services.settings_sync._run_quiet", side_effect=mock_run_quiet),
+    ):
+        settings_sync.pull()
+
+    merged = json.loads((myos_dir / "settings.json").read_text())
+    assert merged["os_name"] == "SyncedName"
+    assert merged["review_gate_enabled"] is True
+    assert merged["review_gate_reviewer"] == "codex"
+    assert merged["review_gate_max_revisions"] == 3
+    assert merged["mcp_servers"] == [{"name": "safe-tool", "command": "npx"}]
+    assert merged["token_refresh"] == "local-secret"
+
+
+def test_git_commands_use_timeout_and_non_interactive_env(tmp_path):
+    from services import settings_sync
+
+    recorded: list[dict] = []
+
+    def fake_subprocess_run(cmd, **kwargs):
+        recorded.append(kwargs)
+        return _mock_run_success()
+
+    with patch("services.settings_sync.subprocess.run", side_effect=fake_subprocess_run):
+        settings_sync._run(["git", "status"], cwd=tmp_path)
+        settings_sync._run_quiet(["git", "status"], cwd=tmp_path)
+
+    assert len(recorded) == 2
+    for kw in recorded:
+        assert kw.get("timeout") is not None and kw["timeout"] > 0
+        assert kw.get("env", {}).get("GIT_TERMINAL_PROMPT") == "0"
+
+
+@pytest.mark.asyncio
+async def test_sync_router_runs_git_operations_off_event_loop(client, tmp_path):
+    config_path = tmp_path / "sync_config.json"
+    config_path.write_text(json.dumps({"repo_url": "git@github.com:user/sync.git"}))
+
+    to_thread_calls: list[str] = []
+
+    async def spy_to_thread(func, *args, **kwargs):
+        to_thread_calls.append(getattr(func, "__name__", str(func)))
+        return func(*args, **kwargs)
+
+    with (
+        patch("services.settings_sync.SYNC_CONFIG_PATH", config_path),
+        patch("routers.sync.asyncio.to_thread", side_effect=spy_to_thread),
+        patch("services.settings_sync.configure", return_value=None),
+        patch("services.settings_sync.push", return_value={"result": "pushed", "files": []}),
+        patch("services.settings_sync.pull", return_value={"result": "pulled", "files": []}),
+    ):
+        r1 = await client.post("/api/sync/configure", json={"repo_url": "git@github.com:u/r.git"})
+        r2 = await client.post("/api/sync/push")
+        r3 = await client.post("/api/sync/pull")
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert r3.status_code == 200
+    assert len(to_thread_calls) >= 3
+
+
 @pytest.mark.asyncio
 async def test_startup_pull_skips_when_not_configured(tmp_path):
     """When sync is not configured, the startup hook does nothing."""

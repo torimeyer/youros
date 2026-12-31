@@ -20,6 +20,7 @@ Remote-callable endpoints:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 from functools import lru_cache
@@ -30,6 +31,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from config import PROJECT_ROOT
+from services import native_approval
 from services.host_guard import parse_host_header
 from services.remote_access import (
     DEFAULT_PERMISSION,
@@ -37,6 +39,7 @@ from services.remote_access import (
     NATIVE_PROTOCOL_VERSION,
     SESSION_COOKIE_NAME,
     SESSION_TTL_DAYS,
+    VALID_PERMISSIONS,
     InvalidPairingCodeError,
     InvalidPermissionError,
     PairingRateLimitError,
@@ -92,6 +95,16 @@ def _require_local_request(request: Request) -> None:
     """Reject calls arriving on the remote listener with HTTP 403."""
     if request.scope.get("youros_listener") == "remote" or is_remote_request():
         raise HTTPException(status_code=403, detail="Local access only")
+
+
+async def _require_touch_id(reason: str) -> None:
+    """Require macOS owner verification (Touch ID / password) for full-control elevation."""
+    if not reason.isprintable():
+        raise HTTPException(400, "The approval details contain hidden characters.")
+    if len(reason) > 350:
+        digest = hashlib.sha256(reason.encode()).hexdigest()
+        reason = f"{reason[:205]}...{reason[-60:]} (SHA256 {digest})"
+    await asyncio.to_thread(native_approval._verify, reason)
 
 
 def _is_https_request(request: Request) -> bool:
@@ -232,6 +245,13 @@ async def create_pairing_code(
     payload: PairingCodeRequest = Body(default_factory=PairingCodeRequest),
 ):
     """Generate a single-use 6-digit pairing code (5-minute TTL)."""
+    if payload.permission not in VALID_PERMISSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid permission '{payload.permission}'. Must be one of {sorted(VALID_PERMISSIONS)}",
+        )
+    if payload.permission == "control":
+        await _require_touch_id(f"Create a full control pairing code for {payload.label}")
     try:
         result = remote_access_service.generate_pairing_code(
             label=payload.label,
@@ -279,6 +299,21 @@ async def list_paired_devices():
 )
 async def update_device_permission(device_id: str, payload: UpdatePermissionRequest):
     """Update a paired device's permission level (view / interact / control)."""
+    if payload.permission not in VALID_PERMISSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid permission '{payload.permission}'. Must be one of {sorted(VALID_PERMISSIONS)}",
+        )
+    if payload.permission == "control":
+        existing = next(
+            (d for d in remote_access_service.list_devices() if d.get("device_id") == device_id),
+            None,
+        )
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Device not found")
+        if existing.get("permission") != "control":
+            label = existing.get("label") or device_id
+            await _require_touch_id(f"Grant full control to paired device {label}")
     try:
         updated = await remote_access_service.update_device_permission(
             device_id, payload.permission
