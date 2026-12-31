@@ -6,7 +6,8 @@ import Icon from "../components/Icon";
 import SpecTemplateDetailsModal, {
   type SpecTemplateDetailsValues,
 } from "../components/SpecTemplateDetailsModal";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
+import ConfirmModal from "../components/ConfirmModal";
 import { formatRelative } from "../lib/time";
 import { reportError } from '../lib/reportError';
 import { buildSpec } from "../lib/spawn";
@@ -883,6 +884,8 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
   const [specAgentReviews, setSpecAgentReviews] = useState<Record<string, ReviewRecord | null>>({});
   const [claimsMap, setClaimsMap] = useState<Record<string, SpecClaim[]>>({});
   const [buildingSpec, setBuildingSpec] = useState<string | null>(null);
+  // Set when yourOS cannot tell how the last Build of a plan ended.
+  const [unclearBuild, setUnclearBuild] = useState<{ path: string; message: string } | null>(null);
   const [promotingPath, setPromotingPath] = useState<string | null>(null);
   const [promoteStatus, setPromoteStatus] = useState<Record<string, { tried: number, error: string | null, ok: boolean }>>({});
   const [buildResult, setBuildResult] = useState<Record<string, { agents: string[]; message: string; has_unchecked_acs?: boolean; journey_id?: string; built_at?: string }>>({});
@@ -1490,7 +1493,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
   // decompose-success toast state remains so the auto-decompose path
   // inside Build could surface a count if we ever wire it through.
 
-  const handleBuild = async (path: string) => {
+  const handleBuild = async (path: string, startAgain = false) => {
     setBuildingSpec(path);
     // Optimistic: auto-expand the spec card and show a "Starting agents..."
     // placeholder row immediately so the user sees motion on the exact
@@ -1517,7 +1520,21 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
       // instead of throwing, so we can surface it as a real error rather
       // than the generic "backend may not support this" toast.
       const buildStartedAt = new Date().toISOString();
-      const result = await buildSpec(path);
+      const result = startAgain
+        ? await buildSpec(path, undefined, undefined, { startAgain })
+        : await buildSpec(path);
+      if (result.status === 'ok' && (result.already_building || result.needs_check)) {
+        // Nothing new was started, so drop the "Starting..." placeholder.
+        setLinkedTasks((prev) => {
+          const next = { ...prev };
+          delete next[path];
+          return next;
+        });
+        fetchLinkedTasks(path);
+        if (result.needs_check) setUnclearBuild({ path, message: result.message });
+        else showMessage(result.message);
+        return;
+      }
       if (result.status === 'conflict') {
         const names = result.conflicts.map((c) => c.held_by_spawn).filter(Boolean);
         const who = names.length > 0 ? names.join(', ') : 'another agent';
@@ -1580,13 +1597,18 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
         });
         showMessage(result.message || "No open tasks to build.", "error");
       }
-    } catch {
+    } catch (err) {
       setLinkedTasks((prev) => {
         const next = { ...prev };
         delete next[path];
         return next;
       });
-      showMessage("Could not start build. The backend may not support this yet.", "error");
+      // 503 carries a plain explanation, such as a damaged file.
+      const detail = err instanceof ApiError && err.status === 503 ? err.response.data?.detail : null;
+      showMessage(
+        typeof detail === "string" ? detail : "Could not start build. The backend may not support this yet.",
+        "error",
+      );
     } finally {
       setBuildingSpec(null);
     }
@@ -3525,6 +3547,19 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={unclearBuild !== null}
+        title="Start this build again?"
+        message={unclearBuild?.message ?? ""}
+        confirmLabel="Start again"
+        onConfirm={() => {
+          const path = unclearBuild?.path;
+          setUnclearBuild(null);
+          if (path) handleBuild(path, true);
+        }}
+        onCancel={() => setUnclearBuild(null)}
+      />
 
       {/* →2550: Journey Timeline modal */}
       {journeyModal && (

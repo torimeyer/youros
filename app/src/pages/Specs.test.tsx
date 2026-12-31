@@ -3,7 +3,8 @@ import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 import Specs, { displayStatus, SpecBody, cleanPreviewSnippet } from './Specs'
 
-vi.mock('../lib/api', () => ({
+vi.mock('../lib/api', async (importOriginal) => ({
+  ApiError: (await importOriginal<typeof import('../lib/api')>()).ApiError,
   api: {
     get: vi.fn(),
     post: vi.fn(),
@@ -29,7 +30,7 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 })
 
-import { api } from '../lib/api'
+import { api, ApiError } from '../lib/api'
 import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 import { bumpSpecs } from '../lib/sidebarBus'
 import { useAppStore } from '../stores/app'
@@ -939,6 +940,43 @@ describe('Specs page', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('spec-detail')).not.toBeInTheDocument()
     })
+  })
+
+  async function pressBuild() {
+    renderSpecs()
+    await screen.findByText('auth system')
+    fireEvent.click(screen.getAllByTestId('spec-card').find(c => c.textContent?.includes('auth system'))!)
+    fireEvent.click(await screen.findByText('Build it'))
+  }
+
+  it('says a plan is already being built instead of claiming to start it', async () => {
+    mockedApiPost.mockResolvedValue({
+      agents: ['agent-1'], message: 'This plan is already being built.', already_building: true,
+    })
+    await pressBuild()
+    expect(await screen.findByText('This plan is already being built.')).toBeInTheDocument()
+    expect(screen.queryByText(/Started 1 agent/)).not.toBeInTheDocument()
+  })
+
+  it('asks before starting again when the last build is unclear', async () => {
+    mockedApiPost.mockResolvedValue({ agents: [], message: 'Check the Agents tab first.', needs_check: true })
+    await pressBuild()
+    expect(await screen.findByText('Check the Agents tab first.')).toBeInTheDocument()
+    expect(mockedApiPost).toHaveBeenCalledTimes(1)
+
+    mockedApiPost.mockResolvedValue({ agents: ['agent-2'], message: 'ok' })
+    fireEvent.click(screen.getByRole('button', { name: 'Start again' }))
+    await waitFor(() => expect(mockedApiPost).toHaveBeenLastCalledWith(
+      `/specs/${encodeURIComponent('docs/spec/auth-system.md')}/build?start_again=true`
+    ))
+  })
+
+  it('explains when a damaged file is why nothing can start', async () => {
+    mockedApiPost.mockRejectedValueOnce(
+      new ApiError(503, JSON.stringify({ detail: 'start_records.json was damaged.' }))
+    )
+    await pressBuild()
+    expect(await screen.findByText('start_records.json was damaged.')).toBeInTheDocument()
   })
 
   it('shows error when Build This fails', async () => {
