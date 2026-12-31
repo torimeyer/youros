@@ -329,6 +329,65 @@ async def test_gemini_spawn_marks_failed_on_nonzero_exit(tmp_path):
     assert agents_mod.agent_metadata["gem-fail-worker"]["status"] == "failed"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "signed_in,plan_seen,allow,expected",
+    [
+        # Signed in: the plan pays, never the key.
+        (True, True, False, "plan"),
+        (True, True, True, "plan"),
+        # Signed out of a plan they use: stop and say so.
+        (False, True, False, "refused"),
+        # They said a key may step in.
+        (False, True, True, "key"),
+        # The key is this person's only way in, so using it is no surprise.
+        (False, False, False, "key"),
+    ],
+)
+async def test_gemini_agent_only_uses_the_paid_key_with_permission(
+    tmp_path, monkeypatch, signed_in, plan_seen, allow, expected
+):
+    import routers.agents as agents_mod
+    from services.gemini_cli_provider import GeminiCliRuntimeProvider
+    from services.settings_store import settings_store
+
+    ext_repo = tmp_path / "ext_repo_billing"
+    _init_git_repo(ext_repo)
+    monkeypatch.setenv("GEMINI_API_KEY", "paid-key")
+    real_get = settings_store.get
+    choices = {"allow_paid_fallback": allow, "gemini_plan_seen": plan_seen}
+    monkeypatch.setattr(
+        settings_store, "get", lambda k, d=None: choices[k] if k in choices else real_get(k, d)
+    )
+    start = AsyncMock(
+        return_value=FakeSubprocess(stdout_lines=[_jsonl({"type": "result", "status": "success"})])
+    )
+    with (
+        patch("services.gemini_cli_provider._find_gemini_binary", return_value="/opt/homebrew/bin/gemini"),
+        patch("services.gemini_cli_provider._gemini_signed_in", return_value=signed_in),
+        patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", new=start),
+    ):
+        spawn = GeminiCliRuntimeProvider().spawn_subagent(
+            name="gem-billing", prompt="check status", isolation="worktree", repo_path=str(ext_repo)
+        )
+        if expected == "refused":
+            with pytest.raises(SpawnNotSupportedError) as refused:
+                await spawn
+            assert "signed out" in str(refused.value) and "Settings" in str(refused.value)
+            start.assert_not_awaited()
+            assert "gem-billing" not in agents_mod.agent_metadata
+            assert not (ext_repo / ".youros" / "worktrees").exists()
+            return
+        await spawn
+        for _ in range(50):
+            if agents_mod.agent_metadata["gem-billing"]["status"] == "completed":
+                break
+            await asyncio.sleep(0.02)
+
+    used = start.await_args.kwargs["env"].get("GEMINI_API_KEY")
+    assert used == ("paid-key" if expected == "key" else None)
+
+
 # ---------------------------------------------------------------------------
 # 2. Native ostk handoff + ostk work activate & worktree reuse
 # ---------------------------------------------------------------------------

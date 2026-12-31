@@ -449,6 +449,22 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
                 "Install @google/gemini-cli or switch your provider to Claude in Settings to start agents."
             )
 
+        # Same rule as chat and drafts: someone on a Google plan never moves to
+        # a paid key without permission. Checked before a worktree is made.
+        api_key = None if _gemini_signed_in() else (_resolve_gemini_api_key() or None)
+        if api_key:
+            from services.settings_store import settings_store
+
+            if (
+                settings_store.get("gemini_plan_seen", False)
+                and settings_store.get("allow_paid_fallback", False) is not True
+            ):
+                raise SpawnNotSupportedError(
+                    "Gemini CLI is signed out, and using your paid API key is turned off. "
+                    "Sign in to Gemini CLI, allow paid fallback in Settings, "
+                    "or switch your provider to Claude in Settings to start agents."
+                )
+
         extra = dict(req.extra or {})
         access = str(extra.get("access") or "")
         repo_root = spawn_pipeline.resolve_target_repo(req.repo_path)
@@ -598,7 +614,6 @@ class GeminiCliRuntimeProvider(_BaseRuntimeProvider):
             if mapped_cli_model is not None:
                 cmd.extend(["-m", mapped_cli_model])
 
-        api_key = None if _gemini_signed_in() else (_resolve_gemini_api_key() or None)
         base_env = _build_subprocess_env(api_key=api_key)
         proc_env = spawn_pipeline.build_short_socket_env(base_env, cwd_path, req.name)
 
