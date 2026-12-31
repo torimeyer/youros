@@ -861,3 +861,130 @@ class TestChatModelArgs:
         # The warm-args slicing (args[2:-1]) drops the trailing prompt; if
         # --model or its value were last they would be cut off.
         assert args[-1] not in ("--model", "claude-sonnet-5-6", "--effort", "low")
+
+
+# ---------------------------------------------------------------------------
+# A Claude that stops early, launched for real through a stand-in program
+# ---------------------------------------------------------------------------
+
+# Claude 2.1 saves each chat under its session id and refuses to start a new
+# one under an id it already has. This stand-in follows the same two rules.
+_FAKE_CLAUDE = '''
+import json, pathlib, sys
+
+store = pathlib.Path({store!r})
+args = sys.argv[1:]
+with (store / "launches.jsonl").open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+
+def say(event):
+    print(json.dumps(event), flush=True)
+
+if "--session-id" in args:
+    session = store / args[args.index("--session-id") + 1]
+    if session.exists():
+        sys.exit("Error: Session ID " + session.name + " is already in use.")
+else:
+    session = store / args[args.index("--resume") + 1]
+    if not session.exists():
+        sys.exit("No conversation found with session ID: " + session.name)
+
+for line in sys.stdin:
+    text = json.loads(line)["message"]["content"][-1]["text"]
+    session.write_text(text)
+    say({{"type": "stream_event", "event": {{"type": "content_block_delta", "index": 0,
+         "delta": {{"type": "text_delta", "text": "heard: " + text}}}}}})
+    if text.endswith("crash"):
+        sys.exit(1)
+    say({{"type": "result", "subtype": "success", "is_error": False, "usage": {{}}}})
+'''
+
+
+@pytest.fixture
+def fake_claude(tmp_path):
+    """Yield (ask, launches, finished) around a stand-in Claude that really runs."""
+    from tests.fake_cli import write_fake_cli
+
+    store = tmp_path / "sessions"
+    store.mkdir()
+    script = tmp_path / "fake_claude.py"
+    script.write_text(_FAKE_CLAUDE.format(store=str(store)), encoding="utf-8")
+    program = write_fake_cli(tmp_path / "bin", "claude", script)
+    finished = AsyncMock()
+
+    async def ask(messages, tab_id="tab-real"):
+        ws = FakeWebSocket()
+        return await stream_chat(messages, ws, tab_id=tab_id), ws
+
+    def launches():
+        return [json.loads(line) for line in (store / "launches.jsonl").read_text().splitlines()]
+
+    patches = _patch_standard_deps() + [
+        patch("services.claude_code_provider._find_claude_binary", return_value=str(program)),
+        patch("routers.agents.complete_chat_session", new=finished),
+    ]
+    for p in patches:
+        p.start()
+    yield ask, launches, finished
+    for p in reversed(patches):
+        p.stop()
+
+
+class TestClaudeStopsEarly:
+
+    @pytest.mark.asyncio
+    async def test_a_crash_shows_an_error_and_keeps_the_text(self, fake_claude):
+        """It used to say done and save the half reply as a finished one."""
+        ask, _, finished = fake_claude
+        text, ws = await ask([{"role": "user", "content": "please crash"}])
+
+        assert text == "heard: please crash"
+        assert ws.of_type("done") == []
+        (error,) = ws.of_type("error")
+        assert "Claude stopped before finishing" in error["data"]
+        assert [c.kwargs["status"] for c in finished.await_args_list] == ["failed"]
+        assert "tab-real" not in _warm_procs
+
+    @pytest.mark.asyncio
+    async def test_the_message_after_a_crash_gets_the_whole_chat(self, fake_claude):
+        ask, _, _ = fake_claude
+        await ask([{"role": "user", "content": "please crash"}])
+        text, ws = await ask([
+            {"role": "user", "content": "please crash"},
+            {"role": "assistant", "content": "heard: please crash", "model": "claude"},
+            {"role": "user", "content": "still there?"},
+        ])
+
+        assert "please crash" in text and "still there?" in text
+        assert ws.of_type("error") == [] and len(ws.of_type("done")) == 1
+
+    @pytest.mark.asyncio
+    async def test_the_first_reply_after_a_restart_is_not_blank(self, fake_claude):
+        """The restarted engine used to launch Claude under an id already on disk."""
+        ask, launches, _ = fake_claude
+        await ask([{"role": "user", "content": "code is MARZIPAN"}])
+
+        # A restart ends the Claude process and forgets which chats were open.
+        evict_warm_proc("tab-real")
+        ccp._known_sessions.clear()
+        text, ws = await ask([
+            {"role": "user", "content": "code is MARZIPAN"},
+            {"role": "assistant", "content": "noted", "model": "claude"},
+            {"role": "user", "content": "what is the code?"},
+        ])
+
+        assert "MARZIPAN" in text and "what is the code?" in text
+        assert ws.of_type("error") == [] and len(ws.of_type("done")) == 1
+        assert ["--session-id" in args for args in launches()] == [True, True]
+
+    @pytest.mark.asyncio
+    async def test_a_dropped_process_still_picks_up_the_same_chat(self, fake_claude):
+        """Changing the model replaces the process, not the conversation."""
+        ask, launches, _ = fake_claude
+        await ask([{"role": "user", "content": "one"}])
+        evict_warm_proc("tab-real")
+        text, _ = await ask([{"role": "user", "content": "two"}])
+
+        assert text == "heard: two"
+        first, second = launches()
+        assert second[second.index("--resume") + 1] == first[first.index("--session-id") + 1]

@@ -103,11 +103,12 @@ ALLOWED_SUBSCRIPTION_TYPES: frozenset[str] = frozenset({
 
 
 # ---------- session persistence ----------
-# Maps ToriChat tab IDs to deterministic UUIDs for Claude Code sessions.
+# Remembers which Claude Code session each chat tab is using.
 # Once a tab has been used, subsequent turns resume the same session so
 # the model has full conversation context without us flattening messages.
 import uuid as _uuid_mod
 
+_session_ids: dict[str, str] = {}
 _known_sessions: set[str] = set()
 
 # ---------------------------------------------------------------------------
@@ -291,7 +292,7 @@ def forget_tab(tab_id: str) -> None:
     """Drop everything kept for a tab that will never be used again."""
     evict_warm_proc(tab_id)
     _warm_proc_locks.pop(tab_id, None)
-    _known_sessions.discard(_session_id_for_tab(tab_id))
+    _known_sessions.discard(_session_ids.pop(tab_id, ""))
 
 
 def evict_all_warm_procs() -> None:
@@ -315,8 +316,19 @@ _last_response_cache: dict[str, str] = {}
 
 
 def _session_id_for_tab(tab_id: str) -> str:
-    """Deterministic UUID from a tab ID so the same tab always resumes."""
-    return str(_uuid_mod.uuid5(_uuid_mod.NAMESPACE_URL, f"chat:{tab_id}"))
+    """The session id this tab is using, so its next turn resumes it."""
+    return _session_ids.setdefault(tab_id, str(_uuid_mod.uuid4()))
+
+
+def _new_session_id_for_tab(tab_id: str) -> str:
+    """Give the tab a session id Claude has never seen, and remember it.
+
+    Claude refuses to start a chat under an id it already has on disk, and
+    yourOS forgets which ids it used when it restarts. An id worked out from
+    the tab name therefore failed on the first message after every restart.
+    """
+    _session_ids[tab_id] = str(_uuid_mod.uuid4())
+    return _session_ids[tab_id]
 
 
 # How long to trust a cached detection result.
@@ -1259,6 +1271,8 @@ async def stream_chat(
     if tab_id:
         session_uuid = _session_id_for_tab(tab_id)
         is_resume = session_uuid in _known_sessions
+        if not is_resume:
+            session_uuid = _new_session_id_for_tab(tab_id)
         # Extract the latest user message
         last_msg = ""
         for msg in reversed(messages):
@@ -1631,6 +1645,7 @@ async def stream_chat(
                 return ""
 
         full_text = ""
+        saw_result = False  # Claude sends one result event when a reply is complete
         final_usage: Optional[dict] = None
         _first_token_logged = False
         _init_ms: Optional[float] = None
@@ -1642,7 +1657,7 @@ async def stream_chat(
         tool_index_map: dict[int, str] = {}
 
         async def _read_stdout() -> None:
-            nonlocal full_text, final_usage, saw_deltas, _first_token_logged, _init_ms, _first_token_ms
+            nonlocal full_text, saw_result, final_usage, saw_deltas, _first_token_logged, _init_ms, _first_token_ms
             assert proc.stdout is not None
             # Track text-block boundaries so we can inject \n\n when a new text
             # block starts after a non-text block (e.g. tool_use). Mirrors the
@@ -1738,6 +1753,7 @@ async def stream_chat(
                                     websocket, {"type": "todo-list", "todos": _todos}
                                 )
                 if done:
+                    saw_result = True
                     if usage:
                         final_usage = usage
                     if _is_warm_turn:
@@ -1792,6 +1808,14 @@ async def stream_chat(
                 await _heartbeat_task
             except (asyncio.CancelledError, Exception):
                 pass
+
+        if _is_warm_turn and tab_id and not saw_result:
+            # Claude's output ended before it said the reply was complete, so
+            # this process is gone. Drop it while this turn still holds the
+            # tab, and forget the session too: Claude may not have saved it,
+            # and a new one is sent the whole chat.
+            evict_warm_proc(tab_id)
+            _known_sessions.discard(session_uuid)
     except asyncio.CancelledError:
         if _warm_stdin_written and tab_id:
             evict_warm_proc(tab_id)
@@ -1827,6 +1851,32 @@ async def stream_chat(
             )
         except Exception:
             pass
+
+    if _is_warm_turn and not saw_result:
+        # Log what Claude said on its way out, but do not show it to the user.
+        try:
+            _stderr = await asyncio.wait_for(proc.stderr.read(), timeout=2.0)
+        except Exception:
+            _stderr = b""
+        _claude_log.warning(
+            "claude_phase=warm_turn_ended_early tab=%s chars=%d stderr=%s",
+            tab_id,
+            len(full_text),
+            _stderr.decode("utf-8", errors="replace")[-2000:],
+        )
+        await _send_safe(
+            websocket,
+            {
+                "type": "error",
+                "data": "Claude stopped before finishing this reply. Please send your message again.",
+            },
+        )
+        try:
+            from routers.agents import complete_chat_session
+            await complete_chat_session(chat_agent_name, status="failed")
+        except Exception:
+            pass
+        return full_text
 
     # Warm turns: the process stays alive for the next turn.
     # Send done, record metrics, and return without waiting for process exit.
