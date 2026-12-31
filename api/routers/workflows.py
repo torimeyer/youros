@@ -78,11 +78,14 @@ async def create_new_workflow(body: WorkflowCreate) -> dict[str, Any]:
 
 
 @router.post("/workflows/{workflow_id}/run")
-async def start_workflow(workflow_id: str, start_again: bool = False) -> dict[str, Any]:
+async def start_workflow(
+    workflow_id: str, start_again: bool = False, request_id: Optional[str] = None
+) -> dict[str, Any]:
     """Start executing a workflow, unless it is already running (409).
 
     ``start_again`` is a person saying to go ahead when yourOS cannot tell how
     the last run ended. It never overrides a run that is still working.
+    ``request_id`` marks one press, so repeating it returns the first answer.
 
     Steps run in parallel when they have no dependencies. Steps with
     dependencies wait for those to finish first. This endpoint fires
@@ -100,16 +103,21 @@ async def start_workflow(workflow_id: str, start_again: bool = False) -> dict[st
     if template is not None:
         workflow_id = template["id"]
     try:
-        start = claim_run(workflow_id, start_again=start_again)
+        claim = claim_run(workflow_id, request_id=request_id, start_again=start_again)
     except WorkflowBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if claim.answer is not None:
+        return claim.answer
+    start = claim.start
     try:
         # Built-in templates are saved again on every run, so any updates to
         # the template (model, prompts) land on the next launch. Workflows a
         # person saved keep their own shape.
         if template is not None:
             _save_builtin(template)
-            wf = get_workflow_status(workflow_id)
+        wf = get_workflow_status(workflow_id)
+        if wf is None:
+            raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
         check_steps(wf["steps"])
     except WorkflowPlanError as exc:
         start.finish()
@@ -118,12 +126,14 @@ async def start_workflow(workflow_id: str, start_again: bool = False) -> dict[st
         start.finish()
         raise
 
+    answer = {"result": f"Workflow '{workflow_id}' started", "workflow": wf}
+    start.remember(answer)
     # Track the background task so it is never garbage-collected mid-run.
     task = asyncio.create_task(run_workflow(workflow_id, start))
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_BACKGROUND_TASKS.discard)
 
-    return {"result": f"Workflow '{workflow_id}' started", "workflow": wf}
+    return answer
 
 
 def _builtin_template(workflow_id: str) -> Optional[dict[str, Any]]:

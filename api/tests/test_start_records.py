@@ -1,6 +1,7 @@
 """Work starts once, even across a crash or two copies of yourOS."""
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from fastapi import HTTPException
 
 from services import start_records as sr
 
@@ -16,7 +18,7 @@ from services import start_records as sr
 def agents(tmp_path, monkeypatch):
     monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
     found: dict = {}
-    with patch("routers.agents.agent_metadata", found):
+    with patch("routers.agents.agent_metadata", found), patch("routers.agents.active_agents", {}):
         yield found
 
 
@@ -57,7 +59,7 @@ async def test_after_a_stop_between_launching_and_saving_it_checks_first(agents,
         await _launch(start, "a", agents, meta=meta, error=asyncio.CancelledError())
     if meta:  # the launch worked but its result was never saved
         data = json.loads(sr.path().read_text())
-        data["active"]["plan:x"]["agents"]["a"] = {"id": "1", "state": "launching"}
+        next(iter(data["active"]["plan:x"]["agents"].values()))["state"] = "launching"
         sr.path().write_text(json.dumps(data))
     _crash()
     assert sr.claim("plan:x").kind == kind
@@ -79,10 +81,15 @@ async def test_an_agent_that_got_a_suffix_is_still_recognised(agents):
     assert (claim.kind, claim.agents) == ("active", ["a-r1b2c"])
 
 
-def test_a_different_agent_with_a_similar_name_does_not_count(agents):
+@pytest.mark.asyncio
+async def test_an_agent_with_a_similar_name_is_never_proof_that_ours_ended(agents):
     start = sr.claim("plan:x").start
-    agents["a-reviewer"] = agents["a-rename"] = {"status": "running", "spawned_at": _now()}
-    assert sr._find_agent("a", start.started_at) is None
+    with pytest.raises(sr.UnclearLaunch):
+        await _launch(start, "api", agents, error=TimeoutError())
+    agents["api-retry"] = {"status": "completed", "spawned_at": _now()}
+    agents["api-reviewer"] = {"status": "running", "spawned_at": _now(), "pid": os.getpid()}
+    start.finish()
+    assert sr.claim("plan:x").kind == "unclear"
 
 
 @pytest.mark.asyncio
@@ -109,12 +116,13 @@ def test_start_again_only_overrides_an_unclear_start(agents):
 
 def test_old_requests_are_forgotten_and_ids_do_not_cross_plans(agents):
     start = sr.claim("plan:x", request_id="p1").start
-    start.finish({"n": 1})
+    start.remember({"n": 1})
+    start.finish()
     assert sr.claim("plan:y", request_id="p1").kind == "new"
     data = json.loads(sr.path().read_text())
     data["requests"]["p1"]["at"] = _now(days=8)
     sr.path().write_text(json.dumps(data))
-    sr.claim("plan:z", request_id="p2").start.finish({"n": 2})
+    sr.claim("plan:z", request_id="p2").start.remember({"n": 2})
     assert list(json.loads(sr.path().read_text())["requests"]) == ["p2"]
 
 
@@ -133,3 +141,97 @@ def test_two_separate_copies_of_youros_cannot_both_start_a_plan(agents, tmp_path
         c.kill()
         c.wait()
     assert kinds == ["active", "active", "new"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alive,kind", [(True, "active"), (False, "new")])
+async def test_another_copy_sees_agents_it_never_started(agents, alive, kind):
+    """The second copy has no row for the agent, only the saved process."""
+    start = sr.claim("plan:x").start
+    pid = os.getpid() if alive else 2**22 + 1
+    await _launch(start, "a", agents, meta={"status": "running", "pid": pid})
+    start.finish()
+    agents.clear()
+    assert sr.claim("plan:x").kind == kind
+
+
+@pytest.mark.asyncio
+async def test_a_started_agent_nobody_can_find_is_asked_about(agents):
+    start = sr.claim("plan:x").start
+    await _launch(start, "a", agents)
+    start.finish()
+    assert sr.claim("plan:x").kind == "unclear"
+    assert sr.claim("plan:x", start_again=True).kind == "new"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,kind", [(400, "new"), (409, "new"), (501, "new"), (503, "new"), (500, "unclear")]
+)
+async def test_only_a_clear_refusal_frees_the_plan(agents, status, kind):
+    start = sr.claim("plan:x").start
+    with pytest.raises((HTTPException, sr.UnclearLaunch)):
+        await _launch(start, "a", agents, error=HTTPException(status, "x"))
+    start.finish()
+    assert sr.claim("plan:x").kind == kind
+
+
+@pytest.mark.asyncio
+async def test_an_error_turned_into_a_refusal_after_the_process_started(agents):
+    """spawn_agent reports any late error as a 400, even with a live process."""
+    from routers import agents as agents_mod
+
+    start = sr.claim("plan:x").start
+
+    async def fake(body):
+        agents_mod.active_agents[body.name] = SimpleNamespace(pid=os.getpid(), returncode=None)
+        raise HTTPException(400, "OSError: late")
+
+    with patch("routers.agents.spawn_agent", new=fake), pytest.raises(HTTPException):
+        await start.spawn(SimpleNamespace(name="a"))
+    start.finish()
+    assert sr.claim("plan:x").kind == "active"
+
+
+@pytest.mark.asyncio
+async def test_an_agent_with_no_process_number_cannot_block_a_plan_forever(agents):
+    start = sr.claim("plan:x").start
+    await _launch(start, "a", agents, meta={"status": "running"})
+    start.finish()
+    assert sr.claim("plan:x").kind == "active"
+    later = datetime.now(timezone.utc) + timedelta(minutes=11)
+    with patch.object(sr, "_now", lambda: later):
+        assert sr.claim("plan:x").kind == "unclear"
+        assert sr.claim("plan:x", start_again=True).kind == "new"
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_reuses_a_name_is_not_mistaken_for_the_earlier_one(agents):
+    start = sr.claim("workflow:x").start
+    await _launch(start, "builder", agents, meta={"status": "completed"})
+    with pytest.raises(sr.UnclearLaunch):
+        await _launch(start, "builder", agents, error=TimeoutError())
+    start.finish()
+    assert sr.claim("workflow:x").kind == "unclear"
+
+
+def test_a_long_start_in_another_copy_still_counts_and_a_reused_number_does_not(agents):
+    sr.claim("workflow:x")
+    data = json.loads(sr.path().read_text())
+    record = data["active"]["workflow:x"]
+    record["owner"], record["owner_pid"] = "other", os.getppid()
+    record["owner_began"] = sr._process_began(os.getppid())
+    record["started_at"] = _now(hours=5)
+    sr.path().write_text(json.dumps(data))
+    assert sr.claim("workflow:x", start_again=True).kind == "active"
+    record["owner_began"] = "a different process"
+    sr.path().write_text(json.dumps(data))
+    assert sr.claim("workflow:x").kind == "new"
+
+
+def test_records_in_the_wrong_shape_count_as_damaged(agents):
+    from services.damaged_files import DamagedFileError
+
+    sr.path().write_text('{"active": []}')
+    with pytest.raises(DamagedFileError):
+        sr.claim("plan:x")

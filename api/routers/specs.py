@@ -4481,7 +4481,7 @@ async def _build_artifact_agent(
             "has_unchecked_acs": True,
         }
     return {
-        "agents": [agent_name],
+        "agents": [body.name],
         "message": f"Spawned {template} agent. Check the transcript for the output file path.",
         "has_unchecked_acs": True,
     }
@@ -4719,12 +4719,12 @@ async def build_spec(
                 "Check the Agents tab before starting it again."
             ),
         }
-    answer = None
     try:
         answer = await _build_spec(spec_path, model, claim.start)
+        claim.start.remember(answer)
         return answer
     finally:
-        claim.start.finish(answer)
+        claim.start.finish()
 
 
 async def _build_spec(
@@ -4978,7 +4978,10 @@ async def _build_spec(
             _save_assignments()
         try:
             await start.spawn(body)
-            return (name, None)
+            if norm_tid and body.name != name:  # Starting can add a suffix.
+                _task_assignments[norm_tid] = body.name
+                _save_assignments()
+            return (body.name, None)
         except HTTPException as e:
             if norm_tid:
                 _task_assignments.pop(norm_tid, None)

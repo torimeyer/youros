@@ -185,10 +185,10 @@ def update_definition(workflow_id: str, name: str, steps: list[dict]) -> Optiona
         return None
     steps = normalise_steps(steps)
     check_steps(steps)
-    _refuse_if_running(workflow_id)
     with _changing() as data:
         if workflow_id not in data:
             return None
+        _refuse_if_running(workflow_id)
         data[workflow_id] = {
             **data[workflow_id],
             "name": name,
@@ -231,8 +231,8 @@ def get_workflow(workflow_id: str) -> Optional[dict]:
 
 def delete_workflow(workflow_id: str) -> bool:
     """Delete a workflow. Returns True if it existed."""
-    _refuse_if_running(workflow_id)
     with _changing() as data:
+        _refuse_if_running(workflow_id)
         return data.pop(workflow_id, None) is not None
 
 
@@ -318,17 +318,22 @@ def _recorded_result(name: str, started_at: str) -> Optional[str]:
     return status if ours and status in ("completed", "failed", "cancelled") else None
 
 
-async def _wait_for_agent(name: str, started_at: str) -> None:
-    """Return when the agent finished well. Raise if it failed or left no result."""
+async def _wait_for_agent(name: str, started_at: str, earlier: Any = None) -> None:
+    """Return when the agent finished well. Raise if it failed or left no result.
+
+    ``earlier`` is the process that had this name before, which says nothing
+    about this step.
+    """
     from routers.agents import active_agents
 
     proc = active_agents.get(name)
-    if proc is not None:
+    if proc is not None and proc is not earlier:
         await proc.wait()
         if proc.returncode is not None:
             if proc.returncode != 0:
                 raise RuntimeError(f"Agent exited with code {proc.returncode}")
-            return
+            if _recorded_result(name, started_at) not in ("failed", "cancelled"):
+                return
     # It ended before we looked. Trust only a result saved by this run.
     result = _recorded_result(name, started_at)
     if result is None:
@@ -341,22 +346,26 @@ def _start_key(workflow_id: str) -> str:
     return f"workflow:{workflow_id}"
 
 
-def claim_run(workflow_id: str, *, start_again: bool = False) -> start_records.Start:
+def claim_run(
+    workflow_id: str, *, request_id: Optional[str] = None, start_again: bool = False
+) -> start_records.Claim:
     """Reserve the one run this workflow may have at a time."""
-    claim = start_records.claim(_start_key(workflow_id), start_again=start_again)
-    if claim.start is None:
+    claim = start_records.claim(
+        _start_key(workflow_id), request_id=request_id, start_again=start_again
+    )
+    if claim.kind in ("active", "unclear"):
         raise WorkflowBusyError(
             "This workflow is already running."
             if claim.kind == "active"
             else "yourOS cannot tell whether the last run is still working. "
             "Check the Agents tab before starting it again."
         )
-    return claim.start
+    return claim
 
 
 async def run_workflow(workflow_id: str, start: Optional[start_records.Start] = None) -> dict:
     """Run a workflow once. Raises WorkflowBusyError while a run is active."""
-    start = start or claim_run(workflow_id)
+    start = start or claim_run(workflow_id).start
     try:
         return await _run_steps(workflow_id, start)
     finally:
@@ -374,29 +383,27 @@ async def _run_steps(workflow_id: str, start: start_records.Start) -> dict:
 
     Returns the updated workflow dict.
     """
-    data = _load()
-    wf = data.get(workflow_id)
-    if wf is None:
-        raise ValueError(f"Workflow '{workflow_id}' not found")
-    check_steps(wf["steps"])
-
     # Generate a stable run ID upfront. This ID is stamped on every step
     # agent's metadata as ``workflow_run_id`` so the reconcile pass can find
     # them. It also ends up in the run_history record.
     current_run_id = str(uuid.uuid4())[:8]
 
-    # Reset step statuses so we can re-run
-    for step in wf["steps"]:
-        step["status"] = STEP_PENDING
-        step.pop("started_at", None)
-        step.pop("finished_at", None)
-        step.pop("error", None)
-        step.pop("blocked_by", None)
+    # Read and mark as running in one step, so an edit lands before or not at all.
+    with _changing() as data:
+        wf = data.get(workflow_id)
+        if wf is None:
+            raise ValueError(f"Workflow '{workflow_id}' not found")
+        check_steps(wf["steps"])
 
-    wf["status"] = WF_RUNNING
-    wf["completed_at"] = None
-    wf["run_started_at"] = datetime.now(timezone.utc).isoformat()
-    await _persist_workflow(workflow_id, wf)
+        # Reset step statuses so we can re-run
+        for step in wf["steps"]:
+            step["status"] = STEP_PENDING
+            for old in ("started_at", "finished_at", "error", "blocked_by"):
+                step.pop(old, None)
+
+        wf["status"] = WF_RUNNING
+        wf["completed_at"] = None
+        wf["run_started_at"] = datetime.now(timezone.utc).isoformat()
     asyncio.create_task(_wf_bus.publish("delta", {"id": workflow_id}))
 
     # Kept apart on purpose: a blocked step must never count as a finished one.
@@ -428,16 +435,26 @@ async def _run_steps(workflow_id: str, start: start_records.Start) -> dict:
                 workflow_run_id=workflow_id,
                 source="api",
             )
+            from routers.agents import active_agents
+            earlier = active_agents.get(body.name)
             await start.spawn(body)
             # Starting can add a suffix to the name, so follow the one it got.
             spawned_agent_names.append(body.name)
-            await _wait_for_agent(body.name, step["started_at"])
+            try:
+                await _wait_for_agent(body.name, step["started_at"], earlier)
+            except _OutcomeUnknown:
+                raise
+            except Exception:
+                start.ended(body.name)
+                raise
+            start.ended(body.name)
 
             step["status"] = STEP_DONE
             done.add(step["id"])
-        except _OutcomeUnknown as exc:
+        except (_OutcomeUnknown, start_records.UnclearLaunch) as exc:
             # It may still be running, so do not label it as cancelled.
-            spawned_agent_names.remove(body.name)
+            if body.name in spawned_agent_names:
+                spawned_agent_names.remove(body.name)
             step["status"] = STEP_INTERRUPTED
             step["error"] = str(exc)
             not_done.add(step["id"])

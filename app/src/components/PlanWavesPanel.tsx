@@ -170,7 +170,9 @@ export default function PlanWavesPanel({ open, onClose }: Props) {
     if (!path) return
     setBuildingPath(path)
     try {
-      await buildSpec(path)
+      const result = await buildSpec(path)
+      const held = result?.status === 'ok' && (result.already_building || result.needs_check)
+      setSpecsError(held ? result.message : null)
       api.get<SpecsResponse>('/specs').then((r) => setSpecs(r.docs || [])).catch(() => {})
     } finally {
       setBuildingPath(null)

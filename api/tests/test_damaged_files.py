@@ -57,3 +57,40 @@ def test_records_that_start_nothing_keep_working_but_stay_flagged(home):
 def test_missing_file_is_just_new(home):
     assert df.load_json(home / "new.json", []) == []
     assert df.damage_notice(home / "new.json") is None
+
+
+def test_a_crash_while_setting_a_file_aside_still_leaves_a_notice(home, monkeypatch):
+    path = home / "runs.json"
+    path.write_text("{bad")
+    move = df.quarantine_corrupt_file
+
+    def crash(p):
+        move(p)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(df, "quarantine_corrupt_file", crash)
+    with pytest.raises(KeyboardInterrupt):
+        df.load_json(path, {})
+    monkeypatch.undo()
+    monkeypatch.setenv("YOUROS_HOME", str(home))
+    with pytest.raises(df.DamagedFileError):
+        df.load_json(path, {})
+
+
+def test_many_readers_at_once_keep_one_copy_and_one_true_notice(home):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = home / "runs.json"
+    path.write_text("{bad")
+
+    def read(_):
+        try:
+            return df.load_json(path, {})
+        except df.DamagedFileError as exc:
+            return exc
+
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(read, range(40)))
+    assert all(isinstance(r, df.DamagedFileError) for r in results)
+    kept = list(home.glob("runs.json.corrupt.*"))
+    assert len(kept) == 1 and df.damage_notice(path)["kept_at"] == str(kept[0])

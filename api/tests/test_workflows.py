@@ -597,12 +597,13 @@ async def test_weekly_review_workflow_runs_end_to_end(client, tmp_workflows_file
     mock_proc.returncode = 0
     mock_proc.wait = AsyncMock(return_value=0)
 
-    with patch("routers.agents.spawn_agent", new_callable=AsyncMock), \
-         patch("routers.agents.active_agents", {
-             "closed-this-week": mock_proc,
-             "still-open": mock_proc,
-             "write-the-review": mock_proc,
-         }):
+    active: dict = {}
+
+    async def fake_spawn(body):
+        active[body.name] = mock_proc
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active):
         async with client as c:
             r = await c.post("/api/workflows/weekly-review/run")
             assert r.status_code == 200
@@ -627,12 +628,13 @@ async def test_weekly_review_step_agents_all_resolve(client, tmp_workflows_file)
     mock_proc.returncode = 0
     mock_proc.wait = AsyncMock(return_value=0)
 
-    with patch("routers.agents.spawn_agent", new_callable=AsyncMock), \
-         patch("routers.agents.active_agents", {
-             "closed-this-week": mock_proc,
-             "still-open": mock_proc,
-             "write-the-review": mock_proc,
-         }):
+    active: dict = {}
+
+    async def fake_spawn(body):
+        active[body.name] = mock_proc
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active):
         async with client as c:
             # Use the full template id this time
             r = await c.post("/api/workflows/builtin-weekly-review/run")
@@ -894,3 +896,49 @@ async def test_damaged_workflows_are_kept_and_nothing_runs(tmp_workflows_file):
 
     assert start_fresh("workflows.json")
     assert list_workflows() == []
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_an_unknown_ending_asks_before_running_again(client, tmp_workflows_file):
+    """Both a missing agent and a launch that timed out."""
+    for error in (None, TimeoutError()):
+        with patch("routers.agents.spawn_agent", new=AsyncMock(side_effect=error)), \
+             patch("routers.agents.active_agents", {}), patch("routers.agents.agent_metadata", {}):
+            c = client if error is None else httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            )
+            async with c:
+                wf = (await c.post("/api/workflows", json={"name": "U", "steps": _graph(A="")})).json()["workflow"]
+                url = f"/api/workflows/{wf['id']}"
+                assert (await c.post(f"{url}/run")).status_code == 200
+                await _finish_background_runs()
+                assert (await c.get(f"{url}/status")).json()["workflow"]["status"] == "interrupted"
+                asked = await c.post(f"{url}/run")
+                assert asked.status_code == 409 and "Agents tab" in asked.json()["detail"]
+                assert (await c.post(f"{url}/run?start_again=true")).status_code == 200
+                await _finish_background_runs()
+
+
+@pytest.mark.asyncio
+async def test_a_leftover_process_from_an_earlier_run_does_not_finish_a_step(tmp_workflows_file):
+    from services.workflows import create_workflow, run_workflow
+
+    old = MagicMock(wait=AsyncMock(), returncode=0)
+    with patch("routers.agents.spawn_agent", new=AsyncMock()), \
+         patch("routers.agents.active_agents", {"A": old}), patch("routers.agents.agent_metadata", {}):
+        wf = await run_workflow(create_workflow("Old", _graph(A="", B="A"))["id"])
+    assert [s["status"] for s in wf["steps"]] == ["interrupted", "skipped"]
+
+
+@pytest.mark.asyncio
+async def test_repeating_a_run_request_does_not_run_it_twice(client, tmp_workflows_file, held_agent):
+    started, release = held_agent
+    release.set()
+    async with client as c:
+        wf = (await c.post("/api/workflows", json={"name": "R", "steps": _graph(A="")})).json()["workflow"]
+        url = f"/api/workflows/{wf['id']}/run?request_id=press-1"
+        first = (await c.post(url)).json()
+        await _finish_background_runs()
+        assert (await c.post(url)).json() == first
+        await _finish_background_runs()
+    assert started == ["A"]

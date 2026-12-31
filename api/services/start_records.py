@@ -15,13 +15,17 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import subprocess
 import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
+
+from fastapi import HTTPException
 
 from models.schemas import TERMINAL_AGENT_STATUSES
 from services.atomic_io import atomic_write_json, exclusive_file_lock
@@ -31,13 +35,17 @@ from services.youros_paths import youros_home
 
 _ME = uuid.uuid4().hex  # this running copy of yourOS
 _LOCK = threading.RLock()
+_ENDED = TERMINAL_AGENT_STATUSES | {"timeout"}
 
 # A finished request is remembered this long, so a late retry gets its answer.
 _REMEMBER_REQUESTS = timedelta(days=7)
 _MOST_REQUESTS = 500
-# Another copy of yourOS that has been "starting" for longer than this may be a
-# reused process number, so ask instead of trusting it.
-_OTHER_COPY_LIMIT = timedelta(minutes=15)
+# An agent with no process number counts as working only while it checks in.
+_CHECK_IN = timedelta(minutes=10)
+
+
+class UnclearLaunch(RuntimeError):
+    """An agent may or may not have started. Ask before trying again."""
 
 
 def path() -> Path:
@@ -56,12 +64,33 @@ def _parse(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def _check(data: dict) -> None:
+    if not all(isinstance(data.get(part, {}), dict) for part in ("active", "requests")):
+        raise ValueError("records are not in the expected shape")
+
+
+def _process_began(pid: int) -> str:
+    """When this process started, to tell it from a later one with its number."""
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=3
+        )
+        return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+@lru_cache(maxsize=1)
+def _i_began() -> str:
+    return _process_began(os.getpid())
+
+
 @contextmanager
 def _records(*, save: bool = True) -> Iterator[dict]:
     """Read, change and save as one short step. Never ``await`` inside this."""
     file = path()
     with _LOCK, exclusive_file_lock(file.with_name(f".{file.name}.lock")):
-        data = load_json(file, {})
+        data = load_json(file, {}, check=_check)
         data.setdefault("active", {})
         data.setdefault("requests", {})
         yield data
@@ -69,51 +98,51 @@ def _records(*, save: bool = True) -> Iterator[dict]:
             atomic_write_json(file, data)
 
 
-def _find_agent(name: str, since: str) -> Optional[dict]:
-    """The agent this start made, even if spawning added its ``-rxxxx`` suffix."""
+def _agent_state(launch: dict) -> str:
+    """ "running", "ended" or "unclear" for one launch."""
     from routers.agents import agent_metadata
 
-    started = _parse(since)
-    for found, meta in list(agent_metadata.items()):
-        if not re.fullmatch(re.escape(name) + r"(-r[a-z0-9]{4})?", found):
-            continue
-        spawned = _parse(meta.get("spawned_at"))
-        if spawned and started and spawned >= started:
-            return meta
-    return None
-
-
-def _agent_state(name: str, since: str) -> Optional[str]:
-    """ "running", "ended", or None when there is no trace of it."""
-    meta = _find_agent(name, since)
-    if meta is None:
-        return None
-    if meta.get("status") in TERMINAL_AGENT_STATUSES:
+    if launch["state"] in ("refused", "ended"):
         return "ended"
-    pid = meta.get("pid")
-    return "ended" if isinstance(pid, int) and not _is_pid_alive(pid) else "running"
+    began = _parse(launch["at"])
+
+    def ours(meta: Optional[dict]) -> bool:
+        spawned = _parse((meta or {}).get("spawned_at"))
+        return bool(spawned and began and spawned >= began)
+
+    meta = agent_metadata.get(launch["name"])
+    if not ours(meta):
+        meta = None
+    if meta is None and launch["state"] == "launching":
+        # Starting can add a suffix, and we stopped before saving it. A similar
+        # name is a hint, not proof, so it never counts as ended.
+        suffixed = re.compile(re.escape(launch["name"]) + r"-r[a-z0-9]{4}")
+        near = [m for n, m in list(agent_metadata.items()) if suffixed.fullmatch(n) and ours(m)]
+        return "running" if any(_is_pid_alive(m.get("pid")) for m in near) else "unclear"
+
+    # Another copy of yourOS may have started it, so the saved process counts too.
+    pid = (meta or {}).get("pid") or launch.get("pid")
+    alive = _is_pid_alive(pid)
+    status = (meta or {}).get("status")
+    if status == "completed" or (status in _ENDED and not alive):
+        return "ended"
+    if isinstance(pid, int):
+        return "running" if alive else "ended"
+    seen = _parse((meta or {}).get("last_heartbeat_at")) or _parse((meta or {}).get("spawned_at"))
+    return "running" if seen and _now() - seen < _CHECK_IN else "unclear"
 
 
 def _assess(record: dict) -> tuple[str, list[str]]:
     """("active" | "unclear" | "ended", the agents that make it so)."""
-    since = record["started_at"]
-    running, unclear = [], []
-    for asked, agent in record["agents"].items():
-        if agent["state"] == "refused":
-            continue
-        name = agent.get("name") or asked
-        state = _agent_state(name, since)
-        if state == "running":
-            running.append(name)
-        elif state is None and agent["state"] == "launching":
-            unclear.append(name)
+    states = [(launch["name"], _agent_state(launch)) for launch in record["agents"].values()]
+    running = [name for name, state in states if state == "running"]
+    unclear = [name for name, state in states if state == "unclear"]
     if record["phase"] == "starting":
         if record["owner"] == _ME:
             return "active", running
-        if record["owner_pid"] != os.getpid() and _is_pid_alive(record["owner_pid"]):
-            began = _parse(since)
-            recent = began is not None and _now() - began < _OTHER_COPY_LIMIT
-            return ("active" if recent or running else "unclear"), running
+        pid = record["owner_pid"]
+        if pid != os.getpid() and _is_pid_alive(pid) and _process_began(pid) == record["owner_began"]:
+            return "active", running
     if running:
         return "active", running
     return ("unclear", unclear) if unclear else ("ended", [])
@@ -134,29 +163,85 @@ class Start:
             if record and record["id"] == self.id:
                 change(record)
 
-    def _note(self, asked: str, state: str, name: str) -> None:
-        self._change(lambda r: r["agents"][asked].update(state=state, name=name))
-
     async def spawn(self, body: Any) -> Any:
-        """Launch one agent, saving the intent first and the outcome after."""
-        from routers.agents import spawn_agent
+        """Launch one agent, saving the intent first and the outcome after.
 
-        asked = body.name
-        launch = {"id": uuid.uuid4().hex, "state": "launching"}
-        self._change(lambda r: r["agents"].__setitem__(asked, launch))
+        Raises UnclearLaunch when the agent may have started anyway.
+        """
+        from routers.agents import active_agents, agent_metadata, spawn_agent
+
+        launch_id = uuid.uuid4().hex
+        launch = {"name": body.name, "state": "launching", "at": _now().isoformat()}
+        before = active_agents.get(body.name)
+        self._change(lambda r: r["agents"].__setitem__(launch_id, launch))
+
+        def note(state: str) -> None:
+            proc = active_agents.get(body.name)
+            pid = getattr(proc, "pid", None) if proc is not before else None
+            if pid is None:
+                pid = (agent_metadata.get(body.name) or {}).get("pid")
+            self._change(
+                lambda r: r["agents"][launch_id].update(
+                    state=state, name=body.name, pid=pid if isinstance(pid, int) else None
+                )
+            )
+
         try:
             result = await spawn_agent(body)
         except BaseException as exc:
-            if _find_agent(body.name, self.started_at) is not None:
-                self._note(asked, "launched", body.name)
-            elif not isinstance(exc, (TimeoutError, asyncio.CancelledError)):
-                self._note(asked, "refused", body.name)
-            # Otherwise it may have started. Leave it unclear on purpose.
+            proc = active_agents.get(body.name)
+            meta = agent_metadata.get(body.name) or {}
+            spawned = _parse(meta.get("spawned_at"))
+            if (proc is not None and proc is not before) or (
+                spawned and spawned >= _parse(launch["at"])
+            ):
+                note("launched")  # It started, then something else went wrong.
+            elif not self._may_have_started(exc):
+                note("refused")
+            elif isinstance(exc, Exception):
+                raise UnclearLaunch(
+                    f"yourOS could not tell whether {body.name} started. Check the Agents tab."
+                ) from exc
             raise
-        self._note(asked, "launched", body.name)
+        note("launched")
         return result
 
-    def finish(self, answer: Optional[dict] = None) -> None:
+    def ended(self, name: str) -> None:
+        """We watched this agent end, so it no longer holds the work."""
+
+        def change(record: dict) -> None:
+            for launch in record["agents"].values():
+                if launch["name"] == name:
+                    launch["state"] = "ended"
+
+        self._change(change)
+
+    @staticmethod
+    def _may_have_started(exc: BaseException) -> bool:
+        """False only for answers that mean the launch was turned down first."""
+        if isinstance(exc, HTTPException):
+            return exc.status_code >= 500 and exc.status_code not in (501, 503)
+        return isinstance(exc, (TimeoutError, asyncio.CancelledError))
+
+    def remember(self, answer: dict) -> None:
+        """Give this answer to anyone who repeats the same request."""
+        if not self.request_id:
+            return
+        with _records() as data:
+            data["requests"][self.request_id] = {
+                "key": self.key,
+                "at": _now().isoformat(),
+                "answer": answer,
+            }
+            oldest = _now() - _REMEMBER_REQUESTS
+            kept = [
+                (rid, r)
+                for rid, r in data["requests"].items()
+                if (_parse(r.get("at")) or oldest) > oldest
+            ]
+            data["requests"] = dict(kept[-_MOST_REQUESTS:])
+
+    def finish(self) -> None:
         """This copy is done starting. Keep the record while agents are working."""
         with _records() as data:
             record = data["active"].get(self.key)
@@ -164,19 +249,6 @@ class Start:
                 record["phase"] = "started"
                 if _assess(record)[0] == "ended":
                     del data["active"][self.key]
-            if self.request_id and answer is not None:
-                data["requests"][self.request_id] = {
-                    "key": self.key,
-                    "at": _now().isoformat(),
-                    "answer": answer,
-                }
-                oldest = _now() - _REMEMBER_REQUESTS
-                kept = [
-                    (rid, r)
-                    for rid, r in data["requests"].items()
-                    if (_parse(r.get("at")) or oldest) > oldest
-                ]
-                data["requests"] = dict(kept[-_MOST_REQUESTS:])
 
 
 @dataclass
@@ -211,6 +283,7 @@ def claim(key: str, *, request_id: Optional[str] = None, start_again: bool = Fal
             "started_at": start.started_at,
             "owner": _ME,
             "owner_pid": os.getpid(),
+            "owner_began": _i_began(),
             "phase": "starting",
             "agents": {},
         }

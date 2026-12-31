@@ -14,9 +14,9 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 
-from services.atomic_io import atomic_write_json, quarantine_corrupt_file
+from services.atomic_io import atomic_write_json, exclusive_file_lock, quarantine_corrupt_file
 from services.youros_paths import youros_home
 
 logger = logging.getLogger(__name__)
@@ -49,40 +49,71 @@ def damage_notice(path: Union[str, Path]) -> Optional[dict]:
         return {"file": Path(path).name, "path": str(path), "kept_at": str(Path(path).parent), "found_at": None}
 
 
-def load_json(path: Union[str, Path], default: Any, *, keep_going: bool = False) -> Any:
+def _read(p: Path, default: Any, check: Optional[Callable[[Any], None]]) -> Any:
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(data, type(default)):
+        raise ValueError(f"expected {type(default).__name__}")
+    if check:
+        check(data)
+    return data
+
+
+def _set_aside(p: Path, default: Any, check: Optional[Callable[[Any], None]]) -> dict:
+    """Move a damaged file aside. Only one caller does it, however many notice.
+
+    The marker is saved before the file moves. A reader in between, or a crash,
+    then finds a damaged file or a marker, never something that looks new.
+    """
+    with exclusive_file_lock(p.with_name(f".{p.name}.damaged.lock")):
+        try:
+            _read(p, default, check)
+        except FileNotFoundError:
+            pass  # Someone else just moved it.
+        except ValueError as exc:
+            notice = {
+                "file": p.name,
+                "path": str(p),
+                "kept_at": str(p),
+                "found_at": datetime.now(timezone.utc).isoformat(),
+            }
+            atomic_write_json(_marker(p), notice)
+            notice["kept_at"] = str(quarantine_corrupt_file(p))
+            atomic_write_json(_marker(p), notice)
+            logger.error("Damaged file %s kept at %s: %s", p, notice["kept_at"], exc)
+    return damage_notice(p) or {"file": p.name, "path": str(p), "kept_at": str(p.parent), "found_at": None}
+
+
+def load_json(
+    path: Union[str, Path],
+    default: Any,
+    *,
+    keep_going: bool = False,
+    check: Optional[Callable[[Any], None]] = None,
+) -> Any:
     """Load JSON of the same type as ``default``.
 
     A missing file gives ``default``. A damaged one is moved aside, whole, and
     raises DamagedFileError now and on every later load until it is repaired.
+    ``check`` may raise ValueError to call the contents damaged.
 
     ``keep_going`` is for records that never start work. It gives ``default``
     after a damaged file so the app stays usable, and keeps the notice so the
     screen can say that something is missing.
     """
     p = Path(path)
-    notice = damage_notice(p)
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(data, type(default)):
-            raise ValueError(f"expected {type(default).__name__}")
+        data = _read(p, default, check)
     except FileNotFoundError:
+        notice = damage_notice(p)
         if notice and not keep_going:
             raise DamagedFileError(notice) from None
         return default
     except ValueError as exc:
-        kept = quarantine_corrupt_file(p)
-        notice = {
-            "file": p.name,
-            "path": str(p),
-            "kept_at": str(kept),
-            "found_at": datetime.now(timezone.utc).isoformat(),
-        }
-        atomic_write_json(_marker(p), notice)
-        logger.error("Damaged file %s kept at %s: %s", p, kept, exc)
+        notice = _set_aside(p, default, check)
         if keep_going:
             return default
         raise DamagedFileError(notice) from exc
-    if notice and not keep_going:
+    if not keep_going:
         _marker(p).unlink(missing_ok=True)  # Someone put a good copy back.
     return data
 
