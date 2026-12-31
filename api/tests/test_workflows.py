@@ -646,3 +646,151 @@ async def test_weekly_review_step_agents_all_resolve(client, tmp_workflows_file)
             wf = status_r.json()["workflow"]
             for step in wf["steps"]:
                 assert step["status"] == "done", f"{step['agent_name']} did not resolve"
+
+
+# ---------------------------------------------------------------------------
+# A failed step stops everything that needs it
+# ---------------------------------------------------------------------------
+
+
+def _graph(**parents):
+    return [
+        {"id": k, "agent_name": k, "prompt": "go", "depends_on": list(v)} for k, v in parents.items()
+    ]
+
+
+async def _run_graph(steps, *, fail=(), missing=(), rename=None, ended=None):
+    """Run steps with fake agents. Returns (started names, finished workflow)."""
+    from datetime import datetime, timezone
+    from services.workflows import create_workflow, run_workflow
+
+    started: list[str] = []
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        step = body.name
+        started.append(step)
+        body.name = (rename or {}).get(step, step)
+        if step in (ended or {}):
+            metadata[body.name] = {
+                "status": ended[step],
+                "spawned_at": datetime.now(timezone.utc).isoformat(),
+            }
+        elif step not in missing:
+            active[body.name] = MagicMock(wait=AsyncMock(), returncode=int(step in fail))
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        wf = await run_workflow(create_workflow("Graph", steps)["id"])
+    return started, wf
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "steps,expected_started,blocked",
+    [
+        (_graph(A="", B="A", C="B"), ["A"], {"B": "A", "C": "A"}),
+        # C must not start just because an unrelated branch keeps the run going.
+        (_graph(A="", B="A", C="B", X="", Y="X"), ["A", "X", "Y"], {"B": "A", "C": "A"}),
+        # One good parent is not enough.
+        (_graph(A="", X="", J="AX", K="J"), ["A", "X"], {"J": "A", "K": "A"}),
+    ],
+)
+async def test_failed_step_blocks_everything_that_needs_it(
+    tmp_workflows_file, steps, expected_started, blocked
+):
+    started, wf = await _run_graph(steps, fail={"A"})
+    assert started == expected_started
+    assert wf["status"] == "failed"
+    by_id = {s["id"]: s for s in wf["steps"]}
+    assert {k: by_id[k].get("blocked_by") for k in blocked} == blocked
+    assert all(by_id[k]["status"] == "skipped" for k in blocked)
+    assert all(by_id[k]["status"] == "done" for k in expected_started if k != "A")
+    assert {s["id"]: s["blocked_by"] for s in wf["run_history"][-1]["steps"] if s["blocked_by"]} == blocked
+
+
+@pytest.mark.asyncio
+async def test_step_with_no_agent_to_be_found_is_unknown_not_done_or_failed(tmp_workflows_file):
+    started, wf = await _run_graph(_graph(M="", N="M"), missing={"M"})
+    assert started == ["M"]
+    assert [s["status"] for s in wf["steps"]] == ["interrupted", "skipped"]
+    assert wf["status"] == "interrupted"
+    assert "could not confirm" in wf["steps"][0]["error"].lower()
+
+
+@pytest.mark.asyncio
+async def test_a_known_failure_outranks_an_unknown_result(tmp_workflows_file):
+    _, wf = await _run_graph(_graph(M="", A=""), missing={"M"}, fail={"A"})
+    assert wf["status"] == "failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,result", [("completed", "done"), ("failed", "failed"), ("cancelled", "failed")])
+async def test_step_that_ended_before_we_looked_uses_its_recorded_result(tmp_workflows_file, status, result):
+    _, wf = await _run_graph(_graph(M=""), ended={"M": status})
+    assert wf["status"] == result
+
+
+@pytest.mark.asyncio
+async def test_result_from_an_earlier_agent_with_the_same_name_does_not_count(tmp_workflows_file):
+    from services.workflows import create_workflow, run_workflow
+
+    old = {"M": {"status": "completed", "spawned_at": "2026-01-01T00:00:00+00:00"}}
+    with patch("routers.agents.spawn_agent", new=AsyncMock()), \
+         patch("routers.agents.active_agents", {}), \
+         patch("routers.agents.agent_metadata", old):
+        wf = await run_workflow(create_workflow("Old", _graph(M=""))["id"])
+    assert wf["status"] == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_step_is_followed_under_the_name_it_was_started_with(tmp_workflows_file):
+    _, wf = await _run_graph(_graph(A="", B="A"), fail={"A"}, rename={"A": "A-rx9z"})
+    assert [s["status"] for s in wf["steps"]] == ["failed", "skipped"]
+    assert "exited" in wf["steps"][0]["error"]
+
+
+BAD_GRAPHS = {
+    "empty": ([], []),
+    "duplicate": ([{"id": "A", "agent_name": "a", "prompt": ""}, {"id": "A", "agent_name": "b", "prompt": ""}], ["A"]),
+    "unknown": (_graph(A="", B="Z"), ["B", "Z"]),
+    "self": (_graph(A="A"), ["A"]),
+    "circular": (_graph(S="", U="V", V="U", W="V"), ["U", "V"]),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", BAD_GRAPHS)
+async def test_impossible_plans_are_refused_and_name_the_steps(client, tmp_workflows_file, kind):
+    steps, named = BAD_GRAPHS[kind]
+    async with client as c:
+        created = await c.post("/api/workflows", json={"name": "Bad", "steps": steps})
+        assert created.status_code == 422, created.text
+        assert all(name in created.json()["detail"] for name in named)
+        assert not tmp_workflows_file.exists()
+
+        good = (await c.post("/api/workflows", json={"name": "Good", "steps": _graph(A="")})).json()["workflow"]
+        before = tmp_workflows_file.read_bytes()
+        updated = await c.put(f"/api/workflows/{good['id']}", json={"name": "Bad", "steps": steps})
+        assert updated.status_code == 422
+        assert tmp_workflows_file.read_bytes() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", BAD_GRAPHS)
+async def test_impossible_plan_saved_earlier_is_refused_without_rewriting_it(client, tmp_workflows_file, kind):
+    steps, _ = BAD_GRAPHS[kind]
+    tmp_workflows_file.write_text(json.dumps({"old": {
+        "id": "old", "name": "Old", "steps": steps, "status": "pending",
+        "created_at": "2026-01-01T00:00:00+00:00", "completed_at": None,
+    }}))
+    before = tmp_workflows_file.read_bytes()
+    with patch("routers.agents.spawn_agent", new_callable=AsyncMock) as spawn:
+        async with client as c:
+            r = await c.post("/api/workflows/old/run")
+    assert r.status_code == 422, r.text
+    spawn.assert_not_awaited()
+    assert tmp_workflows_file.read_bytes() == before

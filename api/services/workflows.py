@@ -28,12 +28,14 @@ STEP_RUNNING = "running"
 STEP_DONE = "done"
 STEP_FAILED = "failed"
 STEP_SKIPPED = "skipped"
+STEP_INTERRUPTED = "interrupted"  # ran, but nobody can say how it ended
 
 # Valid workflow statuses
 WF_PENDING = "pending"
 WF_RUNNING = "running"
 WF_DONE = "done"
 WF_FAILED = "failed"
+WF_INTERRUPTED = "interrupted"
 
 
 # ---------------------------------------------------------------------------
@@ -84,6 +86,62 @@ async def _persist_workflow(workflow_id: str, wf: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Checking the steps
+# ---------------------------------------------------------------------------
+
+
+class WorkflowPlanError(ValueError):
+    """The steps can never all run. The message names the ones involved."""
+
+
+class _OutcomeUnknown(RuntimeError):
+    """A step's agent is gone and left no result."""
+
+
+def normalise_steps(steps: list[dict]) -> list[dict]:
+    """Fill in defaults and give every step an id."""
+    return [
+        {
+            "id": step.get("id") or f"step-{i + 1}",
+            "agent_name": step.get("agent_name", f"agent-{i + 1}"),
+            "prompt": step.get("prompt", ""),
+            "model": step.get("model", "sonnet"),
+            "budget": float(step.get("budget", 2.0)),
+            "depends_on": step.get("depends_on") or [],
+            "status": STEP_PENDING,
+        }
+        for i, step in enumerate(steps)
+    ]
+
+
+def check_steps(steps: list[dict]) -> None:
+    """Raise WorkflowPlanError unless every step could eventually run."""
+    if not steps:
+        raise WorkflowPlanError("This workflow has no steps.")
+    ids = [s["id"] for s in steps]
+    repeated = sorted({i for i in ids if ids.count(i) > 1})
+    if repeated:
+        raise WorkflowPlanError(f"More than one step is called {', '.join(repeated)}.")
+    waiting = {s["id"]: set(s.get("depends_on") or []) for s in steps}
+    for step_id, parents in waiting.items():
+        unknown = sorted(parents - waiting.keys())
+        if unknown:
+            raise WorkflowPlanError(
+                f"Step {step_id} waits for {', '.join(unknown)}, which is not in this workflow."
+            )
+    # Take away steps that could run until none are left. Then take away steps
+    # nothing else waits for, so only the loop itself is named.
+    while free := {i for i, parents in waiting.items() if not parents & waiting.keys()}:
+        for i in free:
+            del waiting[i]
+    while waiting and (ends := waiting.keys() - set().union(*waiting.values())):
+        for i in ends:
+            del waiting[i]
+    if waiting:
+        raise WorkflowPlanError(f"These steps wait for each other: {', '.join(sorted(waiting))}.")
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
@@ -103,19 +161,8 @@ def create_workflow(name: str, steps: list[dict]) -> dict:
     wf_id = str(uuid.uuid4())[:8]
     now = datetime.now(timezone.utc).isoformat()
 
-    # Assign IDs to steps that don't have one yet
-    normalised_steps = []
-    for i, step in enumerate(steps):
-        s = {
-            "id": step.get("id") or f"step-{i + 1}",
-            "agent_name": step.get("agent_name", f"agent-{i + 1}"),
-            "prompt": step.get("prompt", ""),
-            "model": step.get("model", "sonnet"),
-            "budget": float(step.get("budget", 2.0)),
-            "depends_on": step.get("depends_on") or [],
-            "status": STEP_PENDING,
-        }
-        normalised_steps.append(s)
+    normalised_steps = normalise_steps(steps)
+    check_steps(normalised_steps)
 
     workflow = {
         "id": wf_id,
@@ -224,12 +271,46 @@ def _cancel_step_agents(agent_names: list[str]) -> None:
         _save_agent_state()
 
 
+def _recorded_result(name: str, started_at: str) -> Optional[str]:
+    """How an agent that already ended finished, if this run started it."""
+    from routers.agents import agent_metadata
+
+    meta = agent_metadata.get(name) or {}
+    try:
+        ours = datetime.fromisoformat(str(meta.get("spawned_at"))) >= datetime.fromisoformat(started_at)
+    except (ValueError, TypeError):
+        return None
+    status = meta.get("status")
+    return status if ours and status in ("completed", "failed", "cancelled") else None
+
+
+async def _wait_for_agent(name: str, started_at: str) -> None:
+    """Return when the agent finished well. Raise if it failed or left no result."""
+    from routers.agents import active_agents
+
+    proc = active_agents.get(name)
+    if proc is not None:
+        await proc.wait()
+        if proc.returncode is not None:
+            if proc.returncode != 0:
+                raise RuntimeError(f"Agent exited with code {proc.returncode}")
+            return
+    # It ended before we looked. Trust only a result saved by this run.
+    result = _recorded_result(name, started_at)
+    if result is None:
+        raise _OutcomeUnknown("yourOS could not confirm this step finished. Check it before running again.")
+    if result != "completed":
+        raise RuntimeError(f"The agent ended as {result}.")
+
+
 async def run_workflow(workflow_id: str) -> dict:
     """Execute a workflow, running steps in dependency order.
 
     Steps with no unresolved deps run in parallel. Steps that depend on
-    earlier steps wait for them to finish. If any step fails, all remaining
-    pending steps are skipped and the workflow is marked failed.
+    earlier steps wait for them to finish. If a step fails, or nobody can say
+    how it ended, every step that needs it is skipped, directly or further
+    down. Unrelated steps carry on. The workflow is only done when every step
+    is done.
 
     Returns the updated workflow dict.
     """
@@ -237,6 +318,7 @@ async def run_workflow(workflow_id: str) -> dict:
     wf = data.get(workflow_id)
     if wf is None:
         raise ValueError(f"Workflow '{workflow_id}' not found")
+    check_steps(wf["steps"])
 
     # Generate a stable run ID upfront. This ID is stamped on every step
     # agent's metadata as ``workflow_run_id`` so the reconcile pass can find
@@ -248,6 +330,8 @@ async def run_workflow(workflow_id: str) -> dict:
         step["status"] = STEP_PENDING
         step.pop("started_at", None)
         step.pop("finished_at", None)
+        step.pop("error", None)
+        step.pop("blocked_by", None)
 
     wf["status"] = WF_RUNNING
     wf["completed_at"] = None
@@ -255,12 +339,10 @@ async def run_workflow(workflow_id: str) -> dict:
     await _persist_workflow(workflow_id, wf)
     asyncio.create_task(_wf_bus.publish("delta", {"id": workflow_id}))
 
-    # Build a map for quick lookup
-    step_map: dict[str, dict] = {s["id"]: s for s in wf["steps"]}
-
-    # Track which step IDs are done/failed
-    finished: set[str] = set()
-    failed: set[str] = set()
+    # Kept apart on purpose: a blocked step must never count as a finished one.
+    done: set[str] = set()
+    not_done: set[str] = set()  # failed or interrupted
+    blocked: dict[str, str] = {}  # step id -> the step that caused it
 
     # Track agent names spawned in this run so we can cancel leftovers.
     spawned_agent_names: list[str] = []
@@ -287,74 +369,64 @@ async def run_workflow(workflow_id: str) -> dict:
                 workflow_run_id=workflow_id,
                 source="api",
             )
-            spawned_agent_names.append(step["agent_name"])
             await spawn_agent(body)
-
-            # Poll the spawned process until it finishes. The subprocess
-            # runs to completion on its own; any failure surfaces as a
-            # non-zero exit code.
-            from routers.agents import active_agents
-            proc = active_agents.get(step["agent_name"])
-            if proc is not None:
-                await proc.wait()
-                exit_code = proc.returncode
-                if exit_code is not None and exit_code != 0:
-                    raise RuntimeError(f"Agent exited with code {exit_code}")
+            # Starting can add a suffix to the name, so follow the one it got.
+            spawned_agent_names.append(body.name)
+            await _wait_for_agent(body.name, step["started_at"])
 
             step["status"] = STEP_DONE
-            finished.add(step["id"])
+            done.add(step["id"])
+        except _OutcomeUnknown as exc:
+            # It may still be running, so do not label it as cancelled.
+            spawned_agent_names.remove(body.name)
+            step["status"] = STEP_INTERRUPTED
+            step["error"] = str(exc)
+            not_done.add(step["id"])
         except Exception as exc:
             step["status"] = STEP_FAILED
             step["error"] = str(exc)
-            failed.add(step["id"])
+            not_done.add(step["id"])
         finally:
             step["finished_at"] = datetime.now(timezone.utc).isoformat()
             await _persist_workflow(workflow_id, wf)
             asyncio.create_task(_wf_bus.publish("delta", {"id": workflow_id}))
 
-    # Iteratively run waves of steps whose dependencies are all satisfied
-    all_ids = set(step_map.keys())
     launched: set[str] = set()
+    while True:
+        # Pass a problem down to every step that needs it, however far away.
+        spreading = True
+        while spreading:
+            spreading = False
+            for s in wf["steps"]:
+                if s["id"] in launched or s["id"] in blocked:
+                    continue
+                cause = next((d for d in s.get("depends_on") or [] if d in not_done or d in blocked), None)
+                if cause is not None:
+                    blocked[s["id"]] = blocked.get(cause, cause)
+                    s["status"] = STEP_SKIPPED
+                    s["blocked_by"] = blocked[s["id"]]
+                    spreading = True
 
-    while launched | finished | failed != all_ids or (launched - finished - failed):
-        # Steps ready to run: pending, all deps done, not yet launched
         ready = [
             s for s in wf["steps"]
             if s["id"] not in launched
-            and s["id"] not in finished
-            and s["id"] not in failed
-            and all(dep in finished for dep in s.get("depends_on", []))
-            and not any(dep in failed for dep in s.get("depends_on", []))
+            and s["id"] not in blocked
+            and all(dep in done for dep in s.get("depends_on") or [])
         ]
-
-        # Steps that are blocked because a dep failed: skip them
-        blocked = [
-            s for s in wf["steps"]
-            if s["id"] not in launched
-            and s["id"] not in finished
-            and s["id"] not in failed
-            and s["id"] not in {r["id"] for r in ready}
-            and any(dep in failed for dep in s.get("depends_on", []))
-        ]
-        for s in blocked:
-            s["status"] = STEP_SKIPPED
-            finished.add(s["id"])  # treat skipped as done for dependency tracking
-
         if not ready:
-            # Nothing left to run
             break
 
         # Launch all ready steps in parallel
-        tasks = []
-        for s in ready:
-            launched.add(s["id"])
-            tasks.append(asyncio.create_task(_execute_step(s)))
+        launched.update(s["id"] for s in ready)
+        await asyncio.gather(*(_execute_step(s) for s in ready))
 
-        await asyncio.gather(*tasks, return_exceptions=True)
-
-    # Determine final workflow status
-    any_failed = bool(failed & {s["id"] for s in wf["steps"] if s["status"] == STEP_FAILED})
-    wf["status"] = WF_FAILED if any_failed else WF_DONE
+    statuses = {s["status"] for s in wf["steps"]}
+    if statuses == {STEP_DONE}:
+        wf["status"] = WF_DONE
+    elif STEP_INTERRUPTED in statuses and STEP_FAILED not in statuses:
+        wf["status"] = WF_INTERRUPTED
+    else:
+        wf["status"] = WF_FAILED
     completed_at = datetime.now(timezone.utc).isoformat()
     wf["completed_at"] = completed_at
     # Store the run ID on the workflow so external readers (e.g. the reconcile
@@ -380,6 +452,7 @@ async def run_workflow(workflow_id: str) -> dict:
                 "started_at": s.get("started_at"),
                 "finished_at": s.get("finished_at"),
                 "error": s.get("error"),
+                "blocked_by": s.get("blocked_by"),
             }
             for s in wf["steps"]
         ],

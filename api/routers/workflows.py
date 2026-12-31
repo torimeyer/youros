@@ -9,11 +9,14 @@ from pydantic import BaseModel
 from services import recent_deletes
 from services.automation_templates import BUILTIN_AUTOMATION_TEMPLATES
 from services.workflows import (
+    WorkflowPlanError,
+    check_steps,
     create_workflow,
     delete_workflow,
     get_workflow_runs,
     get_workflow_status,
     list_workflows,
+    normalise_steps,
     run_workflow,
 )
 
@@ -64,7 +67,10 @@ async def list_automation_templates() -> dict[str, Any]:
 async def create_new_workflow(body: WorkflowCreate) -> dict[str, Any]:
     """Save a new workflow definition."""
     steps = [s.model_dump() for s in body.steps]
-    wf = create_workflow(body.name, steps)
+    try:
+        wf = create_workflow(body.name, steps)
+    except WorkflowPlanError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"workflow": wf}
 
 
@@ -95,6 +101,11 @@ async def start_workflow(workflow_id: str) -> dict[str, Any]:
         else:
             workflow_id = materialised_id
             wf = get_workflow_status(workflow_id)
+
+    try:
+        check_steps(wf["steps"])
+    except WorkflowPlanError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # Track the background task so it is never garbage-collected mid-run.
     task = asyncio.create_task(run_workflow(workflow_id))
@@ -206,26 +217,13 @@ async def update_workflow(workflow_id: str, body: WorkflowCreate) -> dict[str, A
     if existing is None:
         raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
 
-    steps = [s.model_dump() for s in body.steps]
-    from services.workflows import (
-        STEP_PENDING,
-        WF_PENDING,
-    )
-    from datetime import datetime, timezone
-    import uuid
+    from services.workflows import WF_PENDING
 
-    normalised_steps = []
-    for i, step in enumerate(steps):
-        s = {
-            "id": step.get("id") or f"step-{i + 1}",
-            "agent_name": step.get("agent_name", f"agent-{i + 1}"),
-            "prompt": step.get("prompt", ""),
-            "model": step.get("model", "sonnet"),
-            "budget": float(step.get("budget", 2.0)),
-            "depends_on": step.get("depends_on") or [],
-            "status": STEP_PENDING,
-        }
-        normalised_steps.append(s)
+    normalised_steps = normalise_steps([s.model_dump() for s in body.steps])
+    try:
+        check_steps(normalised_steps)
+    except WorkflowPlanError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     data = _load()
     data[workflow_id] = {
