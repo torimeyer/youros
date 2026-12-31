@@ -48,24 +48,39 @@ if [ "$LAUNCHD_MANAGED" = "0" ]; then
     LATEST=$(git rev-parse origin/main 2>/dev/null || echo "$CURRENT")
 
     if [ "$CURRENT" != "$LATEST" ]; then
-        echo -e "${YELLOW}Update available. Updating...${NC}"
-        git pull --ff-only 2>/dev/null && {
-            # Reinstall backend deps if requirements changed
-            cd "$DIR/api"
-            source .venv/bin/activate
-            pip install -q --upgrade pip
-            pip install -q -r requirements.txt
-            deactivate 2>/dev/null || true
-            cd "$DIR"
+        if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+            echo -e "${YELLOW}Local edits detected; skipping auto-update to protect your saved changes.${NC}"
+        else
+            echo -e "${YELLOW}Update available. Updating...${NC}"
+            if git pull --ff-only 2>/dev/null; then
+                if (
+                    set -e
+                    # Reinstall backend deps if requirements changed
+                    cd "$DIR/api"
+                    source .venv/bin/activate
+                    pip install -q --upgrade pip
+                    pip install -q -r requirements.txt
+                    deactivate 2>/dev/null || true
 
-            # Rebuild frontend
-            cd "$DIR/app"
-            npm install --silent
-            npm run build
-            cd "$DIR"
-
-            echo -e "${GREEN}Updated to latest version.${NC}"
-        } || echo -e "${YELLOW}Could not auto-update. Continuing with current version.${NC}"
+                    # Rebuild frontend
+                    cd "$DIR/app"
+                    npm install --silent
+                    npm run build
+                ); then
+                    cd "$DIR"
+                    echo -e "${GREEN}Updated to latest version.${NC}"
+                else
+                    cd "$DIR"
+                    if git reset --merge "$CURRENT" 2>/dev/null; then
+                        echo -e "${YELLOW}Auto-update failed during install/build. Rolled back to previous version ($CURRENT).${NC}"
+                    else
+                        echo -e "${YELLOW}Auto-update failed during install/build and could not roll back automatically.${NC}"
+                    fi
+                fi
+            else
+                echo -e "${YELLOW}Could not auto-update. Continuing with current version ($CURRENT).${NC}"
+            fi
+        fi
     else
         echo -e "${GREEN}Already up to date.${NC}"
     fi

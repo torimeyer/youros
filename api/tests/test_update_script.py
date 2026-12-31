@@ -5,10 +5,14 @@ Verifies that update.sh contains version-comparison logic so users
 automatically get the latest ostk binary when running myos-update.
 """
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 UPDATE_SH = Path(__file__).parents[2] / "update.sh"
+START_SH = Path(__file__).parents[2] / "start.sh"
 
 
 def _script_text() -> str:
@@ -97,15 +101,15 @@ def test_update_sh_saves_backup_patch_on_conflict():
 
 
 def test_update_sh_cleans_up_conflict_state():
-    """Script must leave repo in clean state after a conflicted restore."""
+    """Script must leave repo clean after a conflicted restore without dropping the user's stash."""
     text = _script_text()
     # Must reset conflicted files to HEAD so the working tree is not wedged
     assert "git checkout HEAD -- ." in text, (
         "update.sh must run 'git checkout HEAD -- .' to clear conflicted files"
     )
-    # Must drop the stash entry that failed to apply
-    assert "git stash drop" in text, (
-        "update.sh must drop the stash entry after a conflicted pop so it cannot re-wedge later"
+    # Must NEVER drop the user's stash entry on conflict (protects saved edits)
+    assert "git stash drop" not in text, (
+        "update.sh must never run 'git stash drop' so saved edits are never lost"
     )
 
 
@@ -144,4 +148,174 @@ def test_ostk_toml_kernel_allows_240():
     target = (2, 4)
     assert upper > target, (
         f"ostk.toml kernel upper bound <{match.group(1)} must be > 2.4 to allow v2.4.0"
+    )
+
+
+def _git(cwd: Path, *args: str) -> str:
+    res = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+def _init_fake_update_repo(tmp_path: Path, *, install_v2_exit: int = 0, smoke_v2_exit: int | None = None, v2_edits_shared: bool = False):
+    """Create a real local git repo + bare remote with v1 and v2 commits."""
+    remote = tmp_path / "remote.git"
+    repo = tmp_path / "repo"
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    _git(tmp_path, "init", "--bare", str(remote))
+    _git(tmp_path, "clone", str(remote), str(repo))
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+
+    (repo / "api").mkdir()
+    (repo / "app").mkdir()
+    (repo / "scripts").mkdir()
+    shutil.copy2(UPDATE_SH, repo / "update.sh")
+    (repo / "update.sh").chmod(0o755)
+    (repo / "install.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (repo / "install.sh").chmod(0o755)
+    (repo / "notes.txt").write_text("original notes\n", encoding="utf-8")
+    (repo / "shared.txt").write_text("line 1\n", encoding="utf-8")
+
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "v1")
+    branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(repo, "push", "-u", "origin", branch)
+    v1_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Create v2 commit and push to remote
+    (repo / "install.sh").write_text(f"#!/usr/bin/env bash\nexit {install_v2_exit}\n", encoding="utf-8")
+    (repo / "install.sh").chmod(0o755)
+    if smoke_v2_exit is not None:
+        (repo / "scripts" / "e2e_smoke.sh").write_text(
+            f"#!/usr/bin/env bash\nexit {smoke_v2_exit}\n",
+            encoding="utf-8",
+        )
+        (repo / "scripts" / "e2e_smoke.sh").chmod(0o755)
+    if v2_edits_shared:
+        (repo / "shared.txt").write_text("remote v2 change\n", encoding="utf-8")
+    else:
+        (repo / "version.txt").write_text("v2\n", encoding="utf-8")
+
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "v2")
+    _git(repo, "push", "origin", branch)
+    v2_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Reset working clone back to v1 so update.sh sees an update available
+    _git(repo, "reset", "--hard", v1_sha)
+    # Keep latest update.sh from repo under test (not an older version)
+    shutil.copy2(UPDATE_SH, repo / "update.sh")
+    (repo / "update.sh").chmod(0o755)
+    _git(repo, "commit", "--amend", "--no-edit", "update.sh") if False else None
+    # Note: update.sh is identical in v1 and v2 already since we copied it before v1.
+
+    # Minimal PATH with git/bash/standard tools but without ostk/gemini
+    env = os.environ.copy()
+    env["HOME"] = str(home_dir)
+    env["YOUROS_HOME"] = str(home_dir / ".youros")
+    env["PATH"] = "/usr/bin:/bin"
+    return repo, home_dir, v1_sha, v2_sha, env
+
+
+def test_update_sh_failed_install_rolls_back_and_preserves_saved_edits(tmp_path):
+    """Failed install.sh rolls back HEAD to v1, says so, and restores saved edits."""
+    repo, _home_dir, v1_sha, _v2_sha, env = _init_fake_update_repo(tmp_path, install_v2_exit=1)
+    (repo / "notes.txt").write_text("my precious local edit\n", encoding="utf-8")
+    (repo / "my_draft.txt").write_text("untracked saved work\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        ["bash", str(repo / "update.sh")],
+        cwd=str(repo),
+        env=env,
+        input="yy\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    combined = (proc.stdout + "\n" + proc.stderr).lower()
+    assert proc.returncode != 0, f"Expected failure exit code, got 0:\n{proc.stdout}\n{proc.stderr}"
+    assert _git(repo, "rev-parse", "HEAD") == v1_sha, (
+        f"Expected HEAD rolled back to {v1_sha}, got {_git(repo, 'rev-parse', 'HEAD')}"
+    )
+    assert "rolled back" in combined or "rolling back" in combined, (
+        f"Expected clear rollback message in output:\n{proc.stdout}\n{proc.stderr}"
+    )
+    assert (repo / "notes.txt").read_text(encoding="utf-8") == "my precious local edit\n"
+    assert (repo / "my_draft.txt").read_text(encoding="utf-8") == "untracked saved work\n"
+
+
+def test_update_sh_failed_smoke_test_rolls_back_and_preserves_saved_edits(tmp_path):
+    """Failed smoke test rolls back HEAD to v1, says so, and restores saved edits."""
+    repo, _home_dir, v1_sha, _v2_sha, env = _init_fake_update_repo(
+        tmp_path, install_v2_exit=0, smoke_v2_exit=1
+    )
+    env["RELEASE_MODE"] = "1"
+    (repo / "notes.txt").write_text("saved before smoke test\n", encoding="utf-8")
+    (repo / "my_draft.txt").write_text("untracked draft\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        ["bash", str(repo / "update.sh")],
+        cwd=str(repo),
+        env=env,
+        input="yy\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    combined = (proc.stdout + "\n" + proc.stderr).lower()
+    assert proc.returncode != 0
+    assert _git(repo, "rev-parse", "HEAD") == v1_sha
+    assert "rolled back" in combined
+    assert (repo / "notes.txt").read_text(encoding="utf-8") == "saved before smoke test\n"
+    assert (repo / "my_draft.txt").read_text(encoding="utf-8") == "untracked draft\n"
+
+
+def test_update_sh_conflicted_stash_restore_never_drops_stash(tmp_path):
+    """When stash pop conflicts on tracked files, the stash must be kept intact (never dropped)."""
+    repo, home_dir, _v1_sha, v2_sha, env = _init_fake_update_repo(
+        tmp_path, install_v2_exit=0, v2_edits_shared=True
+    )
+    (repo / "shared.txt").write_text("my conflicting saved edit\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        ["bash", str(repo / "update.sh")],
+        cwd=str(repo),
+        env=env,
+        input="yy\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Unexpected failure:\n{proc.stdout}\n{proc.stderr}"
+    assert _git(repo, "rev-parse", "HEAD") == v2_sha
+    stash_list = _git(repo, "stash", "list")
+    assert stash_list != "", "Conflicted stash must be kept intact, never dropped"
+    stash_diff = _git(repo, "stash", "show", "-p", "stash@{0}")
+    assert "my conflicting saved edit" in stash_diff
+    backups = list(home_dir.glob("youros-stash-backup-*.patch"))
+    assert len(backups) >= 1, "Expected backup patch file in HOME"
+    # Working tree must be clean (not wedged with conflict markers)
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_start_sh_auto_update_rolls_back_on_build_failure_and_protects_edits():
+    """start.sh must roll back HEAD if auto-update build/deps fail and never drop local edits."""
+    text = START_SH.read_text(encoding="utf-8")
+    # Must check for local edits before pulling or never clobber dirty tree
+    assert "git status --porcelain" in text, (
+        "start.sh must check for local edits before auto-updating"
+    )
+    # Must roll back to $CURRENT when update fails after git pull
+    assert 'git reset' in text and 'CURRENT' in text, (
+        "start.sh must roll back to $CURRENT if auto-update steps fail after git pull"
+    )
+    assert "Rolled back" in text or "rolled back" in text, (
+        "start.sh must explicitly tell the user when a failed update was rolled back"
     )

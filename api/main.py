@@ -201,6 +201,7 @@ install_ticket_log_redaction()
 _STARTUP_TASKS: set = set()
 _standby_override: bool | None = None
 _autonomous_background_started: bool = False
+_background_work_lock_fd: int | None = None
 _atlassian_sync_task: asyncio.Task | None = None
 _portfolio_scheduler_task: asyncio.Task | None = None
 _remote_listener_server = None
@@ -252,7 +253,9 @@ def _reset_lifespan_runtime_state(target_app: FastAPI) -> None:
     _remote_listener_task = None
     _remote_listener_running = False
     _remote_listener_error = None
+    _release_background_work_lock()
     target_app.state.autonomous_background_started = False
+    target_app.state.background_work_lock_held = False
     target_app.state.standby = is_standby_mode()
 
 
@@ -385,69 +388,177 @@ async def _stop_remote_listener() -> None:
             pass
 
 
+def _background_work_lock_enabled() -> bool:
+    """Enforce single-engine background-work lock outside pytest runs."""
+    return not _running_under_pytest()
+
+
+def _background_work_lock_path() -> Path:
+    return youros_home() / "background_work.lock"
+
+
+def _release_background_work_lock() -> None:
+    """Release the exclusive background-work flock if held by this process."""
+    global _background_work_lock_fd
+    fd = _background_work_lock_fd
+    _background_work_lock_fd = None
+    if fd is None:
+        return
+    try:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        _os.close(fd)
+    except OSError:
+        pass
+
+
+def _try_acquire_background_work_lock_once() -> bool:
+    """Attempt a single non-blocking exclusive flock on background_work.lock."""
+    global _background_work_lock_fd
+    if _background_work_lock_fd is not None:
+        return True
+    if not _background_work_lock_enabled():
+        return True
+    try:
+        import errno as _errno
+        import fcntl
+    except ImportError:
+        return True
+
+    lock_path = _background_work_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = _os.open(str(lock_path), _os.O_CREAT | _os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        _os.close(fd)
+        if exc.errno in (_errno.EAGAIN, _errno.EACCES, _errno.EWOULDBLOCK):
+            return False
+        raise
+    try:
+        _os.ftruncate(fd, 0)
+        _os.lseek(fd, 0, _os.SEEK_SET)
+        _os.write(fd, f"{_os.getpid()}\n".encode("ascii"))
+    except OSError:
+        pass
+    _background_work_lock_fd = fd
+    return True
+
+
+async def _acquire_background_work_lock() -> bool:
+    """Acquire exclusive ownership for autonomous background loops.
+
+    Retries briefly when another engine is shutting down during a zero-downtime
+    handover (controlled by YOUROS_BG_LOCK_WAIT_SECONDS, default 2.0s).
+    """
+    if _try_acquire_background_work_lock_once():
+        return True
+
+    try:
+        wait_s = max(0.0, float(_os.environ.get("YOUROS_BG_LOCK_WAIT_SECONDS", "2.0")))
+    except ValueError:
+        wait_s = 2.0
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait_s
+    while loop.time() < deadline:
+        await asyncio.sleep(0.05)
+        if _try_acquire_background_work_lock_once():
+            return True
+
+    lock_path = _background_work_lock_path()
+    holder = ""
+    try:
+        holder = lock_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    _logging.getLogger("youros.startup").warning(
+        "Background work lock %s is held by another engine%s; skipping autonomous background loops.",
+        lock_path,
+        f" (pid {holder})" if holder else "",
+    )
+    return False
+
+
+async def _run_autonomous_background_loops() -> None:
+    """Schedule all autonomous startup sweeps and background loops."""
+    await prune_stale_agent_state()
+    # →2985: the stale-agent recovery sweep used to run at routers.agents
+    # import time, blocking cold start on git subprocesses. It now runs in
+    # a worker thread scheduled here.
+    await agents.schedule_startup_recovery()
+    await fix_audit_watermark()
+    await schedule_upgrade_check()
+    await schedule_label_backfill()
+    await schedule_settings_sync_pull()
+    await schedule_overdue_task_check()
+    # →1806: prewarm_cli now forks off-thread via subprocess.run + asyncio.to_thread
+    # so the event loop stays responsive during startup. Both prewarmed.
+    await prewarm_claude_cli()
+    await prewarm_gemini_cli()
+    await pregenerate_briefing()
+    await prewarm_savings()
+    await schedule_session_task_reaper()
+    await schedule_ghost_spawn_reaper()
+    await schedule_liveness_supervisor()
+    await backfill_chat_ack_bots()
+    await backfill_stuck_in_progress_tasks()
+    await sweep_stale_backend_sessions()
+    await schedule_agent_reconciliation()
+    await schedule_agents_snapshotter()
+    await agents.schedule_spawn_lock_sweep()
+    await agents.schedule_build_queue_startup_drain()
+    await schedule_worktree_reaper()
+    await schedule_recurring_task_spawner()
+    await schedule_merge_debt_watcher()
+    await schedule_spec_commit_scanner()
+    await agent_reviews_router.start_review_gate_background()
+    from services.provider_detection import warm_provider_cache
+    _keep(asyncio.create_task(warm_provider_cache()))
+    # Data-only seed loader (spec S009 Track 0.3): apply any starter
+    # content a downstream distribution dropped into ~/.myos/seeds/.
+    # Runs off the event loop and is fail-open, so a bad seed can only
+    # be logged and skipped, never break startup.
+    from services.seed_loader import apply_seeds
+    _keep(asyncio.create_task(asyncio.to_thread(apply_seeds)))
+    from services.ostk import start_clock_refresher
+    _keep(await start_clock_refresher())
+    from services.reminders import start_reminder_scheduler
+    _keep(await start_reminder_scheduler())
+    from services.briefing import start_briefing_scheduler
+    _keep(await start_briefing_scheduler())
+    await _start_optional_enterprise_schedulers(_keep)
+
+
 async def _start_autonomous_background_work(target_app: FastAPI) -> bool:
     """Start all autonomous startup sweeps and background loops (idempotent).
 
     Skipped during warm-standby boot (YOUROS_STANDBY=1) so the temporary backup
     backend does not race primary :8000 on disk state, session folders, or
-    queued builds. Called either at normal startup or on promotion via
-    POST /api/internal/promote-standby.
+    queued builds. Also guarded by an exclusive flock (disabled under pytest)
+    so at most one engine runs background work at a time. Called either at
+    normal startup or on promotion via POST /api/internal/promote-standby.
     """
     global _autonomous_background_started
     if _autonomous_background_started:
         return False
+    if not await _acquire_background_work_lock():
+        target_app.state.autonomous_background_started = False
+        target_app.state.background_work_lock_held = False
+        return False
     _autonomous_background_started = True
     target_app.state.autonomous_background_started = True
+    target_app.state.background_work_lock_held = _background_work_lock_fd is not None
     try:
-        await prune_stale_agent_state()
-        # →2985: the stale-agent recovery sweep used to run at routers.agents
-        # import time, blocking cold start on git subprocesses. It now runs in
-        # a worker thread scheduled here.
-        await agents.schedule_startup_recovery()
-        await fix_audit_watermark()
-        await schedule_upgrade_check()
-        await schedule_label_backfill()
-        await schedule_settings_sync_pull()
-        await schedule_overdue_task_check()
-        # →1806: prewarm_cli now forks off-thread via subprocess.run + asyncio.to_thread
-        # so the event loop stays responsive during startup. Both prewarmed.
-        await prewarm_claude_cli()
-        await prewarm_gemini_cli()
-        await pregenerate_briefing()
-        await prewarm_savings()
-        await schedule_session_task_reaper()
-        await schedule_ghost_spawn_reaper()
-        await schedule_liveness_supervisor()
-        await backfill_chat_ack_bots()
-        await backfill_stuck_in_progress_tasks()
-        await sweep_stale_backend_sessions()
-        await schedule_agent_reconciliation()
-        await schedule_agents_snapshotter()
-        await agents.schedule_spawn_lock_sweep()
-        await agents.schedule_build_queue_startup_drain()
-        await schedule_worktree_reaper()
-        await schedule_recurring_task_spawner()
-        await schedule_merge_debt_watcher()
-        await schedule_spec_commit_scanner()
-        await agent_reviews_router.start_review_gate_background()
-        from services.provider_detection import warm_provider_cache
-        _keep(asyncio.create_task(warm_provider_cache()))
-        # Data-only seed loader (spec S009 Track 0.3): apply any starter
-        # content a downstream distribution dropped into ~/.myos/seeds/.
-        # Runs off the event loop and is fail-open, so a bad seed can only
-        # be logged and skipped, never break startup.
-        from services.seed_loader import apply_seeds
-        _keep(asyncio.create_task(asyncio.to_thread(apply_seeds)))
-        from services.ostk import start_clock_refresher
-        _keep(await start_clock_refresher())
-        from services.reminders import start_reminder_scheduler
-        _keep(await start_reminder_scheduler())
-        from services.briefing import start_briefing_scheduler
-        _keep(await start_briefing_scheduler())
-        await _start_optional_enterprise_schedulers(_keep)
+        await _run_autonomous_background_loops()
     except Exception:
         _autonomous_background_started = False
         target_app.state.autonomous_background_started = False
+        target_app.state.background_work_lock_held = False
+        _release_background_work_lock()
         raise
     return True
 
@@ -487,8 +598,8 @@ async def lifespan(app: FastAPI):
             "Standby mode active (YOUROS_STANDBY=1): skipped autonomous startup sweeps and background loops until promoted."
         )
     else:
-        await _start_autonomous_background_work(app)
-        if not _running_under_pytest():
+        bg_started = await _start_autonomous_background_work(app)
+        if bg_started and not _running_under_pytest():
             try:
                 from services.mac_power_assertion import start_mac_power_assertion_monitor
                 power_controller = start_mac_power_assertion_monitor()
@@ -1400,10 +1511,9 @@ async def backfill_stuck_in_progress_tasks():
                         pass
 
             # Also scan the rotated file for tasks not present in the active
-            # file. A stuck in_progress entry there would be invisible to
-            # update_task_status (which only edits issues.jsonl). Fix by
-            # writing an open override to issues.jsonl so the CLI's
-            # last-occurrence-wins read across both files resolves to open.
+            # file. Route through svc.update_task_status so the shared locked
+            # task mutation path updates the rotated entry and anchors an open
+            # override in issues.jsonl atomically.
             rotated_path = needles_dir / "issues.jsonl.1"
             if not rotated_path.exists():
                 return
@@ -1430,13 +1540,8 @@ async def backfill_stuck_in_progress_tasks():
                     and nid not in live_ids
                     and nid not in ids_in_active
                 ):
-                    override = dict(entry)
-                    override["status"] = "open"
-                    override.pop("closed_at", None)
-                    override.pop("closed_reason", None)
                     try:
-                        with open(issues_path, "a", encoding="utf-8") as fh:
-                            fh.write(json.dumps(override, ensure_ascii=False) + "\n")
+                        await svc.update_task_status(nid, "open")
                     except Exception:
                         pass
         except Exception:
@@ -1694,8 +1799,13 @@ async def promote_standby(request: Request):
     _require_strict_internal_loopback(request)
     if not is_standby_mode():
         return {"status": "already_active", "standby": False}
+    started = await _start_autonomous_background_work(app)
+    if not started and not _autonomous_background_started:
+        raise HTTPException(
+            status_code=409,
+            detail="Another engine still holds the background work lock; standby was not promoted.",
+        )
     _clear_standby_mode(app)
-    await _start_autonomous_background_work(app)
     await _start_remote_listener(app)
     return {"status": "promoted", "standby": False}
 

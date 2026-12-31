@@ -119,44 +119,75 @@ restore_stash_safely() {
     fi
 
     # The pop conflicted (for example, the update changed or added a file that
-    # overlaps with your stashed changes or untracked files). Save a patch first
-    # and check whether the stash holds untracked files in stash@{0}^3.
+    # overlaps with your stashed changes or untracked files). Save a patch first,
+    # clear the conflicted working tree, and ALWAYS keep the stash intact so
+    # saved edits are never dropped.
     local BACKUP UNTRACKED_IN_STASH
     BACKUP="$HOME/youros-stash-backup-$(date +%Y-%m-%d_%H:%M:%S).patch"
     git stash show -p --include-untracked 'stash@{0}' > "$BACKUP" 2>/dev/null || git stash show -p 'stash@{0}' > "$BACKUP" 2>/dev/null || true
     UNTRACKED_IN_STASH=$(git ls-tree -r --name-only 'stash@{0}^3' 2>/dev/null || true)
+    git reset --mixed HEAD >/dev/null 2>&1 || true
     git checkout HEAD -- . 2>/dev/null || true
 
+    echo -e "${YELLOW}Your tucked-away changes could not be restored cleanly${NC}"
+    echo "because some of them overlap with files the update changed or added."
+    echo ""
+    echo "Your stash was kept intact (not dropped) so none of your saved edits were lost."
     if [ -n "$UNTRACKED_IN_STASH" ]; then
-        # Never drop a stash that holds untracked files, because a plain patch
-        # backup does not safely restore binary or new untracked files.
-        echo -e "${YELLOW}Your tucked-away changes could not be restored cleanly${NC}"
-        echo "because some of them overlap with files the update changed or added."
-        echo ""
-        echo "Your stash contains untracked files, so it was kept intact (not dropped):"
+        echo "Untracked files in your stash:"
         echo "$UNTRACKED_IN_STASH" | sed 's/^/  /'
         echo ""
-        echo "A patch copy was also saved to:"
-        echo "  $BACKUP"
-        echo ""
-        echo "To inspect or recover your files:"
-        echo "  git stash list"
-        echo "  git stash show --include-untracked"
+    fi
+    echo "A patch copy was also saved to:"
+    echo "  $BACKUP"
+    echo ""
+    echo "To inspect or recover your files:"
+    echo "  git stash list"
+    echo "  git stash show -p --include-untracked"
+    if [ -n "$UNTRACKED_IN_STASH" ]; then
         echo "  git checkout 'stash@{0}^3' -- <file>"
-        echo "  git stash apply"
-    else
-        CURRENT_STASH_SHA="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
-        if [ "$CURRENT_STASH_SHA" = "$STASH_SHA" ]; then
-            git stash drop 'stash@{0}' 2>/dev/null || true
+    fi
+    echo "  git stash apply"
+}
+
+rollback_failed_update() {
+    local REASON="$1"
+    local REINSTALL="${2:-1}"
+    local ROLLBACK_OK=1
+
+    echo -e "${RED}${REASON}.${NC}"
+    if [ -n "$LOCAL_BEFORE" ] && [ "$(git rev-parse HEAD 2>/dev/null || true)" != "$LOCAL_BEFORE" ]; then
+        echo -e "${YELLOW}Rolling back to previous version ($LOCAL_BEFORE)...${NC}"
+        if git reset --hard "$LOCAL_BEFORE" 2>&1; then
+            if [ "$REINSTALL" -eq 1 ]; then
+                echo "Reinstalling previous version..."
+                if ! bash "$SCRIPT_DIR/install.sh"; then
+                    echo -e "${YELLOW}Warning: reinstalling the previous version reported an error.${NC}"
+                    ROLLBACK_OK=0
+                fi
+            fi
+            # Restart launchd agents so they pick up the rolled-back code (skip isolated profiles).
+            if [ "$(uname)" = "Darwin" ] && [ -z "${YOUROS_HOME:-}" ]; then
+                _uid=$(id -u)
+                for label in com.youros.backend com.youros.watchdog; do
+                    launchctl kickstart -k "gui/${_uid}/${label}" 2>/dev/null || true
+                done
+            fi
+        else
+            echo -e "${RED}Rollback to $LOCAL_BEFORE failed. Run 'git status' to inspect your repo.${NC}"
+            ROLLBACK_OK=0
         fi
-        echo -e "${YELLOW}Your tucked-away changes could not be restored cleanly${NC}"
-        echo "because some of them overlap with files the update changed or removed."
+    fi
+
+    if [ "$STASHED" -eq 1 ]; then
         echo ""
-        echo "The update is complete and the repo is back to a clean state."
-        echo ""
-        echo "Your original changes were saved to:"
-        echo "  $BACKUP"
-        echo "Inspect that file to recover any work you want to keep."
+        restore_stash_safely
+    fi
+
+    if [ "$ROLLBACK_OK" -eq 1 ]; then
+        echo -e "${RED}Update failed and was rolled back to $LOCAL_BEFORE. Your data is safe in ~/.youros/.${NC}"
+    else
+        echo -e "${RED}Update failed and rollback needs attention. Your data is safe in ~/.youros/.${NC}"
     fi
 }
 
@@ -179,7 +210,8 @@ if [ "$NEED_PULL" -eq 1 ]; then
         echo -e "${RED}Could not pull cleanly.${NC}"
         echo "See the project README for what to do next."
         if [ "$STASHED" -eq 1 ]; then
-            echo "Your unsaved changes are safe. Get them back with: git stash pop"
+            echo ""
+            restore_stash_safely
         fi
         exit 1
     fi
@@ -326,10 +358,7 @@ echo ""
 if bash "$SCRIPT_DIR/install.sh"; then
     echo -e "${GREEN}Install step complete.${NC}"
 else
-    echo -e "${RED}The installer reported an error. Your data is still safe in ~/.youros/.${NC}"
-    if [ "$STASHED" -eq 1 ]; then
-        echo "Your unsaved changes are still in the stash. Get them back with: git stash pop"
-    fi
+    rollback_failed_update "The installer reported an error" 1
     exit 1
 fi
 
@@ -341,20 +370,7 @@ if [ "${RELEASE_MODE:-0}" = "1" ] && [ -x "$SCRIPT_DIR/scripts/e2e_smoke.sh" ]; 
     if RELEASE_MODE=1 bash "$SCRIPT_DIR/scripts/e2e_smoke.sh"; then
         echo -e "${GREEN}Smoke test passed.${NC}"
     else
-        echo -e "${RED}Smoke test failed. Rolling back to $LOCAL_BEFORE...${NC}"
-        if [ -n "$LOCAL_BEFORE" ]; then
-            git reset --hard "$LOCAL_BEFORE" 2>/dev/null || true
-            echo "Reinstalling previous version..."
-            bash "$SCRIPT_DIR/install.sh" 2>/dev/null || true
-            # Restart launchd agents so they pick up the rolled-back code.
-            if [ "$(uname)" = "Darwin" ]; then
-                _uid=$(id -u)
-                for label in com.youros.backend com.youros.watchdog; do
-                    launchctl kickstart -k "gui/${_uid}/${label}" 2>/dev/null || true
-                done
-            fi
-        fi
-        echo -e "${RED}Update rolled back. Run 'youros' to start the previous version.${NC}"
+        rollback_failed_update "Smoke test failed" 1
         exit 1
     fi
 fi

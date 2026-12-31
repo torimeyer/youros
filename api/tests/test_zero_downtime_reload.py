@@ -1214,3 +1214,86 @@ def test_restart_backend_refuses_when_worktree_agents_running_unless_forced(tmp_
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_background_work_lock_disabled_under_pytest_by_default(tmp_path, monkeypatch):
+    """Under pytest, the exclusive background-work lock stays disabled by default."""
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    assert main_module._background_work_lock_enabled() is False
+
+
+@pytest.mark.asyncio
+async def test_background_work_lock_prevents_second_engine_from_starting_loops(tmp_path, monkeypatch):
+    """Only one engine may acquire the exclusive background-work lock and start loops."""
+    import fcntl
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    monkeypatch.setenv("YOUROS_BG_LOCK_WAIT_SECONDS", "0")
+    monkeypatch.setattr(main_module, "_background_work_lock_enabled", lambda: True)
+
+    prune_mock = AsyncMock()
+    monkeypatch.setattr(main_module, "prune_stale_agent_state", prune_mock)
+    main_module._reset_lifespan_runtime_state(app)
+
+    lock_path = tmp_path / "background_work.lock"
+    holder_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(holder_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        started = await main_module._start_autonomous_background_work(app)
+        assert started is False
+        assert getattr(app.state, "autonomous_background_started", False) is False
+        prune_mock.assert_not_awaited()
+    finally:
+        fcntl.flock(holder_fd, fcntl.LOCK_UN)
+        os.close(holder_fd)
+        main_module._reset_lifespan_runtime_state(app)
+
+
+@pytest.mark.asyncio
+async def test_promote_standby_respects_background_work_lock_handover(tmp_path, monkeypatch):
+    """Standby promotion refuses (409) while another engine holds the lock, then succeeds once released."""
+    import fcntl
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    monkeypatch.setenv("YOUROS_STANDBY", "1")
+    monkeypatch.setenv("YOUROS_BG_LOCK_WAIT_SECONDS", "0")
+    monkeypatch.setattr(main_module, "_background_work_lock_enabled", lambda: True)
+    monkeypatch.setattr(main_module, "notify_chat_clients_on_shutdown", AsyncMock())
+    monkeypatch.setattr("services.nonblocking_logging.install_nonblocking_logging", lambda: None)
+    monkeypatch.setattr("services.nonblocking_logging.shutdown_nonblocking_logging", lambda: None)
+
+    lock_path = tmp_path / "background_work.lock"
+    holder_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(holder_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    try:
+        async with main_module.lifespan(app):
+            assert main_module.is_standby_mode() is True
+            transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 54321))
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as c:
+                r_blocked = await c.post("/api/internal/promote-standby")
+                assert r_blocked.status_code == 409
+                assert main_module.is_standby_mode() is True
+
+                # Release the primary engine's lock -> handover promotion now succeeds
+                fcntl.flock(holder_fd, fcntl.LOCK_UN)
+                os.close(holder_fd)
+                holder_fd = -1
+
+                # Mock heavy startup sweeps so promotion completes cleanly in unit test
+                monkeypatch.setattr(main_module, "_run_autonomous_background_loops", AsyncMock())
+                r_ok = await c.post("/api/internal/promote-standby")
+                assert r_ok.status_code == 200
+                assert r_ok.json() == {"status": "promoted", "standby": False}
+                assert main_module.is_standby_mode() is False
+                assert main_module._background_work_lock_fd is not None
+    finally:
+        if holder_fd >= 0:
+            try:
+                fcntl.flock(holder_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(holder_fd)
+        # Verify shutdown released the lock cleanly
+        assert main_module._background_work_lock_fd is None

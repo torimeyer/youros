@@ -168,13 +168,27 @@ sync_worker_state() {
 
 promote_standby() {
     local target_port="$1"
-    local http_code
-    http_code="$(curl --connect-timeout 3 -m 10 -sSk -o /dev/null -w '%{http_code}' -X POST "${SCHEME}://127.0.0.1:${target_port}/api/internal/promote-standby" 2>/dev/null || true)"
-    if [ "$http_code" = "200" ]; then
-        echo "Promoted standby on port ${target_port} to active (background loops started, spawns unlocked)." >&2
-        return 0
+    local http_code=""
+    local attempt=1
+    local max_attempts=4
+    while [ "$attempt" -le "$max_attempts" ]; do
+        http_code="$(curl --connect-timeout 3 -m 10 -sSk -o /dev/null -w '%{http_code}' -X POST "${SCHEME}://127.0.0.1:${target_port}/api/internal/promote-standby" 2>/dev/null || true)"
+        if [ "$http_code" = "200" ]; then
+            echo "Promoted standby on port ${target_port} to active (background loops started, spawns unlocked)." >&2
+            return 0
+        fi
+        if [ "$http_code" = "409" ] && [ "$attempt" -lt "$max_attempts" ]; then
+            sleep 0.5
+            attempt=$((attempt + 1))
+            continue
+        fi
+        break
+    done
+    if [ "$http_code" = "409" ]; then
+        echo "WARNING: promote-standby on port ${target_port} deferred (HTTP 409): another engine still holds the background-work lock." >&2
+    else
+        echo "WARNING: promote-standby on port ${target_port} returned HTTP ${http_code:-000}." >&2
     fi
-    echo "WARNING: promote-standby on port ${target_port} returned HTTP ${http_code:-000}." >&2
     return 1
 }
 
