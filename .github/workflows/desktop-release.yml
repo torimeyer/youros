@@ -544,14 +544,23 @@ jobs:
 
           if [ ! -x /usr/bin/youros-desktop ]; then
             echo "Expected installed desktop binary at /usr/bin/youros-desktop" >&2
+            ls -la /usr/bin/*youros* 2>&1 || true
             exit 1
           fi
 
-          PKACTION_OUT="$(pkaction --action-id com.youros.desktop.owner-approval --verbose)"
-          echo "${PKACTION_OUT}"
-          printf '%s\n' "${PKACTION_OUT}" | grep -E 'implicit active:[[:space:]]+auth_self$' >/dev/null
-          printf '%s\n' "${PKACTION_OUT}" | grep -E 'implicit inactive:[[:space:]]+no$' >/dev/null
-          printf '%s\n' "${PKACTION_OUT}" | grep -E 'implicit any:[[:space:]]+no$' >/dev/null
+          ls -la /usr/share/polkit-1/actions/com.youros.desktop.policy
+          sudo systemctl restart polkit 2>/dev/null || true
+          sleep 1
+          PKACTION_FILE="${RUNNER_TEMP}/pkaction.txt"
+          if ! pkaction --action-id com.youros.desktop.owner-approval --verbose > "${PKACTION_FILE}" 2>&1; then
+            echo "pkaction failed:" >&2
+            cat "${PKACTION_FILE}" >&2
+            exit 1
+          fi
+          cat "${PKACTION_FILE}"
+          grep -E 'implicit active:[[:space:]]+auth_self$' "${PKACTION_FILE}" >/dev/null
+          grep -E 'implicit inactive:[[:space:]]+no$' "${PKACTION_FILE}" >/dev/null
+          grep -E 'implicit any:[[:space:]]+no$' "${PKACTION_FILE}" >/dev/null
           echo "Verified Polkit registered com.youros.desktop.owner-approval with auth_self / no / no."
 
           SMOKE_OUT="${RUNNER_TEMP}/ubuntu-gui-smoke"
