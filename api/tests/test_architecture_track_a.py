@@ -952,7 +952,7 @@ class TestRuntimeFixes:
 
         req_txt = (api_root / "requirements.txt").read_text()
         pyproject_txt = (api_root / "pyproject.toml").read_text()
-        assert "google-generativeai" in req_txt
+        assert "google-genai" in req_txt
         for pkg in ("PyYAML>=6.0", "cryptography>=42.0.0", "certifi>=2024.0.0"):
             assert pkg in req_txt
             assert pkg in pyproject_txt

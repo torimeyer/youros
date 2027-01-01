@@ -286,9 +286,16 @@ def _claude_result(stdout=b"answer"):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("on_windows, prompt, by_stdin", [
-    (True, "hi", True), (True, LONG, True), (False, "hi", False), (False, LONG, True),
-])
+@pytest.mark.parametrize(
+    "on_windows, prompt, by_stdin",
+    [
+        (True, "hi", True),
+        (True, LONG, True),
+        (False, "hi", False),
+        (False, LONG, True),
+    ],
+    ids=["win-short", "win-long", "posix-short", "posix-long"],
+)
 async def test_claude_complete_prompt_route(monkeypatch, on_windows, prompt, by_stdin):
     monkeypatch.setattr(cli_paths, "_is_windows", lambda: on_windows)
     monkeypatch.setattr(ccp, "_find_claude_binary", lambda: "/bin/claude")
@@ -306,7 +313,11 @@ async def test_claude_complete_prompt_route(monkeypatch, on_windows, prompt, by_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("prompt, by_stdin", [("hi", False), (LONG, True)])
+@pytest.mark.parametrize(
+    "prompt, by_stdin",
+    [("hi", False), (LONG, True)],
+    ids=["short", "long"],
+)
 async def test_claude_one_off_chat_prompt_route(monkeypatch, prompt, by_stdin):
     monkeypatch.setattr(ccp, "_find_claude_binary", lambda: "/bin/claude")
     proc = FakeProc([{"type": "result", "usage": {}}])
@@ -341,9 +352,15 @@ def test_long_claude_instructions_move_to_a_private_file_only_on_windows(windows
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("on_windows, prompt, by_stdin", [
-    (True, "hi", True), (False, "hi", False), (False, LONG, True),
-])
+@pytest.mark.parametrize(
+    "on_windows, prompt, by_stdin",
+    [
+        (True, "hi", True),
+        (False, "hi", False),
+        (False, LONG, True),
+    ],
+    ids=["win-short", "posix-short", "posix-long"],
+)
 async def test_gemini_chat_prompt_route(monkeypatch, on_windows, prompt, by_stdin):
     monkeypatch.setattr(cli_paths, "_is_windows", lambda: on_windows)
     monkeypatch.setattr(gcp, "_find_gemini_binary", lambda: "/bin/gemini")

@@ -783,7 +783,7 @@ async def test_install_touch_id_reason_includes_requested_folder_and_url_scope(c
 
     assert len(captured_reasons) == 3
     assert "Obsidian" in captured_reasons[0]
-    assert "/tmp/my-obsidian-vault" in captured_reasons[0]
+    assert str(Path("/tmp/my-obsidian-vault")) in captured_reasons[0]
 
     assert "Postgres" in captured_reasons[1]
     assert "postgresql://db.example.com:5432/prod" in captured_reasons[1]

@@ -134,7 +134,7 @@ describe('Sprint 2 Track B: Settings consolidation, visibility, labels, and sele
       </MemoryRouter>
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'AI behavior' }))
     const aiInstructionsHeadings = screen.getAllByRole('heading', { name: 'AI Instructions' })
     expect(aiInstructionsHeadings).toHaveLength(1)
     expect(screen.queryByRole('heading', { name: 'AI behavior' })).not.toBeInTheDocument()
@@ -148,7 +148,7 @@ describe('Sprint 2 Track B: Settings consolidation, visibility, labels, and sele
       </MemoryRouter>
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'AI behavior' }))
     await waitFor(() => {
       expect(screen.getByTestId('memory-editor')).toHaveValue('- Prefers plain language')
     })
@@ -174,7 +174,7 @@ describe('Sprint 2 Track B: Settings consolidation, visibility, labels, and sele
       </MemoryRouter>
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance & Alerts' }))
     const section = screen.getByTestId('sidebar-features-section')
     expect(section).toBeInTheDocument()
 

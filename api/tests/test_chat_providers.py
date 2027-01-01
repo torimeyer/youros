@@ -893,7 +893,6 @@ async def _run_gemini_stream(websocket, fake_response: _FakeGeminiResponse):
     fake_model_factory = MagicMock(return_value=_FakeGeminiModel(fake_response))
 
     import google
-    import google.generativeai as real_genai
     from google import genai as real_new_genai
 
     fake_genai_module = MagicMock()
@@ -904,7 +903,6 @@ async def _run_gemini_stream(websocket, fake_response: _FakeGeminiResponse):
     fake_genai_module.Client = fake_model_factory
     # Use the new SDK types for Part/Blob; keep old protos for compat.
     fake_genai_module.types = real_new_genai.types
-    fake_genai_module.protos = real_genai.protos
 
     import sys
 
@@ -1191,7 +1189,6 @@ class TestGeminiFinishReasonHandling:
         from services.chat_providers import _clear_gemini_client_cache
         _clear_gemini_client_cache()
 
-        import google.generativeai as genai
         import google
         import sys
 
@@ -1229,7 +1226,6 @@ class TestGeminiFinishReasonHandling:
         fake_genai_module.GenerativeModel = MagicMock(return_value=_QuotaErrorModel())
         fake_genai_module.Client = fake_genai_module.GenerativeModel
         fake_genai_module.types = real_new_genai.types
-        fake_genai_module.protos = genai.protos
 
         original_sys_module = sys.modules.get("google.generativeai")
         original_attr = getattr(google, "generativeai", None)
@@ -1345,7 +1341,6 @@ class TestGeminiStallTimeouts:
 
         import time
         import google
-        import google.generativeai as real_genai
         import sys
 
         class _HangingChat:
@@ -1371,7 +1366,6 @@ class TestGeminiStallTimeouts:
         fake_genai_module.GenerativeModel = MagicMock(return_value=_HangingModel())
         fake_genai_module.Client = fake_genai_module.GenerativeModel
         fake_genai_module.types = real_new_genai.types
-        fake_genai_module.protos = real_genai.protos
 
         original_sys_module = sys.modules.get("google.generativeai")
         original_attr = getattr(google, "generativeai", None)
@@ -1439,7 +1433,6 @@ class TestGeminiStallTimeouts:
 
         import time
         import google
-        import google.generativeai as real_genai
         import sys
 
         class _SilentResponse:
@@ -1474,7 +1467,6 @@ class TestGeminiStallTimeouts:
         fake_genai_module.GenerativeModel = MagicMock(return_value=_SilentModel())
         fake_genai_module.Client = fake_genai_module.GenerativeModel
         fake_genai_module.types = real_new_genai.types
-        fake_genai_module.protos = real_genai.protos
 
         original_sys_module = sys.modules.get("google.generativeai")
         original_attr = getattr(google, "generativeai", None)
@@ -1539,7 +1531,6 @@ class TestGeminiReturnsProviderErrorSurfacesToUser:
         _clear_gemini_client_cache()
 
         import google
-        import google.generativeai as real_genai
         import sys
 
         class _ErroringChat:
@@ -1563,7 +1554,6 @@ class TestGeminiReturnsProviderErrorSurfacesToUser:
         fake_genai_module.GenerativeModel = MagicMock(return_value=_ErroringModel())
         fake_genai_module.Client = fake_genai_module.GenerativeModel
         fake_genai_module.types = real_new_genai.types
-        fake_genai_module.protos = real_genai.protos
 
         original_sys_module = sys.modules.get("google.generativeai")
         original_attr = getattr(google, "generativeai", None)
@@ -2089,7 +2079,6 @@ async def _run_gemini_with_recorder(
     )
 
     import google
-    import google.generativeai as real_genai
 
     fake_genai_module = MagicMock()
     fake_genai_module.configure = fake_configure
@@ -2099,7 +2088,6 @@ async def _run_gemini_with_recorder(
     fake_genai_module.Client = fake_model_factory
     from google import genai as real_new_genai
     fake_genai_module.types = real_new_genai.types
-    fake_genai_module.protos = real_genai.protos
 
     import sys
 
@@ -2332,7 +2320,6 @@ class TestGeminiContentBlobRegression:
         service = ChatService()
 
         import google
-        import google.generativeai as real_genai
 
         _blob_exc = TypeError(
             "Could not create `Blob`, expected `Blob`, `dict` or an `Image`"
@@ -2366,7 +2353,6 @@ class TestGeminiContentBlobRegression:
         fake_genai_module.GenerativeModel = MagicMock(return_value=_BlobRaisingModel())
         fake_genai_module.Client = fake_genai_module.GenerativeModel
         fake_genai_module.types = real_new_genai.types
-        fake_genai_module.protos = real_genai.protos
 
         import sys
 
@@ -2446,7 +2432,6 @@ class TestGeminiDoesNotBlockEventLoop:
         import threading
         import time as _time
         import google
-        import google.generativeai as real_genai
         import sys
 
         websocket = FakeWebSocket()
@@ -2495,7 +2480,6 @@ class TestGeminiDoesNotBlockEventLoop:
         fake_genai_module.GenerativeModel = MagicMock(return_value=_BlockingModel())
         fake_genai_module.Client = fake_genai_module.GenerativeModel
         fake_genai_module.types = real_new_genai.types
-        fake_genai_module.protos = real_genai.protos
 
         original_sys_module = sys.modules.get("google.generativeai")
         original_attr = getattr(google, "generativeai", None)
@@ -2728,12 +2712,10 @@ class TestGeminiClientCache:
         client_calls: "list | None" = None,
     ):
         """Return a fake genai module that records configure/GenerativeModel/Client calls."""
-        import google.generativeai as real_genai
         from google import genai as real_new_genai
 
         fake_module = MagicMock()
         fake_module.types = real_new_genai.types
-        fake_module.protos = real_genai.protos
 
         def _configure(**kwargs):
             configure_calls.append(kwargs)
@@ -3116,7 +3098,6 @@ class TestGeminiContentToPartsHelper:
         """Pasted PNG (data:image/png;base64,...) must also produce inline_data."""
         import base64
         from services.chat_providers import _gemini_content_to_parts
-        import google.generativeai as genai
 
         fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
         b64 = base64.b64encode(fake_png).decode()
@@ -3140,7 +3121,6 @@ class TestGeminiContentToPartsHelper:
         """image/jpeg and image/webp must both produce inline_data Parts."""
         import base64
         from services.chat_providers import _gemini_content_to_parts
-        import google.generativeai as genai
 
         for mime in ("image/jpeg", "image/webp"):
             fake_data = b"fake-image-bytes-for-" + mime.encode()
@@ -3328,7 +3308,6 @@ class TestGeminiMidStreamDisconnect:
         )
 
         import google
-        import google.generativeai as real_genai
         from google import genai as real_new_genai
         import sys
 
@@ -3339,7 +3318,6 @@ class TestGeminiMidStreamDisconnect:
         )
         fake_genai_module.Client = fake_genai_module.GenerativeModel
         fake_genai_module.types = real_new_genai.types
-        fake_genai_module.protos = real_genai.protos
 
         original_sys_module = sys.modules.get("google.generativeai")
         original_attr = getattr(google, "generativeai", None)
@@ -3400,7 +3378,6 @@ class TestGeminiMidStreamDisconnect:
         response = _ErrorResponse(chunks=[], finish_reason_name="STOP")
 
         import google
-        import google.generativeai as real_genai
         from google import genai as real_new_genai
         import sys
 
@@ -3411,7 +3388,6 @@ class TestGeminiMidStreamDisconnect:
         )
         fake_genai_module.Client = fake_genai_module.GenerativeModel
         fake_genai_module.types = real_new_genai.types
-        fake_genai_module.protos = real_genai.protos
 
         original_sys_module = sys.modules.get("google.generativeai")
         original_attr = getattr(google, "generativeai", None)
