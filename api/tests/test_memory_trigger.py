@@ -226,7 +226,11 @@ class TestNaturalMemoryCapture:
             ("Always write safe code", "write safe code", "Preferences"),
             ("Always make sure tests pass", "make sure tests pass", "Preferences"),
             ("Always make sure the tests pass", "make sure the tests pass", "Preferences"),
+            ("Always make sure my tests pass before pushing", "make sure my tests pass", "Preferences"),
             ("Always test login flows before release", "test login flows", "Preferences"),
+            ("Always write clean code for the frontend", "write clean code for the frontend", "Preferences"),
+            ("I prefer wired over wifi", "wired over wifi", "Preferences"),
+            ("I prefer a combination of short bullets and plain English", "combination of short bullets", "Preferences"),
         ],
     )
     def test_natural_durable_statements_match(self, message, expected_fragment, expected_section):
@@ -391,6 +395,22 @@ class TestFalsePositiveGuards:
             "Remember my security code is 789",
             "Remember my backup code is 1111-2222",
             "Remember my pass is demo-pass-123",
+            # R4 SHOULD 2: wifi credential, service pass without 'is', 'code to/for ...', and locker/safe combo
+            "Remember my wifi is hunter22",
+            "Keep in mind my wifi is hunter22",
+            "Remember my wi-fi is hunter22",
+            "Remember my wifi hunter22",
+            "Remember my netflix pass hunter22",
+            "Keep in mind my netflix pass hunter22",
+            "Remember my spotify pass secretword",
+            "Remember the code to the garage is 4417",
+            "Keep in mind the code to the garage is 4417",
+            "Remember the code for the door is 1234",
+            "Remember the code to the garage 4417",
+            "Remember the locker combo is 12-4-9",
+            "Keep in mind the locker combo is 12-4-9",
+            "Remember my safe combination is 10-20-30",
+            "Remember the combo to the locker is 12-4-9",
         ],
     )
     def test_false_positives_are_rejected(self, message):
@@ -421,6 +441,11 @@ class TestFalsePositiveGuards:
             "Remember the entry code is 9012",
             "Remember the safe code is 3456",
             "Remember my pass is demo-pass-123",
+            # R4 SHOULD 2 exact counterexamples
+            "Remember my wifi is hunter22",
+            "Remember my netflix pass hunter22",
+            "Remember the code to the garage is 4417",
+            "Remember the locker combo is 12-4-9",
         ]
         for msg in samples:
             fired = await trigger.handle(msg, ws)

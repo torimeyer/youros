@@ -158,7 +158,8 @@ _TRAILING_FROM_MEMORY_RE: re.Pattern[str] = re.compile(
 )
 
 _MEMORY_META_WORD_RE: re.Pattern[str] = re.compile(
-    r"\b(?:preference|preferences|memory|memories|rule|rules|fact|facts)\b",
+    r"\b(?:preference|preferences|memory|memories|rule|rules|fact|facts)\b"
+    r"|\b(?:my|our)\s+(?:[\w-]+\s+){0,2}defaults?\b",
     re.IGNORECASE,
 )
 
@@ -168,7 +169,8 @@ _LEADING_FORGET_ABOUT_RE: re.Pattern[str] = re.compile(
 )
 
 _NON_MEMORY_UI_OR_CODE_TARGET_RE: re.Pattern[str] = re.compile(
-    r"^(?:the|a|an|this|that|these|those)\s+(?:[\w-]+\s+){0,3}"
+    r"^(?!(?:i|we|always|never|don'?t|do\s+not)\b)"
+    r"(?:(?:the|a|an|this|that|these|those|my|our|your)\s+)?(?:[\w-]+\s+){0,3}"
     r"(?:banners?|modals?|dialogs?|popups?|popovers?|tooltips?|toasts?|alerts?|notifications?|badges?|spinners?|loaders?|skeletons?|overlays?|drawers?|sidebars?|navbars?|headers?|footers?|menus?|dropdowns?|buttons?|cards?|panels?|tabs?|pages?|screens?|views?|forms?|inputs?|fields?|checkboxes?|toggles?|switches?|sliders?|icons?|avatars?|images?|thumbnails?|widgets?|toolbars?|statusbars?|breadcrumbs?|pagination|tables?|rows?|columns?|borders?|shadows?|placeholders?|counters?|indicators?|settings?|defaults?|notes?|docs?|changelog|bugs?|issues?|errors?|crashes?|tests?|prs?|commits?|branches?|diffs?|files?|endpoints?|routes?|queries?|query|cache|layout|styling|tickets?|tasks?|builds?|deploys?|deployments?|releases?|specs?|plans?|drafts?|configs?|logs?|checks?|warnings?|patches?|fixes|changes?|features?|components?|scripts?|migrations?)\b",
     re.IGNORECASE,
 )
@@ -317,7 +319,11 @@ _SECRET_KEYWORD_RE: re.Pattern[str] = re.compile(
     r"|\bpasswd\b"
     r"|\bpwds?\b"
     r"|\b(?:my|our|the)\s+pw\b"
-    r"|\b(?:wi[\s-]?fi|router|network|hotspot|admin|root|sudo|ssh|vpn|login|account|email|bank|vault|db|database|guest)\s+(?:[\w-]+\s+){0,1}(?:pass|pw)\b"
+    r"|\bwi[\s-]?fi\s*(?:is|are|was|were|:|=)"
+    r"|\bwi[\s-]?fi\s+(?:[\w-]+\s+){0,1}(?:pass(?:word|code|phrase|key)?|pw|pwd|keys?|codes?|pins?|login|creds?|credentials?|secrets?)\b"
+    r"|\b(?:my|our|the|guest|home|office)\s+wi[\s-]?fi\s+\S*(?:\d|[-_!@#$%^&*])\S*"
+    r"|\b(?:wi[\s-]?fi|router|network|hotspot|admin|root|sudo|ssh|vpn|login|account|email|bank|vault|db|database|guest|netflix|spotify|hulu|disney|apple|icloud|google|gmail|github|slack|aws|steam|xbox|playstation|mac|laptop|phone|computer|server|work|home|office)\s+(?:[\w-]+\s+){0,1}(?:pass|pw)\b"
+    r"|\b(?:my|our|the)\s+(?:(?!(?:tests?|checks?|builds?|suites?|specs?|jobs?|pipelines?|lints?|assertions?|workflows?|steps?|gates?|scripts?|first|second|third|final|next|quick|full|single|double|review|edit|cleanup|polish|boarding|season|day|bus|train|transit|ski|gym|parking|press|hall|visitor|free|hard)\b)[\w-]+\s+){0,2}(?:pass|pw)\s+(?!(?:before|after|when|if|while|unless|until|on|in|for|with|without|to|from|through|by|and|or|but|into|out|over|under|up|down|off|around|along|away|back|as|at|of|locally|cleanly|fast|quickly|easily|automatically|reliably|every|each)\b)\S+"
     r"|\b(?:pass|pw)\s*(?:is|are|was|were|:|=)"
     r"|\bpass[\s_-]?codes?\b"
     r"|\bpass[\s_-]?phrases?\b"
@@ -332,9 +338,13 @@ _SECRET_KEYWORD_RE: re.Pattern[str] = re.compile(
     r"|\brecovery[\s_-]?(?:codes?|keys?|phrases?)\b"
     r"|\bbackup[\s_-]?codes?\b"
     r"|\b(?:alarm|door|gate|entry|garage|keypad|lock|unlock|vault|access|verification|one[\s-]?time|otp|lockbox|keybox|locker|intercom|buzzer|mailbox)[\s_-]?codes?\b"
+    r"|\bcodes?\s+(?:to|for)\s+(?:(?:the|my|our|your|this|that)\s+)?(?:[\w-]+\s+){0,4}(?:is|are|was|were|:|=)"
+    r"|\bcodes?\s+(?:to|for)\s+(?:(?:the|my|our|your|this|that)\s+)?(?:[\w-]+\s+){0,1}(?:alarm|door|gate|entry|garage|keypad|lock|unlock|vault|safe|house|home|apartment|apt|building|office|room|lobby|elevator|locker|lockbox|keybox|intercom|buzzer|mailbox|padlock|shed|storage|closet|cabinet)\b"
     r"|\b(?:my|our|the|home|office|hotel|wall)\s+safe[\s_-]?codes?\b"
     r"|\bsafe[\s_-]?codes?\s*(?:is|are|was|were|:|=|\d)"
-    r"|\b(?:safe|vault|lock|locker|luggage|padlock|bike\s+lock)\s+combinations?\b"
+    r"|\b(?:safe|vault|lock|locker|luggage|suitcase|padlock|bike(?:\s+lock)?|gym|door|gate|garage|box|lockbox|keybox|briefcase|shed|storage|cabinet)\s+(?:[\w-]+\s+){0,1}(?:combos?|combinations?)\b"
+    r"|\b(?:combos?|combinations?)\s*(?:(?:to|for)\s+(?:(?:the|my|our|your|this|that)\s+)?(?:[\w-]+\s+){0,2})?(?:is|are|was|were|:|=|\d)"
+    r"|\b(?:my|our|the)\s+(?:[\w-]+\s+){0,2}combos?\b"
     r"|\bseed[\s_-]?phrases?\b"
     r"|\bmnemonic[\s_-]?phrases?\b"
     r"|\b(?:totp|2fa|mfa)[\s_-]?(?:codes?|secrets?|keys?|tokens?)?\b"

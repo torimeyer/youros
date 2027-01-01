@@ -209,6 +209,276 @@ def _format_findings_transition_note(
     return "\n".join(lines).strip()
 
 
+_RESUMABLE_STOP_REASONS = frozenset({"run_stopping", "run_stopped"})
+_RESUMABLE_LIMIT_REASONS = frozenset({
+    "start_limit_reached",
+    "time_limit_reached",
+    "insufficient_remaining_time",
+    "spend_limit_reached",
+    "limit_reached",
+})
+_RESUMABLE_PAUSE_REASONS = frozenset({
+    "run_paused",
+    "quota_exhausted",
+    "waiting_for_approval",
+    "paused_after_restart",
+    "run_interrupted",
+})
+
+
+def _classify_run_gate_refusal(reason: Any, status: Any) -> tuple[bool, str]:
+    """Return (is_resumable_workflow_halt, halt_status) for a run_limits start refusal."""
+    r = str(reason or "").strip().lower()
+    st = str(status or "").strip().lower()
+    if r == "repair_rounds_exhausted":
+        return False, "waiting_for_person"
+    if r in _RESUMABLE_STOP_REASONS or st in {"stopping", "stopped"}:
+        return True, "stopped" if (st == "stopped" or r == "run_stopped") else "stopping"
+    if r in _RESUMABLE_LIMIT_REASONS or st == "limit_reached":
+        return True, "limit_reached"
+    if r in _RESUMABLE_PAUSE_REASONS or st in {
+        "paused",
+        "waiting_for_approval",
+        "paused_after_restart_working",
+        "interrupted",
+    }:
+        return True, "paused"
+    return False, "waiting_for_person"
+
+
+def _check_workflow_run_halt(run_id: str) -> Optional[dict[str, str]]:
+    """Check whether a workflow run (including one_stage_at_a_time without run_limits) is paused or stopped."""
+    rid = str(run_id or "").strip()
+    if not rid:
+        return None
+    try:
+        from services.workflows import _run_is_stopped_or_paused
+
+        halted, halt_status = _run_is_stopped_or_paused(rid)
+    except Exception:
+        return None
+    if not halted:
+        return None
+    st = str(halt_status or "paused").strip().lower()
+    if st in ("stopping", "stopped"):
+        return {
+            "reason": f"run_{st}",
+            "halt_status": st,
+            "message": f"Run '{rid}' cannot start new agents while status is '{st}'.",
+        }
+    if st == "limit_reached":
+        return {
+            "reason": "limit_reached",
+            "halt_status": "limit_reached",
+            "message": f"Run '{rid}' reached a run limit and cannot start new agents until raised.",
+        }
+    return {
+        "reason": "run_paused",
+        "halt_status": "paused",
+        "message": f"Run '{rid}' is paused and cannot start new agents until resumed.",
+    }
+
+
+def _clear_run_limit_deferral(rec: dict) -> None:
+    for field in (
+        "paused_by_run_limit",
+        "deferred_action",
+        "resume_reason",
+        "deferred_halt_status",
+        "deferred_head_sha",
+        "deferred_requirements_hash",
+    ):
+        rec.pop(field, None)
+
+
+def _mark_run_limit_deferral(
+    rec: dict,
+    *,
+    action: str,
+    reason: str,
+    halt_status: str,
+    message: str,
+    head_sha: str,
+    req_hash: str,
+) -> None:
+    rec["state"] = "needs_you"
+    rec["reason"] = message
+    rec["paused_by_run_limit"] = True
+    rec["deferred_action"] = action
+    rec["resume_reason"] = reason
+    rec["deferred_halt_status"] = halt_status
+    rec["deferred_head_sha"] = head_sha
+    rec["deferred_requirements_hash"] = req_hash
+
+
+async def _start_review_repair_handoff(
+    *,
+    rec: dict,
+    canonical: str,
+    meta: dict[str, Any],
+    repo_root: Path,
+    wt_path: Optional[Path],
+    branch_name: str,
+    merge_base_sha: str,
+    head_sha: str,
+    req_hash: str,
+    key: str,
+    run_id: str,
+    builder_runtime: str,
+    task_id: Optional[str],
+    spec_path: Optional[str],
+    task_title: Optional[str],
+    task_description: Optional[str],
+    requirements: list[dict],
+    findings: list[dict],
+    effective_reason: Optional[str],
+) -> dict:
+    """Attempt to launch a repair agent after a changes_needed review round, deferring cleanly on pause/limit."""
+    from routers import agents as core
+    from services import run_limits
+
+    limited_run = run_limits.get_run(run_id) if run_id else None
+    max_rev = get_review_gate_max_revisions()
+    if limited_run:
+        max_rev = run_limits.require_run(run_id)["limits"]["max_repair_rounds_per_finding"]
+    used = int(rec.get("revisions_used") or 0)
+    if used >= max_rev:
+        _clear_run_limit_deferral(rec)
+        rec["state"] = "needs_you"
+        rec["reason"] = (
+            f"Revision limit reached ({max_rev}). Review findings still need your decision."
+        )
+        save_record(rec)
+        await _publish_review_event(canonical, rec)
+        return rec
+
+    if wt_path is None or not wt_path.exists():
+        _clear_run_limit_deferral(rec)
+        rec["state"] = "needs_you"
+        rec["reason"] = "Changes are needed, but the original worktree no longer exists for automatic revision."
+        save_record(rec)
+        await _publish_review_event(canonical, rec)
+        return rec
+
+    repair_reservation = None
+    if limited_run:
+        gate = run_limits.may_i_start_agent(
+            run_id,
+            caller_kind="repair",
+            agent_name=f"{canonical}-repair",
+            provider=builder_runtime,
+            finding_id=f"{key}:{req_hash}",
+            repair_note=effective_reason,
+        )
+        if not gate["allowed"]:
+            resumable, halt_status = _classify_run_gate_refusal(gate.get("reason"), gate.get("status"))
+            if resumable:
+                _mark_run_limit_deferral(
+                    rec,
+                    action="repair",
+                    reason=str(gate.get("reason") or halt_status),
+                    halt_status=halt_status,
+                    message=str(gate.get("message") or "Repair paused until run resumes."),
+                    head_sha=head_sha,
+                    req_hash=req_hash,
+                )
+            else:
+                _clear_run_limit_deferral(rec)
+                rec.update(state="needs_you", reason=gate["message"])
+            save_record(rec)
+            await _publish_review_event(canonical, rec)
+            return rec
+        repair_reservation = gate["reservation_id"]
+    elif run_id:
+        wf_halt = _check_workflow_run_halt(run_id)
+        if wf_halt is not None:
+            _mark_run_limit_deferral(
+                rec,
+                action="repair",
+                reason=wf_halt["reason"],
+                halt_status=wf_halt["halt_status"],
+                message=wf_halt["message"],
+                head_sha=head_sha,
+                req_hash=req_hash,
+            )
+            save_record(rec)
+            await _publish_review_event(canonical, rec)
+            return rec
+
+    _clear_run_limit_deferral(rec)
+    next_rev = used + 1
+    rec["revisions_used"] = next_rev
+    rec["state"] = "revising"
+    rec["reason"] = f"Changes needed. Sending back to builder (revision {next_rev} of {max_rev})."
+    save_record(rec)
+    await _publish_review_event(canonical, rec)
+
+    transition_note = _format_findings_transition_note(
+        requirements,
+        findings,
+        next_rev,
+        max_rev,
+    )
+    try:
+        from services.ostk_handoff import execute_runtime_handoff
+
+        handoff_res = await execute_runtime_handoff(
+            target_runtime=builder_runtime,
+            agent_name=canonical,
+            target_model=meta.get("model"),
+            task_id=task_id,
+            transition_note=transition_note,
+            repo_path=str(repo_root),
+            worktree_path=str(wt_path),
+            branch_name=branch_name,
+            base_sha=meta.get("base_sha") or merge_base_sha,
+            locks=meta.get("locks"),
+            workflow_run_id=run_id or None,
+            run_limit_reserved=bool(repair_reservation),
+        )
+        new_agent = handoff_res.get("to_agent") or handoff_res.get("agent_name")
+        if not new_agent or handoff_res.get("ok") is False:
+            if repair_reservation:
+                run_limits.release_unused_reservation(run_id, repair_reservation)
+            raise RuntimeError("The builder could not restart in its original folder.")
+        if new_agent:
+            if repair_reservation and handoff_res.get("pid"):
+                run_limits.attach_agent_pid(
+                    run_id, repair_reservation, pid=handoff_res["pid"], agent_name=new_agent
+                )
+            new_meta = core.agent_metadata.get(new_agent)
+            if new_meta is not None:
+                if repair_reservation:
+                    new_meta["run_limits_reservation_id"] = repair_reservation
+                if run_id and not new_meta.get("workflow_run_id"):
+                    new_meta["workflow_run_id"] = run_id
+                if spec_path:
+                    new_meta["spec_path"] = spec_path
+                if task_title and not new_meta.get("task"):
+                    new_meta["task"] = task_title
+                if task_description and not new_meta.get("task_description"):
+                    new_meta["task_description"] = task_description
+            rec["latest_agent"] = new_agent
+            save_record(rec)
+            if task_id:
+                try:
+                    from routers import specs as specs_mod
+                    norm_tid = str(task_id).strip().lstrip("\u2192")
+                    if norm_tid in specs_mod._task_assignments:
+                        specs_mod._task_assignments[norm_tid] = new_agent
+                        specs_mod._save_assignments()
+                except Exception:
+                    pass
+    except Exception as exc:
+        logger.exception("Revision handoff failed for %s", canonical)
+        _clear_run_limit_deferral(rec)
+        rec["state"] = "needs_you"
+        rec["reason"] = f"Changes needed, but sending work back to the builder failed: {exc}"
+        save_record(rec)
+        await _publish_review_event(canonical, rec)
+    return rec
+
+
 async def run_review_for_agent(
     agent_name: str,
     *,
@@ -313,16 +583,20 @@ async def run_review_for_agent(
     req_hash = compute_requirements_hash(requirements)
     key = review_key(repo_root, branch_name)
     fingerprint = (head_sha, req_hash)
+    run_id = str(meta.get("workflow_run_id") or meta.get("run_id") or "")
 
     # Deduplicate: skip if we already reviewed this exact commit + requirements hash (unless force rerun).
     if not force:
         if _ACTIVE_REVIEW_FINGERPRINTS.get(key) == fingerprint:
             return rec
         rounds = rec.get("rounds") or []
-        if rounds:
+        if rounds and not rec.get("paused_by_run_limit"):
             last = rounds[-1]
             if last.get("head_sha") == head_sha and last.get("requirements_hash") == req_hash:
-                if rec.get("state") in {"approved", "needs_you", "revising", "merged"}:
+                rec_state = rec.get("state")
+                if rec_state in {"approved", "needs_you", "merged"}:
+                    return rec
+                if rec_state == "revising" and last.get("builder_agent") == canonical:
                     return rec
 
     target_branch = _determine_target_branch(repo_root, branch_name, meta.get("target_branch"))
@@ -332,11 +606,49 @@ async def run_review_for_agent(
         or ""
     )
     if not merge_base_sha:
+        _clear_run_limit_deferral(rec)
         rec["state"] = "needs_you"
         rec["reason"] = f"Could not determine merge base between '{target_branch}' and '{branch_name}'."
         save_record(rec)
         await _publish_review_event(canonical, rec)
         return rec
+
+    # If only the repair handoff was deferred by a pause or run limit on this exact commit and
+    # requirements, resume the repair directly without spending another reviewer start.
+    if (
+        not force
+        and rec.get("paused_by_run_limit")
+        and rec.get("deferred_action") == "repair"
+    ):
+        rounds = rec.get("rounds") or []
+        if rounds:
+            last = rounds[-1]
+            if (
+                last.get("head_sha") == head_sha
+                and last.get("requirements_hash") == req_hash
+                and last.get("outcome") == "changes_needed"
+            ):
+                return await _start_review_repair_handoff(
+                    rec=rec,
+                    canonical=canonical,
+                    meta=meta,
+                    repo_root=repo_root,
+                    wt_path=wt_path,
+                    branch_name=branch_name,
+                    merge_base_sha=str(last.get("merge_base_sha") or merge_base_sha),
+                    head_sha=head_sha,
+                    req_hash=req_hash,
+                    key=key,
+                    run_id=run_id,
+                    builder_runtime=builder_runtime,
+                    task_id=task_id,
+                    spec_path=spec_path,
+                    task_title=task_title,
+                    task_description=task_description,
+                    requirements=list(last.get("requirements") or []),
+                    findings=list(last.get("findings") or []),
+                    effective_reason=last.get("reason"),
+                )
 
     prior_findings: Optional[list[dict]] = None
     if rec.get("rounds"):
@@ -344,10 +656,10 @@ async def run_review_for_agent(
         if isinstance(prev_findings, list) and prev_findings:
             prior_findings = prev_findings
 
-    run_id = str(meta.get("workflow_run_id") or meta.get("run_id") or "")
     limited_run = run_limits.get_run(run_id) if run_id else None
     review_reservation = None
     _ACTIVE_REVIEW_FINGERPRINTS[key] = fingerprint
+    _clear_run_limit_deferral(rec)
     rec["state"] = "reviewing"
     rec["reason"] = None
     save_record(rec)
@@ -368,11 +680,41 @@ async def run_review_for_agent(
                     codex_account_email=reviewer_auth.get("codex_account_email"),
                 )
                 if not gate["allowed"]:
-                    rec.update(state="needs_you", reason=gate["message"])
+                    resumable, halt_status = _classify_run_gate_refusal(
+                        gate.get("reason"), gate.get("status")
+                    )
+                    if resumable:
+                        _mark_run_limit_deferral(
+                            rec,
+                            action="review",
+                            reason=str(gate.get("reason") or halt_status),
+                            halt_status=halt_status,
+                            message=str(gate.get("message") or "Review paused until run resumes."),
+                            head_sha=head_sha,
+                            req_hash=req_hash,
+                        )
+                    else:
+                        _clear_run_limit_deferral(rec)
+                        rec.update(state="needs_you", reason=gate["message"])
                     save_record(rec)
                     await _publish_review_event(canonical, rec)
                     return rec
                 review_reservation = gate["reservation_id"]
+            elif run_id:
+                wf_halt = _check_workflow_run_halt(run_id)
+                if wf_halt is not None:
+                    _mark_run_limit_deferral(
+                        rec,
+                        action="review",
+                        reason=wf_halt["reason"],
+                        halt_status=wf_halt["halt_status"],
+                        message=wf_halt["message"],
+                        head_sha=head_sha,
+                        req_hash=req_hash,
+                    )
+                    save_record(rec)
+                    await _publish_review_event(canonical, rec)
+                    return rec
             run_result = await asyncio.to_thread(
                 run_independent_review,
                 repo_root=repo_root,
@@ -387,13 +729,27 @@ async def run_review_for_agent(
     except asyncio.CancelledError:
         rec = load_record(repo_root, branch_name) or rec
         if rec.get("state") == "reviewing":
-            rec["state"] = "needs_you"
-            rec["reason"] = "Review was cancelled."
+            wf_halt = _check_workflow_run_halt(run_id) if run_id else None
+            if wf_halt is not None:
+                _mark_run_limit_deferral(
+                    rec,
+                    action="review",
+                    reason=wf_halt["reason"],
+                    halt_status=wf_halt["halt_status"],
+                    message=wf_halt["message"],
+                    head_sha=head_sha,
+                    req_hash=req_hash,
+                )
+            else:
+                _clear_run_limit_deferral(rec)
+                rec["state"] = "needs_you"
+                rec["reason"] = "Review was cancelled."
             save_record(rec)
         raise
     except Exception as exc:
         logger.exception("Independent review failed unexpectedly for %s", canonical)
         rec = load_record(repo_root, branch_name) or rec
+        _clear_run_limit_deferral(rec)
         rec["state"] = "needs_you"
         rec["reason"] = f"Review could not complete: {exc}"
         save_record(rec)
@@ -476,6 +832,7 @@ async def run_review_for_agent(
     rec.setdefault("rounds", []).append(round_entry)
 
     if effective_outcome == "approved":
+        _clear_run_limit_deferral(rec)
         rec["state"] = "approved"
         rec["reason"] = None
         save_record(rec)
@@ -483,112 +840,29 @@ async def run_review_for_agent(
         return rec
 
     if effective_outcome == "changes_needed":
-        max_rev = get_review_gate_max_revisions()
-        if limited_run:
-            max_rev = run_limits.require_run(run_id)["limits"]["max_repair_rounds_per_finding"]
-        used = int(rec.get("revisions_used") or 0)
-        if used < max_rev:
-            if wt_path is None or not wt_path.exists():
-                rec["state"] = "needs_you"
-                rec["reason"] = "Changes are needed, but the original worktree no longer exists for automatic revision."
-                save_record(rec)
-                await _publish_review_event(canonical, rec)
-                return rec
-
-            repair_reservation = None
-            if limited_run:
-                gate = run_limits.may_i_start_agent(
-                    run_id,
-                    caller_kind="repair",
-                    agent_name=f"{canonical}-repair",
-                    provider=builder_runtime,
-                    finding_id=f"{key}:{req_hash}",
-                    repair_note=effective_reason,
-                )
-                if not gate["allowed"]:
-                    rec.update(state="needs_you", reason=gate["message"])
-                    save_record(rec)
-                    await _publish_review_event(canonical, rec)
-                    return rec
-                repair_reservation = gate["reservation_id"]
-            next_rev = used + 1
-            rec["revisions_used"] = next_rev
-            rec["state"] = "revising"
-            rec["reason"] = f"Changes needed. Sending back to builder (revision {next_rev} of {max_rev})."
-            save_record(rec)
-            await _publish_review_event(canonical, rec)
-
-            transition_note = _format_findings_transition_note(
-                run_result.requirements,
-                run_result.findings,
-                next_rev,
-                max_rev,
-            )
-            try:
-                from services.ostk_handoff import execute_runtime_handoff
-
-                handoff_res = await execute_runtime_handoff(
-                    target_runtime=builder_runtime,
-                    agent_name=canonical,
-                    target_model=meta.get("model"),
-                    task_id=task_id,
-                    transition_note=transition_note,
-                    repo_path=str(repo_root),
-                    worktree_path=str(wt_path),
-                    branch_name=branch_name,
-                    base_sha=meta.get("base_sha") or merge_base_sha,
-                    locks=meta.get("locks"),
-                    workflow_run_id=run_id or None,
-                    run_limit_reserved=bool(repair_reservation),
-                )
-                new_agent = handoff_res.get("to_agent") or handoff_res.get("agent_name")
-                if not new_agent or handoff_res.get("ok") is False:
-                    if repair_reservation:
-                        run_limits.release_unused_reservation(run_id, repair_reservation)
-                    raise RuntimeError("The builder could not restart in its original folder.")
-                if new_agent:
-                    if repair_reservation and handoff_res.get("pid"):
-                        run_limits.attach_agent_pid(
-                            run_id, repair_reservation, pid=handoff_res["pid"], agent_name=new_agent
-                        )
-                    new_meta = core.agent_metadata.get(new_agent)
-                    if new_meta is not None:
-                        if repair_reservation:
-                            new_meta["run_limits_reservation_id"] = repair_reservation
-                            new_meta["workflow_run_id"] = run_id
-                        if spec_path:
-                            new_meta["spec_path"] = spec_path
-                        if task_title and not new_meta.get("task"):
-                            new_meta["task"] = task_title
-                        if task_description and not new_meta.get("task_description"):
-                            new_meta["task_description"] = task_description
-                    rec["latest_agent"] = new_agent
-                    save_record(rec)
-                    if task_id:
-                        try:
-                            from routers import specs as specs_mod
-                            norm_tid = str(task_id).strip().lstrip("\u2192")
-                            if norm_tid in specs_mod._task_assignments:
-                                specs_mod._task_assignments[norm_tid] = new_agent
-                                specs_mod._save_assignments()
-                        except Exception:
-                            pass
-            except Exception as exc:
-                logger.exception("Revision handoff failed for %s", canonical)
-                rec["state"] = "needs_you"
-                rec["reason"] = f"Changes needed, but sending work back to the builder failed: {exc}"
-                save_record(rec)
-                await _publish_review_event(canonical, rec)
-            return rec
-
-        rec["state"] = "needs_you"
-        rec["reason"] = (
-            f"Revision limit reached ({max_rev}). Review findings still need your decision."
+        return await _start_review_repair_handoff(
+            rec=rec,
+            canonical=canonical,
+            meta=meta,
+            repo_root=repo_root,
+            wt_path=wt_path,
+            branch_name=branch_name,
+            merge_base_sha=merge_base_sha,
+            head_sha=head_sha,
+            req_hash=req_hash,
+            key=key,
+            run_id=run_id,
+            builder_runtime=builder_runtime,
+            task_id=task_id,
+            spec_path=spec_path,
+            task_title=task_title,
+            task_description=task_description,
+            requirements=list(run_result.requirements),
+            findings=list(run_result.findings),
+            effective_reason=effective_reason,
         )
-        save_record(rec)
-        await _publish_review_event(canonical, rec)
-        return rec
 
+    _clear_run_limit_deferral(rec)
     rec["state"] = "needs_you"
     rec["reason"] = run_result.reason or "Reviewer could not approve this commit."
     save_record(rec)

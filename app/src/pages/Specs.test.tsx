@@ -4573,6 +4573,10 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
   })
 
   it('requires explicit agreement to the Before you start summary for Run Until Done and asks again if a limit changes', async () => {
+    const initialServerDigest = '1'.repeat(64)
+    const updatedServerDigest = '2'.repeat(64)
+    let resolveUpdatedPreview: ((value: unknown) => void) | null = null
+
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/specs') {
         return Promise.resolve({
@@ -4599,7 +4603,30 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
       if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
       return Promise.resolve({ repos: [] })
     })
-    mockedApiPost.mockResolvedValue({ agents: ['unattended-1'], message: 'Run started.' })
+    mockedApiPost.mockImplementation((path: string, body?: Record<string, unknown>) => {
+      if (path === `/specs/${encodeURIComponent('docs/spec/unattended.md')}/build?preview=true`) {
+        const limits = (body?.limits ?? {}) as Record<string, unknown>
+        if (limits.max_agent_starts === 12) {
+          return new Promise((resolve) => {
+            resolveUpdatedPreview = resolve
+          })
+        }
+        return Promise.resolve({
+          preview: true,
+          workflow_id: 'quick_change',
+          run_mode: 'until_done',
+          limits_summary: {
+            summary_digest: initialServerDigest,
+            max_starts: 10,
+            max_repair_rounds_per_finding: 2,
+            max_active_minutes: 60,
+            billing_mode: 'subscription',
+            max_spend_usd: 0,
+          },
+        })
+      }
+      return Promise.resolve({ agents: ['unattended-1'], message: 'Run started.' })
+    })
 
     renderSpecs()
     const card = await screen.findByText('Unattended Feature Run')
@@ -4616,22 +4643,83 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
     expect(modal).toHaveTextContent('Never merge, deploy, or publish')
     expect(modal).toHaveTextContent('One never counts as another')
 
+    // Preview was fetched from the server, and no real build has started yet
+    expect(mockedApiPost).toHaveBeenCalledWith(
+      `/specs/${encodeURIComponent('docs/spec/unattended.md')}/build?preview=true`,
+      expect.objectContaining({
+        preview: true,
+        workflow_id: 'quick_change',
+        run_mode: 'until_done',
+        expected_revision: 2,
+        limits: expect.objectContaining({
+          max_agent_starts: 10,
+          max_repair_rounds: 2,
+          max_minutes: 60,
+          billing_mode: 'subscription',
+          allow_paid_key: false,
+          max_spend_usd: 0,
+        }),
+      })
+    )
+    expect(
+      mockedApiPost.mock.calls.some(
+        ([calledPath]) =>
+          calledPath === `/specs/${encodeURIComponent('docs/spec/unattended.md')}/build`
+      )
+    ).toBe(false)
+
     const startBtn = screen.getByTestId('confirm-run-until-done-button')
     expect(startBtn).toBeDisabled()
-    expect(mockedApiPost).not.toHaveBeenCalled()
 
-    // Agree first
+    // Agree first using initial server digest
     fireEvent.click(screen.getByTestId('agree-limits-checkbox'))
     expect(startBtn).not.toBeDisabled()
 
-    // Changing a limit after agreeing clears agreement and asks again!
+    // Changing a limit after agreeing clears agreement, triggers a server preview refresh, and disables start until refreshed
     fireEvent.change(screen.getByTestId('limit-max-starts-input'), {
       target: { value: '12' },
     })
     expect(screen.getByTestId('limits-changed-notice')).toBeInTheDocument()
     expect(startBtn).toBeDisabled()
 
-    // Re-agree to updated summary and start
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        `/specs/${encodeURIComponent('docs/spec/unattended.md')}/build?preview=true`,
+        expect.objectContaining({
+          preview: true,
+          workflow_id: 'quick_change',
+          run_mode: 'until_done',
+          limits: expect.objectContaining({
+            max_agent_starts: 12,
+          }),
+        })
+      )
+    })
+
+    // While the refreshed server digest is still loading, start stays disabled
+    expect(startBtn).toBeDisabled()
+    expect(screen.getByTestId('agree-limits-checkbox')).toBeDisabled()
+
+    // Deliver the refreshed server summary digest
+    expect(resolveUpdatedPreview).not.toBeNull()
+    resolveUpdatedPreview!({
+      preview: true,
+      workflow_id: 'quick_change',
+      run_mode: 'until_done',
+      limits_summary: {
+        summary_digest: updatedServerDigest,
+        max_starts: 12,
+        max_repair_rounds_per_finding: 2,
+        max_active_minutes: 60,
+        billing_mode: 'subscription',
+        max_spend_usd: 0,
+      },
+    })
+
+    // Re-agree to updated server summary and start
+    await waitFor(() => {
+      expect(screen.getByTestId('agree-limits-checkbox')).not.toBeDisabled()
+    })
     fireEvent.click(screen.getByTestId('agree-limits-checkbox'))
     expect(startBtn).not.toBeDisabled()
     fireEvent.click(startBtn)
@@ -4642,16 +4730,27 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
         expect.objectContaining({
           run_mode: 'until_done',
           expected_revision: 2,
-          agreed_summary_digest: expect.any(String),
+          agreed_summary_digest: updatedServerDigest,
           limits: expect.objectContaining({
             max_agent_starts: 12,
             max_repair_rounds: 2,
             max_minutes: 60,
+            billing_mode: 'subscription',
+            allow_paid_key: false,
             max_spend_usd: 0,
           }),
         })
       )
     })
+
+    const startBuildCall = mockedApiPost.mock.calls.find(
+      ([calledPath]) =>
+        calledPath === `/specs/${encodeURIComponent('docs/spec/unattended.md')}/build`
+    )
+    const sentDigest = (startBuildCall?.[1] as Record<string, unknown> | undefined)
+      ?.agreed_summary_digest
+    expect(sentDigest).toBe(updatedServerDigest)
+    expect(String(sentDigest)).not.toMatch(/^limits-/)
   })
 
   it('supports Duplicate, per-step AI Edit, Change, and Remove on Workflow row, and hides mutation buttons on view/interact phones', async () => {
@@ -4907,6 +5006,7 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
   })
 
   it('Agree and start run never sends approve_stage and shows 409 detail when a stage is waiting', async () => {
+    const waitingServerDigest = '3'.repeat(64)
     mockedApiGet.mockImplementation((path: string) => {
       if (path === '/specs') {
         return Promise.resolve({
@@ -4935,15 +5035,29 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
       return Promise.resolve({ repos: [] })
     })
 
-    mockedApiPost.mockRejectedValueOnce(
-      new ApiError(
-        409,
-        JSON.stringify({
-          detail: 'Approve the waiting stage first before starting an unattended run.',
-          reason: 'waiting_stage_approval_required',
+    mockedApiPost.mockImplementation((path: string) => {
+      if (path.includes('/build?preview=true')) {
+        return Promise.resolve({
+          preview: true,
+          workflow_id: 'feature_development',
+          run_mode: 'until_done',
+          approval_action: 'approve_stage',
+          waiting_for_approval: true,
+          limits_summary: {
+            summary_digest: waitingServerDigest,
+          },
         })
+      }
+      return Promise.reject(
+        new ApiError(
+          409,
+          JSON.stringify({
+            detail: 'Approve the waiting stage first before starting an unattended run.',
+            reason: 'waiting_stage_approval_required',
+          })
+        )
       )
-    )
+    })
 
     renderSpecs()
     const card = await screen.findByText('Waiting Plan Unattended')
@@ -4959,11 +5073,18 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
         `/specs/${encodeURIComponent('docs/spec/feat-ud-wait.md')}/build`,
         expect.objectContaining({
           run_mode: 'until_done',
+          agreed_summary_digest: waitingServerDigest,
         })
       )
     })
-    const sentBody = mockedApiPost.mock.calls[0]?.[1] as Record<string, unknown> | undefined
+    const startBuildCall = mockedApiPost.mock.calls.find(
+      ([calledPath]) =>
+        calledPath === `/specs/${encodeURIComponent('docs/spec/feat-ud-wait.md')}/build`
+    )
+    const sentBody = startBuildCall?.[1] as Record<string, unknown> | undefined
     expect(sentBody?.approve_stage).not.toBe(true)
+    expect(sentBody?.agreed_summary_digest).toBe(waitingServerDigest)
+    expect(String(sentBody?.agreed_summary_digest)).not.toMatch(/^limits-/)
     await waitFor(() => {
       expect(
         screen.getByText('Approve the waiting stage first before starting an unattended run.')

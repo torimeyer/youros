@@ -235,14 +235,44 @@ function findFlaggedReusePatterns(instructions: string): string[] {
   return flags;
 }
 
-function computeLimitsDigest(input: Record<string, unknown>): string {
-  const serialized = JSON.stringify(input);
-  let hash = 2166136261;
-  for (let i = 0; i < serialized.length; i += 1) {
-    hash ^= serialized.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `limits-${(hash >>> 0).toString(16)}`;
+function buildRunLimitsPayload(input: {
+  maxStarts: number;
+  maxRepairs: number;
+  maxMinutes: number;
+  usePaidKey: boolean;
+  maxSpendUsd: number;
+}): Record<string, unknown> {
+  return {
+    max_agent_starts: input.maxStarts,
+    max_repair_rounds: input.maxRepairs,
+    max_minutes: input.maxMinutes,
+    billing_mode: input.usePaidKey ? "paid_key" : "subscription",
+    allow_paid_key: input.usePaidKey,
+    max_spend_usd: input.usePaidKey ? input.maxSpendUsd : 0,
+    worktree_only: true,
+    separate_human_approvals: [
+      "plan_start",
+      "sensitive_action",
+      "final_result",
+    ],
+  };
+}
+
+function extractServerLimitsDigest(
+  preview:
+    | { limits_summary?: { summary_digest?: unknown; digest?: unknown } }
+    | null
+    | undefined
+): string | null {
+  const summary = preview?.limits_summary;
+  if (!summary || typeof summary !== "object") return null;
+  const candidate =
+    typeof summary.summary_digest === "string"
+      ? summary.summary_digest.trim()
+      : typeof summary.digest === "string"
+        ? summary.digest.trim()
+        : "";
+  return candidate.length > 0 ? candidate : null;
 }
 
 interface PlanCandidate {
@@ -1066,11 +1096,23 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
   const [expandedWorkflowPaths, setExpandedWorkflowPaths] = useState<Record<string, boolean>>({});
   const [changingWorkflowPath, setChangingWorkflowPath] = useState<string | null>(null);
   const [editingWorkflowPath, setEditingWorkflowPath] = useState<string | null>(null);
+  type PlanLimitsSummary = {
+    summary_digest?: string;
+    digest?: string;
+    max_starts?: number;
+    max_repair_rounds_per_finding?: number;
+    max_active_minutes?: number;
+    billing_mode?: string;
+    max_spend_usd?: number;
+    can_bound_cost?: boolean;
+    unattended_allowed?: boolean;
+  };
   type PlanStagePreview = BuildStagePreview & {
     run_id?: string;
     approval_action?: "approve_stage" | "approve_final";
     waiting_for_approval?: boolean;
     pending_final_approval?: boolean;
+    limits_summary?: PlanLimitsSummary;
   };
   const [stagePreviewModal, setStagePreviewModal] = useState<{
     specPath: string;
@@ -1087,9 +1129,13 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
     maxMinutes: number;
     usePaidKey: boolean;
     maxSpendUsd: number;
+    serverDigest: string | null;
+    loadingDigest: boolean;
+    digestError: string | null;
     agreedDigest: string | null;
     everAgreed: boolean;
   } | null>(null);
+  const limitsPreviewSeqRef = useRef(0);
   const [saveReuseModal, setSaveReuseModal] = useState<{
     specPath: string;
     workflow: PlanWorkflowTemplate;
@@ -2061,6 +2107,21 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
         );
         return;
       }
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        (errData?.reason === "summary_mismatch" ||
+          errData?.reason === "missing_agreed_summary")
+      ) {
+        clearBuildRequestId(path);
+        showMessage(
+          typeof errData.detail === "string"
+            ? errData.detail
+            : "The run limits changed since the summary was shown. Review and agree again.",
+          "error"
+        );
+        return;
+      }
       if (isStalePlanBuildError(err)) {
         clearBuildRequestId(path);
         await fetchDocs();
@@ -2088,6 +2149,130 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
     }
   };
 
+  const closeLimitsSummaryModal = () => {
+    limitsPreviewSeqRef.current += 1;
+    setLimitsSummaryModal(null);
+  };
+
+  const refreshLimitsSummaryDigest = async (nextState: {
+    specPath: string;
+    workflow: PlanWorkflowTemplate;
+    maxStarts: number;
+    maxRepairs: number;
+    maxMinutes: number;
+    usePaidKey: boolean;
+    maxSpendUsd: number;
+  }) => {
+    const seq = ++limitsPreviewSeqRef.current;
+    const paidKeyOk =
+      !nextState.usePaidKey ||
+      (Number.isFinite(nextState.maxSpendUsd) && nextState.maxSpendUsd > 0);
+    if (!paidKeyOk) {
+      setLimitsSummaryModal((prev) =>
+        prev && prev.specPath === nextState.specPath
+          ? {
+              ...prev,
+              serverDigest: null,
+              agreedDigest: null,
+              loadingDigest: false,
+              digestError: null,
+            }
+          : prev
+      );
+      return;
+    }
+    const doc = docs.find((d) => d.path === nextState.specPath);
+    try {
+      const preview = (await previewBuildSpec(nextState.specPath, {
+        preview: true,
+        workflow_id: nextState.workflow.id,
+        run_mode: "until_done",
+        ...(doc?.spec_revision !== undefined
+          ? { expected_revision: doc.spec_revision }
+          : {}),
+        limits: buildRunLimitsPayload(nextState),
+      })) as PlanStagePreview;
+      if (seq !== limitsPreviewSeqRef.current) return;
+      const digest = extractServerLimitsDigest(preview);
+      setLimitsSummaryModal((prev) => {
+        if (!prev || prev.specPath !== nextState.specPath) return prev;
+        if (!digest) {
+          return {
+            ...prev,
+            serverDigest: null,
+            agreedDigest: null,
+            loadingDigest: false,
+            digestError:
+              "Could not confirm the updated run summary from the server. Try again.",
+          };
+        }
+        return {
+          ...prev,
+          serverDigest: digest,
+          loadingDigest: false,
+          digestError: null,
+        };
+      });
+    } catch (err) {
+      if (seq !== limitsPreviewSeqRef.current) return;
+      if (isStalePlanBuildError(err)) {
+        void fetchDocs();
+      }
+      const detail =
+        err instanceof ApiError && typeof err.response?.data?.detail === "string"
+          ? err.response.data.detail
+          : "Could not update the run summary. Try again.";
+      setLimitsSummaryModal((prev) =>
+        prev && prev.specPath === nextState.specPath
+          ? {
+              ...prev,
+              serverDigest: null,
+              agreedDigest: null,
+              loadingDigest: false,
+              digestError: detail,
+            }
+          : prev
+      );
+    }
+  };
+
+  const updateLimitsSummaryField = (
+    patch: Partial<{
+      maxStarts: number;
+      maxRepairs: number;
+      maxMinutes: number;
+      usePaidKey: boolean;
+      maxSpendUsd: number;
+    }>
+  ) => {
+    if (!limitsSummaryModal) return;
+    const nextLimits = {
+      specPath: limitsSummaryModal.specPath,
+      workflow: limitsSummaryModal.workflow,
+      maxStarts: patch.maxStarts ?? limitsSummaryModal.maxStarts,
+      maxRepairs: patch.maxRepairs ?? limitsSummaryModal.maxRepairs,
+      maxMinutes: patch.maxMinutes ?? limitsSummaryModal.maxMinutes,
+      usePaidKey: patch.usePaidKey ?? limitsSummaryModal.usePaidKey,
+      maxSpendUsd: patch.maxSpendUsd ?? limitsSummaryModal.maxSpendUsd,
+    };
+    const nextPaidKeyValid =
+      !nextLimits.usePaidKey ||
+      (Number.isFinite(nextLimits.maxSpendUsd) && nextLimits.maxSpendUsd > 0);
+    setLimitsSummaryModal((prev) =>
+      prev
+        ? {
+            ...prev,
+            ...patch,
+            serverDigest: null,
+            agreedDigest: null,
+            loadingDigest: nextPaidKeyValid,
+            digestError: null,
+          }
+        : null
+    );
+    void refreshLimitsSummaryDigest(nextLimits);
+  };
+
   const handleBuild = async (path: string, startAgain = false) => {
     if (isReadOnlyPhone) return;
     const doc = docs.find((d) => d.path === path);
@@ -2099,18 +2284,62 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
 
     const runMode = resolvePlanRunMode(doc);
     if (runMode === "until_done") {
-      setLimitsSummaryModal({
-        specPath: path,
-        specTitle: doc?.title || path,
-        workflow: activeWorkflow,
+      const initialLimits = {
         maxStarts: 10,
         maxRepairs: 2,
         maxMinutes: 60,
         usePaidKey: false,
         maxSpendUsd: 0,
-        agreedDigest: null,
-        everAgreed: false,
-      });
+      };
+      const seq = ++limitsPreviewSeqRef.current;
+      setBuildingSpec(path);
+      try {
+        const preview = (await previewBuildSpec(path, {
+          preview: true,
+          workflow_id: activeWorkflow.id,
+          run_mode: "until_done",
+          ...(doc?.spec_revision !== undefined
+            ? { expected_revision: doc.spec_revision }
+            : {}),
+          limits: buildRunLimitsPayload(initialLimits),
+        })) as PlanStagePreview;
+        if (seq !== limitsPreviewSeqRef.current) return;
+        if (preview?.already_building) {
+          showMessage(preview.message || "This workflow is already running.");
+          return;
+        }
+        const serverDigest = extractServerLimitsDigest(preview);
+        setLimitsSummaryModal({
+          specPath: path,
+          specTitle: doc?.title || path,
+          workflow: activeWorkflow,
+          ...initialLimits,
+          serverDigest,
+          loadingDigest: false,
+          digestError: serverDigest
+            ? null
+            : "Could not load the server confirmation code for these limits. Try reopening this summary.",
+          agreedDigest: null,
+          everAgreed: false,
+        });
+      } catch (err) {
+        if (seq !== limitsPreviewSeqRef.current) return;
+        if (isStalePlanBuildError(err)) {
+          await fetchDocs();
+          showMessage(
+            "This plan changed since you opened it. Showing the latest version.",
+            "error"
+          );
+          return;
+        }
+        const detail =
+          err instanceof ApiError && typeof err.response?.data?.detail === "string"
+            ? err.response.data.detail
+            : "Could not preview the run limits summary.";
+        showMessage(detail, "error");
+      } finally {
+        setBuildingSpec(null);
+      }
       return;
     }
 
@@ -4592,29 +4821,22 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
       {/* Before You Start Limits Summary Modal for Run Until Done (3B) */}
       {limitsSummaryModal &&
         (() => {
-          const modalDoc = docs.find((d) => d.path === limitsSummaryModal.specPath);
-          const currentDigest = computeLimitsDigest({
-            specPath: limitsSummaryModal.specPath,
-            specRevision: modalDoc?.spec_revision ?? null,
-            workflowId: limitsSummaryModal.workflow.id,
-            workflowVersion: limitsSummaryModal.workflow.version ?? 1,
-            stages: limitsSummaryModal.workflow.stages.map((s) => ({
-              id: s.id,
-              provider: s.provider || "settings",
-            })),
-            maxStarts: limitsSummaryModal.maxStarts,
-            maxRepairs: limitsSummaryModal.maxRepairs,
-            maxMinutes: limitsSummaryModal.maxMinutes,
-            usePaidKey: limitsSummaryModal.usePaidKey,
-            maxSpendUsd: limitsSummaryModal.usePaidKey ? limitsSummaryModal.maxSpendUsd : 0,
-          });
-          const isAgreed = limitsSummaryModal.agreedDigest === currentDigest;
-          const agreementOutdated =
-            limitsSummaryModal.everAgreed && !isAgreed;
+          const serverDigest = limitsSummaryModal.serverDigest;
           const paidKeyValid =
             !limitsSummaryModal.usePaidKey ||
             (Number.isFinite(limitsSummaryModal.maxSpendUsd) &&
               limitsSummaryModal.maxSpendUsd > 0);
+          const isAgreed =
+            Boolean(serverDigest) &&
+            !limitsSummaryModal.loadingDigest &&
+            limitsSummaryModal.agreedDigest === serverDigest;
+          const agreementOutdated =
+            limitsSummaryModal.everAgreed && !isAgreed;
+          const canAgree =
+            Boolean(serverDigest) &&
+            !limitsSummaryModal.loadingDigest &&
+            paidKeyValid;
+          const canStart = isAgreed && canAgree;
 
           return (
             <div
@@ -4622,7 +4844,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
               aria-modal="true"
               aria-label="Before you start"
               data-testid="run-until-done-summary-modal"
-              onClick={() => setLimitsSummaryModal(null)}
+              onClick={closeLimitsSummaryModal}
               className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
             >
               <div
@@ -4641,7 +4863,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                   <button
                     type="button"
                     aria-label="Close"
-                    onClick={() => setLimitsSummaryModal(null)}
+                    onClick={closeLimitsSummaryModal}
                     className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white"
                   >
                     <Icon name="close" size={18} />
@@ -4683,9 +4905,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                       value={limitsSummaryModal.maxStarts}
                       onChange={(e) => {
                         const val = Math.max(1, Number(e.target.value) || 1);
-                        setLimitsSummaryModal((prev) =>
-                          prev ? { ...prev, maxStarts: val } : null
-                        );
+                        updateLimitsSummaryField({ maxStarts: val });
                       }}
                       className="w-20 min-h-[44px] rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-right font-semibold text-slate-900 dark:text-white"
                     />
@@ -4706,9 +4926,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                       value={limitsSummaryModal.maxRepairs}
                       onChange={(e) => {
                         const val = Math.max(0, Number(e.target.value) || 0);
-                        setLimitsSummaryModal((prev) =>
-                          prev ? { ...prev, maxRepairs: val } : null
-                        );
+                        updateLimitsSummaryField({ maxRepairs: val });
                       }}
                       className="w-20 min-h-[44px] rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-right font-semibold text-slate-900 dark:text-white"
                     />
@@ -4746,15 +4964,12 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                         data-testid="limit-allow-paid-key-checkbox"
                         checked={limitsSummaryModal.usePaidKey}
                         onChange={(e) =>
-                          setLimitsSummaryModal((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  usePaidKey: e.target.checked,
-                                  maxSpendUsd: e.target.checked ? Math.max(5, prev.maxSpendUsd) : 0,
-                                }
-                              : null
-                          )
+                          updateLimitsSummaryField({
+                            usePaidKey: e.target.checked,
+                            maxSpendUsd: e.target.checked
+                              ? Math.max(5, limitsSummaryModal.maxSpendUsd)
+                              : 0,
+                          })
                         }
                       />
                       <span>Allow a paid API key with a strict dollar maximum</span>
@@ -4768,11 +4983,9 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                           data-testid="limit-max-spend-input"
                           value={limitsSummaryModal.maxSpendUsd}
                           onChange={(e) =>
-                            setLimitsSummaryModal((prev) =>
-                              prev
-                                ? { ...prev, maxSpendUsd: Math.max(0, Number(e.target.value) || 0) }
-                                : null
-                            )
+                            updateLimitsSummaryField({
+                              maxSpendUsd: Math.max(0, Number(e.target.value) || 0),
+                            })
                           }
                           className="w-24 min-h-[44px] rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-right"
                         />
@@ -4822,18 +5035,40 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                   </div>
                 )}
 
+                {limitsSummaryModal.loadingDigest && (
+                  <div
+                    data-testid="limits-digest-loading"
+                    className="text-slate-600 dark:text-slate-400"
+                  >
+                    Updating run summary...
+                  </div>
+                )}
+
+                {limitsSummaryModal.digestError && (
+                  <div
+                    data-testid="limits-digest-error"
+                    className="rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-red-700 dark:text-red-300"
+                  >
+                    {limitsSummaryModal.digestError}
+                  </div>
+                )}
+
                 <label className="flex items-start gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     data-testid="agree-limits-checkbox"
+                    disabled={!canAgree}
                     checked={isAgreed}
                     onChange={(e) =>
                       setLimitsSummaryModal((prev) =>
                         prev
                           ? {
                               ...prev,
-                              agreedDigest: e.target.checked ? currentDigest : null,
-                              everAgreed: prev.everAgreed || e.target.checked,
+                              agreedDigest:
+                                e.target.checked && serverDigest ? serverDigest : null,
+                              everAgreed:
+                                prev.everAgreed ||
+                                (e.target.checked && Boolean(serverDigest)),
                             }
                           : null
                       )
@@ -4848,7 +5083,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                 <div className="flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setLimitsSummaryModal(null)}
+                    onClick={closeLimitsSummaryModal}
                     className="min-h-[44px] px-3.5 py-2 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                   >
                     Cancel
@@ -4856,30 +5091,15 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                   <button
                     type="button"
                     data-testid="confirm-run-until-done-button"
-                    disabled={!isAgreed || !paidKeyValid}
+                    disabled={!canStart}
                     onClick={() => {
+                      if (!serverDigest || !canStart) return;
                       const targetPath = limitsSummaryModal.specPath;
-                      const limitsPayload = {
-                        max_agent_starts: limitsSummaryModal.maxStarts,
-                        max_repair_rounds: limitsSummaryModal.maxRepairs,
-                        max_minutes: limitsSummaryModal.maxMinutes,
-                        billing_mode: limitsSummaryModal.usePaidKey
-                          ? "paid_key"
-                          : "subscription",
-                        max_spend_usd: limitsSummaryModal.usePaidKey
-                          ? limitsSummaryModal.maxSpendUsd
-                          : 0,
-                        worktree_only: true,
-                        separate_human_approvals: [
-                          "plan_start",
-                          "sensitive_action",
-                          "final_result",
-                        ],
-                      };
-                      setLimitsSummaryModal(null);
+                      const limitsPayload = buildRunLimitsPayload(limitsSummaryModal);
+                      closeLimitsSummaryModal();
                       void executeBuild(targetPath, {
                         runMode: "until_done",
-                        agreedLimitsDigest: currentDigest,
+                        agreedLimitsDigest: serverDigest,
                         limits: limitsPayload,
                       });
                     }}

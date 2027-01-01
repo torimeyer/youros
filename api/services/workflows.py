@@ -1365,6 +1365,8 @@ def _run_is_stopped_or_paused(run_id: str) -> tuple[bool, Optional[str]]:
         if lim.get("stop_requested") or lim.get("status") in ("stopping", "stopped"):
             return True, str(lim.get("status") or "stopping")
         if lim.get("status") in run_limits.NON_RUNNABLE_STATUSES:
+            if lim.get("limit_reached") or lim.get("status") == "limit_reached":
+                return True, WF_LIMIT_REACHED
             return True, str(lim.get("status"))
 
     wf_run = get_workflow_run(run_id)
@@ -1485,8 +1487,8 @@ async def _wait_for_step_review_and_repairs(
         return "waiting_for_person", "No branch was available for independent review."
 
     from routers import agent_reviews as ar_mod
-    from routers.agents import agent_metadata
-    from services import review_gate as rg
+    from routers.agents import active_agents, agent_metadata
+    from services import review_gate as rg, run_limits
 
     current_agent = initial_agent_name
     if step.get("role") == "reviewer" and not step.get("edits_files"):
@@ -1497,6 +1499,44 @@ async def _wait_for_step_review_and_repairs(
 
     repo_root = Path(repo_raw)
     check_existing_first = resuming_review
+    re_reviewed_repair_agents: set[str] = set()
+
+    def _deferred_halt_outcome(record: dict[str, Any]) -> Optional[tuple[str, str]]:
+        if not record.get("paused_by_run_limit"):
+            return None
+        halt_st = str(record.get("deferred_halt_status") or "").strip().lower()
+        res_reason = str(record.get("resume_reason") or "").strip().lower()
+        if halt_st in (WF_STOPPING, WF_STOPPED) or res_reason in ("run_stopping", "run_stopped"):
+            return "stopped", (halt_st or WF_STOPPING)
+        if halt_st == WF_LIMIT_REACHED or "limit" in res_reason or res_reason == "insufficient_remaining_time":
+            if res_reason:
+                run["pause_reason"] = res_reason
+            return "paused", WF_LIMIT_REACHED
+        if res_reason and not run.get("pause_reason"):
+            run["pause_reason"] = res_reason
+        return "paused", WF_PAUSED
+
+    def _record_has_valid_override(record: dict[str, Any]) -> bool:
+        override = record.get("override")
+        if not isinstance(override, dict) or not str(override.get("reason") or "").strip():
+            return False
+        snap_now = _inspect_worktree_state(
+            meta.get("worktree_path") or run.get("worktree_path"),
+            base_sha=run.get("base_sha"),
+        )
+        head_now = str(snap_now.get("head_sha") or "").strip()
+        ov_sha = str(override.get("head_sha") or "").strip()
+        return bool(ov_sha) and (not head_now or ov_sha == head_now)
+
+    def _last_completed_attempt_agent(exclude: Optional[str] = None) -> str:
+        for att in reversed(step.get("attempts") or []):
+            aname = str(att.get("agent_name") or "").strip()
+            if not aname or aname == exclude:
+                continue
+            ameta = agent_metadata.get(aname) or {}
+            if att.get("status") == STEP_DONE or ameta.get("status") == "completed":
+                return aname
+        return current_agent
 
     while True:
         halted, halt_status = _run_is_stopped_or_paused(run["run_id"])
@@ -1508,21 +1548,31 @@ async def _wait_for_step_review_and_repairs(
         rec = None
         if check_existing_first:
             existing = rg.load_record(repo_root, branch_name)
-            if existing is not None and existing.get("state") in (
-                "approved",
-                "pending",
-                "reviewing",
-                "revising",
-                "needs_you",
-            ):
-                rec = existing
             check_existing_first = False
+            if existing is not None:
+                # If a review or repair start was deferred by pause or a run limit, do not treat
+                # the old record as terminal: retry through run_review_for_agent now that we resumed.
+                if existing.get("paused_by_run_limit"):
+                    rec = None
+                elif existing.get("state") in (
+                    "approved",
+                    "pending",
+                    "reviewing",
+                    "revising",
+                    "needs_you",
+                ):
+                    rec = existing
 
         if rec is None:
             rec = await ar_mod.run_review_for_agent(current_agent, force=False)
             if rec is None:
                 rec = rg.load_record(repo_root, branch_name)
         if rec is None:
+            halted_none, halt_status_none = _run_is_stopped_or_paused(run["run_id"])
+            if halted_none:
+                if halt_status_none in (WF_STOPPING, WF_STOPPED):
+                    return "stopped", str(halt_status_none)
+                return "paused", str(halt_status_none or WF_PAUSED)
             step["reviewed"] = "changes_needed"
             return "waiting_for_person", "Independent review could not start."
 
@@ -1535,8 +1585,12 @@ async def _wait_for_step_review_and_repairs(
             await asyncio.sleep(0.02)
             rec = rg.load_record(repo_root, branch_name) or rec
 
+        deferred = _deferred_halt_outcome(rec)
+        if deferred is not None:
+            return deferred
+
         state = str(rec.get("state") or "")
-        if state == "approved":
+        if state == "approved" or _record_has_valid_override(rec):
             snap = _inspect_worktree_state(
                 meta.get("worktree_path") or run.get("worktree_path"),
                 base_sha=run.get("base_sha"),
@@ -1548,38 +1602,132 @@ async def _wait_for_step_review_and_repairs(
 
         if state == "revising":
             repair_agent = str(rec.get("latest_agent") or "").strip()
-            if not repair_agent or repair_agent == current_agent:
+            if not repair_agent:
+                step["reviewed"] = "changes_needed"
+                return "waiting_for_person", rec.get("reason") or "Repair agent did not start."
+
+            existing_att = next(
+                (a for a in reversed(step.get("attempts") or []) if a.get("agent_name") == repair_agent),
+                None,
+            )
+            repair_meta = agent_metadata.get(repair_agent) or {}
+            repair_proc = active_agents.get(repair_agent)
+            repair_already_closed = existing_att is not None and existing_att.get("status") == STEP_DONE
+            repair_completed_cleanly = repair_already_closed or (
+                repair_meta.get("status") == "completed"
+                and (repair_proc is None or getattr(repair_proc, "returncode", None) == 0)
+            )
+            repair_still_live = (
+                repair_proc is not None and getattr(repair_proc, "returncode", None) is None
+            ) or repair_meta.get("status") == "running"
+
+            # If the repair agent already finished cleanly (for example while the run was paused),
+            # trigger the follow-up review of the repaired work instead of stranding the run!
+            if repair_already_closed:
+                if repair_agent in re_reviewed_repair_agents:
+                    step["reviewed"] = "changes_needed"
+                    return "waiting_for_person", rec.get("reason") or "Repair agent did not produce a new review result."
+                re_reviewed_repair_agents.add(repair_agent)
+                current_agent = repair_agent
+                step["current_agent_name"] = repair_agent
+                step["reviewed"] = "pending"
+                step["status"] = STEP_WAITING_FOR_REVIEW
+                await _persist_plan_run(workflow_id, wf, run)
+                continue
+
+            # If a previously running repair was interrupted by a pause or time limit, retry it cleanly
+            # from the last completed builder agent instead of waiting on a dead agent.
+            if (
+                existing_att is not None
+                and existing_att.get("status") == WF_PAUSED
+                and not repair_completed_cleanly
+                and not repair_still_live
+            ):
+                fallback_agent = _last_completed_attempt_agent(exclude=repair_agent)
+                rec["revisions_used"] = max(0, int(rec.get("revisions_used") or 1) - 1)
+                rec["latest_agent"] = fallback_agent
+                rec["paused_by_run_limit"] = True
+                rec["deferred_action"] = "repair"
+                rec["resume_reason"] = "repair_interrupted_by_limit"
+                rec["deferred_halt_status"] = WF_PAUSED
+                rec["state"] = "needs_you"
+                rg.save_record(rec)
+                current_agent = fallback_agent
+                step["current_agent_name"] = fallback_agent
+                run["latest_builder_agent"] = fallback_agent
+                await _persist_plan_run(workflow_id, wf, run)
+                continue
+
+            if repair_agent == current_agent and not repair_completed_cleanly and not repair_still_live:
                 step["reviewed"] = "changes_needed"
                 return "waiting_for_person", rec.get("reason") or "Repair agent did not start."
 
             # Follow the renamed repair agent as part of this exact same step!
-            repair_att_id = f"att-{uuid.uuid4().hex[:12]}"
-            repair_meta = agent_metadata.get(repair_agent) or {}
-            repair_started = str(repair_meta.get("spawned_at") or _now_iso())
-            _append_attempt_to_step(
-                step,
-                attempt_id=repair_att_id,
-                agent_name=repair_agent,
-                started_at=repair_started,
-            )
+            if existing_att is None or existing_att.get("status") in (WF_PAUSED, STEP_FAILED, STEP_INTERRUPTED):
+                repair_att_id = f"att-{uuid.uuid4().hex[:12]}"
+                repair_started = str(repair_meta.get("spawned_at") or _now_iso())
+                _append_attempt_to_step(
+                    step,
+                    attempt_id=repair_att_id,
+                    agent_name=repair_agent,
+                    started_at=repair_started,
+                )
+                run["repairs_used"] = int(run.get("repairs_used") or 0) + 1
+            else:
+                repair_started = str(
+                    existing_att.get("started_at") or repair_meta.get("spawned_at") or _now_iso()
+                )
+                step["current_agent_name"] = repair_agent
             step["status"] = STEP_RUNNING
-            run["repairs_used"] = int(run.get("repairs_used") or 0) + 1
             run["latest_builder_agent"] = repair_agent
             await _persist_plan_run(workflow_id, wf, run)
 
-            try:
-                await _wait_for_agent(repair_agent, repair_started)
-            except Exception:
-                halted_rep, halt_status_rep = _run_is_stopped_or_paused(run["run_id"])
-                if halted_rep:
-                    if halt_status_rep in (WF_STOPPING, WF_STOPPED):
-                        return "stopped", str(halt_status_rep)
-                    step["status"] = STEP_WAITING_FOR_REVIEW
-                    step["reviewed"] = "pending"
-                    return "paused", str(halt_status_rep or WF_PAUSED)
-                raise
-
-            from services import run_limits
+            if not repair_completed_cleanly:
+                try:
+                    await _wait_for_agent(repair_agent, repair_started)
+                except Exception:
+                    halted_rep, halt_status_rep = _run_is_stopped_or_paused(run["run_id"])
+                    if halted_rep:
+                        rsv_rep = (agent_metadata.get(repair_agent) or {}).get("run_limits_reservation_id")
+                        if rsv_rep and run_limits.get_run(run["run_id"]) is not None:
+                            try:
+                                run_limits.mark_agent_ended(
+                                    run["run_id"],
+                                    reservation_id=str(rsv_rep),
+                                    outcome="stopped" if halt_status_rep in (WF_STOPPING, WF_STOPPED) else "paused",
+                                )
+                            except Exception:
+                                pass
+                        if halt_status_rep in (WF_STOPPING, WF_STOPPED):
+                            return "stopped", str(halt_status_rep)
+                        if step.get("attempts"):
+                            step["attempts"][-1]["status"] = WF_PAUSED
+                            step["attempts"][-1]["finished_at"] = _now_iso()
+                        prev_completed = _last_completed_attempt_agent(exclude=repair_agent)
+                        step["current_agent_name"] = prev_completed
+                        run["latest_builder_agent"] = prev_completed
+                        latest_rec = rg.load_record(repo_root, branch_name) or rec
+                        if latest_rec.get("state") == "revising" and latest_rec.get("latest_agent") == repair_agent:
+                            lim_rep = run_limits.get_run(run["run_id"])
+                            pause_r = str(
+                                (lim_rep or {}).get("pause_reason")
+                                or run.get("pause_reason")
+                                or halt_status_rep
+                                or WF_PAUSED
+                            )
+                            latest_rec["revisions_used"] = max(0, int(latest_rec.get("revisions_used") or 1) - 1)
+                            latest_rec["latest_agent"] = prev_completed
+                            latest_rec["state"] = "needs_you"
+                            latest_rec["reason"] = "Repair paused before it finished."
+                            latest_rec["paused_by_run_limit"] = True
+                            latest_rec["deferred_action"] = "repair"
+                            latest_rec["resume_reason"] = pause_r
+                            latest_rec["deferred_halt_status"] = str(halt_status_rep or WF_PAUSED)
+                            rg.save_record(latest_rec)
+                        step["status"] = STEP_WAITING_FOR_REVIEW
+                        step["reviewed"] = "pending"
+                        return "paused", str(halt_status_rep or WF_PAUSED)
+                    raise
 
             rsv_id = (agent_metadata.get(repair_agent) or {}).get("run_limits_reservation_id")
             if rsv_id and run_limits.get_run(run["run_id"]) is not None:
@@ -1639,10 +1787,21 @@ async def _wait_for_step_review_and_repairs(
                 step["verified_tree_fingerprint"] = snap_after["tree_fingerprint"]
 
             current_agent = repair_agent
+            step["current_agent_name"] = repair_agent
             step["reviewed"] = "pending"
             step["status"] = STEP_WAITING_FOR_REVIEW
             await _persist_plan_run(workflow_id, wf, run)
             continue
+
+        # Before escalating to waiting_for_person, verify the run was not paused, stopped, or
+        # halted by a start, time, or spend limit while review ran.
+        halted_end, halt_status_end = _run_is_stopped_or_paused(run["run_id"])
+        if halted_end:
+            lim_end = run_limits.get_run(run["run_id"])
+            if lim_end is None or lim_end.get("pause_reason") != "repair_rounds_exhausted":
+                if halt_status_end in (WF_STOPPING, WF_STOPPED):
+                    return "stopped", str(halt_status_end)
+                return "paused", str(halt_status_end or WF_PAUSED)
 
         # needs_you or any non-approved terminal review outcome
         step["reviewed"] = "changes_needed"
@@ -2092,6 +2251,15 @@ async def execute_prepared_plan_run(
                 actual_name = str(
                     step.get("current_agent_name") or last_attempt_agent or step.get("agent_name") or ""
                 ).strip()
+                if actual_name and (agent_metadata.get(actual_name) or {}).get("status") != "completed":
+                    for att in reversed(attempts):
+                        cand = str(att.get("agent_name") or "").strip()
+                        if cand and (
+                            att.get("status") == STEP_DONE
+                            or (agent_metadata.get(cand) or {}).get("status") == "completed"
+                        ):
+                            actual_name = cand
+                            break
                 meta = agent_metadata.get(actual_name) or {}
                 wt_for_step = meta.get("worktree_path") or run.get("worktree_path")
                 snap = _inspect_worktree_state(wt_for_step, base_sha=run.get("base_sha"))
@@ -2450,14 +2618,23 @@ async def execute_prepared_plan_run(
                 if rev_outcome == "paused":
                     step["status"] = STEP_WAITING_FOR_REVIEW
                     step["reviewed"] = "pending"
+                    lim_now = run_limits.get_run(rid)
                     if rev_reason == WF_LIMIT_REACHED:
                         run["status"] = WF_LIMIT_REACHED
-                        run["pause_reason"] = run.get("pause_reason") or "time_limit_reached"
+                        run["pause_reason"] = (
+                            (lim_now or {}).get("pause_reason")
+                            or run.get("pause_reason")
+                            or "time_limit_reached"
+                        )
                     elif run.get("status") not in (WF_STOPPING, WF_STOPPED, WF_LIMIT_REACHED):
                         run["status"] = WF_PAUSED
                         if not run.get("pause_reason"):
                             stored = get_workflow_run(rid)
-                            run["pause_reason"] = (stored or {}).get("pause_reason") or "user_paused"
+                            run["pause_reason"] = (
+                                (lim_now or {}).get("pause_reason")
+                                or (stored or {}).get("pause_reason")
+                                or "user_paused"
+                            )
                     await _persist_plan_run(workflow_id, wf, run)
                     return
                 if rev_outcome == "waiting_for_file_approval":
@@ -3098,8 +3275,12 @@ async def check_and_enforce_run_clock(
                 now_iso = _now_iso()
                 for step in stored_run.get("steps") or []:
                     if step.get("status") == STEP_RUNNING:
-                        step["status"] = STEP_PENDING
-                        step["finished"] = False
+                        if step.get("finished") is True and step.get("requires_review"):
+                            step["status"] = STEP_WAITING_FOR_REVIEW
+                            step["reviewed"] = "pending"
+                        else:
+                            step["status"] = STEP_PENDING
+                            step["finished"] = False
                         step.pop("error", None)
                         if step.get("attempts"):
                             step["attempts"][-1]["status"] = WF_PAUSED
@@ -3235,11 +3416,42 @@ def resume_workflow_run(
             raise run_limits.RunStateError(f"Run '{rid}' has been stopped and cannot be resumed.")
 
         # Re-check any step that was running across the pause/restart before starting anything new.
+        from routers.agents import agent_metadata as _agent_meta
+        from services import review_gate as _rg
+
         any_interrupted = False
         for step in run.get("steps") or []:
             if step.get("status") == WF_PAUSED:
                 step["status"] = STEP_PENDING
                 step["finished"] = False
+            elif (
+                step.get("status") == STEP_WAITING_FOR_PERSON
+                and step.get("requires_review")
+                and step.get("finished") is True
+            ):
+                aname = str(step.get("current_agent_name") or step.get("agent_name") or "").strip()
+                ameta = _agent_meta.get(aname) or {}
+                repo_raw = ameta.get("repo_path") or run.get("repo_path")
+                branch_raw = (
+                    ameta.get("branch_name")
+                    or ameta.get("worktree_branch")
+                    or run.get("branch_name")
+                    or ""
+                ).strip()
+                if repo_raw and branch_raw:
+                    rev_rec = _rg.load_record(Path(str(repo_raw)), branch_raw)
+                    if isinstance(rev_rec, dict):
+                        has_override = isinstance(rev_rec.get("override"), dict) and bool(
+                            str(rev_rec["override"].get("reason") or "").strip()
+                        )
+                        if (
+                            rev_rec.get("state") in ("approved", "revising")
+                            or rev_rec.get("paused_by_run_limit") is True
+                            or has_override
+                        ):
+                            step["status"] = STEP_WAITING_FOR_REVIEW
+                            step["reviewed"] = "pending"
+                            step.pop("pause_reason", None)
             elif step.get("status") == STEP_RUNNING:
                 aname = str(step.get("current_agent_name") or step.get("agent_name") or "").strip()
                 if aname and not _agent_process_is_live(aname):

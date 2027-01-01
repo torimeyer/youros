@@ -660,3 +660,155 @@ def test_review_override_refused_with_403_when_run_lacks_final_approval(
     finally:
         agents_mod.agent_metadata.pop(agent_name, None)
         na_mod._exception = None
+
+
+@pytest.mark.asyncio
+async def test_review_and_repair_refused_by_pause_or_limit_records_resumable_deferral(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Refusing a review or repair due to pause or start limit must stay resumable, not escalate permanently."""
+    from unittest.mock import AsyncMock
+    import routers.agent_reviews as ar_mod
+    import routers.agents as agents_mod
+    import services.review_gate as rg
+    import services.settings_store as ss_mod
+    from services import run_limits
+    from services.git_receipts import GitReceiptResult
+    from services.review_runner import ReviewRunResult
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    monkeypatch.setattr(ss_mod, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(rg, "reviews_dir", lambda: tmp_path / "reviews")
+    ss_mod.settings_store.update(
+        {
+            "review_gate_enabled": True,
+            "review_gate_reviewer": "claude",
+            "review_gate_max_revisions": 2,
+        }
+    )
+
+    repo, wt, branch, head_sha = _make_repo(tmp_path)
+    base_sha = _git(repo, "rev-parse", "main")
+    spec_file = tmp_path / "plan.md"
+    spec_file.write_text("# Plan\n\n- [ ] R1: Keep value updated\n", encoding="utf-8")
+
+    summary = run_limits.build_run_limits_summary(
+        workflow_id="wf-defer",
+        workflow_version=1,
+        max_starts=2,
+    )
+    run_limits.create_agreed_run(
+        "run-defer-1",
+        agreed_summary_digest=summary["summary_digest"],
+        workflow_id="wf-defer",
+        workflow_version=1,
+        max_starts=2,
+    )
+    # Use 1 of 2 starts for the builder.
+    g1 = run_limits.may_i_start_agent(
+        "run-defer-1",
+        caller_kind="workflow_step",
+        agent_name="defer-builder",
+        provider="claude",
+    )
+    assert g1["allowed"] is True
+    run_limits.mark_agent_ended("run-defer-1", reservation_id=g1["reservation_id"])
+
+    agent_name = "defer-builder"
+    agents_mod.agent_metadata[agent_name] = {
+        "name": agent_name,
+        "status": "completed",
+        "runtime": "claude",
+        "model": "sonnet",
+        "isolation": "worktree",
+        "repo_path": str(repo),
+        "worktree_path": str(wt),
+        "branch_name": branch,
+        "worktree_branch": branch,
+        "base_sha": base_sha,
+        "spec_path": str(spec_file),
+        "task": "Update file.txt",
+        "workflow_run_id": "run-defer-1",
+        "locks": ["file.txt"],
+    }
+
+    fake_receipt = GitReceiptResult(
+        verified=True,
+        commits=[{"sha": head_sha, "subject": "update", "timestamp": "2026-12-31T00:00:00Z"}],
+        diff_stat="1 file changed",
+        changed_files=["file.txt"],
+        trace_linked=True,
+        test_runs=[{"cmd": "pytest -q", "exit_code": 0}],
+        missing_reasons=[],
+        repo_root=str(repo),
+        worktree_path=str(wt),
+        branch_name=branch,
+        base_sha=base_sha,
+    )
+
+    def fake_review_changes(**kwargs):
+        return ReviewRunResult(
+            outcome="changes_needed",
+            reason="Fix line 1",
+            requirements=[{"id": "R1", "result": "not_met", "evidence": "file.txt:1"}],
+            findings=[{"blocking": True, "file": "file.txt", "line": 1, "message": "Fix line 1"}],
+            merge_base_sha=base_sha,
+            head_sha=head_sha,
+            diff_chars=20,
+            secret_files=[],
+        )
+
+    handoff_mock = AsyncMock(return_value={"ok": True, "to_agent": "defer-builder-to-claude"})
+
+    try:
+        # 1. Pause before review starts: review must be deferred, not escalated.
+        run_limits.pause_run("run-defer-1", "user_paused")
+        with patch("services.git_receipts.verify_task_receipt", return_value=fake_receipt), \
+             patch("services.review_runner.run_independent_review", side_effect=fake_review_changes) as rev_mock, \
+             patch("services.ostk_handoff.execute_runtime_handoff", new=handoff_mock):
+            rec_paused_rev = await ar_mod.run_review_for_agent(agent_name, force=False)
+
+        assert rev_mock.call_count == 0
+        assert rec_paused_rev is not None
+        assert rec_paused_rev.get("paused_by_run_limit") is True
+        assert rec_paused_rev.get("deferred_action") == "review"
+        assert rec_paused_rev.get("deferred_halt_status") == "paused"
+
+        # 2. Resume: review runs (uses start 2 of 2) and asks for changes, so repair hits start limit 2.
+        run_limits.resume_run("run-defer-1", resumed_by="local_mac")
+        with patch("services.git_receipts.verify_task_receipt", return_value=fake_receipt), \
+             patch("services.review_runner.run_independent_review", side_effect=fake_review_changes) as rev_mock2, \
+             patch("services.ostk_handoff.execute_runtime_handoff", new=handoff_mock):
+            rec_lim_rep = await ar_mod.run_review_for_agent(agent_name, force=False)
+
+        assert rev_mock2.call_count == 1
+        assert handoff_mock.await_count == 0
+        assert rec_lim_rep is not None
+        assert rec_lim_rep.get("paused_by_run_limit") is True
+        assert rec_lim_rep.get("deferred_action") == "repair"
+        assert rec_lim_rep.get("deferred_halt_status") == "limit_reached"
+        assert rec_lim_rep.get("resume_reason") == "start_limit_reached"
+
+        # 3. Raise start limit and resume: calling run_review_for_agent(force=False) launches repair directly
+        # without burning another reviewer start!
+        with run_limits._store() as rl_data:
+            rl_data["runs"]["run-defer-1"]["limits"]["max_starts"] = 4
+            rl_data["runs"]["run-defer-1"]["limit_reached"] = False
+            rl_data["runs"]["run-defer-1"]["reached_limit_fields"] = []
+        run_limits.resume_run("run-defer-1", resumed_by="local_mac")
+
+        with patch("services.git_receipts.verify_task_receipt", return_value=fake_receipt), \
+             patch("services.review_runner.run_independent_review", side_effect=fake_review_changes) as rev_mock3, \
+             patch("services.ostk_handoff.execute_runtime_handoff", new=handoff_mock):
+            rec_resumed_rep = await ar_mod.run_review_for_agent(agent_name, force=False)
+
+        assert rev_mock3.call_count == 0
+        assert handoff_mock.await_count == 1
+        assert rec_resumed_rep is not None
+        assert rec_resumed_rep["state"] == "revising"
+        assert rec_resumed_rep["latest_agent"] == "defer-builder-to-claude"
+        assert not rec_resumed_rep.get("paused_by_run_limit")
+        assert run_limits.get_run("run-defer-1")["starts_used"] == 3
+    finally:
+        agents_mod.agent_metadata.pop(agent_name, None)
+

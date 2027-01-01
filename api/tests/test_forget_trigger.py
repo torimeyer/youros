@@ -174,7 +174,7 @@ class TestMatchForgetTrigger:
         )
 
     def test_dedicated_forget_about_ui_or_dev_targets_are_excluded(self):
-        """R3 SHOULD 3: 'Forget about the ...' for UI/dev/task nouns must not delete memory."""
+        """R3 SHOULD 3 & R4 SHOULD 1: 'Forget [about] [the/my/our] ...' UI/dev targets must not delete memory."""
         for phrase in (
             "Forget about the settings page",
             "Forget about the settings page.",
@@ -184,17 +184,32 @@ class TestMatchForgetTrigger:
             "Forget about those login tests",
             "Forget about the tests",
             "Forget about the notes",
+            # R4 SHOULD 1 exact counterexamples and possessive/bare variants
+            "Forget about my settings page",
+            "Forget about my settings page.",
+            "Forget about settings page",
+            "Forget about our release notes",
+            "Forget about release notes",
+            "Forget about my login tests",
+            "Forget my settings page",
+            "Forget settings page",
+            "Forget our release notes",
         ):
             assert match_forget_trigger(phrase) is None, f"Unexpected forget match on: {phrase!r}"
 
     def test_genuine_personal_memory_forgets_still_match(self):
-        """Genuine personal memory forgets continue to work after R3 SHOULD 3 guard."""
+        """Genuine personal memory forgets continue to work after R3 SHOULD 3 and R4 SHOULD 1 guards."""
         assert match_forget_trigger("forget plain language") == "plain language"
         assert match_forget_trigger("forget Arc") == "Arc"
         assert match_forget_trigger("forget my birthday") == "my birthday"
         assert match_forget_trigger("forget about plain language") is not None
         assert match_forget_trigger("forget about my birthday") is not None
+        assert match_forget_trigger("forget my dark mode preference") is not None
         assert match_forget_trigger("forget about my dark mode preference") is not None
+        assert match_forget_trigger("forget my default browser") is not None
+        assert match_forget_trigger("forget about my default browser") is not None
+        assert match_forget_trigger("forget my rule about dark mode") is not None
+        assert match_forget_trigger("forget I prefer tabs") is not None
 
 
 class TestRemoveBullet:
@@ -392,6 +407,19 @@ class TestHandleForget:
             (
                 "Forget about the login tests",
                 "# Facts\n- We run login tests before every push\n",
+            ),
+            # R4 SHOULD 1 exact counterexamples
+            (
+                "Forget about my settings page",
+                "# Preferences\n- Always keep the settings page in dark mode\n",
+            ),
+            (
+                "Forget about settings page",
+                "# Preferences\n- Always keep the settings page in dark mode\n",
+            ),
+            (
+                "Forget about our release notes",
+                "# Preferences\n- Always keep release notes short and plain\n",
             ),
         ],
     )
