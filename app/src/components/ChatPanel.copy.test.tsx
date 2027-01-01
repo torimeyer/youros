@@ -64,10 +64,32 @@ vi.mock('./MemoryPill', () => ({
   },
 }))
 
+const mockMemoryDrawerProps: Array<{
+  open: boolean
+  initialTab?: 'memory' | 'decisions'
+  prefillDecision?: { key?: string; value?: string; reason?: string; sourceProvider?: string } | null
+}> = []
+
 vi.mock('./MemoryDrawer', () => ({
-  default: (props: { open: boolean; onClose: () => void; onMutated?: () => void }) =>
-    props.open ? (
-      <div data-testid="mock-memory-drawer">
+  default: (props: {
+    open: boolean
+    onClose: () => void
+    onMutated?: () => void
+    initialTab?: 'memory' | 'decisions'
+    prefillDecision?: { key?: string; value?: string; reason?: string; sourceProvider?: string } | null
+  }) => {
+    mockMemoryDrawerProps.push({
+      open: props.open,
+      initialTab: props.initialTab,
+      prefillDecision: props.prefillDecision,
+    })
+    return props.open ? (
+      <div
+        data-testid="mock-memory-drawer"
+        data-initial-tab={props.initialTab ?? 'memory'}
+        data-prefill-value={props.prefillDecision?.value ?? ''}
+        data-prefill-provider={props.prefillDecision?.sourceProvider ?? ''}
+      >
         <button type="button" data-testid="mock-memory-mutate" onClick={() => props.onMutated?.()}>
           Mutate
         </button>
@@ -75,7 +97,8 @@ vi.mock('./MemoryDrawer', () => ({
           Close
         </button>
       </div>
-    ) : null,
+    ) : null
+  },
 }))
 
 Element.prototype.scrollIntoView = vi.fn()
@@ -91,6 +114,7 @@ describe('ChatPanel full-response Copy button and MemoryDrawer wiring', () => {
     uuidCounter = 0
     mockLastMessage = null
     mockMemoryPillProps.length = 0
+    mockMemoryDrawerProps.length = 0
     mockCopyTextToClipboard.mockResolvedValue(true)
     localStorage.clear()
     useAppStore.setState({
@@ -215,5 +239,74 @@ describe('ChatPanel full-response Copy button and MemoryDrawer wiring', () => {
     // Dismissing hides the note cleanly.
     fireEvent.click(screen.getByTestId('chat-memory-dismiss-btn'))
     expect(screen.queryByTestId('chat-memory-updated-note')).toBeNull()
+  })
+
+  it('renders a Decide button next to Copy with touch sizing and opens MemoryDrawer on Decisions tab prefilled', () => {
+    localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify([
+        { id: 'u1', role: 'user', content: 'Which auth approach should we use?' },
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: '## Recommendation\n\nUse passkeys with session cookies for mobile sign-in. We can revisit OAuth later if needed.',
+          model: 'codex',
+          model_id: 'codex',
+          model_label: 'Codex',
+        },
+      ]),
+    )
+
+    render(<ChatPanel />)
+
+    const copyBtn = screen.getByTestId('copy-message-a1')
+    expect(copyBtn.className).toContain('min-h-[44px]')
+    expect(copyBtn.className).toContain('min-w-[44px]')
+    expect(copyBtn.className).toContain('lg:min-h-7')
+    expect(copyBtn.className).toContain('pointer-coarse:min-h-[44px]')
+    expect(copyBtn.className).toContain('pointer-coarse:min-w-[44px]')
+
+    const decideBtn = screen.getByTestId('save-decision-a1')
+    expect(decideBtn).toBeInTheDocument()
+    expect(decideBtn).toHaveTextContent('Decide')
+    expect(decideBtn.className).toContain('min-h-[44px]')
+    expect(decideBtn.className).toContain('min-w-[44px]')
+    expect(decideBtn.className).toContain('lg:min-h-7')
+    expect(decideBtn.className).toContain('pointer-coarse:min-h-[44px]')
+    expect(decideBtn.className).toContain('pointer-coarse:min-w-[44px]')
+
+    fireEvent.click(decideBtn)
+
+    const drawer = screen.getByTestId('mock-memory-drawer')
+    expect(drawer).toBeInTheDocument()
+    expect(drawer).toHaveAttribute('data-initial-tab', 'decisions')
+    expect(drawer).toHaveAttribute('data-prefill-provider', 'codex')
+    expect(drawer.getAttribute('data-prefill-value')).toContain('Use passkeys with session cookies for mobile sign-in.')
+  })
+
+  it('preserves underscores inside technical identifiers when drafting a Decide prefill', () => {
+    localStorage.setItem(
+      'myos-chat-messages',
+      JSON.stringify([
+        { id: 'u2', role: 'user', content: 'How should we key the database?' },
+        {
+          id: 'a2',
+          role: 'assistant',
+          content: 'Set `DATABASE_URL` and index `user_id` for _fast_ lookups. Extra details follow.',
+          model: 'claude',
+          model_id: 'claude-sonnet',
+          model_label: 'Sonnet',
+        },
+      ]),
+    )
+
+    render(<ChatPanel />)
+    fireEvent.click(screen.getByTestId('save-decision-a2'))
+
+    const drawer = screen.getByTestId('mock-memory-drawer')
+    expect(drawer).toHaveAttribute('data-initial-tab', 'decisions')
+    expect(drawer.getAttribute('data-prefill-value')).toBe(
+      'Set DATABASE_URL and index user_id for fast lookups.',
+    )
   })
 })

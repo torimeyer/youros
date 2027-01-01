@@ -432,19 +432,25 @@ wait_for_content "What needs to be done|Open|Closed|tasks" > /dev/null 2>&1 || a
 if [ -s "${_AB_TIMEOUT_FLAG:-}" ]; then
     phase_fail "Journey 3: agent-browser helper timed out"
 elif ensure_no_onboarding_wizard "Journey 3"; then
-    # The Tasks page has an input with placeholder "What needs to be done?"
-    # and a round blue add button next to it.
+    # Open the New Task modal via the primary "+ New task" button, fill the
+    # title via nativeInputValueSetter (triggers React onChange reliably in
+    # headless Chrome), and submit.
     # The app refuses titles starting with "e2e-" (they look like leftovers), and
     # drops trailing numbers, so use a plain title that ends in a letter.
     TASK_TITLE="Browser check $(date +%s)x"
 
-    # Set the input value via native setter (triggers React onChange) then click the add button.
-    # ab find+fill does not reliably fire React's synthetic onChange in headless Chrome,
-    # so we use the nativeInputValueSetter pattern and click the submit button directly.
-    # Wrap every ab eval block in an IIFE (() => { ... })() so consecutive eval calls
-    # on the same page never collide on top-level const/let declarations.
+    _j3_open_out=$(ab eval "(() => {
+      const openBtn = document.querySelector('[data-testid=\"new-task-btn\"]');
+      if (!openBtn) return 'missing-open-btn';
+      openBtn.click();
+      return 'opened';
+    })()" 2>&1) || true
+    if ! echo "$_j3_open_out" | grep -q "opened"; then
+        echo -e "  ${YELLOW}WARN${NC}  Journey 3 open modal eval unexpected output: ${_j3_open_out}" >&2
+    fi
+    ab wait 400 > /dev/null 2>&1
     _j3_set_out=$(ab eval "(() => {
-      const inp = document.querySelector('[data-testid=\"quick-add-task-input\"], input[placeholder=\"What needs to be done?\"]');
+      const inp = document.querySelector('[data-testid=\"new-task-modal-title-input\"], [data-testid=\"quick-add-task-input\"]');
       if (!inp) return 'missing-input';
       const s = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       s.call(inp, '${TASK_TITLE}');
@@ -456,8 +462,7 @@ elif ensure_no_onboarding_wizard "Journey 3"; then
     fi
     ab wait 400 > /dev/null 2>&1
     _j3_click_out=$(ab eval "(() => {
-      const inp = document.querySelector('[data-testid=\"quick-add-task-input\"], input[placeholder=\"What needs to be done?\"]');
-      const btn = document.querySelector('[data-testid=\"quick-add-task-submit\"]') || (inp && inp.parentElement && inp.parentElement.nextElementSibling);
+      const btn = document.querySelector('[data-testid=\"new-task-modal-submit\"], [data-testid=\"quick-add-task-submit\"]');
       if (!btn) return 'missing-btn';
       btn.click();
       return 'clicked';

@@ -5364,3 +5364,274 @@ class TestAgentAnthropicActorTagging:
         tr = [m for m in ws.messages if m.get("type") == "tool_result"]
         assert len(tu) == 1 and tu[0]["data"]["actor"] == "claude"
         assert len(tr) == 1 and tr[0]["data"]["actor"] == "claude"
+
+
+class TestAgentAnthropicActorTagging:
+    """Verify agent_anthropic tags tool_use and tool_result frames with actor='claude'."""
+
+    @pytest.mark.asyncio
+    async def test_agent_anthropic_tags_tool_events_with_claude_actor(self):
+        from services.chat_providers import ChatService
+
+        ws = FakeWebSocket()
+        svc = ChatService()
+
+        tool_block = MagicMock()
+        tool_block.type = "tool_use"
+        tool_block.id = "tu-1"
+        tool_block.name = "read_file"
+        tool_block.input = {"path": "README.md"}
+
+        resp1 = MagicMock()
+        resp1.content = [tool_block]
+        resp1.usage = MagicMock(input_tokens=10, output_tokens=5, cache_creation_input_tokens=0, cache_read_input_tokens=0)
+
+        text_block = MagicMock()
+        text_block.type = "text"
+        text_block.text = "Done."
+        resp2 = MagicMock()
+        resp2.content = [text_block]
+        resp2.usage = MagicMock(input_tokens=15, output_tokens=3, cache_creation_input_tokens=0, cache_read_input_tokens=0)
+
+        fake_client = MagicMock()
+        fake_client.messages.create = AsyncMock(side_effect=[resp1, resp2])
+
+        with (
+            patch("services.chat_providers._resolve_chat_backend", AsyncMock(return_value="anthropic_api")),
+            patch("services.chat_providers._resolve_api_key", AsyncMock(return_value="test-key")),
+            patch("services.chat_providers._maybe_match_template", AsyncMock(return_value=None)),
+            patch("services.chat_providers._get_anthropic_client", return_value=fake_client),
+            patch("services.chat_providers.execute_tool", AsyncMock(return_value="readme text")),
+            patch("services.chat_providers.settings_store") as mock_ss,
+        ):
+            mock_ss.get.side_effect = lambda k, d=None: [] if k == "mcp_servers" else d
+            await svc.agent_anthropic([{"role": "user", "content": "read readme"}], ws)
+
+        tu = [m for m in ws.messages if m.get("type") == "tool_use"]
+        tr = [m for m in ws.messages if m.get("type") == "tool_result"]
+        assert len(tu) == 1 and tu[0]["data"]["actor"] == "claude"
+        assert len(tr) == 1 and tr[0]["data"]["actor"] == "claude"
+
+
+class TestProjectDecisionsPromptInjection:
+    def test_all_five_prompt_builders_include_active_decisions(self, tmp_path, monkeypatch):
+        from services import chat_providers, decisions_store
+
+        monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "youros"))
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        monkeypatch.setattr("services.decisions_store.resolve_repo_root", lambda repo_root=None: repo.resolve())
+        decisions_store.record_decision("State Store", "Zustand", "Simpler than Redux", pinned=True, repo_root=repo)
+
+        msgs = [{"role": "user", "content": "hello"}]
+
+        # 1. _compose_system_prompt
+        composed = chat_providers._compose_system_prompt(None, msgs)
+        assert "Active Project Decisions" in composed
+        assert "Zustand" in composed
+
+        # 2. _build_cached_system_blocks (must be in volatile block, not static block)
+        cached = chat_providers._build_cached_system_blocks(None, msgs)
+        assert len(cached) == 2
+        assert "Zustand" not in cached[0]["text"]
+        assert "Zustand" in cached[1]["text"]
+
+        # 3. _no_tools_system_blocks
+        no_tools = chat_providers._no_tools_system_blocks(None)
+        assert "Zustand" in no_tools[0]["text"]
+
+        # 4. _build_gemini_system_prompt
+        gemini_prompt = chat_providers._build_gemini_system_prompt(None, msgs)
+        assert "Zustand" in gemini_prompt
+
+        # 5. _build_codex_system_prompt
+        codex_prompt = chat_providers._build_codex_system_prompt(msgs)
+        assert "Zustand" in codex_prompt
+
+    @pytest.mark.asyncio
+    async def test_google_plan_and_explicit_system_instruction_guards(self, tmp_path, monkeypatch):
+        from services import chat_providers, decisions_store
+
+        monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "youros"))
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        monkeypatch.setattr("services.decisions_store.resolve_repo_root", lambda repo_root=None: repo.resolve())
+        monkeypatch.setattr("services.chat_providers._standing_instructions_block", lambda: "")
+        decisions_store.record_decision("CSS", "Tailwind", repo_root=repo)
+
+        svc = ChatService()
+        ws = FakeWebSocket()
+        captured_prompts: list[str] = []
+
+        async def fake_ag(messages, websocket, **kwargs):
+            captured_prompts.append(kwargs.get("system_prompt") or "")
+            return "ok"
+
+        # Test google_plan guard in stream_anthropic (:3189) and agent_anthropic (:3835)
+        with patch("services.chat_providers._reply_claude_via_antigravity", side_effect=fake_ag):
+            await svc.stream_anthropic(
+                [{"role": "user", "content": "hi"}],
+                ws,
+                claude_pathway="google_plan",
+                disable_tools=False,
+            )
+            await svc.agent_anthropic(
+                [{"role": "user", "content": "hi"}],
+                ws,
+                claude_pathway="google_plan",
+            )
+
+        assert len(captured_prompts) == 2
+        assert "Tailwind" in captured_prompts[0]
+        assert "Tailwind" in captured_prompts[1]
+
+        # Test explicit system_instruction in stream_codex (:4584)
+        codex_captured: list[str] = []
+
+        async def fake_codex(messages, websocket, **kwargs):
+            codex_captured.append(kwargs.get("system_prompt") or "")
+            return "ok"
+
+        with patch("services.chat_providers.codex_provider.stream_chat", side_effect=fake_codex):
+            await svc.stream_codex(
+                [{"role": "user", "content": "hi"}],
+                ws,
+                system_instruction="Custom Codex instruction",
+            )
+        assert len(codex_captured) == 1
+        assert "Custom Codex instruction" in codex_captured[0]
+        assert "Tailwind" in codex_captured[0]
+
+    def test_claude_code_resumed_session_delta_and_repo_switch(self, tmp_path, monkeypatch):
+        from services import claude_code_provider as ccp
+        from services import decisions_store
+
+        monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "youros"))
+        repo_a = tmp_path / "repo_a"
+        repo_b = tmp_path / "repo_b"
+        repo_a.mkdir()
+        repo_b.mkdir()
+
+        decisions_store.record_decision("Lint", "Ruff", repo_root=repo_a)
+        res1 = decisions_store.resolve_decisions(repo_a)
+
+        tab_id = "test-claude-decisions-tab"
+        ccp.forget_tab(tab_id)
+        try:
+            ccp._record_session_decisions_state(tab_id, str(repo_a.resolve()), res1)
+            # No change -> no delta, no invalidate
+            invalidate, delta = ccp._check_session_decisions_delta(tab_id, str(repo_a.resolve()), res1)
+            assert invalidate is False
+            assert delta == ""
+
+            # Retire Lint -> delta reports explicit retirement
+            decisions_store.retire_decision("Lint", repo_root=repo_a)
+            res2 = decisions_store.resolve_decisions(repo_a)
+            invalidate, delta = ccp._check_session_decisions_delta(tab_id, str(repo_a.resolve()), res2)
+            assert invalidate is False
+            assert "[Project Decisions Updated]" in delta
+            assert "Retired since last turn: lint" in delta
+            assert "All previous project decisions were retired." in delta
+
+            # Repo switch -> invalidate reuse
+            res_b = decisions_store.resolve_decisions(repo_b)
+            invalidate, delta = ccp._check_session_decisions_delta(tab_id, str(repo_b.resolve()), res_b)
+            assert invalidate is True
+
+            # Stopped first reply (no _session_decisions_state yet, only _session_repo_roots)
+            ccp.forget_tab(tab_id)
+            ccp._session_repo_roots[tab_id] = str(repo_a.resolve())
+            decisions_store.record_decision("Formatter", "Black", repo_root=repo_a)
+            res_a2 = decisions_store.resolve_decisions(repo_a)
+            inv_same, delta_same = ccp._check_session_decisions_delta(tab_id, str(repo_a.resolve()), res_a2)
+            assert inv_same is False
+            assert "[Project Decisions Updated]" in delta_same
+            assert "Black" in delta_same
+
+            inv_diff, _ = ccp._check_session_decisions_delta(tab_id, str(repo_b.resolve()), res_b)
+            assert inv_diff is True
+        finally:
+            ccp.forget_tab(tab_id)
+
+    @pytest.mark.asyncio
+    async def test_claude_code_repo_switch_clears_state_and_is_error_does_not_advance(self, tmp_path, monkeypatch):
+        import json as _json
+        from services import claude_code_provider as ccp
+        from services import decisions_store
+
+        monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "youros"))
+        repo_a = tmp_path / "repo_a"
+        repo_b = tmp_path / "repo_b"
+        repo_a.mkdir()
+        repo_b.mkdir()
+        decisions_store.record_decision("DB", "Postgres", repo_root=repo_a)
+        decisions_store.record_decision("DB", "SQLite", repo_root=repo_b)
+
+        tab_id = "test-claude-r2-tab"
+        ccp.forget_tab(tab_id)
+
+        class _MockStdout:
+            def __init__(self, lines: list[bytes]):
+                self._lines = list(lines)
+
+            async def readline(self) -> bytes:
+                return self._lines.pop(0) if self._lines else b""
+
+        class _MockStdin:
+            def write(self, data: bytes) -> None:
+                pass
+
+            async def drain(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        class _MockProc:
+            def __init__(self, lines: list[bytes]):
+                self.stdout = _MockStdout(lines)
+                self.stdin = _MockStdin()
+                self.stderr = _MockStdout([])
+                self.returncode = None
+
+            async def wait(self) -> int:
+                self.returncode = 0
+                return 0
+
+            def kill(self) -> None:
+                self.returncode = -9
+
+        # 1. Simulate a successful turn in A, then switch to B where the first turn emits is_error=True
+        res_a = decisions_store.resolve_decisions(repo_a)
+        sess_a = ccp._session_id_for_tab(tab_id)
+        ccp._known_sessions.add(sess_a)
+        ccp._record_session_decisions_state(tab_id, str(repo_a.resolve()), res_a)
+
+        err_line = (_json.dumps({"type": "result", "is_error": True, "subtype": "error_during_execution"}) + "\n").encode()
+        mock_proc = _MockProc([err_line])
+
+        ws = FakeWebSocket()
+        try:
+            with (
+                patch("services.claude_code_provider._find_claude_binary", return_value="/usr/bin/claude"),
+                patch("services.claude_code_provider._get_or_start_warm_proc", AsyncMock(return_value=mock_proc)),
+                patch("services.claude_code_provider._reset_warm_proc_reap_timer"),
+                patch("services.claude_code_provider._chat_mcp_config", return_value=None),
+            ):
+                await ccp.stream_chat(
+                    [{"role": "user", "content": "hi in B"}],
+                    ws,
+                    tab_id=tab_id,
+                    repo_root=repo_b,
+                )
+
+            # Because turn in B had is_error=True, _session_decisions_state must NOT have been advanced for B
+            # AND A's old state must have been cleared on switch to B!
+            assert tab_id not in ccp._session_decisions_state
+            assert ccp._session_repo_roots.get(tab_id) == str(repo_b.resolve())
+
+            # Returning to A now must invalidate B's session (not resume B!)
+            inv_back_to_a, _ = ccp._check_session_decisions_delta(tab_id, str(repo_a.resolve()), res_a)
+            assert inv_back_to_a is True
+        finally:
+            ccp.forget_tab(tab_id)

@@ -132,9 +132,25 @@ type DemoTask = Task & {
   unblocks?: number
 }
 
+interface DemoDecisionRecord {
+  id: string
+  key: string
+  normalized_key: string
+  value: string
+  reason?: string
+  status: 'active' | 'superseded' | 'retired'
+  pinned?: boolean
+  revision?: number
+  source_provider?: string
+  timestamp: string
+  superseded_at?: string
+  superseded_by?: string
+}
+
 interface DemoWorkspaceState {
   nextTaskSeq: number
   nextMemorySeq: number
+  nextDecisionSeq: number
   nextApprovalSeq: number
   nextWebhookSeq: number
   nextSecretRuleSeq: number
@@ -160,6 +176,11 @@ interface DemoWorkspaceState {
   taskPlans: DemoPlan[]
   memories: DemoMemoryItem[]
   removedMemories: DemoMemoryItem[]
+  decisions: {
+    active: DemoDecisionRecord[]
+    superseded: DemoDecisionRecord[]
+    retired: DemoDecisionRecord[]
+  }
   notifications: Notification[]
   approvals: DemoToolApproval[]
   chatTabs: DemoChatTab[]
@@ -209,6 +230,7 @@ function createInitialState(): DemoWorkspaceState {
   return {
     nextTaskSeq: 5,
     nextMemorySeq: 4,
+    nextDecisionSeq: 4,
     nextApprovalSeq: 2,
     nextWebhookSeq: 3,
     nextSecretRuleSeq: 2,
@@ -956,6 +978,51 @@ function createInitialState(): DemoWorkspaceState {
       },
     ],
     activeTabId: 'demo-tab-1',
+    decisions: {
+      active: [
+        {
+          id: 'demo-dec-2',
+          key: 'Booking hold strategy',
+          normalized_key: 'booking-hold-strategy',
+          value: 'Use 15-minute database-locked holds during checkout',
+          reason: 'Prevents overlapping stays on peak holiday weekends',
+          status: 'active',
+          pinned: true,
+          revision: 2,
+          source_provider: 'codex',
+          timestamp: '2026-12-28T16:30:00.000Z',
+        },
+        {
+          id: 'demo-dec-3',
+          key: 'Guest pricing display',
+          normalized_key: 'guest-pricing-display',
+          value: 'Show total stay price including cleaning fee upfront',
+          reason: 'Improves checkout conversion on mobile',
+          status: 'active',
+          pinned: false,
+          revision: 1,
+          source_provider: 'claude',
+          timestamp: '2026-12-22T14:00:00.000Z',
+        },
+      ],
+      superseded: [
+        {
+          id: 'demo-dec-1',
+          key: 'Booking hold strategy',
+          normalized_key: 'booking-hold-strategy',
+          value: 'Check calendar availability only at final payment submit',
+          reason: 'Initial prototype',
+          status: 'superseded',
+          pinned: false,
+          revision: 1,
+          source_provider: 'claude',
+          timestamp: '2026-12-18T11:15:00.000Z',
+          superseded_at: '2026-12-28T16:30:00.000Z',
+          superseded_by: 'demo-dec-2',
+        },
+      ],
+      retired: [],
+    },
   }
 }
 
@@ -1902,6 +1969,128 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
       removed,
       content: serializeMemoryMarkdown(),
       bullet_count: state.memories.length,
+    })
+  }
+
+  // Project Decisions (/api/decisions*)
+  const normalizeDemoDecisionKey = (raw: string): string =>
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+
+  const sortActiveDecisions = (list: DemoDecisionRecord[]): DemoDecisionRecord[] =>
+    [...list].sort((a, b) => {
+      const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)
+      if (pinDiff !== 0) return pinDiff
+      return b.timestamp.localeCompare(a.timestamp)
+    })
+
+  if (pathname === '/decisions/ledger' && method === 'GET') {
+    const active = sortActiveDecisions(state.decisions.active)
+    const superseded = [...state.decisions.superseded]
+    const retired = [...state.decisions.retired]
+    return jsonResponse({
+      active,
+      superseded,
+      retired,
+      active_count: active.length,
+      superseded_count: superseded.length,
+      retired_count: retired.length,
+      history_count: superseded.length + retired.length,
+      mirror_path: '.ostk/DECISIONS.md',
+    })
+  }
+  if (pathname === '/decisions' && method === 'GET') {
+    const active = sortActiveDecisions(state.decisions.active)
+    return jsonResponse({
+      decisions: active,
+      count: active.length,
+    })
+  }
+  if (pathname === '/decisions' && method === 'POST') {
+    const key = typeof body.key === 'string' ? body.key.replace(/\s+/g, ' ').trim() : ''
+    const value = typeof body.value === 'string' ? body.value.trim() : ''
+    const normalizedKey = normalizeDemoDecisionKey(key)
+    if (!normalizedKey || !value) {
+      return jsonResponse({ detail: 'Decision key and value are required' }, 422)
+    }
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : undefined
+    const sourceProvider =
+      typeof body.source_provider === 'string' && body.source_provider.trim()
+        ? body.source_provider.trim()
+        : 'manual'
+    const existingIdx = state.decisions.active.findIndex((d) => d.normalized_key === normalizedKey)
+    const existing = existingIdx >= 0 ? state.decisions.active[existingIdx] : null
+    const nowIso = new Date().toISOString()
+    const newId = `demo-dec-${state.nextDecisionSeq++}`
+    const pinned = typeof body.pinned === 'boolean' ? body.pinned : Boolean(existing?.pinned)
+    const newRecord: DemoDecisionRecord = {
+      id: newId,
+      key,
+      normalized_key: normalizedKey,
+      value,
+      reason,
+      status: 'active',
+      pinned,
+      revision: (existing?.revision ?? 0) + 1,
+      source_provider: sourceProvider,
+      timestamp: nowIso,
+    }
+    if (existing) {
+      state.decisions.active.splice(existingIdx, 1)
+      state.decisions.superseded.unshift({
+        ...existing,
+        status: 'superseded',
+        pinned: false,
+        superseded_at: nowIso,
+        superseded_by: newId,
+      })
+    }
+    state.decisions.active = sortActiveDecisions([newRecord, ...state.decisions.active])
+    return jsonResponse({
+      ok: true,
+      result: `${key}: ${value}`,
+      decision: newRecord,
+      superseded_previous: Boolean(existing),
+      previous_value: existing ? existing.value : null,
+    })
+  }
+  if (pathname === '/decisions/retire' && method === 'POST') {
+    const key = typeof body.key === 'string' ? body.key.trim() : ''
+    const normalizedKey = normalizeDemoDecisionKey(key)
+    if (!normalizedKey) return jsonResponse({ detail: 'Decision key is required' }, 422)
+    const idx = state.decisions.active.findIndex((d) => d.normalized_key === normalizedKey)
+    if (idx === -1) return jsonResponse({ detail: 'Active decision not found' }, 404)
+    const [existing] = state.decisions.active.splice(idx, 1)
+    state.decisions.retired.unshift({
+      ...existing,
+      status: 'retired',
+      pinned: false,
+      revision: (existing.revision ?? 1) + 1,
+      timestamp: new Date().toISOString(),
+    })
+    return jsonResponse({
+      ok: true,
+      retired_key: normalizedKey,
+      active_count: state.decisions.active.length,
+      history_count: state.decisions.superseded.length + state.decisions.retired.length,
+    })
+  }
+  if (pathname === '/decisions/pin' && method === 'POST') {
+    const key = typeof body.key === 'string' ? body.key.trim() : ''
+    const normalizedKey = normalizeDemoDecisionKey(key)
+    if (!normalizedKey) return jsonResponse({ detail: 'Decision key is required' }, 422)
+    const pinned = Boolean(body.pinned)
+    state.decisions.active = sortActiveDecisions(
+      state.decisions.active.map((d) =>
+        d.normalized_key === normalizedKey ? { ...d, pinned } : d,
+      ),
+    )
+    return jsonResponse({
+      ok: true,
+      active: state.decisions.active,
     })
   }
 

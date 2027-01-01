@@ -489,38 +489,21 @@ def _collect_latest_failing_test(repo_root: Path, worktree_path: Optional[Path])
 
 
 def _collect_pinned_decisions(repo_root: Path) -> list[str]:
-    decisions_path = youros_home() / "memory" / "decisions.jsonl"
-    if not decisions_path.is_file():
-        return []
-    repo_str = str(repo_root.resolve())
-    items: list[str] = []
+    from services import decisions_store
+
     try:
-        for raw_line in decisions_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(entry, dict):
-                continue
-            entry_repo = str(entry.get("repo_root") or "").strip()
-            if entry_repo:
-                try:
-                    if str(Path(entry_repo).resolve()) != repo_str:
-                        continue
-                except Exception:
-                    continue
-            key = str(entry.get("key") or "").strip()
-            val = str(entry.get("value") or "").strip()
-            reason = str(entry.get("reason") or "").strip()
-            if key and val:
-                suffix = f" (reason: {reason})" if reason else ""
-                items.append(f"- {key} = {val}{suffix}")
-    except OSError:
+        active = decisions_store.resolve_decisions(repo_root)["active"][:10]
+    except Exception:
         return []
-    return items[-10:]
+    items: list[str] = []
+    for entry in active:
+        key = str(entry.get("key") or "").strip()
+        val = str(entry.get("value") or "").strip()
+        reason = str(entry.get("reason") or "").strip()
+        if key and val:
+            suffix = f" (reason: {reason})" if reason else ""
+            items.append(f"- {key} = {val}{suffix}")
+    return items
 
 
 def _compose_handoff_prompt(

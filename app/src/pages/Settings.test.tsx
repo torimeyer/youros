@@ -3012,4 +3012,79 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       expect(within(screen.getByTestId('settings-menu')).getAllByRole('button').length).toBe(7)
     })
   })
+
+  describe('Project decisions card', () => {
+    it('shows active decision count, copyable mirror_path instruction line, opens drawer, and refreshes count on change', async () => {
+      let activeCount = 2
+      vi.mocked(api.get).mockImplementation(async (path: string) => {
+        if (path === '/decisions/ledger') {
+          return {
+            active: Array.from({ length: activeCount }, (_, i) => ({
+              id: `dec-${i + 1}`,
+              key: `Topic ${i + 1}`,
+              normalized_key: `topic-${i + 1}`,
+              value: `Decision value ${i + 1}`,
+              status: 'active',
+              pinned: i === 0,
+              revision: 1,
+              source_provider: 'claude',
+              timestamp: '2026-12-28T10:00:00Z',
+            })),
+            superseded: [],
+            retired: [],
+            active_count: activeCount,
+            superseded_count: 0,
+            retired_count: 0,
+            history_count: 0,
+            mirror_path: '.ostk/DECISIONS.md',
+          }
+        }
+        return {}
+      })
+      mockedApiPost.mockImplementation(async (path: string) => {
+        if (path === '/decisions/retire') {
+          activeCount = 1
+          return { ok: true, retired_key: 'topic-2', active_count: 1, history_count: 1 }
+        }
+        return { ok: true }
+      })
+
+      renderSettings()
+
+      const card = await screen.findByTestId('settings-decisions-card')
+      expect(card).toBeInTheDocument()
+      await waitFor(() => {
+        expect(screen.getByTestId('settings-decisions-count')).toHaveTextContent('2')
+      })
+
+      const mirrorLine = screen.getByTestId('settings-decisions-mirror-line')
+      expect(mirrorLine).toHaveTextContent('.ostk/DECISIONS.md')
+      expect(screen.getByTestId('settings-decisions-copy-mirror-btn')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('settings-decisions-manage-btn'))
+      const drawer = await screen.findByTestId('memory-drawer')
+      expect(drawer).toBeInTheDocument()
+      expect(await screen.findByText('Decision value 2')).toBeInTheDocument()
+
+      // Retiring a decision inside the drawer refreshes the Settings card count.
+      fireEvent.click(screen.getByTestId('decision-retire-btn-topic-2'))
+      await waitFor(() => {
+        expect(screen.getByTestId('settings-decisions-count')).toHaveTextContent('1')
+      })
+    })
+
+    it('opens the AI behavior section when navigated directly to /settings#decisions', async () => {
+      vi.mocked(api.get).mockResolvedValue({})
+      const { container } = render(
+        <MemoryRouter initialEntries={['/settings#decisions']}>
+          <Settings />
+        </MemoryRouter>,
+      )
+
+      await waitFor(() => {
+        expect(container.querySelector('[data-settings-group="instructions"]')?.className).not.toBe('hidden')
+      })
+      expect(screen.getByTestId('settings-decisions-card')).toBeInTheDocument()
+    })
+  })
 })

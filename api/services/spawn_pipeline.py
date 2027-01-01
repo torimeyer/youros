@@ -540,53 +540,37 @@ def pin_decision(
     value: str,
     reason: Optional[str] = None,
 ) -> dict:
-    """Record an architectural decision in ostk (best-effort) and ~/.youros/memory/decisions.jsonl."""
+    """Record a pinned project decision in the canonical decisions_store ledger."""
+    from services import decisions_store
+
     clean_key = (key or "").strip()
     clean_val = (value or "").strip()
     if not clean_key or not clean_val:
         raise ValueError("Both 'key' and 'value' are required to pin a decision")
 
-    repo = Path(os.path.abspath(os.path.expanduser(str(repo_root))))
+    repo = Path(os.path.abspath(os.path.expanduser(str(repo_root)))).resolve()
     clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else None
 
-    ostk_recorded = False
-    if repo.exists() and repo.is_dir():
-        cmd = ["ostk", "decide", clean_key, clean_val]
-        if clean_reason:
-            cmd.extend(["--reason", clean_reason])
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                timeout=5.0,
-                check=False,
-            )
-            ostk_recorded = proc.returncode == 0
-        except Exception as exc:
-            logger.debug("spawn_pipeline.ostk_decide_skipped repo=%s err=%s", repo, exc)
-
-    decisions_path = youros_home() / "memory" / "decisions.jsonl"
-    decisions_path.parent.mkdir(parents=True, exist_ok=True)
-    entry = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "repo_root": str(repo),
-        "key": clean_key,
-        "value": clean_val,
-        "reason": clean_reason,
-    }
-    with open(decisions_path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    saved = decisions_store.record_decision(
+        clean_key,
+        clean_val,
+        clean_reason or "",
+        source_provider="agent",
+        pinned=True,
+        repo_root=repo,
+    )
+    decisions_path = Path(saved["decisions_path"])
+    ostk_recorded = (repo / ".ostk").is_dir()
 
     return {
         "pinned": True,
-        "key": clean_key,
-        "value": clean_val,
+        "key": saved["decision"]["key"],
+        "value": saved["decision"]["value"],
         "reason": clean_reason,
         "repo_root": str(repo),
         "decisions_path": str(decisions_path),
         "ostk_recorded": ostk_recorded,
+        "decision": saved["decision"],
     }
 
 

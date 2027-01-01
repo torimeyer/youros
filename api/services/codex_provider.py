@@ -692,6 +692,7 @@ async def stream_chat(
     model: Optional[str] = None,
     dynamic_tools: Optional[list[dict]] = None,
     tool_runner: Optional[Callable[[str, dict], Awaitable[tuple[str, bool]]]] = None,
+    repo_root: Optional[Path] = None,
     **_: Any,
 ) -> str:
     """Answer the newest message. Sends ``done`` on success, raises otherwise."""
@@ -721,6 +722,7 @@ async def stream_chat(
         setup=setup,
         start_ctx=start_ctx,
         turn_ctx=turn_ctx,
+        repo_root=repo_root,
     )
 
 

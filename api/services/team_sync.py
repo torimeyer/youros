@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -18,6 +19,7 @@ from services.youros_paths import youros_home
 MYOS_DIR = youros_home()
 TEAM_CONFIG_PATH = MYOS_DIR / "team.json"
 TEAM_CACHE_PATH = MYOS_DIR / "team_cache.json"
+_OUTBOUND_SYNC_LOCK = threading.Lock()
 
 
 def load_config() -> Optional[TeamConfig]:
@@ -69,9 +71,11 @@ def _load_jsonl(path: Path) -> list:
     return entries
 
 
-def _local_decisions() -> list:
-    cwd = _get_cwd()
-    return _load_jsonl(Path(cwd) / ".ostk" / "decisions.jsonl")
+def _local_decisions(repo_root: Optional[Path] = None) -> list:
+    from services import decisions_store
+
+    resolved = decisions_store.resolve_decisions(repo_root, refresh_mirror=False)
+    return [*resolved["active"], *resolved["retired"]]
 
 
 def _local_knowledge() -> list:
@@ -91,41 +95,82 @@ def _local_needles() -> list:
     return [e for e in entries if e.get("status") == "open"]
 
 
-def sync_outbound(cfg: TeamConfig) -> dict:
+_SAFE_TEAM_DECISION_FIELDS: tuple[str, ...] = (
+    "id",
+    "key",
+    "normalized_key",
+    "value",
+    "reason",
+    "status",
+    "pinned",
+    "revision",
+    "source_provider",
+    "timestamp",
+    "visibility",
+    "repo_slug",
+)
+
+
+def _sanitize_shared_decision(item: dict, slug: str) -> dict:
+    """Keep only safe shareable fields; strip local paths (repo_root) and session_id."""
+    cleaned = {k: item[k] for k in _SAFE_TEAM_DECISION_FIELDS if k in item and item[k] is not None}
+    cleaned["repo_slug"] = slug
+    return cleaned
+
+
+def sync_outbound(cfg: TeamConfig, repo_root: Optional[Path] = None) -> dict:
     """Write shared items to team_repo and git push."""
+    from services import decisions_store
+
     team_repo = Path(cfg.team_repo)
     member_dir = team_repo / cfg.member_id
     member_dir.mkdir(parents=True, exist_ok=True)
 
-    categories = {
-        "decisions": _local_decisions(),
-        "knowledge": _local_knowledge(),
-        "needles": _local_needles(),
-    }
+    effective_repo = decisions_store.resolve_repo_root(repo_root)
+    slug = decisions_store.repo_slug(effective_repo)
+    decisions_filename = f"decisions-{slug}.jsonl"
 
-    pushed_count = 0
-    for category, items in categories.items():
-        shared = [i for i in items if resolve_visibility(i, category, cfg) == "shared"]
-        pushed_count += len(shared)
-        out_path = member_dir / f"{category}.jsonl"
-        out_path.write_text("\n".join(json.dumps(i) for i in shared) + ("\n" if shared else ""))
+    with _OUTBOUND_SYNC_LOCK:
+        categories = {
+            "decisions": (_local_decisions(effective_repo), decisions_filename),
+            "knowledge": (_local_knowledge(), "knowledge.jsonl"),
+            "needles": (_local_needles(), "needles.jsonl"),
+        }
 
-    meta = {"last_sync_at": datetime.now(timezone.utc).isoformat(), "member_id": cfg.member_id}
-    (member_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+        pushed_count = 0
+        for category, (items, filename) in categories.items():
+            shared = [i for i in items if resolve_visibility(i, category, cfg) == "shared"]
+            if category == "decisions":
+                shared = [_sanitize_shared_decision(i, slug) for i in shared]
+            pushed_count += len(shared)
+            out_path = member_dir / filename
+            out_path.write_text("\n".join(json.dumps(i) for i in shared) + ("\n" if shared else ""))
 
-    try:
-        subprocess.run(["git", "add", "."], cwd=cfg.team_repo, capture_output=True, timeout=10)
-        ts = datetime.now(timezone.utc).isoformat()
-        result = subprocess.run(
-            ["git", "commit", "-m", f"team sync {ts}"],
-            cwd=cfg.team_repo, capture_output=True, timeout=10
-        )
-        if result.returncode == 0:
-            subprocess.run(
-                ["git", "push"], cwd=cfg.team_repo, capture_output=True, timeout=30
+        # Remove our own legacy un-namespaced decisions.jsonl so a decision
+        # changed from shared to private cannot reappear from the old file.
+        legacy_decisions_file = member_dir / "decisions.jsonl"
+        if legacy_decisions_file.is_file():
+            try:
+                legacy_decisions_file.unlink()
+            except OSError:
+                pass
+
+        meta = {"last_sync_at": datetime.now(timezone.utc).isoformat(), "member_id": cfg.member_id}
+        (member_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+
+        try:
+            subprocess.run(["git", "add", "."], cwd=cfg.team_repo, capture_output=True, timeout=10)
+            ts = datetime.now(timezone.utc).isoformat()
+            result = subprocess.run(
+                ["git", "commit", "-m", f"team sync {ts}"],
+                cwd=cfg.team_repo, capture_output=True, timeout=10
             )
-    except Exception:
-        pass
+            if result.returncode == 0:
+                subprocess.run(
+                    ["git", "push"], cwd=cfg.team_repo, capture_output=True, timeout=30
+                )
+        except Exception:
+            pass
 
     return {"pushed": pushed_count}
 
@@ -164,7 +209,51 @@ def sync_inbound(cfg: TeamConfig) -> dict:
                 pass
 
         member_data: dict = {"display_name": display_name}
-        for category in ("decisions", "knowledge", "needles"):
+        from services import decisions_store
+
+        # Resolve each per-project decisions-<slug>.jsonl independently so retiring
+        # a topic in Project B never hides an active decision on the same topic in
+        # Project A. Only include legacy decisions.jsonl entries for topics not
+        # mentioned by any per-project file.
+        active_decisions: list = []
+        per_project_keys: set[str] = set()
+        per_project_files = sorted(
+            p for p in member_dir.glob("decisions-*.jsonl") if p.is_file()
+        )
+        for dec_file in per_project_files:
+            raw_items = _load_jsonl(dec_file)
+            if not raw_items:
+                continue
+            slug = dec_file.stem[len("decisions-"):]
+            tagged_items = [
+                ({**item, "repo_slug": item.get("repo_slug") or slug} if isinstance(item, dict) else item)
+                for item in raw_items
+            ]
+            resolved = decisions_store.resolve_raw_entries(
+                tagged_items,
+                source=f"team:{member_id}:{dec_file.stem}",
+            )
+            for item in (*resolved["active"], *resolved["retired"]):
+                if item.get("normalized_key"):
+                    per_project_keys.add(item["normalized_key"])
+            active_decisions.extend(resolved["active"])
+
+        legacy_file = member_dir / "decisions.jsonl"
+        if legacy_file.is_file():
+            legacy_raw = _load_jsonl(legacy_file)
+            if legacy_raw:
+                legacy_resolved = decisions_store.resolve_raw_entries(
+                    legacy_raw,
+                    source=f"team:{member_id}:decisions",
+                )
+                for item in legacy_resolved["active"]:
+                    if item.get("normalized_key") not in per_project_keys:
+                        active_decisions.append(item)
+
+        member_data["decisions"] = active_decisions
+        pulled_count += len(active_decisions)
+
+        for category in ("knowledge", "needles"):
             items = _load_jsonl(member_dir / f"{category}.jsonl")
             member_data[category] = items
             pulled_count += len(items)
@@ -205,6 +294,8 @@ def search_team(query: str, category: Optional[str], cfg: TeamConfig) -> list:
         display_name = member_data.get("display_name", member_id)
         for cat in categories:
             for item in member_data.get(cat, []):
+                if cat == "decisions" and str(item.get("status") or "").strip().lower() == "retired":
+                    continue
                 searchable = " ".join(
                     str(item.get(f, ""))
                     for f in ("title", "content", "key", "value", "reason", "description")
@@ -230,6 +321,8 @@ def get_feed(cfg: TeamConfig, limit: int = 20) -> list:
         display_name = member_data.get("display_name", member_id)
         for cat in ("decisions", "knowledge", "needles"):
             for item in member_data.get(cat, []):
+                if cat == "decisions" and str(item.get("status") or "").strip().lower() == "retired":
+                    continue
                 results.append({
                     "member_id": member_id,
                     "display_name": display_name,
@@ -254,6 +347,8 @@ def get_context_for_task(task: str, cfg: TeamConfig) -> list:
         display_name = member_data.get("display_name", member_id)
         for cat in ("decisions", "knowledge"):
             for item in member_data.get(cat, []):
+                if cat == "decisions" and str(item.get("status") or "").strip().lower() == "retired":
+                    continue
                 searchable = " ".join(
                     str(item.get(f, ""))
                     for f in ("title", "content", "key", "value", "reason", "description")

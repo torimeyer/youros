@@ -100,6 +100,7 @@ STORE_PATH_CONSTANTS: dict[str, str | tuple[str, ...]] = {
 # Map of store module name -> the function that returns the storage path.
 STORE_PATH_FUNCTIONS = {
     "services.user_rules_store": "rules_dir",
+    "services.decisions_store": "legacy_memory_decisions_path",
     "routers.ostk": "_verbs_file",
     "services.seed_loader": "get_seeds_dir",
 }

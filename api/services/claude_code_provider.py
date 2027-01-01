@@ -293,6 +293,52 @@ def forget_tab(tab_id: str) -> None:
     evict_warm_proc(tab_id)
     _warm_proc_locks.pop(tab_id, None)
     _known_sessions.discard(_session_ids.pop(tab_id, ""))
+    _session_decisions_state.pop(tab_id, None)
+    _session_repo_roots.pop(tab_id, None)
+
+
+# Per-tab project decisions freshness tracking:
+# tab_id -> (repo_root_str, last_fingerprint, last_active_keys)
+_session_decisions_state: dict[str, tuple[str, str, set[str]]] = {}
+# Recorded as soon as a tab session becomes resumable (even if the first reply
+# is stopped before completing) so a subsequent project switch or decision update
+# is never missed.
+_session_repo_roots: dict[str, str] = {}
+
+
+def _record_session_decisions_state(tab_id: str, repo_root_str: str, resolved: dict) -> None:
+    active_keys = {e["normalized_key"] for e in (resolved.get("active") or [])}
+    _session_decisions_state[tab_id] = (repo_root_str, str(resolved.get("fingerprint") or ""), active_keys)
+    if repo_root_str:
+        _session_repo_roots[tab_id] = repo_root_str
+
+
+def _check_session_decisions_delta(
+    tab_id: str,
+    repo_root_str: str,
+    resolved: dict,
+) -> tuple[bool, str]:
+    """Return ``(invalidate_reuse, delta_block)`` for a resumed Claude tab."""
+    prev = _session_decisions_state.get(tab_id)
+    if prev is None:
+        prev_repo = _session_repo_roots.get(tab_id, "")
+        if prev_repo and repo_root_str and prev_repo != repo_root_str:
+            return True, ""
+        # First reply never finished cleanly; sync active decisions if any exist.
+        if resolved.get("active"):
+            from services import decisions_store as _ds
+
+            return False, _ds.build_decisions_delta_block(set(), resolved)
+        return False, ""
+    prev_repo, prev_fp, prev_keys = prev
+    if prev_repo and repo_root_str and prev_repo != repo_root_str:
+        return True, ""
+    curr_fp = str(resolved.get("fingerprint") or "")
+    if curr_fp == prev_fp:
+        return False, ""
+    from services import decisions_store as _ds
+
+    return False, _ds.build_decisions_delta_block(prev_keys, resolved)
 
 
 def evict_all_warm_procs() -> None:
@@ -1268,9 +1314,36 @@ async def stream_chat(
     saw_deltas = False   # track if any streaming deltas arrived (skip assistant dup)
 
     _disable_tools = bool(kwargs.get("disable_tools"))
+    _decisions_repo_root = ""
+    _decisions_resolved: Optional[dict] = None
+    _decisions_delta = ""
     if tab_id:
+        try:
+            from services import decisions_store as _ds
+
+            _repo_path = _ds.resolve_repo_root(kwargs.get("repo_root"))
+            _decisions_repo_root = str(_repo_path)
+            _decisions_resolved = _ds.resolve_decisions(_repo_path, refresh_mirror=False)
+        except Exception:
+            _decisions_resolved = None
+
         session_uuid = _session_id_for_tab(tab_id)
         is_resume = session_uuid in _known_sessions
+        if _decisions_resolved is not None:
+            _invalidate_reuse, _decisions_delta = _check_session_decisions_delta(
+                tab_id,
+                _decisions_repo_root,
+                _decisions_resolved,
+            )
+            if _invalidate_reuse:
+                is_resume = False
+                _decisions_delta = ""
+                _known_sessions.discard(session_uuid)
+                _session_decisions_state.pop(tab_id, None)
+                _session_repo_roots.pop(tab_id, None)
+                evict_warm_proc(tab_id)
+            elif not is_resume:
+                _decisions_delta = ""
         if not is_resume:
             session_uuid = _new_session_id_for_tab(tab_id)
         # Extract the latest user message
@@ -1332,6 +1405,8 @@ async def stream_chat(
             prompt = "\n\n".join(context_lines)
         else:
             prompt = last_msg or "hello"
+        if is_resume and _decisions_delta:
+            prompt = f"{_decisions_delta}\n\n{prompt}"
         saw_partial = True  # session mode always uses partial messages
     else:
         session_uuid = None
@@ -1422,6 +1497,8 @@ async def stream_chat(
                     )
                 )
         _known_sessions.add(session_uuid)
+        if tab_id and _decisions_repo_root:
+            _session_repo_roots[tab_id] = _decisions_repo_root
     else:
         args.append("--no-session-persistence")
         if _disable_tools and system_prompt:
@@ -1646,6 +1723,7 @@ async def stream_chat(
 
         full_text = ""
         saw_result = False  # Claude sends one result event when a reply is complete
+        result_is_error = False
         final_usage: Optional[dict] = None
         _first_token_logged = False
         _init_ms: Optional[float] = None
@@ -1657,7 +1735,7 @@ async def stream_chat(
         tool_index_map: dict[int, str] = {}
 
         async def _read_stdout() -> None:
-            nonlocal full_text, saw_result, final_usage, saw_deltas, _first_token_logged, _init_ms, _first_token_ms
+            nonlocal full_text, saw_result, result_is_error, final_usage, saw_deltas, _first_token_logged, _init_ms, _first_token_ms
             assert proc.stdout is not None
             # Track text-block boundaries so we can inject \n\n when a new text
             # block starts after a non-text block (e.g. tool_use). Mirrors the
@@ -1761,6 +1839,8 @@ async def stream_chat(
                                 )
                 if done:
                     saw_result = True
+                    if bool(event.get("is_error")) or str(event.get("subtype") or "").strip().lower().startswith("error"):
+                        result_is_error = True
                     if usage:
                         final_usage = usage
                     if _is_warm_turn:
@@ -1943,6 +2023,8 @@ async def stream_chat(
             )
         except Exception:
             pass
+        if tab_id and _decisions_resolved is not None and _decisions_repo_root and not result_is_error:
+            _record_session_decisions_state(tab_id, _decisions_repo_root, _decisions_resolved)
         if tab_id and full_text:
             _last_response_cache[tab_id] = full_text
             if len(_last_response_cache) > 100:
@@ -2056,6 +2138,8 @@ async def stream_chat(
     # Cache the completed response so the frontend can recover it via
     # GET /api/chat/last-response?tab_id=<id> if the WebSocket was torn
     # down mid-stream (e.g. uvicorn reload, browser navigation).
+    if tab_id and _decisions_resolved is not None and _decisions_repo_root and not result_is_error:
+        _record_session_decisions_state(tab_id, _decisions_repo_root, _decisions_resolved)
     if tab_id and full_text:
         _last_response_cache[tab_id] = full_text
         if len(_last_response_cache) > 100:

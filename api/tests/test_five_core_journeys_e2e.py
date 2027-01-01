@@ -829,18 +829,22 @@ async def test_journey_5_failed_receipt_rewind_and_pin_decision(
         assert pin_body["pinned"] is True
         assert pin_body["key"] == "no_symptom_fixes"
 
-        decisions_file = Path(os.environ["YOUROS_HOME"]) / "memory" / "decisions.jsonl"
+        from services import decisions_store
+        from services.ostk_handoff import _collect_pinned_decisions
+
+        decisions_file = Path(pin_body["decisions_path"])
         assert decisions_file.is_file()
-        rows = [
-            json.loads(line)
-            for line in decisions_file.read_text(encoding="utf-8").splitlines()
-            if line.strip()
+        resolved = decisions_store.resolve_decisions(rewind_repo)
+        assert resolved["active_count"] == 1
+        row = resolved["active"][0]
+        assert row["key"] == "no_symptom_fixes"
+        assert row["value"] == "Always fix root cause"
+        assert row["reason"] == "Journey 5"
+        assert row["repo_root"] == str(rewind_repo.resolve())
+        assert row["pinned"] is True
+        assert _collect_pinned_decisions(rewind_repo) == [
+            "- no_symptom_fixes = Always fix root cause (reason: Journey 5)"
         ]
-        assert len(rows) == 1
-        assert rows[0]["key"] == "no_symptom_fixes"
-        assert rows[0]["value"] == "Always fix root cause"
-        assert rows[0]["reason"] == "Journey 5"
-        assert rows[0]["repo_root"] == str(rewind_repo.resolve())
     finally:
         agents_mod.agent_metadata.pop(agent_name, None)
         _git(rewind_repo, "worktree", "remove", "--force", str(lease.worktree_path), check=False)

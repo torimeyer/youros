@@ -176,10 +176,89 @@ async function seedAppRoutes(page: import('@playwright/test').Page) {
     })
   })
 
+  const decisionsState: {
+    active: Array<Record<string, unknown>>
+    superseded: Array<Record<string, unknown>>
+    retired: Array<Record<string, unknown>>
+  } = {
+    active: [
+      {
+        id: 'e2e-dec-1',
+        key: 'Promo expiration',
+        normalized_key: 'promo-expiration',
+        value: 'Always validate promo timestamps in UTC',
+        status: 'active',
+        pinned: true,
+        revision: 1,
+        source_provider: 'codex',
+        timestamp: '2026-12-26T17:01:00.000Z',
+      },
+    ],
+    superseded: [],
+    retired: [],
+  }
+
+  await page.route('**/api/decisions/ledger', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        active: decisionsState.active,
+        superseded: decisionsState.superseded,
+        retired: decisionsState.retired,
+        active_count: decisionsState.active.length,
+        superseded_count: decisionsState.superseded.length,
+        retired_count: decisionsState.retired.length,
+        history_count: decisionsState.superseded.length + decisionsState.retired.length,
+        mirror_path: '.ostk/DECISIONS.md',
+      }),
+    })
+  })
+
+  await page.route('**/api/decisions', async (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as { key?: string; value?: string; reason?: string; source_provider?: string }
+      const key = (body.key || '').trim()
+      const value = (body.value || '').trim()
+      const normalized = key.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+      const created = {
+        id: `e2e-dec-${Date.now()}`,
+        key,
+        normalized_key: normalized,
+        value,
+        reason: body.reason,
+        status: 'active',
+        pinned: false,
+        revision: 1,
+        source_provider: body.source_provider || 'manual',
+        timestamp: '2026-12-28T10:00:00.000Z',
+      }
+      decisionsState.active = [created, ...decisionsState.active]
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          result: `${key}: ${value}`,
+          decision: created,
+          superseded_previous: false,
+          previous_value: null,
+        }),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ decisions: decisionsState.active, count: decisionsState.active.length }),
+    })
+  })
+
   return { longAssistantText }
 }
 
 test.describe('Mobile chat polish & layout verification', () => {
+  test.use({ hasTouch: true })
   test('portrait 390x844: More tab, hidden Quick Launch, Copy full response, Memory drawer, and >=16px textarea', async ({
     page,
   }) => {
@@ -253,12 +332,35 @@ test.describe('Mobile chat polish & layout verification', () => {
     expect(fontSizePortrait).toBeGreaterThanOrEqual(16)
     await maybeShot(page, 'mobile-chat-390x844.png')
 
-    // Tap Memory pill -> opens MemoryDrawer above Chat, add & forget & undo.
-    const memPill = page.getByTestId('memory-pill')
-    await expect(memPill).toBeVisible()
-    await memPill.click()
+    // Tap Decide button on the assistant message -> opens MemoryDrawer on Decisions tab, then switch to Memory tab.
+    const decideBtn = page.getByTestId('save-decision-a-1')
+    await expect(decideBtn).toBeVisible()
+    const decideBox = await decideBtn.boundingBox()
+    expect(decideBox && decideBox.height).toBeGreaterThanOrEqual(44)
+    expect(decideBox && decideBox.width).toBeGreaterThanOrEqual(44)
+    // Verify timestamp + Copy + Decide wrap cleanly inside the 390px viewport without clipping or overlap.
+    const tsBox = await page.getByTestId('msg-timestamp-a-1').boundingBox()
+    expect(tsBox && copyBox && decideBox).toBeTruthy()
+    if (tsBox && copyBox && decideBox) {
+      expect(tsBox.x).toBeGreaterThanOrEqual(0)
+      expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(391)
+      expect(decideBox.x + decideBox.width).toBeLessThanOrEqual(391)
+      const copyDecideOverlap =
+        copyBox.x < decideBox.x + decideBox.width &&
+        copyBox.x + copyBox.width > decideBox.x &&
+        copyBox.y < decideBox.y + decideBox.height &&
+        copyBox.y + copyBox.height > decideBox.y
+      expect(copyDecideOverlap).toBe(false)
+    }
+    await decideBtn.click()
+
     const drawer = page.getByTestId('memory-drawer')
     await expect(drawer).toBeVisible()
+    await expect(drawer).toContainText('Always validate promo timestamps in UTC')
+    await expect(page.getByTestId('decision-value-input')).toBeVisible()
+    await maybeShot(page, 'mobile-decisions-drawer-390x844.png')
+
+    await page.getByTestId('memory-drawer-tab-memory').click()
     await expect(drawer).toContainText('Prefers plain language')
     await maybeShot(page, 'mobile-memory-drawer-390x844.png')
 
@@ -271,7 +373,7 @@ test.describe('Mobile chat polish & layout verification', () => {
     await expect(drawer).toContainText('Prefers plain language')
   })
 
-  test('landscape 844x390: textarea stays >=16px and zero horizontal overflow on Chat and More', async ({ page }) => {
+  test('landscape 844x390: textarea stays >=16px, zero horizontal overflow, and Decisions drawer fits cleanly', async ({ page }) => {
     await page.setViewportSize({ width: 844, height: 390 })
     await seedAppRoutes(page)
     await page.goto('/more', { waitUntil: 'domcontentloaded' })
@@ -286,6 +388,35 @@ test.describe('Mobile chat polish & layout verification', () => {
     expect(fontSizeLandscape).toBeGreaterThanOrEqual(16)
     const chatOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
     expect(chatOverflow).toBe(true)
-    await maybeShot(page, 'mobile-chat-844x390.png')
+
+    // Verify timestamp + Copy + Decide wrap cleanly without clipping in landscape.
+    const tsBox = await page.getByTestId('msg-timestamp-a-1').boundingBox()
+    const copyBox = await page.getByTestId('copy-message-a-1').boundingBox()
+    const decideBtn = page.getByTestId('save-decision-a-1')
+    const decideBox = await decideBtn.boundingBox()
+    expect(tsBox && copyBox && decideBox).toBeTruthy()
+    if (tsBox && copyBox && decideBox) {
+      expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(845)
+      expect(decideBox.x + decideBox.width).toBeLessThanOrEqual(845)
+      const copyDecideOverlap =
+        copyBox.x < decideBox.x + decideBox.width &&
+        copyBox.x + copyBox.width > decideBox.x &&
+        copyBox.y < decideBox.y + decideBox.height &&
+        copyBox.y + copyBox.height > decideBox.y
+      expect(copyDecideOverlap).toBe(false)
+    }
+
+    // Open MemoryDrawer Decisions tab at 844x390 and verify compact header <= 69px and scrollable body.
+    await decideBtn.click()
+    const drawer = page.getByTestId('memory-drawer')
+    await expect(drawer).toBeVisible()
+    await expect(drawer).toContainText('Always validate promo timestamps in UTC')
+    const headerHeight = await drawer.locator(':scope > div').first().evaluate((el) => el.getBoundingClientRect().height)
+    expect(headerHeight).toBeLessThanOrEqual(69.5)
+    const drawerOverflow = await drawer.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+    expect(drawerOverflow).toBe(true)
+    const scrollBodyHeight = await drawer.locator('.overflow-y-auto').first().evaluate((el) => el.clientHeight)
+    expect(scrollBodyHeight).toBeGreaterThan(100)
+    await maybeShot(page, 'mobile-decisions-drawer-844x390.png')
   })
 })

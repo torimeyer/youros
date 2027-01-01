@@ -296,15 +296,23 @@ def test_pin_decision_writes_durable_jsonl_without_requiring_ostk_dir(tmp_path, 
         reason="stateless refresh not needed for local app",
     )
     assert res["pinned"] is True
-    decisions_file = youros_dir / "memory" / "decisions.jsonl"
+    from services import decisions_store
+    from services.ostk_handoff import _collect_pinned_decisions
+
+    decisions_file = Path(res["decisions_path"])
     assert decisions_file.is_file()
 
-    lines = [json.loads(line) for line in decisions_file.read_text(encoding="utf-8").splitlines() if line]
-    assert len(lines) == 1
-    assert lines[0]["key"] == "auth_strategy"
-    assert lines[0]["value"] == "cookie-session"
-    assert lines[0]["reason"] == "stateless refresh not needed for local app"
-    assert lines[0]["repo_root"] == str(external_app)
+    resolved = decisions_store.resolve_decisions(external_app)
+    assert resolved["active_count"] == 1
+    entry = resolved["active"][0]
+    assert entry["key"] == "auth_strategy"
+    assert entry["value"] == "cookie-session"
+    assert entry["reason"] == "stateless refresh not needed for local app"
+    assert entry["repo_root"] == str(external_app.resolve())
+    assert entry["pinned"] is True
+    assert _collect_pinned_decisions(external_app) == [
+        "- auth_strategy = cookie-session (reason: stateless refresh not needed for local app)"
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -436,9 +444,14 @@ async def test_agents_router_spawn_pipeline_endpoints(client, tmp_path, monkeypa
         )
         assert r_pin.status_code == 200, r_pin.text
         assert r_pin.json()["pinned"] is True
-        decisions_path = youros_dir / "memory" / "decisions.jsonl"
+        from services import decisions_store
+        from services.ostk_handoff import _collect_pinned_decisions
+
+        decisions_path = Path(r_pin.json()["decisions_path"])
         assert decisions_path.exists()
         assert "api_version" in decisions_path.read_text(encoding="utf-8")
+        assert any("api_version" in d["key"] for d in decisions_store.resolve_decisions(external_app)["active"])
+        assert any("api_version = v2" in line for line in _collect_pinned_decisions(external_app))
 
         # 3. Commit real work, then POST /api/agents/{name}/merge-and-reap
         (lease.worktree_path / "shipped.py").write_text("SHIPPED = 42\n", encoding="utf-8")

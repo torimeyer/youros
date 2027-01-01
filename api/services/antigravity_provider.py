@@ -613,6 +613,7 @@ async def stream_chat(
     use_tools: bool = True,
     plan_mode: bool = False,
     read_only: bool = False,
+    repo_root: Optional[Path] = None,
     **_: Any,
 ) -> str:
     """Answer the newest message. Sends ``done`` on success, raises otherwise."""
@@ -622,7 +623,7 @@ async def stream_chat(
         plan_mode=bool(plan_mode),
         read_only=bool(read_only),
     )
-    workspace_cwd = "" if mode == "locked_down" else str(_effective_workspace_cwd())
+    workspace_cwd = "" if mode == "locked_down" else str(repo_root if repo_root is not None else _effective_workspace_cwd())
     pictures = pictures_in(messages)
     decoded_pictures = _decode_pictures(pictures) if pictures else None
     has_pictures = bool(decoded_pictures)
@@ -651,4 +652,5 @@ async def stream_chat(
             "decoded_pictures": decoded_pictures,
             "locked_down": mode == "locked_down",
         },
+        repo_root=repo_root,
     )

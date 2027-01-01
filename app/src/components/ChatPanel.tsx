@@ -68,7 +68,7 @@ import { InlineTextPrompt } from './InlineTextPrompt'
 import SlashCommandPopover from './SlashCommandPopover'
 import QuickAddTaskModal from './QuickAddTaskModal'
 import SpecWizard from './SpecWizard'
-import MemoryDrawer from './MemoryDrawer'
+import MemoryDrawer, { type DecisionPrefill } from './MemoryDrawer'
 import ReceiptsPill, { type ReceiptsStatus } from './ReceiptsPill'
 import { copyTextToClipboard } from '../lib/clipboard'
 import { createSlashCommands, filterCommands } from '../lib/slashCommands'
@@ -2255,6 +2255,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }, [])
   // In-chat Memory drawer state + per-tab subtle note shown only on turns where memory was saved.
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false)
+  const [memoryDrawerInitialTab, setMemoryDrawerInitialTab] = useState<'memory' | 'decisions'>('memory')
+  const [memoryDrawerPrefill, setMemoryDrawerPrefill] = useState<DecisionPrefill | null>(null)
   const [memoryNoteByTab, setMemoryNoteByTab] = useState<Record<string, string>>({})
   const activeMemoryNote = Object.prototype.hasOwnProperty.call(memoryNoteByTab, activeTabId)
     ? memoryNoteByTab[activeTabId]
@@ -2269,6 +2271,28 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       }
     }
   }, [])
+  const handleSaveDecisionFromMessage = useCallback((content: string, sourceProvider?: string) => {
+    const lines = content
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !/^#{1,6}\s+/.test(line) && !/^```/.test(line))
+    const raw = (lines[0] ?? content.trim())
+      .replace(/^[-*+]\s+/, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[*`~]/g, '')
+      .replace(/(^|[^\w])_([^_]+)_(?=[^\w]|$)/g, '$1$2')
+      .replace(/\s+/g, ' ')
+      .trim()
+    const sentenceMatch = raw.match(/^(.+?[.!?])(?:\s|$)/)
+    const draft = (sentenceMatch ? sentenceMatch[1] : raw).slice(0, 200).trim()
+    setMemoryDrawerInitialTab('decisions')
+    setMemoryDrawerPrefill({
+      value: draft,
+      sourceProvider,
+    })
+    setMemoryDrawerOpen(true)
+  }, [])
+
   const handleCopyMessage = useCallback(async (msgId: string, content: string) => {
     const ok = await copyTextToClipboard(content)
     if (!ok) return
@@ -8909,10 +8933,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                     </div>
                   )}
 
-                  {/* →1734 per-message timestamp + assistant Copy action */}
+                  {/* →1734 per-message timestamp + assistant Copy and Decide actions */}
                   {(msg.timestamp || showCopyButton) && (
                     <div
-                      className={`flex items-center gap-2 mt-1 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                      className={`flex flex-wrap items-center gap-2 mt-1 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
                       {msg.timestamp && (
                         <div
@@ -8932,13 +8956,24 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                             }}
                             aria-label="Copy full response"
                             title="Copy full response"
-                            className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-7 lg:min-w-0 px-2 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                            className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-7 lg:min-w-0 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] px-2 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
                           >
                             <Icon
                               name={copiedMsgId === msg.id ? 'check' : 'content_copy'}
                               className="text-sm"
                             />
                             <span>{copiedMsgId === msg.id ? 'Copied' : 'Copy'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`save-decision-${msg.id}`}
+                            onClick={() => handleSaveDecisionFromMessage(msg.content, msg.model)}
+                            aria-label="Save as project decision"
+                            title="Save as project decision"
+                            className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-7 lg:min-w-0 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] px-2 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Icon name="bookmark_add" className="text-sm" />
+                            <span>Decide</span>
                           </button>
                           <span className="sr-only" aria-live="polite" role="status">
                             {copiedMsgId === msg.id ? 'Copied full response' : ''}
@@ -9384,7 +9419,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               <button
                 type="button"
                 data-testid="chat-memory-manage-btn"
-                onClick={() => setMemoryDrawerOpen(true)}
+                onClick={() => {
+                  setMemoryDrawerInitialTab('memory')
+                  setMemoryDrawerPrefill(null)
+                  setMemoryDrawerOpen(true)
+                }}
                 className="shrink-0 font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
               >
                 Manage
@@ -9806,7 +9845,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       {memoryDrawerOpen && (
         <MemoryDrawer
           open={memoryDrawerOpen}
-          onClose={() => setMemoryDrawerOpen(false)}
+          initialTab={memoryDrawerInitialTab}
+          prefillDecision={memoryDrawerPrefill}
+          onClose={() => {
+            setMemoryDrawerOpen(false)
+            setMemoryDrawerPrefill(null)
+          }}
         />
       )}
       {/* Needle (task) quick-add modal triggered by /needle slash command */}

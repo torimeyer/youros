@@ -56,6 +56,8 @@ import {
 import { isDemoMode, useDemoMode } from '../lib/demoMode';
 import { savedSwitch } from '../lib/notificationSwitches';
 import { ResizableTextarea } from '../components/ui/ResizableTextarea';
+import MemoryDrawer, { type DecisionsLedgerResponse } from '../components/MemoryDrawer';
+import { copyTextToClipboard } from '../lib/clipboard';
 
 const PUSH_OPT_OUT_FALLBACK_KEY = 'youros_native_push_opted_out';
 const DISCONNECT_OFFLINE_WARNING =
@@ -288,6 +290,25 @@ export default function Settings() {
   const [reviewGatePreviewUrlError, setReviewGatePreviewUrlError] = useState<string | null>(null);
   const [reviewGatePlaywrightAvailable, setReviewGatePlaywrightAvailable] = useState<boolean | null>(null);
   const [memoryContent, setMemoryContent] = useState('');
+  const [decisionsDrawerOpen, setDecisionsDrawerOpen] = useState(false);
+  const [decisionsActiveCount, setDecisionsActiveCount] = useState(0);
+  const [decisionsMirrorPath, setDecisionsMirrorPath] = useState('.ostk/DECISIONS.md');
+  const [decisionsMirrorCopied, setDecisionsMirrorCopied] = useState(false);
+
+  const loadDecisionsSummary = () => {
+    api.get<DecisionsLedgerResponse>('/decisions/ledger')
+      .then((d) => {
+        if (typeof d?.active_count === 'number') {
+          setDecisionsActiveCount(d.active_count);
+        } else if (Array.isArray(d?.active)) {
+          setDecisionsActiveCount(d.active.length);
+        }
+        if (typeof d?.mirror_path === 'string' && d.mirror_path.trim()) {
+          setDecisionsMirrorPath(d.mirror_path.trim());
+        }
+      })
+      .catch(() => {});
+  };
   const [savedMemoryContent, setSavedMemoryContent] = useState('');
   const [memorySaveStatus, setMemorySaveStatus] = useState<string | null>(null);
   const [memoryOverflow, setMemoryOverflow] = useState<{ overflowed: boolean; reason: string; kb: number; lines: number; total_kb: number; hard_cap: boolean } | null>(null);
@@ -577,6 +598,7 @@ export default function Settings() {
     api.get<{ overflowed: boolean; reason: string; kb: number; lines: number; total_kb: number; hard_cap: boolean }>('/memory/user/overflow-status')
       .then((d) => setMemoryOverflow(d))
       .catch(() => {});
+    loadDecisionsSummary();
     // Check whether the local local subscription programs are ready.
     api.get<{ claude_code_available?: boolean; gemini_cli_available?: boolean; antigravity?: AntigravityStatus }>('/settings/chat-backend-status')
       .then((data) => {
@@ -1299,6 +1321,7 @@ export default function Settings() {
       'standing-instructions': { section: 'instructions', scrollTo: 'standing-instructions' },
       'standing-instructions-suggest': { section: 'instructions', scrollTo: 'standing-instructions' },
       memory: { section: 'instructions', scrollTo: 'memory' },
+      decisions: { section: 'instructions', scrollTo: 'decisions' },
       'section-phone-access': { section: 'phone', scrollTo: 'section-phone-access' },
       import: { section: 'ai-accounts' },
       tools: { section: 'apps' },
@@ -2656,6 +2679,61 @@ export default function Settings() {
                 )}
               </div>
             </div>
+
+            {/* Project decisions summary card */}
+            <div
+              id="decisions"
+              data-testid="settings-decisions-card"
+              className="mt-5 pt-5 border-t border-slate-200 dark:border-slate-800"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Project decisions
+                  </h3>
+                  <span
+                    data-testid="settings-decisions-count"
+                    className="inline-flex items-center justify-center min-w-[22px] px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                  >
+                    {decisionsActiveCount}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="settings-decisions-manage-btn"
+                  onClick={() => setDecisionsDrawerOpen(true)}
+                  className="min-h-[36px] pointer-coarse:min-h-[44px] px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors cursor-pointer"
+                >
+                  Manage decisions
+                </button>
+              </div>
+              <p className="text-xs text-slate-500 mb-2">
+                Newest decisions win across Claude, Codex, and Gemini. For external CLI sessions, copy this line into your AGENTS.md, CLAUDE.md, or GEMINI.md:
+              </p>
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/80 px-3 py-2">
+                <code
+                  data-testid="settings-decisions-mirror-line"
+                  className="flex-1 min-w-0 text-xs font-mono text-slate-800 dark:text-slate-200 break-all"
+                >
+                  {`Read ${decisionsMirrorPath} (or run ostk search --scope decisions) for current project decisions before making architecture changes.`}
+                </code>
+                <button
+                  type="button"
+                  data-testid="settings-decisions-copy-mirror-btn"
+                  onClick={() => {
+                    const line = `Read ${decisionsMirrorPath} (or run ostk search --scope decisions) for current project decisions before making architecture changes.`;
+                    void copyTextToClipboard(line).then((ok) => {
+                      if (!ok) return;
+                      setDecisionsMirrorCopied(true);
+                      window.setTimeout(() => setDecisionsMirrorCopied(false), 2000);
+                    });
+                  }}
+                  className="min-h-[36px] pointer-coarse:min-h-[44px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
+                >
+                  {decisionsMirrorCopied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
           </div>
           </div>
 
@@ -3617,6 +3695,14 @@ export default function Settings() {
         </SettingsGroup>
       </SettingsMenu>
       <ConfirmModal {...confirmProps} />
+      {decisionsDrawerOpen && (
+        <MemoryDrawer
+          open={decisionsDrawerOpen}
+          initialTab="decisions"
+          onClose={() => setDecisionsDrawerOpen(false)}
+          onDecisionsChanged={() => loadDecisionsSummary()}
+        />
+      )}
     </PageShell>
   );
 }

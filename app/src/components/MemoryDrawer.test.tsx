@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import MemoryDrawer, { parseMemoryItems } from './MemoryDrawer'
+import MemoryDrawer, { parseMemoryItems, type DecisionRecord, type DecisionsLedgerResponse } from './MemoryDrawer'
 import { useAppStore } from '../stores/app'
 
 const mockNavigate = vi.fn()
@@ -38,13 +38,23 @@ const SAMPLE_MEMORY = [
   '- Lives in Chicago',
 ].join('\n')
 
-function renderDrawer(props: { open: boolean; onClose?: () => void; onMutated?: () => void }) {
+function renderDrawer(props: {
+  open: boolean
+  onClose?: () => void
+  onMutated?: () => void
+  initialTab?: 'memory' | 'decisions'
+  prefillDecision?: { key?: string; value?: string; reason?: string; sourceProvider?: string } | null
+  onDecisionsChanged?: () => void
+}) {
   return render(
     <MemoryRouter>
       <MemoryDrawer
         open={props.open}
         onClose={props.onClose ?? vi.fn()}
         onMutated={props.onMutated}
+        initialTab={props.initialTab}
+        prefillDecision={props.prefillDecision}
+        onDecisionsChanged={props.onDecisionsChanged}
       />
     </MemoryRouter>,
   )
@@ -204,5 +214,219 @@ describe('MemoryDrawer', () => {
 
     fireEvent.click(screen.getByTestId('memory-drawer-backdrop'))
     expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  describe('Decisions tab', () => {
+    const ACTIVE_DECISION_1: DecisionRecord = {
+      id: 'dec-1',
+      key: 'Auth flow',
+      normalized_key: 'auth-flow',
+      value: 'Use passkeys with session cookies',
+      reason: 'Simplifies mobile sign-in',
+      status: 'active',
+      pinned: true,
+      revision: 2,
+      source_provider: 'claude',
+      timestamp: '2026-12-28T15:00:00Z',
+    }
+
+    const ACTIVE_DECISION_2: DecisionRecord = {
+      id: 'dec-2',
+      key: 'CSS framework',
+      normalized_key: 'css-framework',
+      value: 'Tailwind v4',
+      status: 'active',
+      pinned: false,
+      revision: 1,
+      source_provider: 'codex',
+      timestamp: '2026-12-20T10:00:00Z',
+    }
+
+    const SUPERSEDED_DECISION: DecisionRecord = {
+      id: 'dec-0',
+      key: 'Auth flow',
+      normalized_key: 'auth-flow',
+      value: 'Use magic email links',
+      status: 'superseded',
+      pinned: false,
+      revision: 1,
+      source_provider: 'gemini',
+      timestamp: '2026-12-18T09:00:00Z',
+      superseded_at: '2026-12-28T15:00:00Z',
+      superseded_by: 'dec-1',
+    }
+
+    const RETIRED_DECISION: DecisionRecord = {
+      id: 'dec-3',
+      key: 'Legacy cache',
+      normalized_key: 'legacy-cache',
+      value: 'Redis cluster',
+      status: 'retired',
+      pinned: false,
+      revision: 2,
+      source_provider: 'manual',
+      timestamp: '2026-12-15T09:00:00Z',
+    }
+
+    const SAMPLE_LEDGER: DecisionsLedgerResponse = {
+      active: [ACTIVE_DECISION_1, ACTIVE_DECISION_2],
+      superseded: [SUPERSEDED_DECISION],
+      retired: [RETIRED_DECISION],
+      active_count: 2,
+      superseded_count: 1,
+      retired_count: 1,
+      history_count: 2,
+      mirror_path: '.ostk/DECISIONS.md',
+    }
+
+    it('lazy-fetches /decisions/ledger only when switching to Decisions tab and renders active cards and History accordion', async () => {
+      mockApi.get.mockImplementation(async (path: string) => {
+        if (path === '/memory') return { content: SAMPLE_MEMORY }
+        if (path === '/decisions/ledger') return SAMPLE_LEDGER
+        return {}
+      })
+
+      renderDrawer({ open: true })
+      await screen.findByText('Prefers plain language')
+
+      // Ledger must not be fetched while on Memory tab.
+      expect(mockApi.get).not.toHaveBeenCalledWith('/decisions/ledger')
+
+      fireEvent.click(screen.getByTestId('memory-drawer-tab-decisions'))
+
+      await waitFor(() => {
+        expect(mockApi.get).toHaveBeenCalledWith('/decisions/ledger')
+      })
+
+      expect(await screen.findByText('Use passkeys with session cookies')).toBeInTheDocument()
+      expect(screen.getByText('Auth flow')).toBeInTheDocument()
+      expect(screen.getByText('Simplifies mobile sign-in')).toBeInTheDocument()
+      expect(screen.getByText('Tailwind v4')).toBeInTheDocument()
+      expect(screen.getByTestId('memory-drawer-count')).toHaveTextContent('2')
+
+      // History accordion starts collapsed and shows history_count = 2.
+      const historyToggle = screen.getByTestId('decisions-history-toggle')
+      expect(historyToggle).toHaveTextContent('History (2)')
+      expect(screen.queryByText('Use magic email links')).not.toBeInTheDocument()
+
+      fireEvent.click(historyToggle)
+      expect(screen.getByText('Use magic email links')).toBeInTheDocument()
+      expect(screen.getByText('Redis cluster')).toBeInTheDocument()
+    })
+
+    it('opens prefilled when initialTab="decisions" and prefillDecision are provided, and submits POST /decisions', async () => {
+      const onDecisionsChanged = vi.fn()
+      mockApi.get.mockResolvedValue(SAMPLE_LEDGER)
+      mockApi.post.mockResolvedValue({
+        ok: true,
+        result: 'Saved',
+        decision: {
+          id: 'dec-new',
+          key: 'Billing provider',
+          normalized_key: 'billing-provider',
+          value: 'Use Stripe Checkout for subscriptions',
+          reason: 'PCI scope reduction',
+          status: 'active',
+          pinned: false,
+          revision: 1,
+          source_provider: 'claude',
+          timestamp: '2027-01-01T12:00:00Z',
+        },
+        superseded_previous: false,
+        previous_value: null,
+      })
+
+      renderDrawer({
+        open: true,
+        initialTab: 'decisions',
+        prefillDecision: {
+          key: 'Billing provider',
+          value: 'Use Stripe Checkout for subscriptions',
+          reason: 'PCI scope reduction',
+          sourceProvider: 'claude',
+        },
+        onDecisionsChanged,
+      })
+
+      await screen.findByText('Use passkeys with session cookies')
+
+      const keyInput = screen.getByTestId('decision-key-input') as HTMLInputElement
+      const valueInput = screen.getByTestId('decision-value-input') as HTMLInputElement
+      const reasonInput = screen.getByTestId('decision-reason-input') as HTMLInputElement
+
+      expect(keyInput.value).toBe('Billing provider')
+      expect(valueInput.value).toBe('Use Stripe Checkout for subscriptions')
+      expect(reasonInput.value).toBe('PCI scope reduction')
+      expect(keyInput.className).toContain('text-[16px]')
+      expect(keyInput.className).toContain('min-h-[44px]')
+
+      fireEvent.click(screen.getByTestId('decision-save-btn'))
+
+      await waitFor(() => {
+        expect(mockApi.post).toHaveBeenCalledWith('/decisions', {
+          key: 'Billing provider',
+          value: 'Use Stripe Checkout for subscriptions',
+          reason: 'PCI scope reduction',
+          source_provider: 'claude',
+        })
+      })
+      expect(onDecisionsChanged).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows inline amber supersede hint when typing or updating an existing active key', async () => {
+      mockApi.get.mockResolvedValue(SAMPLE_LEDGER)
+      renderDrawer({ open: true, initialTab: 'decisions' })
+      await screen.findByText('Use passkeys with session cookies')
+
+      // Form is collapsed behind + Add decision button initially.
+      expect(screen.queryByTestId('decision-key-input')).not.toBeInTheDocument()
+      const addBtn = screen.getByTestId('decisions-add-toggle')
+      expect(addBtn.className).toContain('min-h-[44px]')
+      fireEvent.click(addBtn)
+
+      fireEvent.change(screen.getByTestId('decision-key-input'), {
+        target: { value: 'auth flow' },
+      })
+
+      const hint = screen.getByTestId('decision-supersede-hint')
+      expect(hint).toHaveTextContent('Supersedes current: Use passkeys with session cookies')
+
+      // Clicking Update on another active card prefills the form for that key.
+      fireEvent.click(screen.getByTestId('decision-update-btn-css-framework'))
+      expect((screen.getByTestId('decision-key-input') as HTMLInputElement).value).toBe('CSS framework')
+      expect(screen.getByTestId('decision-supersede-hint')).toHaveTextContent('Supersedes current: Tailwind v4')
+    })
+
+    it('pins and retires active decisions via POST /decisions/pin and POST /decisions/retire', async () => {
+      const onDecisionsChanged = vi.fn()
+      mockApi.get.mockResolvedValue(SAMPLE_LEDGER)
+      mockApi.post.mockResolvedValue({ ok: true, active: SAMPLE_LEDGER.active })
+
+      renderDrawer({ open: true, initialTab: 'decisions', onDecisionsChanged })
+      await screen.findByText('Use passkeys with session cookies')
+
+      const pinBtn = screen.getByTestId('decision-pin-btn-css-framework')
+      expect(pinBtn.className).toContain('pointer-coarse:min-h-[44px]')
+      fireEvent.click(pinBtn)
+
+      await waitFor(() => {
+        expect(mockApi.post).toHaveBeenCalledWith('/decisions/pin', {
+          key: 'CSS framework',
+          pinned: true,
+        })
+      })
+
+      const retireBtn = screen.getByTestId('decision-retire-btn-css-framework')
+      expect(retireBtn.className).toContain('pointer-coarse:min-h-[44px]')
+      fireEvent.click(retireBtn)
+
+      await waitFor(() => {
+        expect(mockApi.post).toHaveBeenCalledWith('/decisions/retire', {
+          key: 'CSS framework',
+        })
+      })
+
+      expect(onDecisionsChanged).toHaveBeenCalledTimes(2)
+    })
   })
 })

@@ -750,6 +750,7 @@ async def _reply_claude_via_antigravity(
     claude_tier: str = "",
     use_tools: bool = True,
     plan_mode: bool = False,
+    repo_root: Optional[Path] = None,
 ) -> str:
     """Run a Claude turn through Antigravity on the user's Google plan.
 
@@ -792,6 +793,8 @@ async def _reply_claude_via_antigravity(
         ag_kwargs["use_tools"] = use_tools
     if _accepts_kwarg(antigravity_provider.stream_chat, "plan_mode"):
         ag_kwargs["plan_mode"] = bool(plan_mode)
+    if repo_root is not None and _accepts_kwarg(antigravity_provider.stream_chat, "repo_root"):
+        ag_kwargs["repo_root"] = repo_root
     try:
         return await antigravity_provider.stream_chat(messages, websocket, **ag_kwargs)
     except antigravity_provider.AntigravityError as exc:
@@ -2522,6 +2525,17 @@ def _user_memory_block(context_keywords: "list[str] | None" = None) -> str:
     return f"## User preferences and facts\n\n{content}"
 
 
+def _active_decisions_block(repo_root: Optional[Path] = None) -> str:
+    """Return the formatted active Project Decisions block, failing open on errors."""
+    try:
+        from services import decisions_store
+
+        resolved = decisions_store.resolve_decisions(repo_root)
+        return decisions_store.format_active_decisions_block(resolved.get("active") or [])
+    except Exception:
+        return ""
+
+
 def _user_rules_block() -> str:
     """Return imported user rules and custom skills for system-prompt injection."""
     try:
@@ -2547,7 +2561,12 @@ def _extract_context_keywords(messages: "list[dict] | None") -> "list[str]":
     return [w.lower() for w in combined.split() if len(w) >= 3]
 
 
-def _compose_system_prompt(matched_template: Optional[dict], messages: "list[dict] | None" = None) -> str:
+def _compose_system_prompt(
+    matched_template: Optional[dict],
+    messages: "list[dict] | None" = None,
+    *,
+    repo_root: Optional[Path] = None,
+) -> str:
     """Return the full system prompt as a single string.
 
     Used by the Claude Code backend fallback where we cannot split into
@@ -2576,6 +2595,9 @@ def _compose_system_prompt(matched_template: Optional[dict], messages: "list[dic
     user_memory = _user_memory_block(_extract_context_keywords(messages))
     if user_memory:
         base += f"\n\n{user_memory}\n"
+    active_decisions = _active_decisions_block(repo_root)
+    if active_decisions:
+        base += f"\n\n{active_decisions}\n"
     if not matched_template:
         return base
     extra = str(matched_template.get("prompt") or "").strip()
@@ -2655,6 +2677,7 @@ def _build_gemini_system_prompt(
     messages: "list[dict] | None" = None,
     *,
     use_tools: bool = False,
+    repo_root: Optional[Path] = None,
 ) -> str:
     """Build Gemini's system prompt: identity + PM and active-repo context.
 
@@ -2690,6 +2713,9 @@ def _build_gemini_system_prompt(
     user_memory = _user_memory_block(_extract_context_keywords(messages))
     if user_memory:
         base += f"\n\n{user_memory}\n"
+    active_decisions = _active_decisions_block(repo_root)
+    if active_decisions:
+        base += f"\n\n{active_decisions}\n"
     repo_ctx = _safe_active_repo_context_block(messages)
     if repo_ctx:
         base += f"\n\n{repo_ctx}\n"
@@ -2704,6 +2730,7 @@ def _build_codex_system_prompt(
     messages: "list[dict] | None" = None,
     *,
     use_tools: bool = False,
+    repo_root: Optional[Path] = None,
 ) -> str:
     """Build Codex's system prompt: identity + planning rubric + PM and active-repo context."""
     base = _codex_system_instruction(use_tools=use_tools) + "\n\n" + CHAT_RULE
@@ -2732,13 +2759,21 @@ def _build_codex_system_prompt(
     user_memory = _user_memory_block(_extract_context_keywords(messages))
     if user_memory:
         base += f"\n\n{user_memory}\n"
+    active_decisions = _active_decisions_block(repo_root)
+    if active_decisions:
+        base += f"\n\n{active_decisions}\n"
     repo_ctx = _safe_active_repo_context_block(messages)
     if repo_ctx:
         base += f"\n\n{repo_ctx}\n"
     return base
 
 
-def _build_cached_system_blocks(matched_template: Optional[dict], messages: "list[dict] | None" = None) -> list[dict]:
+def _build_cached_system_blocks(
+    matched_template: Optional[dict],
+    messages: "list[dict] | None" = None,
+    *,
+    repo_root: Optional[Path] = None,
+) -> list[dict]:
     """Build system prompt as separate cached blocks.
 
     Splits the system prompt into a stable instructions block (cached)
@@ -2774,6 +2809,7 @@ def _build_cached_system_blocks(matched_template: Optional[dict], messages: "lis
     boot_context = _get_boot_context()
     activity = _recent_activity_context()
     user_memory = _user_memory_block(_extract_context_keywords(messages))
+    active_decisions = _active_decisions_block(repo_root=repo_root)
 
     volatile_parts: list[str] = [where_you_are()]
     if boot_context:
@@ -2784,6 +2820,8 @@ def _build_cached_system_blocks(matched_template: Optional[dict], messages: "lis
         volatile_parts.append(activity)
     if user_memory:
         volatile_parts.append(user_memory)
+    if active_decisions:
+        volatile_parts.append(active_decisions)
 
     if not volatile_parts:
         return [
@@ -2810,7 +2848,11 @@ def _build_cached_system_blocks(matched_template: Optional[dict], messages: "lis
     ]
 
 
-def _no_tools_system_blocks(matched_template: Optional[dict]) -> list[dict]:
+def _no_tools_system_blocks(
+    matched_template: Optional[dict],
+    *,
+    repo_root: Optional[Path] = None,
+) -> list[dict]:
     """System prompt used on broadcast (All pill) turns for Claude.
 
     The full ``_system_prompt`` is heavy with tool instructions
@@ -2860,6 +2902,9 @@ def _no_tools_system_blocks(matched_template: Optional[dict]) -> list[dict]:
     user_rules = _user_rules_block()
     if user_rules:
         base = user_rules + "\n\n" + base
+    active_decisions = _active_decisions_block(repo_root)
+    if active_decisions:
+        base += f"\n\n{active_decisions}"
     if matched_template:
         extra = str(matched_template.get("prompt") or "").strip()
         if extra:
@@ -3181,12 +3226,23 @@ class ChatService:
 
         pathway = _resolve_claude_pathway(claude_pathway)
         explicit_model = _sanitize_model_id(model_id)
+        captured_repo_root: Optional[Path] = None
+        try:
+            from services import decisions_store as _ds
+
+            captured_repo_root = _ds.resolve_repo_root()
+        except Exception:
+            captured_repo_root = None
 
         if pathway == "google_plan":
             ag_system_prompt = (
-                _no_tools_system_blocks(None)[0]["text"]
+                _no_tools_system_blocks(None, repo_root=captured_repo_root)[0]["text"]
                 if disable_tools
-                else (_compose_system_prompt(None, messages) if _standing_instructions_block() else None)
+                else (
+                    _compose_system_prompt(None, messages, repo_root=captured_repo_root)
+                    if (_standing_instructions_block() or _active_decisions_block(captured_repo_root))
+                    else None
+                )
             )
             ag_messages = (
                 _strip_tool_blocks_from_messages(messages)
@@ -3203,6 +3259,7 @@ class ChatService:
                 claude_tier=claude_tier,
                 use_tools=not disable_tools,
                 plan_mode=False,
+                repo_root=captured_repo_root,
             )
             return _strip_fake_tool_xml(ag_result) if disable_tools else ag_result
 
@@ -3274,9 +3331,9 @@ class ChatService:
         # Claude Code replaces its default coding-agent prompt instead of
         # simulating tool calls in plain text.
         if disable_tools:
-            system_prompt = _no_tools_system_blocks(matched_template)[0]["text"]
-        elif matched_template or _standing_instructions_block():
-            system_prompt = _compose_system_prompt(matched_template, messages)
+            system_prompt = _no_tools_system_blocks(matched_template, repo_root=captured_repo_root)[0]["text"]
+        elif matched_template or _standing_instructions_block() or _active_decisions_block(captured_repo_root):
+            system_prompt = _compose_system_prompt(matched_template, messages, repo_root=captured_repo_root)
         else:
             system_prompt = None
 
@@ -3293,6 +3350,8 @@ class ChatService:
                 "tab_id": tab_id,
                 "disable_tools": disable_tools,
             }
+            if captured_repo_root is not None:
+                cc_kwargs["repo_root"] = captured_repo_root
             if explicit_model:
                 cc_kwargs["model"] = explicit_model
             cc_result = await _reply_on_claude_plan(cc_messages, stream_ws, **cc_kwargs)
@@ -3361,9 +3420,9 @@ class ChatService:
         # "Pepper - Magic Show Field Trip" bubble to stream literal
         # `<function_calls>` markup.
         if disable_tools:
-            stream_kwargs["system"] = _no_tools_system_blocks(matched_template)
+            stream_kwargs["system"] = _no_tools_system_blocks(matched_template, repo_root=captured_repo_root)
         else:
-            stream_kwargs["system"] = _build_cached_system_blocks(matched_template, messages)
+            stream_kwargs["system"] = _build_cached_system_blocks(matched_template, messages, repo_root=captured_repo_root)
             # Register AskUserQuestion so the model can present structured
             # choices inline. The backend intercepts this tool_use block
             # and emits a structured_picker WS frame instead of executing
@@ -3829,11 +3888,18 @@ class ChatService:
 
         pathway = _resolve_claude_pathway(claude_pathway)
         explicit_model = _sanitize_model_id(model_id)
+        captured_repo_root: Optional[Path] = None
+        try:
+            from services import decisions_store as _ds
+
+            captured_repo_root = _ds.resolve_repo_root()
+        except Exception:
+            captured_repo_root = None
 
         if pathway == "google_plan":
             ag_system_prompt = (
-                _compose_system_prompt(None, messages)
-                if _standing_instructions_block()
+                _compose_system_prompt(None, messages, repo_root=captured_repo_root)
+                if (_standing_instructions_block() or _active_decisions_block(captured_repo_root))
                 else None
             )
             return await _reply_claude_via_antigravity(
@@ -3845,6 +3911,7 @@ class ChatService:
                 claude_tier=claude_tier,
                 use_tools=True,
                 plan_mode=bool(plan_mode),
+                repo_root=captured_repo_root,
             )
 
         explicit_model = _normalize_non_antigravity_claude_model(explicit_model)
@@ -3891,8 +3958,8 @@ class ChatService:
         matched_template = await _maybe_match_template(messages, websocket, api_key)
         # Use split system blocks so stable instructions stay cached
         # even when volatile boot context changes between turns.
-        cached_system_prompt = _build_cached_system_blocks(matched_template, messages)
-        active_system_prompt = _compose_system_prompt(matched_template, messages)
+        cached_system_prompt = _build_cached_system_blocks(matched_template, messages, repo_root=captured_repo_root)
+        active_system_prompt = _compose_system_prompt(matched_template, messages, repo_root=captured_repo_root)
 
         # With session mode, the local program handles tools natively
         # via --dangerously-skip-permissions. The tab_id enables session
@@ -3902,6 +3969,8 @@ class ChatService:
                 "system_prompt": active_system_prompt,
                 "tab_id": tab_id,
             }
+            if captured_repo_root is not None:
+                cc_kwargs["repo_root"] = captured_repo_root
             if explicit_model:
                 cc_kwargs["model"] = explicit_model
             return await _reply_on_claude_plan(messages, websocket, **cc_kwargs)
@@ -4581,8 +4650,23 @@ class ChatService:
     ) -> str:
         """Answer with Codex. Enables full dynamicTools normally, and read-only research/browsing tools in plan_mode."""
         effective_tools = bool(use_tools and remote_tools_allowed())
+        captured_repo_root: Optional[Path] = None
+        try:
+            from services import decisions_store as _ds
+
+            captured_repo_root = _ds.resolve_repo_root()
+        except Exception:
+            captured_repo_root = None
         if system_instruction is None:
-            system_instruction = _build_codex_system_prompt(messages, use_tools=effective_tools)
+            system_instruction = _build_codex_system_prompt(
+                messages,
+                use_tools=effective_tools,
+                repo_root=captured_repo_root,
+            )
+        else:
+            active_decisions = _active_decisions_block(captured_repo_root)
+            if active_decisions and "## Active Project Decisions" not in system_instruction:
+                system_instruction = f"{system_instruction}\n\n{active_decisions}"
         chosen_model = _sanitize_model_id(model_id)
         await _emit_backend_active(
             websocket,
@@ -4595,6 +4679,8 @@ class ChatService:
             "system_prompt": system_instruction,
             "tab_id": tab_id,
         }
+        if captured_repo_root is not None and _accepts_kwarg(codex_provider.stream_chat, "repo_root"):
+            codex_kwargs["repo_root"] = captured_repo_root
         if chosen_model and _accepts_kwarg(codex_provider.stream_chat, "model"):
             codex_kwargs["model"] = chosen_model
         if effective_tools:
@@ -4697,21 +4783,35 @@ class ChatService:
         tab_id = str(kwargs.get("tab_id") or "")
         tools_allowed = remote_tools_allowed()
         effective_tools = bool(use_tools and not plan_mode and tools_allowed)
+        captured_repo_root: Optional[Path] = None
+        try:
+            from services import decisions_store as _ds
+
+            captured_repo_root = _ds.resolve_repo_root()
+        except Exception:
+            captured_repo_root = None
 
         if system_instruction is None:
             _api_key_hint = await _template_matcher_key()
             _matched_tmpl = await _maybe_match_template(messages, websocket, _api_key_hint)
             ro_system_instruction = _build_gemini_system_prompt(
-                _matched_tmpl, messages, use_tools=False
+                _matched_tmpl, messages, use_tools=False, repo_root=captured_repo_root
             )
             tools_system_instruction = (
-                _build_gemini_system_prompt(_matched_tmpl, messages, use_tools=True)
+                _build_gemini_system_prompt(
+                    _matched_tmpl, messages, use_tools=True, repo_root=captured_repo_root
+                )
                 if effective_tools
                 else ro_system_instruction
             )
         else:
-            ro_system_instruction = system_instruction
-            tools_system_instruction = system_instruction
+            active_decisions = _active_decisions_block(captured_repo_root)
+            if active_decisions and "## Active Project Decisions" not in system_instruction:
+                enriched_instruction = f"{system_instruction}\n\n{active_decisions}"
+            else:
+                enriched_instruction = system_instruction
+            ro_system_instruction = enriched_instruction
+            tools_system_instruction = enriched_instruction
 
         pathway = _resolve_gemini_pathway(gemini_pathway)
         chosen_model = _sanitize_model_id(model_id) or _sanitize_model_id(kwargs.get("model"))
@@ -4725,6 +4825,8 @@ class ChatService:
             "system_prompt": tools_system_instruction if effective_tools else ro_system_instruction,
             "tab_id": tab_id,
         }
+        if captured_repo_root is not None and _accepts_kwarg(antigravity_provider.stream_chat, "repo_root"):
+            ag_base_kwargs["repo_root"] = captured_repo_root
 
         async def _prepare_antigravity_call() -> tuple[Optional[str], dict[str, Any]]:
             import os as _os

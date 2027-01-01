@@ -322,6 +322,7 @@ describe('Demo Mode (strictly in-memory)', () => {
       '/api/chat/memory',
       '/api/memory',
       '/api/memory/count',
+      '/api/decisions/ledger',
       '/api/notifications',
       '/api/chat/tool-approvals',
       '/api/time/estimate/chat',
@@ -830,6 +831,88 @@ describe('Demo Mode (strictly in-memory)', () => {
     const tab2Assistant = tab2.messages.find((m: { role: string }) => m.role === 'assistant')
     expect(tab2Assistant.content).toContain('[pine-and-peak-booking-plan.md](plans/pine-and-peak-booking-plan.md)')
 
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('supports Project Decisions ledger list, save, supersede, pin, retire, and resetDemoFixtures', async () => {
+    enterDemoMode()
+
+    // 1. Seeded Pine & Peak decisions: 2 active (1 pinned) + 1 superseded with pinned ISO dates.
+    const initial = await (await handleDemoApiFetch('/api/decisions/ledger')).json()
+    expect(initial.active_count).toBe(2)
+    expect(initial.superseded_count).toBe(1)
+    expect(initial.retired_count).toBe(0)
+    expect(initial.history_count).toBe(1)
+    expect(initial.active.filter((d: { pinned?: boolean }) => d.pinned)).toHaveLength(1)
+    expect(initial.active[0].pinned).toBe(true)
+    expect(initial.mirror_path).toContain('DECISIONS.md')
+    expect(initial.superseded[0].timestamp).toContain('2026-12-18')
+    expect(initial.active.some((d: { timestamp?: string }) => d.timestamp?.includes('2026-12-28'))).toBe(true)
+
+    // 2. Save a new decision.
+    const created = await (
+      await handleDemoApiFetch('/api/decisions', {
+        method: 'POST',
+        body: JSON.stringify({
+          key: 'Email provider',
+          value: 'Use Postmark for guest confirmations',
+          reason: 'Higher deliverability',
+          source_provider: 'claude',
+        }),
+      })
+    ).json()
+    expect(created.ok).toBe(true)
+    expect(created.superseded_previous).toBe(false)
+    expect(created.decision.normalized_key).toBe('email-provider')
+
+    // 3. Supersede an existing decision by key.
+    const superseded = await (
+      await handleDemoApiFetch('/api/decisions', {
+        method: 'POST',
+        body: JSON.stringify({
+          key: 'Email provider',
+          value: 'Use Resend for guest confirmations',
+          source_provider: 'codex',
+        }),
+      })
+    ).json()
+    expect(superseded.ok).toBe(true)
+    expect(superseded.superseded_previous).toBe(true)
+    expect(superseded.previous_value).toBe('Use Postmark for guest confirmations')
+
+    const afterSupersede = await (await handleDemoApiFetch('/api/decisions/ledger')).json()
+    expect(afterSupersede.active_count).toBe(3)
+    expect(afterSupersede.superseded_count).toBe(2)
+
+    // 4. Pin the new decision.
+    const pinRes = await (
+      await handleDemoApiFetch('/api/decisions/pin', {
+        method: 'POST',
+        body: JSON.stringify({ key: 'Email provider', pinned: true }),
+      })
+    ).json()
+    expect(pinRes.ok).toBe(true)
+    expect(pinRes.active.some((d: { normalized_key: string; pinned?: boolean }) => d.normalized_key === 'email-provider' && d.pinned)).toBe(true)
+
+    // 5. Retire the decision.
+    const retireRes = await (
+      await handleDemoApiFetch('/api/decisions/retire', {
+        method: 'POST',
+        body: JSON.stringify({ key: 'Email provider' }),
+      })
+    ).json()
+    expect(retireRes.ok).toBe(true)
+    expect(retireRes.retired_key).toBe('email-provider')
+    expect(retireRes.active_count).toBe(2)
+    expect(retireRes.history_count).toBe(3)
+
+    // 6. resetDemoFixtures restores initial seeded state.
+    resetDemoState()
+    const reset = await (await handleDemoApiFetch('/api/decisions/ledger')).json()
+    expect(reset.active_count).toBe(2)
+    expect(reset.superseded_count).toBe(1)
+    expect(reset.retired_count).toBe(0)
+    expect(reset.history_count).toBe(1)
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

@@ -228,6 +228,7 @@ class TabPrograms:
         setup: str = "",
         start_ctx: Any = None,
         turn_ctx: Any = None,
+        repo_root: Optional[Path] = None,
     ) -> str:
         """Answer the newest message. Sends ``done`` on success, raises otherwise."""
         started = time.perf_counter()
@@ -240,15 +241,45 @@ class TabPrograms:
             async with lock:
                 try:
                     worker = self.workers.get(tab_id) if tab_id else None
+                    _decisions_repo_root = ""
+                    _decisions_resolved: Optional[dict] = None
+                    try:
+                        from services import decisions_store as _ds
+
+                        _repo_path = _ds.resolve_repo_root(repo_root)
+                        _decisions_repo_root = str(_repo_path)
+                        _decisions_resolved = _ds.resolve_decisions(_repo_path, refresh_mirror=False)
+                    except Exception:
+                        _decisions_resolved = None
+
                     fresh_facts = any(
                         "[Context from your connected services]" in text_of(m.get("content")) for m in messages
                     )
+                    same_repo = (
+                        not worker
+                        or not _decisions_repo_root
+                        or not worker.state.get("decisions_repo_root")
+                        or worker.state.get("decisions_repo_root") == _decisions_repo_root
+                    )
                     reuse = bool(
                         worker and worker.proc.returncode is None and worker.setup == setup and chat
-                        and not fresh_facts and worker.seen == chat_revision.before_newest(chat)
+                        and not fresh_facts and same_repo and worker.seen == chat_revision.before_newest(chat)
                     )
                     if reuse:
                         text = text_of(chat[-1].get("content"))
+                        if (
+                            _decisions_resolved is not None
+                            and worker is not None
+                            and worker.state.get("decisions_fingerprint") is not None
+                            and worker.state.get("decisions_fingerprint") != _decisions_resolved["fingerprint"]
+                        ):
+                            from services import decisions_store as _ds
+
+                            delta = _ds.build_decisions_delta_block(
+                                worker.state.get("decisions_active_keys") or set(),
+                                _decisions_resolved,
+                            )
+                            text = f"{delta}\n\n{text}"
                     else:
                         if worker:
                             self.workers.pop(tab_id, None)
@@ -271,6 +302,12 @@ class TabPrograms:
                     )
                     if tab_id and chat:
                         worker.seen = chat_revision.after_reply(chat, self.model_key, reply)
+                        if _decisions_resolved is not None and _decisions_repo_root:
+                            worker.state["decisions_repo_root"] = _decisions_repo_root
+                            worker.state["decisions_fingerprint"] = _decisions_resolved["fingerprint"]
+                            worker.state["decisions_active_keys"] = {
+                                e["normalized_key"] for e in (_decisions_resolved.get("active") or [])
+                            }
                         keep = True
                 finally:
                     # Stop, a crash, or a failed turn leaves the program in an
