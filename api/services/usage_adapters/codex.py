@@ -18,8 +18,10 @@ and archived-only SQLite thread summaries (``~/.codex/state_*.sqlite``):
 
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -33,6 +35,230 @@ from services.usage_adapters.models import (
 )
 from services.usage_adapters.projects import resolve_project_from_cwd
 from services.usage_pricing import PRICING_VERSION, calculate_token_cost_usd
+
+_PLACEHOLDER_ACCOUNTS = frozenset({"", "default", "unattributed"})
+
+
+@dataclass(frozen=True)
+class CodexAuthIdentity:
+    """Non-secret account identity parsed from a local Codex auth.json file."""
+
+    email: str
+    account_id: Optional[str] = None
+    user_id: Optional[str] = None
+
+
+def _normalize_email(val: Any) -> Optional[str]:
+    if not isinstance(val, str):
+        return None
+    cleaned = val.strip()
+    if not cleaned or "@" not in cleaned or any(ch.isspace() for ch in cleaned):
+        return None
+    return cleaned.casefold()
+
+
+def _normalize_id(val: Any) -> Optional[str]:
+    if not isinstance(val, str):
+        return None
+    cleaned = val.strip()
+    return cleaned or None
+
+
+def _decode_jwt_payload(token: Any) -> Optional[dict[str, Any]]:
+    """Decode the JSON claims section of a JWT without verifying or logging tokens."""
+    if not isinstance(token, str):
+        return None
+    parts = token.split(".")
+    if len(parts) != 3 or not parts[1]:
+        return None
+    try:
+        segment = parts[1]
+        padded = segment + ("=" * (-len(segment) % 4))
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        parsed = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def read_codex_auth_identity(
+    codex_dir: Optional[Path] = None,
+    *,
+    auth_path: Optional[Path] = None,
+) -> Optional[CodexAuthIdentity]:
+    """Safely parse the signed-in email and account IDs from Codex's local auth.json.
+
+    Never logs tokens or secrets and returns None if the file is missing,
+    malformed, or lacks an email address.
+    """
+    if auth_path is not None:
+        target = Path(auth_path)
+    elif codex_dir is not None:
+        target = Path(codex_dir) / "auth.json"
+    else:
+        target = Path.home() / ".codex" / "auth.json"
+
+    try:
+        if not target.is_file():
+            return None
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+    if not isinstance(data, dict):
+        return None
+
+    tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+    id_claims = _decode_jwt_payload(tokens.get("id_token")) or {}
+    access_claims = _decode_jwt_payload(tokens.get("access_token")) or {}
+
+    id_auth = id_claims.get("https://api.openai.com/auth")
+    id_auth = id_auth if isinstance(id_auth, dict) else {}
+    id_profile = id_claims.get("https://api.openai.com/profile")
+    id_profile = id_profile if isinstance(id_profile, dict) else {}
+
+    access_auth = access_claims.get("https://api.openai.com/auth")
+    access_auth = access_auth if isinstance(access_auth, dict) else {}
+    access_profile = access_claims.get("https://api.openai.com/profile")
+    access_profile = access_profile if isinstance(access_profile, dict) else {}
+
+    email = (
+        _normalize_email(data.get("email"))
+        or _normalize_email(id_claims.get("email"))
+        or _normalize_email(id_profile.get("email"))
+        or _normalize_email(access_profile.get("email"))
+        or _normalize_email(access_claims.get("email"))
+    )
+    if not email:
+        return None
+
+    account_id = (
+        _normalize_id(tokens.get("account_id"))
+        or _normalize_id(id_auth.get("chatgpt_account_id"))
+        or _normalize_id(access_auth.get("chatgpt_account_id"))
+        or _normalize_id(data.get("account_id"))
+    )
+    user_id = (
+        _normalize_id(id_auth.get("chatgpt_user_id"))
+        or _normalize_id(id_auth.get("user_id"))
+        or _normalize_id(access_auth.get("chatgpt_user_id"))
+        or _normalize_id(access_auth.get("user_id"))
+    )
+    return CodexAuthIdentity(email=email, account_id=account_id, user_id=user_id)
+
+
+def read_codex_auth_email(
+    codex_dir: Optional[Path] = None,
+    *,
+    auth_path: Optional[Path] = None,
+) -> Optional[str]:
+    """Return the normalized email from Codex's local auth.json, or None."""
+    ident = read_codex_auth_identity(codex_dir, auth_path=auth_path)
+    return ident.email if ident is not None else None
+
+
+def infer_codex_dir_from_rollout(path: Path) -> Optional[Path]:
+    """Infer the owning Codex home directory from a rollout file under sessions or archived_sessions."""
+    for parent in path.parents:
+        if parent.name in ("sessions", "archived_sessions") and parent.parent != parent:
+            return parent.parent
+    return None
+
+
+def _read_codex_session_meta_header(path: Path, *, max_lines: int = 16) -> dict[str, Optional[str]]:
+    """Read just the opening session_meta fields from a Codex rollout file."""
+    info: dict[str, Optional[str]] = {
+        "account_email": None,
+        "creator_account_id": None,
+        "creator_user_id": None,
+    }
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for _ in range(max_lines):
+                line = fh.readline()
+                if not line:
+                    break
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    rec = json.loads(stripped)
+                except (ValueError, json.JSONDecodeError):
+                    continue
+                if not isinstance(rec, dict) or rec.get("type") != "session_meta":
+                    continue
+                payload = rec.get("payload")
+                if not isinstance(payload, dict):
+                    break
+                info["account_email"] = _normalize_email(payload.get("account_email"))
+                info["creator_account_id"] = _normalize_id(payload.get("creator_account_id"))
+                info["creator_user_id"] = _normalize_id(payload.get("creator_user_id"))
+                break
+    except OSError:
+        pass
+    return info
+
+
+def resolve_codex_rollout_account(
+    path: Path,
+    *,
+    explicit_email: Optional[str] = None,
+    creator_account_id: Optional[str] = None,
+    creator_user_id: Optional[str] = None,
+    fallback_account_key: str = "default",
+    auth_identity: Optional[CodexAuthIdentity] = None,
+    auth_path: Optional[Path] = None,
+    allow_auth_lookup: bool = True,
+) -> str:
+    """Resolve the quota account key for a Codex rollout without conflating different accounts."""
+    clean_explicit = _normalize_email(explicit_email)
+    if clean_explicit:
+        return clean_explicit
+
+    if fallback_account_key not in _PLACEHOLDER_ACCOUNTS:
+        return fallback_account_key
+
+    identity = auth_identity
+    if identity is None and auth_path is not None:
+        identity = read_codex_auth_identity(auth_path=auth_path)
+    elif identity is None and allow_auth_lookup:
+        codex_dir = infer_codex_dir_from_rollout(path)
+        if codex_dir is not None:
+            identity = read_codex_auth_identity(codex_dir)
+
+    if identity is None or not identity.email:
+        return fallback_account_key
+
+    clean_ca = _normalize_id(creator_account_id)
+    clean_cu = _normalize_id(creator_user_id)
+    if clean_ca and identity.account_id and clean_ca != identity.account_id:
+        return fallback_account_key
+    if clean_cu and identity.user_id and clean_cu != identity.user_id:
+        return fallback_account_key
+
+    return identity.email
+
+
+def resolve_codex_rollout_file_account(
+    path: Path,
+    *,
+    fallback_account_key: str = "unattributed",
+    auth_path: Optional[Path] = None,
+) -> str:
+    """Resolve the account key for an existing Codex rollout file on disk."""
+    if auth_path is None and infer_codex_dir_from_rollout(path) is None:
+        return fallback_account_key
+    if not path.is_file():
+        return fallback_account_key
+    header = _read_codex_session_meta_header(path)
+    return resolve_codex_rollout_account(
+        path,
+        explicit_email=header["account_email"],
+        creator_account_id=header["creator_account_id"],
+        creator_user_id=header["creator_user_id"],
+        fallback_account_key=fallback_account_key,
+        auth_path=auth_path,
+    )
 
 
 def _safe_int(val: Any) -> int:
@@ -112,6 +338,7 @@ def parse_codex_session_batch(
     account_key: str = "default",
     known_youros_sessions: Optional[set[str]] = None,
     registered_projects: Optional[dict[str, tuple[str, str]]] = None,
+    auth_path: Optional[Path] = None,
 ) -> ParseBatchResult:
     """Parse complete JSONL lines from a Codex rollout file starting at ``offset``."""
     cur_state: dict[str, Any] = dict(state or {})
@@ -141,6 +368,43 @@ def parse_codex_session_batch(
     quotas: list[QuotaSnapshotRecord] = []
     youros_set = known_youros_sessions or set()
 
+    auth_loaded = False
+    cached_auth_identity: Optional[CodexAuthIdentity] = None
+
+    def _get_auth_identity() -> Optional[CodexAuthIdentity]:
+        nonlocal auth_loaded, cached_auth_identity
+        if not auth_loaded:
+            auth_loaded = True
+            if auth_path is not None:
+                cached_auth_identity = read_codex_auth_identity(auth_path=auth_path)
+            else:
+                codex_dir = infer_codex_dir_from_rollout(path)
+                if codex_dir is not None:
+                    cached_auth_identity = read_codex_auth_identity(codex_dir)
+        return cached_auth_identity
+
+    def _resolve_current_quota_account() -> str:
+        cur_acct = cur_state.get("quota_account")
+        if isinstance(cur_acct, str) and cur_acct not in _PLACEHOLDER_ACCOUNTS:
+            return cur_acct
+        if offset > 0 and not cur_state.get("session_meta_checked"):
+            header = _read_codex_session_meta_header(path)
+            cur_state["explicit_account_email"] = header["account_email"]
+            cur_state["creator_account_id"] = header["creator_account_id"]
+            cur_state["creator_user_id"] = header["creator_user_id"]
+            cur_state["session_meta_checked"] = True
+        resolved = resolve_codex_rollout_account(
+            path,
+            explicit_email=cur_state.get("explicit_account_email"),
+            creator_account_id=cur_state.get("creator_account_id"),
+            creator_user_id=cur_state.get("creator_user_id"),
+            fallback_account_key=account_key,
+            auth_identity=_get_auth_identity(),
+            allow_auth_lookup=False,
+        )
+        cur_state["quota_account"] = resolved
+        return resolved
+
     for raw_line in complete.decode("utf-8", errors="replace").splitlines():
         stripped = raw_line.strip()
         if not stripped:
@@ -158,8 +422,19 @@ def parse_codex_session_batch(
             continue
 
         if rec_type == "session_meta":
-            email = payload.get("account_email")
-            cur_state["quota_account"] = email.strip().casefold() if isinstance(email, str) and email.strip() else account_key
+            cur_state["session_meta_checked"] = True
+            cur_state["explicit_account_email"] = _normalize_email(payload.get("account_email"))
+            cur_state["creator_account_id"] = _normalize_id(payload.get("creator_account_id"))
+            cur_state["creator_user_id"] = _normalize_id(payload.get("creator_user_id"))
+            cur_state["quota_account"] = resolve_codex_rollout_account(
+                path,
+                explicit_email=cur_state["explicit_account_email"],
+                creator_account_id=cur_state["creator_account_id"],
+                creator_user_id=cur_state["creator_user_id"],
+                fallback_account_key=account_key,
+                auth_identity=_get_auth_identity(),
+                allow_auth_lookup=False,
+            )
             sid = str(payload.get("id") or payload.get("session_id") or "").strip()
             if sid:
                 cur_state["session_id"] = sid
@@ -204,6 +479,7 @@ def parse_codex_session_batch(
             if plan_tier:
                 cur_state["plan_type"] = plan_tier
             effective_plan = plan_tier or cur_state.get("plan_type")
+            effective_account = _resolve_current_quota_account()
 
             for field_name in ("primary", "secondary"):
                 win = rate_limits.get(field_name)
@@ -212,7 +488,7 @@ def parse_codex_session_batch(
                     quotas.append(
                         QuotaSnapshotRecord(
                             provider="codex",
-                            account_key=cur_state.get("quota_account", account_key),
+                            account_key=effective_account,
                             window_key=win_key,
                             status="ok",
                             observed_at_epoch=float(observed_at),

@@ -66,10 +66,10 @@ def reply(text, model="gemini"):
     return {"role": "assistant", "content": text, "model": model}
 
 
-async def say(chat, tab="t1", context=(), system=None):
+async def say(chat, tab="t1", context=(), system=None, **kwargs):
     chat_revision.current_chat.set(chat)
     ws = Socket()
-    out = await ag.stream_chat([*context, *chat], ws, system_prompt=system, tab_id=tab)
+    out = await ag.stream_chat([*context, *chat], ws, system_prompt=system, tab_id=tab, **kwargs)
     return out, ws
 
 
@@ -132,10 +132,10 @@ async def test_two_messages_on_one_tab_take_turns(agy):
 
 
 @pytest.mark.asyncio
-async def test_chat_is_locked_down(agy, monkeypatch):
+async def test_chat_is_locked_down_when_tools_disabled(agy, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "x")
     monkeypatch.setenv("SOME_SERVICE_TOKEN", "x")
-    await say([user("hi")])
+    await say([user("hi")], use_tools=False)
     start = agy.starts()[0]
     args = start["start"]
     denied = json.loads(args[args.index("--settings") + 1])["permissions"]["deny"]
@@ -144,6 +144,150 @@ async def test_chat_is_locked_down(agy, monkeypatch):
     assert not any("dangerously" in a for a in args)
     assert not {"GEMINI_API_KEY", "SOME_SERVICE_TOKEN"} & set(start["env"])
     assert os.listdir(start["cwd"]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_id",
+    ["gemini-4-neon-high", "claude-opus-5-5-high", "claude-sonnet-5-5-high"],
+    ids=["gemini-neon", "claude-opus-5-5", "claude-sonnet-5-5"],
+)
+async def test_interactive_chat_runs_in_active_workspace_with_full_tool_permissions(
+    agy, tmp_path, monkeypatch, model_id
+):
+    workspace = tmp_path / "active-workspace"
+    workspace.mkdir()
+    (workspace / "README.md").write_text("# Workspace\n", encoding="utf-8")
+    monkeypatch.setenv("OSTK_PROJECT_ROOT", str(workspace))
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setenv("SOME_SERVICE_TOKEN", "x")
+    monkeypatch.setattr("services.policy_enforcement.get_isolation_level", lambda: "open")
+
+    out, _ws = await say([user("inspect the repo and run tests")], model=model_id)
+    assert out == "Hello"
+    start = agy.starts()[0]
+    args = start["start"]
+    assert Path(start["cwd"]).resolve() == workspace.resolve()
+    assert "--mode" in args
+    assert args[args.index("--mode") + 1] == "auto"
+    assert "--dangerously-skip-permissions" in args
+    assert "--sandbox" not in args
+    assert "--settings" not in args
+    assert args[args.index("--model") + 1] == model_id
+    assert not {"GEMINI_API_KEY", "SOME_SERVICE_TOKEN"} & set(start["env"])
+    assert not (workspace / ".agents" / "hooks.json").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("isolation", ["supervised", "governed"])
+async def test_interactive_chat_uses_accept_edits_for_supervised_or_governed(
+    agy, tmp_path, monkeypatch, isolation
+):
+    workspace = tmp_path / "active-workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("OSTK_PROJECT_ROOT", str(workspace))
+    monkeypatch.setattr("services.policy_enforcement.get_isolation_level", lambda: isolation)
+
+    await say([user("edit a file")])
+    start = agy.starts()[0]
+    args = start["start"]
+    assert Path(start["cwd"]).resolve() == workspace.resolve()
+    assert "--mode" in args
+    assert args[args.index("--mode") + 1] == "accept-edits"
+    assert "--dangerously-skip-permissions" not in args
+    assert "--sandbox" not in args
+    assert "--settings" not in args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kwargs,isolation",
+    [
+        ({"plan_mode": True}, "open"),
+        ({"read_only": True}, "open"),
+        ({}, "sealed"),
+        ({}, "locked"),
+    ],
+)
+async def test_explicit_readonly_or_plan_mode_stays_sandboxed_readonly(
+    agy, tmp_path, monkeypatch, kwargs, isolation
+):
+    workspace = tmp_path / "active-workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("OSTK_PROJECT_ROOT", str(workspace))
+    monkeypatch.setattr("services.policy_enforcement.get_isolation_level", lambda: isolation)
+
+    await say([user("write a plan")], **kwargs)
+    start = agy.starts()[0]
+    args = start["start"]
+    assert Path(start["cwd"]).resolve() == workspace.resolve()
+    assert "--mode" in args
+    assert args[args.index("--mode") + 1] == "plan"
+    assert "--sandbox" in args
+    assert "--dangerously-skip-permissions" not in args
+    denied = set(json.loads(args[args.index("--settings") + 1])["permissions"]["deny"])
+    assert {"write_file(*)", "command(*)", "mcp(*)"} <= denied
+    assert "read_file(*)" not in denied
+
+
+@pytest.mark.asyncio
+async def test_switching_between_locked_down_and_workspace_restarts_worker(
+    agy, tmp_path, monkeypatch
+):
+    workspace = tmp_path / "active-workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("OSTK_PROJECT_ROOT", str(workspace))
+    monkeypatch.setattr("services.policy_enforcement.get_isolation_level", lambda: "open")
+
+    await say([user("broadcast question")], tab="t-switch", use_tools=False)
+    first = agy.starts()[0]
+    assert "--sandbox" in first["start"]
+
+    await say(
+        [user("broadcast question"), reply("Hello"), user("now edit the file")],
+        tab="t-switch",
+        use_tools=True,
+    )
+    assert len(agy.starts()) == 2
+    assert gone(first["pid"])
+    second = agy.starts()[1]
+    assert Path(second["cwd"]).resolve() == workspace.resolve()
+    assert "--dangerously-skip-permissions" in second["start"]
+    assert "--sandbox" not in second["start"]
+
+
+@pytest.mark.asyncio
+async def test_pictures_in_workspace_mode_stage_without_touching_workspace_hooks(
+    agy, tmp_path, monkeypatch
+):
+    import base64
+
+    workspace = tmp_path / "active-workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("OSTK_PROJECT_ROOT", str(workspace))
+    monkeypatch.setattr("services.policy_enforcement.get_isolation_level", lambda: "open")
+
+    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake-png-bytes").decode()
+    picture = {
+        "role": "user",
+        "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png_b64}},
+            {"type": "text", "text": "Fix this UI bug in the repo"},
+        ],
+    }
+    out, ws = await say([picture], use_tools=True)
+    assert out == ws.text() == "Hello"
+    start = agy.starts()[0]
+    args = start["start"]
+    assert Path(start["cwd"]).resolve() == workspace.resolve()
+    assert "--mode" in args and args[args.index("--mode") + 1] == "auto"
+    assert "--dangerously-skip-permissions" in args
+    assert "--sandbox" not in args
+    assert "--add-dir" in args
+    assert not (workspace / ".agents" / "hooks.json").exists()
+    prompt = agy.prompts()[0]
+    assert ".png" in prompt
+    assert "Fix this UI bug in the repo" in prompt
 
 
 @pytest.mark.asyncio
@@ -208,7 +352,7 @@ async def test_pictures_are_staged_with_guarded_read_file_and_cleaned_up(agy):
             {"type": "text", "text": "What color is this?"},
         ],
     }
-    out, ws = await say([picture])
+    out, ws = await say([picture], use_tools=False)
     assert out == ws.text() == "Hello"
     assert len(agy.starts()) == 1
 
@@ -235,7 +379,7 @@ async def test_pictures_are_staged_with_guarded_read_file_and_cleaned_up(agy):
     assert list(staged.iterdir()) == []
 
     # A text follow-up in the same tab reuses the vision worker without restarting.
-    await say([picture, reply("Hello"), user("Tell me more")])
+    await say([picture, reply("Hello"), user("Tell me more")], use_tools=False)
     assert len(agy.starts()) == 1
     assert agy.prompts()[1] == "Tell me more"
 

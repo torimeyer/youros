@@ -34,10 +34,14 @@ def _effective_workspace_cwd() -> Path:
     """Return the workspace working directory for Gemini CLI subprocesses."""
     if _REPO_ROOT != _DEFAULT_REPO_ROOT and not is_inside_app_bundle(_REPO_ROOT):
         return Path(_REPO_ROOT)
-    if is_bundled_app() or is_inside_app_bundle(_REPO_ROOT):
+    try:
         import config as _cfg
 
-        return _cfg.get_active_repo_path()
+        active = Path(_cfg.get_active_repo_path())
+        if active.is_dir():
+            return active
+    except Exception:
+        pass
     return Path(_REPO_ROOT)
 
 # Env vars that might force API key usage or interfere with CLI OAuth auth.
@@ -956,6 +960,7 @@ async def stream_chat(
     system_prompt: Optional[str] = None,
     use_tools: bool = True,
     plan_mode: bool = False,
+    read_only: bool = False,
     **kwargs: Any,
 ) -> str:
     gemini_path = _find_gemini_binary()
@@ -964,9 +969,16 @@ async def stream_chat(
         return ""
 
     from services.policy_enforcement import get_isolation_level
+    from services.remote_access import remote_tools_allowed
 
     isolation = get_isolation_level()
-    if not use_tools or plan_mode or isolation in ("sealed", "locked"):
+    if (
+        not use_tools
+        or plan_mode
+        or read_only
+        or not remote_tools_allowed()
+        or isolation in ("sealed", "locked")
+    ):
         approval_args = build_gemini_readonly_args()
     elif isolation in ("supervised", "governed"):
         approval_args = ["--approval-mode", "default"]

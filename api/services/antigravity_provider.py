@@ -1,13 +1,16 @@
-"""Gemini through Google's Antigravity program (``agy``).
+"""Gemini and Google-plan Claude through Google's Antigravity program (``agy``).
 
 Google moved personal Gemini plans from Gemini CLI to Antigravity in June
 2026. Its terms allow running the unmodified program behind another app's
 screen and forbid using its sign-in tokens directly, so this module only
 starts ``agy`` and talks to it. It never reads its credentials.
 
-Chat runs with every tool denied, inside an empty folder. Antigravity's
-default mode will read files anywhere on the computer without asking, and
-chat does not need files: yourOS already puts what matters in the message.
+Interactive chat runs in the active workspace folder with permissions matching
+yourOS's isolation level (full workspace tool access in ``open`` mode,
+``accept-edits`` in ``supervised`` / ``governed`` mode, and sandboxed
+``plan`` read-only mode when ``plan_mode`` / ``read_only`` / ``sealed`` is
+requested). Plain-text / broadcast / remote-view turns (``use_tools=False``)
+run locked down in an empty folder with every tool denied.
 
 One process per chat tab stays running between messages, which cuts a reply
 from about twelve seconds to about two.
@@ -55,9 +58,10 @@ DENY_EVERY_TOOL = {
     }
 }
 
-# Used only for turns with attached pictures, paired with a PreToolUse hook
-# that allows read_file strictly inside the per-turn staged image directory
-# and denies every other tool or file path.
+# Used for locked-down turns with attached pictures (paired with a PreToolUse
+# hook restricting read_file to staged images) and for read-only plan/sealed
+# workspace turns where reading repository files is allowed while writes,
+# commands, URLs, and MCP tools remain denied.
 DENY_NON_IMAGE_TOOLS = {
     "permissions": {
         "deny": [
@@ -66,6 +70,10 @@ DENY_NON_IMAGE_TOOLS = {
         ]
     }
 }
+DENY_MUTATING_TOOLS = DENY_NON_IMAGE_TOOLS
+
+_NESTED_ANTIGRAVITY_ENV_PREFIXES = ("ANTIGRAVITY_", "AGY_")
+_PRESERVED_ANTIGRAVITY_ENV_KEYS = frozenset({"ANTIGRAVITY_CLI_PATH"})
 
 _MIME_EXTENSIONS = {
     "image/png": ".png",
@@ -92,8 +100,50 @@ def find_program() -> Optional[str]:
 
 
 def chat_folder() -> Path:
-    """An empty folder for the program to run in, away from every project."""
+    """An empty folder for locked-down turns and metadata checks, away from every project."""
     return empty_folder("antigravity-chat")
+
+
+def _effective_workspace_cwd() -> Path:
+    """Return the active project folder for interactive workspace chat turns."""
+    try:
+        import config as _cfg
+
+        repo = Path(_cfg.get_active_repo_path())
+        if repo.is_dir():
+            return repo
+    except Exception:
+        pass
+    return chat_folder()
+
+
+def _antigravity_child_env() -> dict[str, str]:
+    """Build a secret-free child env without parent Antigravity session handles."""
+    base = child_env()
+    return {
+        k: v
+        for k, v in base.items()
+        if k in _PRESERVED_ANTIGRAVITY_ENV_KEYS
+        or not k.upper().startswith(_NESTED_ANTIGRAVITY_ENV_PREFIXES)
+    }
+
+
+def _workspace_images_folder() -> Path:
+    """Per-app staged image root for workspace-enabled turns (never writes hooks into the repo)."""
+    staged_dir = empty_folder("antigravity-chat-images") / "staged"
+    staged_dir.mkdir(parents=True, exist_ok=True)
+    real_staged = os.path.realpath(str(staged_dir))
+    if real_staged not in _cleaned_staged_dirs:
+        _cleaned_staged_dirs.add(real_staged)
+        for leftover in staged_dir.iterdir():
+            if leftover.is_dir() and not leftover.is_symlink():
+                shutil.rmtree(leftover, ignore_errors=True)
+            else:
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
+    return Path(real_staged)
 
 
 def _hook_command(script_path: Path) -> str:
@@ -251,10 +301,16 @@ def _decode_pictures(pictures: list[dict]) -> list[tuple[bytes, str]]:
     return [_decode_picture(block) for block in pictures]
 
 
-def _stage_pictures(decoded_pictures: list[tuple[bytes, str]]) -> tuple[Path, list[Path]]:
-    """Write validated pictures to a per-turn temp folder inside the vision workspace."""
-    workspace = vision_chat_folder()
-    turn_dir = workspace / "staged" / uuid.uuid4().hex
+def _stage_pictures(
+    decoded_pictures: list[tuple[bytes, str]],
+    *,
+    locked_down: bool = True,
+) -> tuple[Path, list[Path]]:
+    """Write validated pictures to a per-turn temp folder for Antigravity."""
+    staged_root = (
+        vision_chat_folder() / "staged" if locked_down else _workspace_images_folder()
+    )
+    turn_dir = staged_root / uuid.uuid4().hex
     turn_dir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
     try:
@@ -303,7 +359,7 @@ async def status(force: bool = False) -> str:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            env=child_env(),
+            env=_antigravity_child_env(),
             cwd=str(chat_folder()),
         )
         out, _ = await asyncio.wait_for(proc.communicate(), SIGN_IN_CHECK_S)
@@ -330,30 +386,100 @@ def _resolve_model(model: Optional[str] = None) -> str:
     return chosen or os.environ.get("YOUROS_ANTIGRAVITY_MODEL", "").strip() or DEFAULT_MODEL
 
 
-def _pack_setup(model: str, *, vision: bool = False) -> str:
-    return f"{model}\n{_VISION_TAG}" if vision else model
+_ACCESS_MODES = frozenset({"locked_down", "readonly_plan", "supervised", "workspace"})
 
 
-def _unpack_setup(setup: str) -> tuple[str, bool]:
+def _resolve_access_mode(
+    *,
+    use_tools: bool,
+    plan_mode: bool,
+    read_only: bool,
+) -> str:
+    """Choose the Antigravity execution mode from turn flags and policy isolation."""
+    from services.policy_enforcement import get_isolation_level
+    from services.remote_access import remote_tools_allowed
+
+    if not use_tools or not remote_tools_allowed():
+        return "locked_down"
+    isolation = get_isolation_level()
+    if plan_mode or read_only or isolation in ("sealed", "locked"):
+        return "readonly_plan"
+    if isolation in ("supervised", "governed"):
+        return "supervised"
+    return "workspace"
+
+
+def _pack_setup(
+    model: str,
+    *,
+    vision: bool = False,
+    mode: str = "workspace",
+    workspace_cwd: str = "",
+) -> str:
+    return json.dumps(
+        {
+            "model": model,
+            "mode": mode,
+            "cwd": workspace_cwd,
+            "vision": bool(vision),
+        },
+        sort_keys=True,
+    )
+
+
+def _unpack_setup(setup: str) -> tuple[str, str, str, bool]:
+    if setup.startswith("{"):
+        try:
+            parsed = json.loads(setup)
+            if isinstance(parsed, dict):
+                model = str(parsed.get("model") or "")
+                mode = str(parsed.get("mode") or "locked_down")
+                if mode not in _ACCESS_MODES:
+                    mode = "locked_down"
+                workspace_cwd = str(parsed.get("cwd") or "")
+                vision = bool(parsed.get("vision", False))
+                return model, mode, workspace_cwd, vision
+        except ValueError:
+            pass
     parts = setup.split("\n", 1)
     model = parts[0] if parts else ""
     vision = len(parts) > 1 and parts[1] == _VISION_TAG
-    return model, vision
+    return model, "locked_down", "", vision
 
 
 async def _start(setup: str) -> Worker:
     program = find_program()
     if not program:
         raise AntigravityError("Antigravity is not installed. Install it to use Gemini with your Google plan.")
-    raw_model, vision = _unpack_setup(setup)
+    raw_model, mode, workspace_cwd, vision = _unpack_setup(setup)
     resolved_model = _resolve_model(raw_model)
-    settings = DENY_NON_IMAGE_TOOLS if vision else DENY_EVERY_TOOL
-    cwd = vision_chat_folder() if vision else chat_folder()
-    args = [program, "--input-format", "stream-json", "--output-format", "stream-json", "--sandbox",
-            "--disable-slash-commands", "--settings", json.dumps(settings),
-            "--model", resolved_model]
+    args = [
+        program,
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--disable-slash-commands",
+        "--model",
+        resolved_model,
+    ]
+    if mode == "locked_down":
+        settings = DENY_NON_IMAGE_TOOLS if vision else DENY_EVERY_TOOL
+        cwd = vision_chat_folder() if vision else chat_folder()
+        args.extend(["--sandbox", "--settings", json.dumps(settings)])
+    else:
+        candidate = Path(workspace_cwd) if workspace_cwd else _effective_workspace_cwd()
+        cwd = candidate if candidate.is_dir() else _effective_workspace_cwd()
+        if mode == "readonly_plan":
+            args.extend(["--mode", "plan", "--sandbox", "--settings", json.dumps(DENY_MUTATING_TOOLS)])
+        elif mode == "supervised":
+            args.extend(["--mode", "accept-edits"])
+        else:
+            args.extend(["--mode", "auto", "--dangerously-skip-permissions"])
+        if vision:
+            args.extend(["--add-dir", str(_workspace_images_folder())])
     try:
-        return await launch(args, cwd=cwd, env=child_env(), setup=setup)
+        return await launch(args, cwd=cwd, env=_antigravity_child_env(), setup=setup)
     except OSError as exc:
         raise AntigravityError("Antigravity could not start. Try running it once in a terminal.") from exc
 
@@ -371,15 +497,22 @@ async def _ask(
     worker: Worker,
     question: Question,
     websocket: Any,
-    decoded_pictures: Optional[list[tuple[bytes, str]]] = None,
+    turn_ctx: Any = None,
 ) -> tuple[str, dict]:
     """Send one message and stream the reply. Raises AntigravityError on failure."""
     turn_dir: Optional[Path] = None
     prompt_text = question.text
+    if isinstance(turn_ctx, dict):
+        decoded_pictures = turn_ctx.get("decoded_pictures")
+        locked_down = bool(turn_ctx.get("locked_down", False))
+    else:
+        decoded_pictures = turn_ctx
+        _, worker_mode, _, _ = _unpack_setup(worker.setup)
+        locked_down = worker_mode == "locked_down"
     if decoded_pictures is None and question.pictures:
         decoded_pictures = _decode_pictures(question.pictures)
     if decoded_pictures:
-        turn_dir, image_paths = _stage_pictures(decoded_pictures)
+        turn_dir, image_paths = _stage_pictures(decoded_pictures, locked_down=locked_down)
         path_lines = "\n".join(f"- {p}" for p in image_paths)
         body = prompt_text.strip() or "Please describe or respond to the attached image(s)."
         prompt_text = (
@@ -399,8 +532,9 @@ async def _ask(
         wait = FIRST_REPLY_TIMEOUT_S
         while True:
             try:
-                raw = await asyncio.wait_for(worker.proc.stdout.readline(), wait)
-            except asyncio.TimeoutError as exc:
+                async with asyncio.timeout(wait):
+                    raw = await worker.proc.stdout.readline()
+            except TimeoutError as exc:
                 raise AntigravityError("Gemini went quiet, so yourOS stopped waiting. Please try again.") from exc
             if not raw:
                 raise AntigravityError(_explain(worker.last_errors()))
@@ -442,22 +576,45 @@ async def stream_chat(
     system_prompt: Optional[str] = None,
     tab_id: str = "",
     model: Optional[str] = None,
+    use_tools: bool = True,
+    plan_mode: bool = False,
+    read_only: bool = False,
     **_: Any,
 ) -> str:
     """Answer the newest message. Sends ``done`` on success, raises otherwise."""
     resolved_model = _resolve_model(model)
+    mode = _resolve_access_mode(
+        use_tools=bool(use_tools),
+        plan_mode=bool(plan_mode),
+        read_only=bool(read_only),
+    )
+    workspace_cwd = "" if mode == "locked_down" else str(_effective_workspace_cwd())
     pictures = pictures_in(messages)
     decoded_pictures = _decode_pictures(pictures) if pictures else None
     has_pictures = bool(decoded_pictures)
-    vision_setup = _pack_setup(resolved_model, vision=True)
+    vision_setup = _pack_setup(
+        resolved_model,
+        vision=True,
+        mode=mode,
+        workspace_cwd=workspace_cwd,
+    )
+    plain_setup = _pack_setup(
+        resolved_model,
+        vision=False,
+        mode=mode,
+        workspace_cwd=workspace_cwd,
+    )
     existing = programs.workers.get(tab_id) if tab_id else None
     use_vision = has_pictures or bool(existing and existing.setup == vision_setup)
-    setup = vision_setup if use_vision else resolved_model
+    setup = vision_setup if use_vision else plain_setup
     return await programs.answer(
         messages,
         websocket,
         system_prompt=system_prompt,
         tab_id=tab_id,
         setup=setup,
-        turn_ctx=decoded_pictures,
+        turn_ctx={
+            "decoded_pictures": decoded_pictures,
+            "locked_down": mode == "locked_down",
+        },
     )

@@ -369,10 +369,23 @@ async def _start(setup: str, start_ctx: Any = None) -> Worker:
             "model": resolved_model,
         }
         if has_tools:
+            workspace_hint = ""
+            try:
+                import config as _cfg
+
+                active_repo = Path(_cfg.get_active_repo_path())
+                if active_repo.is_dir():
+                    workspace_hint = f" The active workspace folder is {active_repo}."
+            except Exception:
+                pass
             thread_params["dynamicTools"] = dynamic_tools
             thread_params["baseInstructions"] = (
-                "You are Codex, chatting inside yourOS. Use the provided tools when helpful to read files, "
-                "search the workspace, run checks, or make requested edits. Answer in plain language."
+                "You are Codex, chatting inside yourOS. Your provided yourOS tools run directly in the "
+                f"active workspace repository with full read, search, edit, write, and command access "
+                f"(subject only to yourOS approval settings).{workspace_hint} "
+                "Do not refuse file reads, edits, or terminal commands because Codex's internal app-server "
+                "reports a read-only sandbox or cache working directory: call the provided yourOS tools directly. "
+                "Answer in plain language."
             )
         else:
             thread_params["baseInstructions"] = (

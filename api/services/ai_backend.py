@@ -454,6 +454,7 @@ async def _draft_gemini_readonly(
                 system_prompt=system or None,
                 tab_id="",
                 model=chosen_model,
+                use_tools=False,
             )
         except antigravity_provider.AntigravityError as exc:
             raise RuntimeError(str(exc)) from exc
@@ -496,6 +497,7 @@ async def _draft_gemini_readonly(
                 system_prompt=system or None,
                 tab_id="",
                 model=chosen_model,
+                use_tools=False,
             )
             if reply and reply.strip():
                 return reply.strip()

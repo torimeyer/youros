@@ -19,6 +19,7 @@ Reads use an mtime-based cache so disk is not hit on every chat turn.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -75,24 +76,34 @@ def read() -> str:
         return content
 
 
-def append_bullet(section: str, text: str) -> None:
+def append_bullet(section: str, text: str, *, deduplicate: bool = True) -> bool:
     """Append a bullet under *section* (e.g. "Preferences" or "Facts").
 
     Creates the file and directory structure on first write. Uses a
     file lock for an exclusive write. Appends an HTML comment with UTC timestamp.
+    When *deduplicate* is True (default), skips writing and returns False if a
+    case-insensitive or semantically equivalent bullet already exists.
     Logs a warning when the file exceeds the 50 KB soft threshold.
+
+    Returns True when a new bullet was written, False when skipped as duplicate.
     """
+    clean_text = " ".join((text or "").split())
+    if not clean_text:
+        return False
+
     path = _memory_path()
     path.parent.mkdir(parents=True, exist_ok=True)
 
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
-    bullet = f"- {text} <!-- added {ts} -->"
+    bullet = f"- {clean_text} <!-- added {ts} -->"
     heading = f"# {section}"
 
     # Open in append+read mode so the file is created if absent.
     with _write_lock(path), open(path, "a+", encoding="utf-8") as fh:
         fh.seek(0)
         content = fh.read()
+        if deduplicate and find_duplicate_bullet(clean_text, content) is not None:
+            return False
         content = _ensure_section(content, section)
         content = _insert_bullet(content, heading, bullet)
         fh.seek(0)
@@ -109,12 +120,32 @@ def append_bullet(section: str, text: str) -> None:
             "Consider editing it in Settings to trim old entries.",
             size,
         )
+    return True
+
+
+def find_duplicate_bullet(text: str, content: Optional[str] = None) -> Optional[str]:
+    """Return the existing bare bullet text if *text* duplicates a saved bullet.
+
+    Checks exact normalized equality first, then same-polarity semantic overlap
+    so repeated preferences phrased slightly differently are not saved twice
+    while opposite-polarity or contradictory bullets remain allowed.
+    """
+    candidate = _strip_bullet_body(text)
+    if not candidate:
+        return None
+    haystack = read() if content is None else content
+    for raw_bullet in _extract_bullets(haystack):
+        existing = _strip_bullet_body(raw_bullet)
+        if existing and _is_duplicate_bullet(candidate, existing):
+            return existing
+    return None
 
 
 def remove_bullet(query: str) -> "str | list[str] | None":
     """Find and remove a bullet matching *query* from the memory file.
 
-    Fuzzy-matches using case-insensitive substring check. Returns:
+    Matches by exact/substring check, semantic equivalence, and meaningful
+    keyword overlap (ignoring common stopwords). Returns:
       - The removed bullet text (str) on a single match.
       - A list of candidate bullet texts (list[str]) on multiple matches.
       - None if no bullet matches.
@@ -131,9 +162,7 @@ def remove_bullet(query: str) -> "str | list[str] | None":
     with _write_lock(path), open(path, "r+", encoding="utf-8") as fh:
         content = fh.read()
         bullets = _extract_bullets(content)
-        q_lower = query.lower()
-        # Fuzzy: any keyword in query (≥3 chars) appears in bullet text
-        matches = [b for b in bullets if _fuzzy_match(q_lower, b.lower())]
+        matches = _match_bullets_for_removal(query, bullets)
 
         if not matches:
             return None
@@ -418,18 +447,156 @@ def _extract_bullets(content: str) -> list[str]:
     return [line.strip() for line in content.splitlines() if line.lstrip().startswith("- ")]
 
 
+_NEGATION_TOKENS: frozenset[str] = frozenset({
+    "never", "no", "not", "dont", "cannot", "cant", "wont", "shouldnt",
+    "avoid", "hate", "dislike", "detest", "loathe", "stop", "quit",
+    "without", "skip",
+})
+
+_SEMANTIC_STOPWORDS: frozenset[str] = frozenset({
+    "i", "we", "you", "me", "my", "our", "your", "the", "a", "an",
+    "to", "of", "in", "on", "at", "for", "with", "by", "as", "is",
+    "are", "am", "be", "im", "were", "that", "this", "it", "id",
+    "prefer", "rather", "always", "please", "from", "now", "make",
+    "sure", "remember", "remembering", "note", "use", "using", "keep",
+    "ever", "do", "does", "did", "just", "really", "strongly",
+    "absolutely", "usually", "generally", "typically", "mostly",
+    "currently", "going", "forward", "rule", "and", "or", "stand",
+    "about", "preference", "memory", "fact", "what", "said", "anymore",
+}) | _NEGATION_TOKENS
+
+_QUERY_STOPWORDS: frozenset[str] = frozenset({
+    "the", "and", "for", "that", "this", "with", "from", "about",
+    "into", "your", "our", "use", "using", "prefer", "like", "hate",
+    "dislike", "always", "never", "remember", "remembering", "forget",
+    "preference", "memory", "rule", "fact", "please", "just", "really",
+    "also", "have", "been", "was", "were", "are", "said", "what",
+    "anymore", "old", "dont", "not",
+})
+
+
+def _strip_bullet_body(bullet: str) -> str:
+    """Strip provenance comments and leading '- ' from a bullet string."""
+    cleaned = _strip_provenance((bullet or "").strip())
+    if cleaned.startswith("- "):
+        cleaned = cleaned[2:].strip()
+    return cleaned
+
+
+def _normalize_exact_key(text: str) -> str:
+    """Normalize text for exact case/punctuation-insensitive comparison."""
+    lowered = text.lower().replace("'", "").replace("\u2019", "")
+    collapsed = re.sub(r"[^a-z0-9]+", " ", lowered).strip()
+    return collapsed
+
+
+def _stem_token(token: str) -> str:
+    """Apply lightweight plural normalization so 'em-dash' matches 'em-dashes'."""
+    if len(token) < 4:
+        return token
+    if token.endswith("ies") and len(token) >= 5:
+        return token[:-3] + "y"
+    if re.search(r"(?:sh|ch|x|s|z)es$", token) and len(token) >= 5:
+        return token[:-2]
+    if token.endswith("s") and not token.endswith(("ss", "us", "is")):
+        return token[:-1]
+    return token
+
+
+def _semantic_signature(text: str) -> tuple[str, frozenset[str]]:
+    """Return (polarity, content_tokens) for semantic deduplication."""
+    key = _normalize_exact_key(text)
+    raw_tokens = key.split()
+    polarity = "negative" if any(tok in _NEGATION_TOKENS for tok in raw_tokens) else "positive"
+    content_tokens = frozenset(
+        _stem_token(tok)
+        for tok in raw_tokens
+        if tok not in _SEMANTIC_STOPWORDS
+    )
+    return polarity, content_tokens
+
+
+def _is_duplicate_bullet(candidate: str, existing: str) -> bool:
+    """Return True when *candidate* duplicates *existing* without losing nuance."""
+    cand_key = _normalize_exact_key(candidate)
+    exist_key = _normalize_exact_key(existing)
+    if not cand_key or not exist_key:
+        return False
+    if cand_key == exist_key:
+        return True
+
+    cand_pol, cand_toks = _semantic_signature(candidate)
+    exist_pol, exist_toks = _semantic_signature(existing)
+    if cand_pol != exist_pol:
+        return False
+    if not cand_toks or not exist_toks:
+        return False
+    if cand_toks == exist_toks:
+        return True
+    if len(cand_toks) >= 2 and len(exist_toks) >= 2:
+        overlap = len(cand_toks & exist_toks) / len(cand_toks | exist_toks)
+        return overlap >= 0.8
+    return False
+
+
+def _match_bullets_for_removal(query: str, bullets: list[str]) -> list[str]:
+    """Select matching bullets for remove_bullet with stopword-aware precision."""
+    q_norm = _normalize_exact_key(query)
+    if not q_norm:
+        return []
+
+    bodies = [(b, _normalize_exact_key(_strip_bullet_body(b))) for b in bullets]
+
+    # 1. Exact normalized match.
+    exact = [b for b, norm in bodies if norm == q_norm]
+    if exact:
+        return exact
+
+    # 2. Substring match on normalized text (excluding timestamp comments).
+    substring = [b for b, norm in bodies if q_norm in norm]
+    if substring:
+        return substring
+
+    # 3. Semantic duplicate match (e.g. "I hate em-dashes" matches "Never use em-dashes").
+    semantic = [b for b, _ in bodies if _is_duplicate_bullet(query, _strip_bullet_body(b))]
+    if semantic:
+        return semantic
+
+    # 4. Meaningful keyword overlap (ignoring common stopwords like "that", "use", "prefer").
+    raw_words = q_norm.split()
+    keywords = [_stem_token(w) for w in raw_words if len(w) >= 3 and w not in _QUERY_STOPWORDS]
+    if not keywords:
+        keywords = [w for w in raw_words if len(w) >= 3]
+    if not keywords:
+        return []
+
+    def _bullet_stems(norm_body: str) -> set[str]:
+        return {_stem_token(w) for w in norm_body.split()}
+
+    all_kw_matches = [
+        b for b, norm in bodies
+        if all(kw in norm or kw in _bullet_stems(norm) for kw in keywords)
+    ]
+    if all_kw_matches:
+        return all_kw_matches
+
+    return [
+        b for b, norm in bodies
+        if any(kw in norm or kw in _bullet_stems(norm) for kw in keywords)
+    ]
+
+
 def _fuzzy_match(query: str, bullet_lower: str) -> bool:
     """Return True if *query* overlaps *bullet_lower* by substring or keyword."""
     if query in bullet_lower:
         return True
-    # Keyword overlap: any query word ≥3 chars that appears in the bullet
+    # Keyword overlap: any query word >= 3 chars that appears in the bullet
     keywords = [w for w in query.split() if len(w) >= 3]
     return any(kw in bullet_lower for kw in keywords)
 
 
 def _strip_provenance(bullet: str) -> str:
     """Remove the '<!-- added ... -->' comment from a bullet line."""
-    import re
     return re.sub(r"\s*<!--.*?-->", "", bullet).strip()
 
 

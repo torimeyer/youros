@@ -122,6 +122,7 @@ class TestStreamChat:
         [
             ({"use_tools": False}, "open"),
             ({"plan_mode": True}, "open"),
+            ({"read_only": True}, "open"),
             ({}, "sealed"),
             ({}, "locked"),
         ],
@@ -141,6 +142,53 @@ class TestStreamChat:
             ) as mock_exec,
         ):
             await stream_chat([{"role": "user", "content": "hi"}], ws, **kwargs)
+
+        args, _ = mock_exec.call_args
+        assert "--approval-mode" in args
+        assert args[args.index("--approval-mode") + 1] == "plan"
+        assert "--admin-policy" in args
+        assert args[args.index("--admin-policy") + 1] == str(get_readonly_policy_path())
+
+    @pytest.mark.asyncio
+    async def test_stream_chat_runs_in_active_repo_path_when_project_switched(
+        self, gemini_binary, tmp_path, monkeypatch
+    ):
+        active_repo = tmp_path / "other-project"
+        active_repo.mkdir()
+        monkeypatch.setenv("OSTK_PROJECT_ROOT", str(active_repo))
+        proc = FakeProcess(stdout_lines=[_token_line("ok")])
+        ws = FakeWebSocket()
+        with (
+            patch("services.policy_enforcement.get_isolation_level", return_value="open"),
+            patch(
+                "asyncio.create_subprocess_exec",
+                new=AsyncMock(return_value=proc),
+            ) as mock_exec,
+        ):
+            await stream_chat([{"role": "user", "content": "hi"}], ws)
+
+        args, exec_kwargs = mock_exec.call_args
+        assert "--approval-mode" in args
+        assert args[args.index("--approval-mode") + 1] == "yolo"
+        assert exec_kwargs["cwd"] == str(active_repo)
+
+    @pytest.mark.asyncio
+    async def test_stream_chat_enforces_readonly_when_remote_tools_disallowed(
+        self, gemini_binary
+    ):
+        from services.gemini_cli_provider import get_readonly_policy_path
+
+        proc = FakeProcess(stdout_lines=[_token_line("ok")])
+        ws = FakeWebSocket()
+        with (
+            patch("services.policy_enforcement.get_isolation_level", return_value="open"),
+            patch("services.remote_access.remote_tools_allowed", return_value=False),
+            patch(
+                "asyncio.create_subprocess_exec",
+                new=AsyncMock(return_value=proc),
+            ) as mock_exec,
+        ):
+            await stream_chat([{"role": "user", "content": "hi"}], ws)
 
         args, _ = mock_exec.call_args
         assert "--approval-mode" in args

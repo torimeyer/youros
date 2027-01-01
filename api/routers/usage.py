@@ -474,8 +474,31 @@ def _build_model_limits(
     return result
 
 
-def _codex_account_keys_from_email(codex_email: Optional[str]) -> list[str]:
-    return [codex_email.casefold()] if codex_email else ["unattributed", "default"]
+def _read_local_codex_auth_email() -> Optional[str]:
+    """Read the signed-in email from Codex's local auth.json when local external reads are enabled."""
+    from services import codex_provider
+    from services.usage_adapters.codex import read_codex_auth_email
+    from services.usage_ledger import is_external_usage_import_enabled
+
+    if not is_external_usage_import_enabled():
+        return None
+    return read_codex_auth_email(codex_provider.Path.home() / ".codex")
+
+
+def _codex_account_keys_from_email(
+    codex_email: Optional[str],
+    *,
+    local_cli_email: Optional[str] = None,
+) -> list[str]:
+    if codex_email:
+        return [codex_email.casefold()]
+    keys: list[str] = []
+    if local_cli_email:
+        keys.append(local_cli_email.casefold())
+    for fallback in ("unattributed", "default"):
+        if fallback not in keys:
+            keys.append(fallback)
+    return keys
 
 
 @router.get("/usage/model-limits")
@@ -492,7 +515,11 @@ async def get_usage_model_limits():
 
     cg_status = chatgpt_sign_in.status()
     codex_email = str(cg_status.get("email") or "").strip() or None
-    codex_account_keys = _codex_account_keys_from_email(codex_email)
+    local_cli_email = None if codex_email else _read_local_codex_auth_email()
+    codex_account_keys = _codex_account_keys_from_email(
+        codex_email,
+        local_cli_email=local_cli_email,
+    )
 
     claude_windows, _ = _load_quota_windows("claude", ["default"], now_ts)
     codex_windows, _ = _load_quota_windows("codex", codex_account_keys, now_ts)
@@ -546,11 +573,13 @@ def _local_provider_states() -> dict[str, dict[str, Any]]:
     cg_status = chatgpt_sign_in.status()
     codex_bin = codex_provider.find_program()
     codex_email = str(cg_status.get("email") or "").strip() or None
+    local_codex_email: Optional[str] = None
     if not codex_bin and cg_status.get("state") != "ready":
         codex_conn = "not_installed"
     elif codex_bin and cg_status.get("state") == "needs_sign_in" and (codex_provider.Path.home() / ".codex" / "auth.json").is_file():
         # Local Codex CLI is installed and signed in on disk even if in-app ChatGPT sign-in wasn't used
         codex_conn = "ready"
+        local_codex_email = _read_local_codex_auth_email()
     else:
         codex_conn = str(cg_status.get("state") or "unknown")
 
@@ -567,7 +596,12 @@ def _local_provider_states() -> dict[str, dict[str, Any]]:
 
     return {
         "claude": {"connection_state": claude_conn, "plan_tier": claude_tier, "account_label": None},
-        "codex": {"connection_state": codex_conn, "plan_tier": None, "account_label": codex_email},
+        "codex": {
+            "connection_state": codex_conn,
+            "plan_tier": None,
+            "account_label": codex_email,
+            "local_account_label": local_codex_email,
+        },
         "gemini": {"connection_state": gemini_conn, "plan_tier": "google_plan" if gemini_conn == "ready" else None, "account_label": None},
     }
 
@@ -675,8 +709,15 @@ async def get_usage(refresh: bool = Query(False)):
 
     claude_windows, claude_snap_tier = _load_quota_windows("claude", ["default"], now_ts)
     codex_email = local_states["codex"]["account_label"]
-    codex_account_keys = _codex_account_keys_from_email(codex_email)
+    local_codex_email = local_states["codex"].get("local_account_label")
+    if not codex_email and not local_codex_email:
+        local_codex_email = _read_local_codex_auth_email()
+    codex_account_keys = _codex_account_keys_from_email(
+        codex_email,
+        local_cli_email=local_codex_email,
+    )
     codex_windows, codex_snap_tier = _load_quota_windows("codex", codex_account_keys, now_ts)
+    codex_display_email = codex_email or local_codex_email
     gemini_windows: list[dict[str, Any]] = []
 
     from routers.costs import load_local_sources_settings
@@ -758,7 +799,7 @@ async def get_usage(refresh: bool = Query(False)):
             "auth_source": "codex_cli",
             "connection_state": local_states["codex"]["connection_state"],
             "plan_tier": codex_tier,
-            "account_label": codex_email,
+            "account_label": codex_display_email,
             "billing_kind": codex_billing_kind,
             "billing_method": codex_totals["billing_method"],
             "messages_today": codex_today["total_messages"],

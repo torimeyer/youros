@@ -910,3 +910,198 @@ def test_adapters_persist_cleanly_into_sqlite_usage_ledger(tmp_path: Path):
     assert quotas["five_hour"]["used_percent"] == pytest.approx(12.0)
     assert quotas["five_hour"]["plan_tier"] == "plus"
 
+
+def _make_unsigned_jwt(payload: dict) -> str:
+    import base64
+
+    header = base64.urlsafe_b64encode(json.dumps({"alg": "none", "typ": "JWT"}).encode()).rstrip(b"=").decode()
+    body = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
+    return f"{header}.{body}.sig"
+
+
+def test_read_codex_auth_identity_extracts_email_and_ids_safely(tmp_path: Path, caplog):
+    import logging
+    from services.usage_adapters.codex import read_codex_auth_email, read_codex_auth_identity
+
+    # 1. Missing auth file -> None
+    assert read_codex_auth_identity(tmp_path / "missing") is None
+    assert read_codex_auth_email(auth_path=tmp_path / "missing.json") is None
+
+    # 2. Malformed JSON / non-dict / broken JWT -> None without raising
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not-json", encoding="utf-8")
+    assert read_codex_auth_identity(auth_path=bad_json) is None
+
+    list_json = tmp_path / "list.json"
+    list_json.write_text('["nope"]', encoding="utf-8")
+    assert read_codex_auth_identity(auth_path=list_json) is None
+
+    bad_jwt = tmp_path / "bad_jwt.json"
+    bad_jwt.write_text(json.dumps({"tokens": {"id_token": "not-a-jwt"}}), encoding="utf-8")
+    assert read_codex_auth_identity(auth_path=bad_jwt) is None
+
+    # 3. Standard Codex auth.json with id_token JWT + tokens.account_id
+    codex_dir = tmp_path / ".codex"
+    codex_dir.mkdir()
+    secret_marker = "sk-never-log-this-secret-token"
+    id_token = _make_unsigned_jwt(
+        {
+            "email": "Alice@Example.com",
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "acct-alice-1",
+                "chatgpt_user_id": "user-alice-1",
+            },
+        }
+    )
+    (codex_dir / "auth.json").write_text(
+        json.dumps(
+            {
+                "auth_mode": "chatgpt",
+                "tokens": {
+                    "id_token": id_token,
+                    "access_token": _make_unsigned_jwt({"sub": secret_marker}),
+                    "refresh_token": secret_marker,
+                    "account_id": "acct-alice-1",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        ident = read_codex_auth_identity(codex_dir)
+    assert ident is not None
+    assert ident.email == "alice@example.com"
+    assert ident.account_id == "acct-alice-1"
+    assert ident.user_id == "user-alice-1"
+    assert read_codex_auth_email(codex_dir) == "alice@example.com"
+    assert secret_marker not in caplog.text
+    assert id_token not in caplog.text
+
+    # 4. Fallback to access_token profile email when id_token lacks email
+    access_only = tmp_path / "access_only.json"
+    access_only.write_text(
+        json.dumps(
+            {
+                "tokens": {
+                    "access_token": _make_unsigned_jwt(
+                        {
+                            "https://api.openai.com/profile": {"email": "Bob@Example.com"},
+                            "https://api.openai.com/auth": {"chatgpt_account_id": "acct-bob-2"},
+                        }
+                    )
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    ident_bob = read_codex_auth_identity(auth_path=access_only)
+    assert ident_bob is not None
+    assert ident_bob.email == "bob@example.com"
+    assert ident_bob.account_id == "acct-bob-2"
+
+    # 5. Plain top-level email field
+    plain_auth = tmp_path / "plain.json"
+    plain_auth.write_text(json.dumps({"email": "Carol@Example.com"}), encoding="utf-8")
+    assert read_codex_auth_email(auth_path=plain_auth) == "carol@example.com"
+
+
+def test_codex_rollout_uses_auth_json_email_and_blocks_mismatched_creator_id(tmp_path: Path):
+    codex_dir = tmp_path / ".codex"
+    sessions_dir = codex_dir / "sessions" / "2026" / "12" / "31"
+    sessions_dir.mkdir(parents=True)
+
+    id_token = _make_unsigned_jwt(
+        {
+            "email": "Alice@Example.com",
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "acct-alice",
+                "chatgpt_user_id": "user-alice",
+            },
+        }
+    )
+    (codex_dir / "auth.json").write_text(
+        json.dumps({"tokens": {"id_token": id_token, "account_id": "acct-alice"}}),
+        encoding="utf-8",
+    )
+
+    def _rollout_text(meta_extra: dict, five_pct: float, seven_pct: float) -> str:
+        meta_payload = {"id": "sess-1", **meta_extra}
+        return (
+            "\n".join(
+                [
+                    json.dumps({"timestamp": "2026-12-31T10:00:00Z", "type": "session_meta", "payload": meta_payload}),
+                    _codex_turn_context(model="gpt-5-codex"),
+                    _codex_token_count(
+                        ts="2026-12-31T10:01:00Z",
+                        rate_limits={
+                            "plan_type": "plus",
+                            "primary": {"used_percent": five_pct, "resets_at": 1798787111},
+                            "secondary": {"used_percent": seven_pct, "resets_at": 1799373911},
+                        },
+                    ),
+                ]
+            )
+            + "\n"
+        )
+
+    # Matching creator_account_id + creator_user_id (real modern Codex app format)
+    matching = sessions_dir / "rollout-matching.jsonl"
+    matching.write_text(
+        _rollout_text({"creator_account_id": "acct-alice", "creator_user_id": "user-alice"}, 99.0, 15.0),
+        encoding="utf-8",
+    )
+    b_match = parse_codex_session_batch(matching, account_key="unattributed")
+    assert {q.window_key: (q.account_key, q.used_percent) for q in b_match.quotas} == {
+        "five_hour": ("alice@example.com", 99.0),
+        "seven_day": ("alice@example.com", 15.0),
+    }
+
+    # Unlabeled rollout (no account_email and no creator IDs) inside signed-in Codex dir
+    unlabeled = sessions_dir / "rollout-unlabeled.jsonl"
+    unlabeled.write_text(_rollout_text({}, 44.0, 12.0), encoding="utf-8")
+    b_unlabeled = parse_codex_session_batch(unlabeled, account_key="unattributed")
+    assert {q.account_key for q in b_unlabeled.quotas} == {"alice@example.com"}
+
+    # Different account's rollout (creator_account_id disagrees with auth.json) -> never conflated!
+    other_acct = sessions_dir / "rollout-other-account.jsonl"
+    other_acct.write_text(
+        _rollout_text({"creator_account_id": "acct-bob", "creator_user_id": "user-bob"}, 80.0, 50.0),
+        encoding="utf-8",
+    )
+    b_other = parse_codex_session_batch(other_acct, account_key="unattributed")
+    assert {q.account_key for q in b_other.quotas} == {"unattributed"}
+
+    # Explicit account_email in session_meta always wins over auth.json
+    explicit = sessions_dir / "rollout-explicit.jsonl"
+    explicit.write_text(_rollout_text({"account_email": "Charlie@Example.com"}, 25.0, 5.0), encoding="utf-8")
+    b_explicit = parse_codex_session_batch(explicit, account_key="unattributed")
+    assert {q.account_key for q in b_explicit.quotas} == {"charlie@example.com"}
+
+    # Incremental resume from a legacy pre-fix checkpoint (quota_account="unattributed", no header_checked)
+    old_offset = matching.stat().st_size
+    appended_line = (
+        _codex_token_count(
+            ts="2026-12-31T10:05:00Z",
+            total_usage={"total_tokens": 5000},
+            last_usage={"input_tokens": 1000, "cached_input_tokens": 0, "output_tokens": 200, "total_tokens": 1200},
+            rate_limits={
+                "plan_type": "plus",
+                "primary": {"used_percent": 100.0, "resets_at": 1798787111},
+            },
+        )
+        + "\n"
+    )
+    with open(matching, "a", encoding="utf-8") as fh:
+        fh.write(appended_line)
+    b_resumed = parse_codex_session_batch(
+        matching,
+        offset=old_offset,
+        state={"quota_account": "unattributed", "session_id": "sess-1", "model": "gpt-5-codex"},
+        account_key="unattributed",
+    )
+    assert len(b_resumed.quotas) == 1
+    assert b_resumed.quotas[0].account_key == "alice@example.com"
+    assert b_resumed.quotas[0].used_percent == pytest.approx(100.0)
+
+

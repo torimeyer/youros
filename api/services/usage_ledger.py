@@ -350,6 +350,51 @@ def _refresh_derived_fields(conn: sqlite3.Connection) -> None:
     )
 
 
+def _backfill_codex_quota_accounts(conn: sqlite3.Connection) -> int:
+    """Re-attribute legacy unlabeled Codex quota snapshots using their Codex dir auth.json."""
+    from services.usage_adapters.codex import resolve_codex_rollout_file_account
+
+    rows = conn.execute(
+        "SELECT account_key, window_key, status, used_percent, resets_at_epoch, "
+        "       observed_at_epoch, plan_tier, source_path "
+        "FROM usage_quota_snapshots "
+        "WHERE provider = 'codex' AND account_key IN ('unattributed', 'default') AND source_path != ''"
+    ).fetchall()
+    migrated = 0
+    for r in rows:
+        src = str(r["source_path"] or "").strip()
+        if not src:
+            continue
+        old_account = str(r["account_key"])
+        resolved = resolve_codex_rollout_file_account(
+            Path(src),
+            fallback_account_key=old_account,
+        )
+        if not resolved or resolved == old_account:
+            continue
+        conn.execute(
+            _UPSERT_QUOTA_SQL,
+            (
+                "codex",
+                resolved,
+                r["window_key"],
+                r["status"],
+                r["used_percent"],
+                r["resets_at_epoch"],
+                r["observed_at_epoch"],
+                r["plan_tier"],
+                src,
+            ),
+        )
+        conn.execute(
+            "DELETE FROM usage_quota_snapshots "
+            "WHERE provider = 'codex' AND account_key = ? AND window_key = ? AND source_path = ?",
+            (old_account, r["window_key"], src),
+        )
+        migrated += 1
+    return migrated
+
+
 def _event_to_tuple(ev: NormalizedUsageEvent) -> tuple:
     return (
         ev.event_id,
@@ -485,6 +530,19 @@ class UsageLedger:
                         )
                     conn.execute(
                         "INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('antigravity_model_backfill', '1')"
+                    )
+                codex_backfill = conn.execute(
+                    "SELECT value FROM ledger_meta WHERE key = 'codex_auth_quota_backfill'"
+                ).fetchone()
+                if codex_backfill is None or codex_backfill["value"] != "1":
+                    migrated_codex = _backfill_codex_quota_accounts(conn)
+                    if migrated_codex:
+                        conn.execute(
+                            "UPDATE ledger_meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
+                            "WHERE key = 'ledger_revision'"
+                        )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('codex_auth_quota_backfill', '1')"
                     )
                 conn.execute("COMMIT")
                 self._initialized_for = target

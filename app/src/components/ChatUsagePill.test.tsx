@@ -150,4 +150,81 @@ describe('ChatUsagePill', () => {
     expect(link).toHaveTextContent('5h 42%')
     expect(link).toHaveAttribute('href', '/costs?tab=plans')
   })
+
+  it('renders Codex 5-hour and 7-day readings like Claude, including danger tone and expired-window fallback', () => {
+    const codexHighFiveHour: ProviderModelLimits = {
+      quota_windows: [
+        {
+          window_key: 'five_hour',
+          label: '5-hour window',
+          status: 'ok',
+          used_percent: 99,
+          resets_at_epoch: Math.floor(NOW / 1000) + 3600,
+          resets_at_iso: null,
+          observed_at_epoch: Math.floor(NOW / 1000) - 30,
+          observed_at_iso: null,
+          is_expired: false,
+        },
+        {
+          window_key: 'seven_day',
+          label: '7-day window',
+          status: 'ok',
+          used_percent: 15,
+          resets_at_epoch: Math.floor(NOW / 1000) + 86400 * 5,
+          resets_at_iso: null,
+          observed_at_epoch: Math.floor(NOW / 1000) - 30,
+          observed_at_iso: null,
+          is_expired: false,
+        },
+      ],
+      model_limits: [],
+    }
+    expect(formatHeaderUsagePill(codexHighFiveHour, NOW)).toMatchObject({
+      text: '5h 99% · 7d 15%',
+      tone: 'danger',
+    })
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <ChatUsagePill provider="codex" limits={codexHighFiveHour} nowMs={NOW} />
+      </MemoryRouter>
+    )
+    const pill = screen.getByTestId('chat-usage-pill-codex')
+    expect(pill).toHaveTextContent('5h 99% · 7d 15%')
+    expect(pill).toHaveAttribute('href', '/costs?tab=plans')
+
+    const codexFiveExpired: ProviderModelLimits = {
+      quota_windows: [
+        {
+          window_key: 'five_hour',
+          label: '5-hour window',
+          status: 'expired',
+          used_percent: 99,
+          resets_at_epoch: Math.floor(NOW / 1000) - 120,
+          resets_at_iso: null,
+          observed_at_epoch: Math.floor(NOW / 1000) - 7200,
+          observed_at_iso: null,
+          is_expired: true,
+        },
+        {
+          window_key: 'seven_day',
+          label: '7-day window',
+          status: 'ok',
+          used_percent: 15,
+          resets_at_epoch: Math.floor(NOW / 1000) + 86400 * 5,
+          resets_at_iso: null,
+          observed_at_epoch: Math.floor(NOW / 1000) - 7200,
+          observed_at_iso: null,
+          is_expired: false,
+        },
+      ],
+      model_limits: [],
+    }
+    rerender(
+      <MemoryRouter>
+        <ChatUsagePill provider="codex" limits={codexFiveExpired} nowMs={NOW} />
+      </MemoryRouter>
+    )
+    expect(screen.getByTestId('chat-usage-pill-codex')).toHaveTextContent('5h -- · 7d 15%')
+  })
 })

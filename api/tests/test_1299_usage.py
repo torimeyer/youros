@@ -881,3 +881,290 @@ async def test_usage_model_limits_endpoint_and_usage_attachment():
     assert len(usage_resp["codex"]["model_limits"]) >= 1
     assert len(usage_resp["gemini"]["model_limits"]) >= 1
 
+
+def _fake_jwt(payload: dict) -> str:
+    import base64
+
+    header = base64.urlsafe_b64encode(json.dumps({"alg": "none", "typ": "JWT"}).encode()).rstrip(b"=").decode()
+    body = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
+    return f"{header}.{body}.sig"
+
+
+@pytest.mark.asyncio
+async def test_codex_auth_json_attributes_rollout_quotas_on_usage_and_model_limits(tmp_path, monkeypatch):
+    """Codex rollout logs without account_email are attributed via ~/.codex/auth.json and shown on /api/usage and /api/usage/model-limits without cross-account leakage."""
+    import time
+    from main import app
+    from routers import costs as costs_router
+    from services import codex_provider
+
+    fake_home = tmp_path / "home"
+    codex_dir = fake_home / ".codex"
+    sessions_dir = codex_dir / "sessions" / "2026" / "12" / "31"
+    sessions_dir.mkdir(parents=True)
+    now_ts = int(time.time())
+
+    # Codex app signed in as Alice
+    id_token = _fake_jwt(
+        {
+            "email": "Alice@Example.com",
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "acct-alice",
+                "chatgpt_user_id": "user-alice",
+            },
+        }
+    )
+    (codex_dir / "auth.json").write_text(
+        json.dumps({"auth_mode": "chatgpt", "tokens": {"id_token": id_token, "account_id": "acct-alice"}}),
+        encoding="utf-8",
+    )
+
+    # Alice's modern Codex rollout (no account_email, matching creator_account_id)
+    (sessions_dir / "rollout-alice.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({
+                    "timestamp": "2026-12-31T10:00:00Z",
+                    "type": "session_meta",
+                    "payload": {
+                        "id": "sess-alice",
+                        "creator_account_id": "acct-alice",
+                        "creator_user_id": "user-alice",
+                    },
+                }),
+                json.dumps({"timestamp": "2026-12-31T10:00:01Z", "type": "turn_context", "payload": {"model": "gpt-5-codex"}}),
+                json.dumps({
+                    "timestamp": "2026-12-31T10:00:02Z",
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {
+                            "total_token_usage": {"total_tokens": 500},
+                            "last_token_usage": {"input_tokens": 400, "cached_input_tokens": 0, "output_tokens": 100, "total_tokens": 500},
+                        },
+                        "rate_limits": {
+                            "plan_type": "plus",
+                            "primary": {"used_percent": 99.0, "resets_at": now_ts + 3600},
+                            "secondary": {"used_percent": 15.0, "resets_at": now_ts + 86400 * 5},
+                        },
+                    },
+                }),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Older rollout from a genuinely different account (acct-bob) with a newer timestamp must NOT overwrite Alice
+    (sessions_dir / "rollout-other-account.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({
+                    "timestamp": "2026-12-31T10:05:00Z",
+                    "type": "session_meta",
+                    "payload": {
+                        "id": "sess-other",
+                        "creator_account_id": "acct-bob",
+                        "creator_user_id": "user-bob",
+                    },
+                }),
+                json.dumps({"timestamp": "2026-12-31T10:05:01Z", "type": "turn_context", "payload": {"model": "gpt-5-codex"}}),
+                json.dumps({
+                    "timestamp": "2026-12-31T10:05:02Z",
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {
+                            "total_token_usage": {"total_tokens": 300},
+                            "last_token_usage": {"input_tokens": 200, "cached_input_tokens": 0, "output_tokens": 100, "total_tokens": 300},
+                        },
+                        "rate_limits": {
+                            "plan_type": "pro",
+                            "primary": {"used_percent": 41.0, "resets_at": now_ts + 3600},
+                        },
+                    },
+                }),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("YOUROS_ENABLE_EXTERNAL_USAGE_IMPORT", "1")
+    monkeypatch.setattr(costs_router.Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(codex_provider.Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(costs_router, "CLAUDE_CODE_TRANSCRIPTS_DIR", fake_home / ".claude" / "projects")
+    monkeypatch.setattr(costs_router, "AUDIT_PATH", tmp_path / "audit.jsonl")
+    monkeypatch.setattr(costs_router, "youros_home", lambda: fake_home / ".youros")
+    monkeypatch.setattr(costs_router, "_last_external_sync_mono", -1e9)
+
+    # 1. yourOS signed in as Alice -> sees Alice's 99% / 15% on both /api/usage and /api/usage/model-limits
+    with (
+        patch("routers.usage._session_tokens", new=AsyncMock(return_value={})),
+        patch("services.chatgpt_sign_in.status", return_value={"state": "ready", "email": "alice@example.com", "waiting": False, "problem": ""}),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            usage_alice = (await client.get("/api/usage?refresh=true")).json()
+            ml_alice = (await client.get("/api/usage/model-limits")).json()
+
+    assert usage_alice["codex"]["quota_available"] is True
+    assert usage_alice["codex"]["plan_tier"] == "plus"
+    usage_wins = {w["window_key"]: w["used_percent"] for w in usage_alice["codex"]["quota_windows"]}
+    assert usage_wins == {"five_hour": 99.0, "seven_day": 15.0}
+
+    ml_wins = {w["window_key"]: w["used_percent"] for w in ml_alice["codex"]["quota_windows"]}
+    assert ml_wins == {"five_hour": 99.0, "seven_day": 15.0}
+
+    # 2. yourOS signed in as Bob -> never sees Alice's readings
+    with (
+        patch("routers.usage._session_tokens", new=AsyncMock(return_value={})),
+        patch("services.chatgpt_sign_in.status", return_value={"state": "ready", "email": "bob@example.com", "waiting": False, "problem": ""}),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            usage_bob = (await client.get("/api/usage")).json()
+            ml_bob = (await client.get("/api/usage/model-limits")).json()
+
+    assert usage_bob["codex"]["quota_windows"] == []
+    assert usage_bob["codex"]["quota_available"] is False
+    assert ml_bob["codex"]["quota_windows"] == []
+
+    # 3. yourOS not signed into ChatGPT, local Codex CLI signed in as Alice -> still surfaces Alice's readings
+    with (
+        patch("routers.usage._session_tokens", new=AsyncMock(return_value={})),
+        patch("services.codex_provider.find_program", return_value="/usr/local/bin/codex"),
+        patch("services.chatgpt_sign_in.status", return_value={"state": "needs_sign_in", "email": "", "waiting": False, "problem": ""}),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            usage_cli = (await client.get("/api/usage")).json()
+            ml_cli = (await client.get("/api/usage/model-limits")).json()
+
+    assert usage_cli["codex"]["connection_state"] == "ready"
+    assert usage_cli["codex"]["account_label"] == "alice@example.com"
+    assert {w["window_key"]: w["used_percent"] for w in usage_cli["codex"]["quota_windows"]} == {
+        "five_hour": 99.0,
+        "seven_day": 15.0,
+    }
+    assert {w["window_key"]: w["used_percent"] for w in ml_cli["codex"]["quota_windows"]} == {
+        "five_hour": 99.0,
+        "seven_day": 15.0,
+    }
+
+
+def test_usage_ledger_backfills_existing_unattributed_codex_quotas_on_init(tmp_path):
+    """Pre-existing unattributed Codex quota rows are re-attributed once on ledger init using their Codex dir auth.json without conflating different accounts."""
+    import sqlite3
+    import time
+    from services.usage_adapters.models import QuotaSnapshotRecord
+    from services.usage_ledger import UsageLedger
+
+    now_ts = time.time()
+    codex_dir = tmp_path / ".codex"
+    sessions_dir = codex_dir / "sessions" / "2026" / "12" / "31"
+    sessions_dir.mkdir(parents=True)
+
+    id_token = _fake_jwt(
+        {
+            "email": "Alice@Example.com",
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "acct-alice",
+                "chatgpt_user_id": "user-alice",
+            },
+        }
+    )
+    (codex_dir / "auth.json").write_text(
+        json.dumps({"tokens": {"id_token": id_token, "account_id": "acct-alice"}}),
+        encoding="utf-8",
+    )
+
+    alice_file = sessions_dir / "rollout-alice.jsonl"
+    alice_file.write_text(
+        json.dumps({
+            "timestamp": "2026-12-31T10:00:00Z",
+            "type": "session_meta",
+            "payload": {"id": "s-alice", "creator_account_id": "acct-alice", "creator_user_id": "user-alice"},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    bob_file = sessions_dir / "rollout-bob.jsonl"
+    bob_file.write_text(
+        json.dumps({
+            "timestamp": "2026-12-31T10:05:00Z",
+            "type": "session_meta",
+            "payload": {"id": "s-bob", "creator_account_id": "acct-bob", "creator_user_id": "user-bob"},
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "legacy_usage_ledger.db"
+    seed_ledger = UsageLedger(db_path=db_path)
+    seed_ledger.commit_batch(
+        events=[],
+        quotas=[
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="default",
+                window_key="five_hour",
+                status="ok",
+                observed_at_epoch=now_ts - 86400,
+                used_percent=14.0,
+                resets_at_epoch=int(now_ts - 3600),
+                plan_tier="plus",
+                source_path=str(alice_file),
+            ),
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="unattributed",
+                window_key="five_hour",
+                status="ok",
+                observed_at_epoch=now_ts - 60,
+                used_percent=99.0,
+                resets_at_epoch=int(now_ts + 3600),
+                plan_tier="plus",
+                source_path=str(alice_file),
+            ),
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="unattributed",
+                window_key="seven_day",
+                status="ok",
+                observed_at_epoch=now_ts - 60,
+                used_percent=15.0,
+                resets_at_epoch=int(now_ts + 86400 * 5),
+                plan_tier="plus",
+                source_path=str(alice_file),
+            ),
+            # Mismatched account under another window must NOT be stamped with Alice's email
+            QuotaSnapshotRecord(
+                provider="codex",
+                account_key="unattributed",
+                window_key="12h",
+                status="ok",
+                observed_at_epoch=now_ts - 30,
+                used_percent=50.0,
+                resets_at_epoch=int(now_ts + 7200),
+                plan_tier="pro",
+                source_path=str(bob_file),
+            ),
+        ],
+    )
+
+    # Simulate pre-fix DB by removing the one-time backfill flag
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("DELETE FROM ledger_meta WHERE key = 'codex_auth_quota_backfill'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    reopened = UsageLedger(db_path=db_path)
+    alice_snaps = reopened.get_quota_snapshots("codex", account_key="alice@example.com")
+    assert alice_snaps["five_hour"]["used_percent"] == pytest.approx(99.0)
+    assert alice_snaps["seven_day"]["used_percent"] == pytest.approx(15.0)
+    assert "12h" not in alice_snaps
+
+    unattr_snaps = reopened.get_quota_snapshots("codex", account_key="unattributed")
+    assert "five_hour" not in unattr_snaps
+    assert "seven_day" not in unattr_snaps
+    assert unattr_snaps["12h"]["used_percent"] == pytest.approx(50.0)
+
+

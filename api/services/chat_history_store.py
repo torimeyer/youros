@@ -120,6 +120,30 @@ def _normalize_message_model_metadata(msg: dict[str, Any]) -> dict[str, Any]:
     return msg
 
 
+def _is_bulky_inline_image(val: Any) -> bool:
+    if not isinstance(val, str):
+        return False
+    stripped = val.strip()
+    return stripped.startswith("data:") or len(stripped) > 4096
+
+
+def _strip_inline_base64_images(msg: dict[str, Any]) -> dict[str, Any]:
+    """Remove inline base64 image blobs while preserving lightweight image URLs."""
+    for single_key in ("imageUrl", "image"):
+        val = msg.get(single_key)
+        if _is_bulky_inline_image(val):
+            msg.pop(single_key, None)
+    for list_key in ("images", "imageUrls"):
+        raw = msg.get(list_key)
+        if isinstance(raw, list):
+            kept = [item for item in raw if isinstance(item, str) and item.strip() and not _is_bulky_inline_image(item)]
+            if kept:
+                msg[list_key] = kept
+            else:
+                msg.pop(list_key, None)
+    return msg
+
+
 def _normalize_payload_metadata(data: dict[str, Any]) -> dict[str, Any]:
     """Return a shallow copy of history payload with message model metadata normalized."""
     if not isinstance(data, dict) or not isinstance(data.get("tabs"), list):
@@ -131,6 +155,7 @@ def _normalize_payload_metadata(data: dict[str, Any]) -> dict[str, Any]:
         for msg in tab["messages"]:
             if isinstance(msg, dict):
                 _normalize_message_model_metadata(msg)
+                _strip_inline_base64_images(msg)
     return out
 
 
@@ -245,7 +270,7 @@ class ChatHistoryStore:
 
     def save(self, data: dict[str, Any], *, max_tabs: int = DEFAULT_MAX_TABS) -> dict[str, Any]:
         with self._lock:
-            existing = self._read_normalized_unlocked()
+            existing = _normalize_payload_metadata(self._read_normalized_unlocked())
             normalized_in = _normalize_payload_metadata(data)
             merged = merge_chat_history(existing, normalized_in, max_tabs=max_tabs)
             if existing.get("cleared_at"):
@@ -297,6 +322,7 @@ class ChatHistoryStore:
                 # Drop bulky inline base64 images before persisting to history.
                 u_copy.pop("imageUrl", None)
                 u_copy.pop("image", None)
+                _strip_inline_base64_images(u_copy)
                 explicit_uid = ""
                 for key in ("message_id", "id"):
                     val = u_copy.get(key)

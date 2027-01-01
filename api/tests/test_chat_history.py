@@ -136,3 +136,66 @@ async def test_put_normalizes_missing_fields(chat_history_file):
 
     saved = store.save({"tabs": "not a list"})
     assert saved == {"tabs": [], "active_tab_id": ""}
+
+
+@pytest.mark.asyncio
+async def test_chat_history_strips_bulky_base64_images_in_save_and_append(chat_history_file):
+    """Multi-picture base64 payloads must be stripped before writing history so
+    chat_history.json stays small and phone saves never fail from bloat."""
+    from services.chat_history_store import ChatHistoryStore
+
+    big_png = "data:image/png;base64," + ("A" * 8000)
+    store = ChatHistoryStore(chat_history_file)
+
+    store.append_server_turn(
+        "tab-img",
+        {
+            "id": "u1",
+            "role": "user",
+            "content": "look at these",
+            "images": [big_png, "/api/files/thumb.png"],
+            "imageUrls": [big_png],
+            "imageUrl": big_png,
+        },
+        {"id": "a1", "role": "assistant", "content": "Got it"},
+    )
+    after_append = store.load()
+    u_msg = after_append["tabs"][0]["messages"][0]
+    assert "imageUrl" not in u_msg
+    assert "imageUrls" not in u_msg
+    assert u_msg.get("images") == ["/api/files/thumb.png"]
+
+    # Also strip existing bloated base64 images on client PUT save().
+    chat_history_file.write_text(
+        json.dumps(
+            {
+                "tabs": [
+                    {
+                        "id": "tab-img",
+                        "name": "Pics",
+                        "messages": [
+                            {"id": "u2", "role": "user", "content": "old", "images": [big_png]},
+                        ],
+                    }
+                ],
+                "active_tab_id": "tab-img",
+            }
+        )
+    )
+    saved = store.save(
+        {
+            "tabs": [
+                {
+                    "id": "tab-img",
+                    "name": "Pics",
+                    "messages": [
+                        {"id": "u2", "role": "user", "content": "old", "images": [big_png]},
+                    ],
+                }
+            ],
+            "active_tab_id": "tab-img",
+        }
+    )
+    saved_msg = saved["tabs"][0]["messages"][0]
+    assert "images" not in saved_msg
+    assert "data:image/png;base64" not in chat_history_file.read_text()

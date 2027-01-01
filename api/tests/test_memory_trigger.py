@@ -196,3 +196,200 @@ class TestHandleRememberPath:
         result = await trigger.handle("what is the capital of France?", ws)
         assert result is False
         ws.send_json.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Natural-language automatic capture (Option B)
+# ---------------------------------------------------------------------------
+
+
+class TestNaturalMemoryCapture:
+    @pytest.mark.parametrize(
+        "message,expected_fragment,expected_section",
+        [
+            ("I hate em-dashes", "em-dashes", "Preferences"),
+            ("I dislike verbose answers", "verbose answers", "Preferences"),
+            ("I can't stand walls of text", "walls of text", "Preferences"),
+            ("Please never use em-dashes", "em-dashes", "Preferences"),
+            ("Don't ever commit plan files to main", "commit plan files", "Preferences"),
+            ("Make sure you always lead with your recommendation", "lead with your recommendation", "Preferences"),
+            ("Going forward, keep answers under 5 lines", "keep answers under 5 lines", "Preferences"),
+            ("Stop using corporate jargon", "corporate jargon", "Preferences"),
+            ("My default browser is Arc", "default browser is Arc", "Facts"),
+            ("We use pytest for backend tests", "pytest for backend tests", "Facts"),
+            ("I use pnpm instead of npm", "pnpm instead of npm", "Facts"),
+            ("I'm working on Treehouse Hideaway", "Treehouse Hideaway", "Facts"),
+            ("Call me Tori", "Tori", "Facts"),
+            ("My timezone is Central", "timezone is Central", "Facts"),
+        ],
+    )
+    def test_natural_durable_statements_match(self, message, expected_fragment, expected_section):
+        extracted = trigger.match_trigger(message)
+        assert extracted is not None, f"Expected trigger to match: {message!r}"
+        assert expected_fragment.lower() in extracted.lower()
+        assert trigger.classify_section(extracted) == expected_section
+
+    @pytest.mark.parametrize(
+        "message,expected_fragment",
+        [
+            (
+                "Can you check why the login button broke? Also, please never use em-dashes in your replies.",
+                "em-dashes",
+            ),
+            (
+                "Thanks for the update! By the way, my default browser is Arc.",
+                "default browser is Arc",
+            ),
+            (
+                "Fix the button padding, and make sure you always lead with your recommendation.",
+                "lead with your recommendation",
+            ),
+            (
+                "Look at this sidebar layout. We use Tailwind for styling across the app.",
+                "Tailwind for styling",
+            ),
+        ],
+    )
+    def test_mid_message_durable_capture(self, message, expected_fragment):
+        extracted = trigger.match_trigger(message)
+        assert extracted is not None, f"Expected mid-message trigger to match: {message!r}"
+        assert expected_fragment.lower() in extracted.lower()
+
+
+# ---------------------------------------------------------------------------
+# Strict false-positive guards (must NEVER pollute memory)
+# ---------------------------------------------------------------------------
+
+
+class TestFalsePositiveGuards:
+    @pytest.mark.parametrize(
+        "message",
+        [
+            # Questions
+            "Why does it always crash on startup?",
+            "Should we use pytest for this?",
+            "Do I prefer tabs or spaces?",
+            "What am I working on today?",
+            "Can we use Tailwind for this component?",
+            "Is my default browser set to Arc?",
+            # Ephemeral debugging and one-off task instructions
+            "Don't touch ChatPanel.tsx",
+            "Please don't commit yet",
+            "I hate this bug",
+            "I hate when this crashes",
+            "I'm working on fixing this bug right now",
+            "I'm working on it",
+            "Make sure you fix this test today",
+            "It always fails on CI",
+            "This function never returns",
+            "Never edit api/routers/chat.py",
+            "Let's use pytest for this test",
+            "We used pytest yesterday",
+            "If we use pytest, does it pass?",
+            # Code snippets, logs, stack traces, quoted strings
+            "Here is the snippet:\n```python\n# always use utf-8\nraise ValueError('I hate em-dashes')\n```\nCan you check it?",
+            "Traceback (most recent call last):\n  File 'app.py', line 12\nValueError: always failed",
+            'The user message says "I hate em-dashes"',
+            '{"rule": "always use plain language"}',
+            # Forget phrases must not trigger remember
+            "forget that I hate em-dashes",
+            "stop remembering that my default browser is Arc",
+            # Idioms, polite filler, and one-off multiple-choice replies
+            "Always good to know.",
+            "Never better!",
+            "Call me back later",
+            "Call me crazy",
+            "I hate to bother you. Please fix the sidebar.",
+            "I prefer option B",
+            "I prefer the second one",
+        ],
+    )
+    def test_false_positives_are_rejected(self, message):
+        assert trigger.match_trigger(message) is None, f"False positive on: {message!r}"
+
+
+# ---------------------------------------------------------------------------
+# Deduplication, event payload shape, and clean forget
+# ---------------------------------------------------------------------------
+
+
+class TestDeduplicationAndEventPayload:
+    @pytest.mark.asyncio
+    async def test_memory_added_event_has_plain_text_and_section_and_supports_undo(self, isolated_memory):
+        ws = AsyncMock()
+        fired = await trigger.handle("Please never use em-dashes.", ws)
+        assert fired is True
+        assert ws.send_json.call_count == 1
+        payload = ws.send_json.call_args.args[0]
+        assert payload["type"] == "memory_added"
+        assert isinstance(payload["data"], str)
+        assert "em-dashes" in payload["data"].lower()
+        assert not payload["data"].startswith("- ")
+        assert "<!--" not in payload["data"]
+        assert payload["section"] == "Preferences"
+
+        # Frontend Undo can remove the exact saved bullet via remove_bullet_at
+        removed_ok, removed_text, section = store.remove_bullet_at(payload["data"])
+        assert removed_ok is True
+        assert removed_text == payload["data"]
+        assert section == "Preferences"
+
+    @pytest.mark.asyncio
+    async def test_duplicate_preference_is_not_saved_twice_or_re_emitted(self, isolated_memory):
+        ws1 = AsyncMock()
+        assert await trigger.handle("I hate em-dashes", ws1) is True
+        assert ws1.send_json.call_count == 1
+
+        ws2 = AsyncMock()
+        assert await trigger.handle("Please never use em-dashes", ws2) is False
+        ws2.send_json.assert_not_called()
+
+        ws3 = AsyncMock()
+        assert await trigger.handle("Don't ever use em dashes.", ws3) is False
+        ws3.send_json.assert_not_called()
+
+        lines = [
+            line for line in isolated_memory.read_text(encoding="utf-8").splitlines()
+            if line.lstrip().startswith("- ")
+        ]
+        assert len(lines) == 1
+
+    @pytest.mark.asyncio
+    async def test_forget_removes_and_allows_future_resave(self, isolated_memory):
+        ws = AsyncMock()
+        assert await trigger.handle("My default browser is Arc", ws) is True
+        assert await trigger.handle("Actually, stop remembering my default browser.", ws) is True
+        sent_types = [c.args[0]["type"] for c in ws.send_json.call_args_list]
+        assert sent_types == ["memory_added", "memory_removed"]
+        assert "Arc" not in isolated_memory.read_text(encoding="utf-8")
+
+        ws2 = AsyncMock()
+        assert await trigger.handle("My default browser is Arc", ws2) is True
+        assert ws2.send_json.call_args.args[0]["type"] == "memory_added"
+
+    @pytest.mark.asyncio
+    async def test_multi_preference_message_saves_each_and_skips_partial_duplicates(self, isolated_memory):
+        ws1 = AsyncMock()
+        fired = await trigger.handle(
+            "I hate em-dashes. Also, my default browser is Arc.",
+            ws1,
+        )
+        assert fired is True
+        events1 = [c.args[0] for c in ws1.send_json.call_args_list]
+        assert len(events1) == 2
+        assert {e["section"] for e in events1} == {"Preferences", "Facts"}
+
+        # Repeat one already-saved rule alongside one brand-new fact
+        ws2 = AsyncMock()
+        fired2 = await trigger.handle(
+            "Please never use em-dashes. We use pytest for backend tests.",
+            ws2,
+        )
+        assert fired2 is True
+        events2 = [c.args[0] for c in ws2.send_json.call_args_list]
+        assert len(events2) == 1
+        assert events2[0]["type"] == "memory_added"
+        assert events2[0]["section"] == "Facts"
+        assert "pytest" in events2[0]["data"]
+
+

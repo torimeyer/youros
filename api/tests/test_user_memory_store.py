@@ -366,3 +366,71 @@ class TestWriteFailureWebsocketEvent:
         assert result is False
         sent_types = [call.args[0]["type"] for call in fake_ws.send_json.call_args_list]
         assert "memory_write_failed" in sent_types
+
+
+class TestDeduplication:
+    """Duplicate bullets are skipped while contradictions and distinct facts survive."""
+
+    def test_exact_case_and_punctuation_duplicate_skipped(self, tmp_memory_path):
+        assert store.append_bullet("Preferences", "Use plain language") is True
+        assert store.append_bullet("Preferences", "use plain language.") is False
+        bullets = [
+            line for line in tmp_memory_path.read_text(encoding="utf-8").splitlines()
+            if line.lstrip().startswith("- ")
+        ]
+        assert len(bullets) == 1
+
+    def test_semantic_framing_duplicate_skipped(self, tmp_memory_path):
+        assert store.append_bullet("Preferences", "Use plain language") is True
+        assert store.append_bullet("Preferences", "Always use plain language") is False
+        assert store.append_bullet("Preferences", "I prefer plain language") is False
+        bullets = [
+            line for line in tmp_memory_path.read_text(encoding="utf-8").splitlines()
+            if line.lstrip().startswith("- ")
+        ]
+        assert len(bullets) == 1
+
+    def test_negative_rule_paraphrases_deduplicated(self, tmp_memory_path):
+        assert store.append_bullet("Preferences", "Never use em-dashes") is True
+        assert store.append_bullet("Preferences", "I hate em-dashes") is False
+        assert store.append_bullet("Preferences", "Don't ever use em dashes") is False
+        bullets = [
+            line for line in tmp_memory_path.read_text(encoding="utf-8").splitlines()
+            if line.lstrip().startswith("- ")
+        ]
+        assert len(bullets) == 1
+
+    def test_opposite_polarity_bullets_both_kept(self, tmp_memory_path):
+        assert store.append_bullet("Preferences", "Use bullet points") is True
+        assert store.append_bullet("Preferences", "Never use bullet points") is True
+        content = tmp_memory_path.read_text(encoding="utf-8")
+        assert "Use bullet points" in content
+        assert "Never use bullet points" in content
+
+    def test_distinct_tools_and_defaults_both_kept(self, tmp_memory_path):
+        assert store.append_bullet("Facts", "We use pytest for backend tests") is True
+        assert store.append_bullet("Facts", "We use vitest for frontend tests") is True
+        assert store.append_bullet("Facts", "My default browser is Arc") is True
+        assert store.append_bullet("Facts", "My default browser is Chrome") is True
+        bullets = [
+            line for line in tmp_memory_path.read_text(encoding="utf-8").splitlines()
+            if line.lstrip().startswith("- ")
+        ]
+        assert len(bullets) == 4
+
+
+class TestRemoveBulletPrecision:
+    """Stopwords in forget queries must not cause false ambiguity across unrelated bullets."""
+
+    def test_forget_ignores_common_stopwords(self, tmp_memory_path):
+        store.append_bullet("Preferences", "Use plain language")
+        store.append_bullet("Preferences", "Never use em-dashes")
+        store.append_bullet("Facts", "I use Arc for browsing")
+        result = store.remove_bullet("that I use Arc")
+        assert isinstance(result, str)
+        assert "Arc" in result
+        remaining = tmp_memory_path.read_text(encoding="utf-8")
+        assert "Arc" not in remaining
+        assert "plain language" in remaining
+        assert "em-dashes" in remaining
+

@@ -333,6 +333,8 @@ async def test_dynamic_tools_executes_allowlisted_tool_and_emits_canonical_frame
     assert "inputSchema" in thread["dynamicTools"][0]
     assert "switch to Claude" not in thread["baseInstructions"]
     assert "\u2014" not in thread["baseInstructions"]
+    assert "active workspace" in thread["baseInstructions"].lower()
+    assert "do not refuse" in thread["baseInstructions"].lower()
 
     # Verify canonical tool_use and tool_result WS frames with actor: "codex"
     tool_uses = [m for m in ws.sent if m["type"] == "tool_use"]
