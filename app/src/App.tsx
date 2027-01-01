@@ -10,6 +10,7 @@ import { useNotificationsFeed } from './hooks/useNotificationsFeed'
 import { useGrantsFeed } from './hooks/useGrantsFeed'
 import { useLocksFeed } from './hooks/useLocksFeed'
 import { useTaskFinishedSound } from './hooks/useTaskFinishedSound'
+import { useUpgradeStatusFeed } from './hooks/useUpgradeStatus'
 import {
   apiFetch,
   fetchRemoteSession,
@@ -203,6 +204,7 @@ const AppFeeds = memo(function AppFeeds() {
   useGrantsFeed()
   useLocksFeed()
   useTaskFinishedSound()
+  useUpgradeStatusFeed()
   return null
 })
 

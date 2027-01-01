@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import UpdateAvailableButton from './UpdateAvailableButton'
+import { useUpgradeStatusFeed, useUpgradeStatusStore } from '../hooks/useUpgradeStatus'
 import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 
 vi.mock('../lib/api', () => ({
@@ -15,14 +16,21 @@ import { api } from '../lib/api'
 const mockedApiGet = vi.mocked(api.get)
 const mockedApiPost = vi.mocked(api.post)
 
+function UpdateButtonWithFeed({ variant }: { variant: 'topbar' | 'sidebar' }) {
+  useUpgradeStatusFeed()
+  return <UpdateAvailableButton variant={variant} />
+}
+
 describe('UpdateAvailableButton', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
     exitDemoMode()
   })
 
   afterEach(() => {
     exitDemoMode()
+    useUpgradeStatusStore.getState().reset()
   })
 
   it('renders nothing when yourOS and ostk are up to date', async () => {
@@ -31,7 +39,7 @@ describe('UpdateAvailableButton', () => {
       ostk: { current: '7.7.7', latest: '7.7.7', behind: false },
     })
 
-    const { container } = render(<UpdateAvailableButton variant="topbar" />)
+    const { container } = render(<UpdateButtonWithFeed variant="topbar" />)
     await waitFor(() => expect(mockedApiGet).toHaveBeenCalledWith('/upgrade/status'))
     expect(container.firstChild).toBeNull()
   })
@@ -43,7 +51,7 @@ describe('UpdateAvailableButton', () => {
       ostk: { current: '7.7.6', latest: '7.7.7', behind: true },
     })
 
-    const { container } = render(<UpdateAvailableButton variant="topbar" />)
+    const { container } = render(<UpdateButtonWithFeed variant="topbar" />)
     expect(container.firstChild).toBeNull()
     expect(mockedApiGet).not.toHaveBeenCalled()
   })
@@ -58,7 +66,7 @@ describe('UpdateAvailableButton', () => {
       message: 'yourOS updated successfully. Restart yourOS to apply the update.',
     })
 
-    render(<UpdateAvailableButton variant="topbar" />)
+    render(<UpdateButtonWithFeed variant="topbar" />)
 
     const btn = await screen.findByTestId('topbar-update-available-btn')
     expect(btn).toBeInTheDocument()
@@ -91,7 +99,7 @@ describe('UpdateAvailableButton', () => {
       message: 'Error updating myOS: local changes would be overwritten',
     })
 
-    render(<UpdateAvailableButton variant="sidebar" />)
+    render(<UpdateButtonWithFeed variant="sidebar" />)
 
     const btn = await screen.findByTestId('sidebar-update-available-btn')
     fireEvent.click(btn)
