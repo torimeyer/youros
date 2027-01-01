@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "startup",
+  "description": "Minimal local capability set for the bundled yourOS startup verification screen.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-probe-local-engine",
+    "allow-launch-bundled-engine",
+    "allow-open-verified-engine"
+  ]
+}

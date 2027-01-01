@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-verified-engine"
+description = "Enables the open_verified_engine command without any pre-configured scope."
+commands.allow = ["open_verified_engine"]
+
+[[permission]]
+identifier = "deny-open-verified-engine"
+description = "Denies the open_verified_engine command without any pre-configured scope."
+commands.deny = ["open_verified_engine"]

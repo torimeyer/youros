@@ -1,0 +1,670 @@
+name: Desktop Prototype (Windows and Linux)
+
+# Manual candidate workflow for Phase 1 of the Tauri v2 Windows and Linux desktop
+# prototype. Builds the bundled Python runtime, verifies bundle integrity, runs
+# Rust unit tests and a clean-environment bundled engine smoke test, and uploads
+# Windows NSIS (.exe) plus Linux (.deb and .AppImage) prototype installers.
+on:
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: "Prototype app version embedded in the bundle"
+        required: true
+        default: "0.1.0"
+        type: string
+      ostk_mode:
+        description: "How ostk is supplied in the desktop bundle"
+        required: true
+        default: "bundle"
+        type: choice
+        options:
+          - bundle
+          - first-launch-download
+
+permissions:
+  contents: read
+
+env:
+  OSTK_VERSION: v7.7.7
+  PYTHONUTF8: "1"
+
+jobs:
+  windows-prototype:
+    name: Windows Desktop Prototype (NSIS .exe)
+    runs-on: windows-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Download pinned Windows ostk binary and verify checksum
+        id: ostk
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:OSTK_VERSION
+          $verNum = $ver.TrimStart("v")
+          $archiveName = "ostk-$verNum-x86_64-pc-windows-msvc.zip"
+          $baseUrl = "https://github.com/os-tack/ostk.ai/releases/download/$ver"
+          $archiveUrl = "$baseUrl/$archiveName"
+          $stageDir = Join-Path $env:RUNNER_TEMP "ostk-win"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          $archivePath = Join-Path $stageDir $archiveName
+          $shaPath = Join-Path $stageDir "$archiveName.sha256"
+
+          Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath
+          Invoke-WebRequest -Uri "$archiveUrl.sha256" -OutFile $shaPath
+
+          $expectedSha = ((Get-Content -Path $shaPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $actualSha = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            throw "ostk archive SHA-256 mismatch: expected $expectedSha, got $actualSha"
+          }
+
+          $extractDir = Join-Path $stageDir "extracted"
+          Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
+          $binFile = Get-ChildItem -Path $extractDir -Recurse -Filter "ostk.exe" | Select-Object -First 1
+          if (-not $binFile) {
+            throw "ostk.exe was not found inside $archiveName"
+          }
+          $binSha = (Get-FileHash -Path $binFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          "bin_path=$($binFile.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "bin_sha256=$binSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "archive_url=$archiveUrl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "archive_sha256=$actualSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Verified Windows ostk $ver (bin=$binSha, archive=$actualSha)"
+
+      - name: Install frontend dependencies and build app/dist
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Assemble Windows desktop runtime bundle
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ inputs.app_version }}
+          OSTK_MODE: ${{ inputs.ostk_mode }}
+          OSTK_BIN: ${{ steps.ostk.outputs.bin_path }}
+          OSTK_BIN_SHA256: ${{ steps.ostk.outputs.bin_sha256 }}
+          OSTK_DOWNLOAD_URL: ${{ steps.ostk.outputs.archive_url }}
+          OSTK_ARCHIVE_SHA256: ${{ steps.ostk.outputs.archive_sha256 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $argsList = @(
+            "scripts/assemble-desktop-runtime.py",
+            "--platform", "windows",
+            "--mode", "internal",
+            "--ostk-mode", $env:OSTK_MODE,
+            "--version", $env:APP_VERSION,
+            "--out", "desktop/src-tauri/resources/bundle",
+            "--skip-frontend-build"
+          )
+          if ($env:OSTK_MODE -eq "bundle") {
+            $argsList += @("--ostk-bin", $env:OSTK_BIN, "--ostk-sha256", $env:OSTK_BIN_SHA256)
+          } elseif ($env:OSTK_MODE -eq "first-launch-download") {
+            $argsList += @("--ostk-download-url", $env:OSTK_DOWNLOAD_URL, "--ostk-sha256", $env:OSTK_ARCHIVE_SHA256)
+          }
+          python @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Windows desktop bundle integrity
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ inputs.app_version }}
+          OSTK_MODE: ${{ inputs.ostk_mode }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          python scripts/verify-desktop-bundle.py `
+            --bundle-dir desktop/src-tauri/resources/bundle `
+            --platform windows `
+            --mode internal `
+            --ostk-mode $env:OSTK_MODE `
+            --expected-version $env:APP_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Rust desktop shell unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Run clean-environment bundled engine smoke test
+        shell: pwsh
+        env:
+          OSTK_MODE: ${{ inputs.ostk_mode }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bundleDir = (Resolve-Path "desktop/src-tauri/resources/bundle").Path
+          $pyCandidates = @(
+            (Join-Path $bundleDir "runtime\python\python.exe"),
+            (Join-Path $bundleDir "runtime\python\Scripts\python.exe")
+          )
+          $bundledPy = $pyCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $bundledPy) {
+            throw "Bundled Python executable not found under $bundleDir\runtime\python"
+          }
+
+          $smokeScript = Join-Path $env:RUNNER_TEMP "desktop_bundle_smoke.py"
+          @'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import secrets
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import urllib.request
+          from pathlib import Path
+
+          bundle_dir = Path(sys.argv[1]).resolve()
+          ostk_mode = sys.argv[2]
+          runtime_python_dir = (bundle_dir / "runtime" / "python").resolve()
+          bundled_python = Path(sys.executable).resolve()
+          if not str(bundled_python).lower().startswith(str(runtime_python_dir).lower()):
+              raise SystemExit(f"Smoke test must run with bundled Python under {runtime_python_dir}, got {bundled_python}")
+
+          port = 18765
+          base_url = f"http://127.0.0.1:{port}"
+          api_dir = bundle_dir / "api"
+          site_packages = bundle_dir / "runtime" / "site-packages"
+          dist_dir = bundle_dir / "dist"
+          assets_dir = bundle_dir / "assets"
+          bin_dir = bundle_dir / "runtime" / "bin"
+
+          with tempfile.TemporaryDirectory(prefix="youros-win-smoke-") as tmp_dir:
+              home_dir = Path(tmp_dir) / "youros_home"
+              home_dir.mkdir(parents=True, exist_ok=True)
+              stdout_log = Path(tmp_dir) / "engine.out.log"
+              stderr_log = Path(tmp_dir) / "engine.err.log"
+
+              system_root = os.environ.get("SystemRoot", r"C:\Windows")
+              clean_path_parts = [str(Path(system_root) / "System32"), system_root]
+              if bin_dir.is_dir():
+                  clean_path_parts.insert(0, str(bin_dir))
+
+              clean_env = {
+                  "PATH": os.pathsep.join(clean_path_parts),
+                  "SystemRoot": system_root,
+                  "COMSPEC": os.environ.get("COMSPEC", str(Path(system_root) / "System32" / "cmd.exe")),
+                  "TEMP": tmp_dir,
+                  "TMP": tmp_dir,
+                  "USERPROFILE": tmp_dir,
+                  "HOME": tmp_dir,
+                  "PYTHONUTF8": "1",
+                  "PYTHONNOUSERSITE": "1",
+                  "PYTHONDONTWRITEBYTECODE": "1",
+                  "PYTHONPATH": os.pathsep.join([str(site_packages), str(api_dir)]),
+                  "YOUROS_BUNDLE_MODE": "1",
+                  "YOUROS_APP_INSTALL_DIR": str(bundle_dir),
+                  "YOUROS_HOME": str(home_dir),
+                  "YOUROS_DATA_DIR": str(home_dir),
+                  "YOUROS_DIST_DIR": str(dist_dir),
+                  "YOUROS_APP_ASSETS_DIR": str(assets_dir),
+                  "YOUROS_HOST": "127.0.0.1",
+                  "YOUROS_PORT": str(port),
+                  "PORT": str(port),
+                  "YOUROS_MOCK_LLM": "1",
+              }
+              if bin_dir.is_dir():
+                  clean_env["YOUROS_BIN_DIR"] = str(bin_dir)
+
+              with stdout_log.open("wb") as out_f, stderr_log.open("wb") as err_f:
+                  proc = subprocess.Popen(
+                      [str(bundled_python), "-X", "utf8", str(api_dir / "run_server.py"), "--host", "127.0.0.1", "--port", str(port)],
+                      cwd=str(api_dir),
+                      env=clean_env,
+                      stdout=out_f,
+                      stderr=err_f,
+                  )
+                  try:
+                      health = None
+                      for _ in range(60):
+                          if proc.poll() is not None:
+                              break
+                          try:
+                              with urllib.request.urlopen(f"{base_url}/api/health", timeout=3) as resp:
+                                  if resp.status == 200:
+                                      health = json.loads(resp.read().decode("utf-8"))
+                                      break
+                          except Exception:
+                              pass
+                          time.sleep(1)
+                      if health is None:
+                          raise RuntimeError("Bundled engine did not become healthy on /api/health")
+
+                      checks = health.get("checks", {})
+                      if checks.get("data_dir") is not True:
+                          raise RuntimeError(f"Expected /api/health checks.data_dir=True, got: {health}")
+                      if ostk_mode == "bundle" and checks.get("ostk") is not True:
+                          raise RuntimeError(f"Expected /api/health checks.ostk=True in bundle mode, got: {health}")
+
+                      with urllib.request.urlopen(f"{base_url}/api/engine/identity", timeout=5) as resp:
+                          identity = json.loads(resp.read().decode("utf-8"))
+
+                      if identity.get("service") != "youros-engine":
+                          raise RuntimeError(f"Unexpected service identity: {identity}")
+                      if int(identity.get("port", 0)) != port:
+                          raise RuntimeError(f"Unexpected identity port: {identity}")
+                      if not identity.get("instance_id") or int(identity.get("pid", 0)) <= 0:
+                          raise RuntimeError(f"Missing instance_id or pid in identity: {identity}")
+                      if not identity.get("owner_record_present"):
+                          raise RuntimeError(f"Expected owner_record_present=True in identity: {identity}")
+
+                      secret_path = home_dir / "engine_auth_secret"
+                      if not secret_path.is_file():
+                          raise RuntimeError(f"Missing persisted auth secret at {secret_path}")
+                      secret = secret_path.read_text(encoding="utf-8").strip()
+
+                      nonce = secrets.token_hex(32)
+                      req = urllib.request.Request(
+                          f"{base_url}/api/engine/verify-challenge",
+                          data=json.dumps({"nonce": nonce}).encode("utf-8"),
+                          headers={"Content-Type": "application/json"},
+                          method="POST",
+                      )
+                      with urllib.request.urlopen(req, timeout=5) as resp:
+                          challenge = json.loads(resp.read().decode("utf-8"))
+
+                      expected_hmac = hmac.new(
+                          secret.encode("utf-8"),
+                          f"{nonce}:{identity['instance_id']}:{port}".encode("utf-8"),
+                          hashlib.sha256,
+                      ).hexdigest()
+                      if not hmac.compare_digest(str(challenge.get("hmac_sha256", "")), expected_hmac):
+                          raise RuntimeError("HMAC challenge verification failed")
+                      if challenge.get("service") != "youros-engine":
+                          raise RuntimeError(f"Unexpected challenge service: {challenge}")
+                      if challenge.get("instance_id") != identity["instance_id"] or int(challenge.get("pid", 0)) != int(identity["pid"]):
+                          raise RuntimeError(f"Challenge metadata disagreed with identity: {challenge} vs {identity}")
+
+                      owner_path = home_dir / "engine_owner.json"
+                      if not owner_path.is_file():
+                          raise RuntimeError(f"Missing persisted engine_owner.json at {owner_path}")
+                      owner = json.loads(owner_path.read_text(encoding="utf-8"))
+                      for field in ("service", "instance_id", "pid", "port", "protocol"):
+                          if owner.get(field) != identity.get(field):
+                              raise RuntimeError(
+                                  f"Persisted engine_owner.json disagreed on {field}: {owner.get(field)!r} vs {identity.get(field)!r}"
+                              )
+
+                      print("Windows clean-environment bundled engine smoke test passed.")
+                  except Exception:
+                      out_f.flush()
+                      err_f.flush()
+                      print("=== engine.out.log ===", file=sys.stderr)
+                      print(stdout_log.read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr)
+                      print("=== engine.err.log ===", file=sys.stderr)
+                      print(stderr_log.read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr)
+                      raise
+                  finally:
+                      if proc.poll() is None:
+                          proc.terminate()
+                          try:
+                              proc.wait(timeout=10)
+                          except subprocess.TimeoutExpired:
+                              proc.kill()
+                              proc.wait(timeout=5)
+          '@ | Set-Content -Path $smokeScript -Encoding utf8
+
+          & $bundledPy -I $smokeScript $bundleDir $env:OSTK_MODE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows Tauri v2 NSIS installer
+        working-directory: desktop
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ inputs.app_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $configPath = Join-Path $env:RUNNER_TEMP "tauri-version-override.json"
+          @{ version = $env:APP_VERSION } | ConvertTo-Json -Compress | Set-Content -Path $configPath -Encoding utf8
+          npx --yes @tauri-apps/cli@2 build --bundles nsis --config $configPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows NSIS installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: youros-windows-prototype-${{ inputs.app_version }}-${{ inputs.ostk_mode }}
+          path: desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  linux-prototype:
+    name: Linux Desktop Prototype (.deb and .AppImage)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Tauri v2 Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Download pinned Linux ostk binary and verify checksum
+        id: ostk
+        run: |
+          set -euo pipefail
+          VER="${OSTK_VERSION}"
+          VER_NUM="${VER#v}"
+          ARCHIVE="ostk-${VER_NUM}-x86_64-unknown-linux-musl.tar.gz"
+          BASE_URL="https://github.com/os-tack/ostk.ai/releases/download/${VER}"
+          ARCHIVE_URL="${BASE_URL}/${ARCHIVE}"
+          STAGE_DIR="${RUNNER_TEMP}/ostk-linux"
+          mkdir -p "${STAGE_DIR}/extracted"
+
+          curl -fsSL --connect-timeout 10 -m 60 "${ARCHIVE_URL}" -o "${STAGE_DIR}/${ARCHIVE}"
+          curl -fsSL --connect-timeout 10 -m 30 "${ARCHIVE_URL}.sha256" -o "${STAGE_DIR}/${ARCHIVE}.sha256"
+
+          EXPECTED_SHA="$(awk '{print tolower($1)}' "${STAGE_DIR}/${ARCHIVE}.sha256" | head -n 1)"
+          ACTUAL_SHA="$(sha256sum "${STAGE_DIR}/${ARCHIVE}" | awk '{print tolower($1)}')"
+          if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
+            echo "ostk archive SHA-256 mismatch: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+
+          tar -xzf "${STAGE_DIR}/${ARCHIVE}" -C "${STAGE_DIR}/extracted"
+          BIN_PATH="$(find "${STAGE_DIR}/extracted" -type f -name ostk | head -n 1)"
+          if [ -z "${BIN_PATH}" ]; then
+            echo "ostk binary was not found inside ${ARCHIVE}" >&2
+            exit 1
+          fi
+          chmod 755 "${BIN_PATH}"
+          BIN_SHA="$(sha256sum "${BIN_PATH}" | awk '{print tolower($1)}')"
+
+          echo "bin_path=${BIN_PATH}" >> "${GITHUB_OUTPUT}"
+          echo "bin_sha256=${BIN_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "archive_url=${ARCHIVE_URL}" >> "${GITHUB_OUTPUT}"
+          echo "archive_sha256=${ACTUAL_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "Verified Linux ostk ${VER} (bin=${BIN_SHA}, archive=${ACTUAL_SHA})"
+
+      - name: Install frontend dependencies and build app/dist
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Assemble Linux desktop runtime bundle
+        env:
+          APP_VERSION: ${{ inputs.app_version }}
+          OSTK_MODE: ${{ inputs.ostk_mode }}
+          OSTK_BIN: ${{ steps.ostk.outputs.bin_path }}
+          OSTK_BIN_SHA256: ${{ steps.ostk.outputs.bin_sha256 }}
+          OSTK_DOWNLOAD_URL: ${{ steps.ostk.outputs.archive_url }}
+          OSTK_ARCHIVE_SHA256: ${{ steps.ostk.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            scripts/assemble-desktop-runtime.py
+            --platform linux
+            --mode internal
+            --ostk-mode "${OSTK_MODE}"
+            --version "${APP_VERSION}"
+            --out desktop/src-tauri/resources/bundle
+            --skip-frontend-build
+          )
+          if [ "${OSTK_MODE}" = "bundle" ]; then
+            ARGS+=(--ostk-bin "${OSTK_BIN}" --ostk-sha256 "${OSTK_BIN_SHA256}")
+          elif [ "${OSTK_MODE}" = "first-launch-download" ]; then
+            ARGS+=(--ostk-download-url "${OSTK_DOWNLOAD_URL}" --ostk-sha256 "${OSTK_ARCHIVE_SHA256}")
+          fi
+          python "${ARGS[@]}"
+
+      - name: Verify Linux desktop bundle integrity
+        env:
+          APP_VERSION: ${{ inputs.app_version }}
+          OSTK_MODE: ${{ inputs.ostk_mode }}
+        run: |
+          python scripts/verify-desktop-bundle.py \
+            --bundle-dir desktop/src-tauri/resources/bundle \
+            --platform linux \
+            --mode internal \
+            --ostk-mode "${OSTK_MODE}" \
+            --expected-version "${APP_VERSION}"
+
+      - name: Run Rust desktop shell unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Run clean-environment bundled engine smoke test
+        env:
+          OSTK_MODE: ${{ inputs.ostk_mode }}
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="$(cd desktop/src-tauri/resources/bundle && pwd)"
+          if [ -x "${BUNDLE_DIR}/runtime/python/bin/python3" ]; then
+            BUNDLED_PY="${BUNDLE_DIR}/runtime/python/bin/python3"
+          elif [ -x "${BUNDLE_DIR}/runtime/python/bin/python" ]; then
+            BUNDLED_PY="${BUNDLE_DIR}/runtime/python/bin/python"
+          else
+            echo "Bundled Python executable not found under ${BUNDLE_DIR}/runtime/python" >&2
+            exit 1
+          fi
+
+          SMOKE_SCRIPT="${RUNNER_TEMP}/desktop_bundle_smoke.py"
+          cat <<'PY' > "${SMOKE_SCRIPT}"
+          import hashlib
+          import hmac
+          import json
+          import os
+          import secrets
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import urllib.request
+          from pathlib import Path
+
+          bundle_dir = Path(sys.argv[1]).resolve()
+          ostk_mode = sys.argv[2]
+          runtime_python_dir = (bundle_dir / "runtime" / "python").resolve()
+          bundled_python = Path(sys.executable).resolve()
+          if not str(bundled_python).startswith(str(runtime_python_dir)):
+              raise SystemExit(f"Smoke test must run with bundled Python under {runtime_python_dir}, got {bundled_python}")
+
+          port = 18765
+          base_url = f"http://127.0.0.1:{port}"
+          api_dir = bundle_dir / "api"
+          site_packages = bundle_dir / "runtime" / "site-packages"
+          dist_dir = bundle_dir / "dist"
+          assets_dir = bundle_dir / "assets"
+          bin_dir = bundle_dir / "runtime" / "bin"
+
+          with tempfile.TemporaryDirectory(prefix="youros-linux-smoke-") as tmp_dir:
+              home_dir = Path(tmp_dir) / "youros_home"
+              home_dir.mkdir(parents=True, exist_ok=True)
+              stdout_log = Path(tmp_dir) / "engine.out.log"
+              stderr_log = Path(tmp_dir) / "engine.err.log"
+
+              clean_path_parts = ["/usr/bin", "/bin"]
+              if bin_dir.is_dir():
+                  clean_path_parts.insert(0, str(bin_dir))
+
+              clean_env = {
+                  "PATH": os.pathsep.join(clean_path_parts),
+                  "HOME": tmp_dir,
+                  "TMPDIR": tmp_dir,
+                  "LANG": "C.UTF-8",
+                  "LC_ALL": "C.UTF-8",
+                  "PYTHONUTF8": "1",
+                  "PYTHONNOUSERSITE": "1",
+                  "PYTHONDONTWRITEBYTECODE": "1",
+                  "PYTHONPATH": os.pathsep.join([str(site_packages), str(api_dir)]),
+                  "YOUROS_BUNDLE_MODE": "1",
+                  "YOUROS_APP_INSTALL_DIR": str(bundle_dir),
+                  "YOUROS_HOME": str(home_dir),
+                  "YOUROS_DATA_DIR": str(home_dir),
+                  "YOUROS_DIST_DIR": str(dist_dir),
+                  "YOUROS_APP_ASSETS_DIR": str(assets_dir),
+                  "YOUROS_HOST": "127.0.0.1",
+                  "YOUROS_PORT": str(port),
+                  "PORT": str(port),
+                  "YOUROS_MOCK_LLM": "1",
+              }
+              if bin_dir.is_dir():
+                  clean_env["YOUROS_BIN_DIR"] = str(bin_dir)
+
+              with stdout_log.open("wb") as out_f, stderr_log.open("wb") as err_f:
+                  proc = subprocess.Popen(
+                      [str(bundled_python), "-X", "utf8", str(api_dir / "run_server.py"), "--host", "127.0.0.1", "--port", str(port)],
+                      cwd=str(api_dir),
+                      env=clean_env,
+                      stdout=out_f,
+                      stderr=err_f,
+                  )
+                  try:
+                      health = None
+                      for _ in range(60):
+                          if proc.poll() is not None:
+                              break
+                          try:
+                              with urllib.request.urlopen(f"{base_url}/api/health", timeout=3) as resp:
+                                  if resp.status == 200:
+                                      health = json.loads(resp.read().decode("utf-8"))
+                                      break
+                          except Exception:
+                              pass
+                          time.sleep(1)
+                      if health is None:
+                          raise RuntimeError("Bundled engine did not become healthy on /api/health")
+
+                      checks = health.get("checks", {})
+                      if checks.get("data_dir") is not True:
+                          raise RuntimeError(f"Expected /api/health checks.data_dir=True, got: {health}")
+                      if ostk_mode == "bundle" and checks.get("ostk") is not True:
+                          raise RuntimeError(f"Expected /api/health checks.ostk=True in bundle mode, got: {health}")
+
+                      with urllib.request.urlopen(f"{base_url}/api/engine/identity", timeout=5) as resp:
+                          identity = json.loads(resp.read().decode("utf-8"))
+
+                      if identity.get("service") != "youros-engine":
+                          raise RuntimeError(f"Unexpected service identity: {identity}")
+                      if int(identity.get("port", 0)) != port:
+                          raise RuntimeError(f"Unexpected identity port: {identity}")
+                      if not identity.get("instance_id") or int(identity.get("pid", 0)) <= 0:
+                          raise RuntimeError(f"Missing instance_id or pid in identity: {identity}")
+                      if not identity.get("owner_record_present"):
+                          raise RuntimeError(f"Expected owner_record_present=True in identity: {identity}")
+
+                      secret_path = home_dir / "engine_auth_secret"
+                      if not secret_path.is_file():
+                          raise RuntimeError(f"Missing persisted auth secret at {secret_path}")
+                      secret = secret_path.read_text(encoding="utf-8").strip()
+
+                      nonce = secrets.token_hex(32)
+                      req = urllib.request.Request(
+                          f"{base_url}/api/engine/verify-challenge",
+                          data=json.dumps({"nonce": nonce}).encode("utf-8"),
+                          headers={"Content-Type": "application/json"},
+                          method="POST",
+                      )
+                      with urllib.request.urlopen(req, timeout=5) as resp:
+                          challenge = json.loads(resp.read().decode("utf-8"))
+
+                      expected_hmac = hmac.new(
+                          secret.encode("utf-8"),
+                          f"{nonce}:{identity['instance_id']}:{port}".encode("utf-8"),
+                          hashlib.sha256,
+                      ).hexdigest()
+                      if not hmac.compare_digest(str(challenge.get("hmac_sha256", "")), expected_hmac):
+                          raise RuntimeError("HMAC challenge verification failed")
+                      if challenge.get("service") != "youros-engine":
+                          raise RuntimeError(f"Unexpected challenge service: {challenge}")
+                      if challenge.get("instance_id") != identity["instance_id"] or int(challenge.get("pid", 0)) != int(identity["pid"]):
+                          raise RuntimeError(f"Challenge metadata disagreed with identity: {challenge} vs {identity}")
+
+                      owner_path = home_dir / "engine_owner.json"
+                      if not owner_path.is_file():
+                          raise RuntimeError(f"Missing persisted engine_owner.json at {owner_path}")
+                      owner = json.loads(owner_path.read_text(encoding="utf-8"))
+                      for field in ("service", "instance_id", "pid", "port", "protocol"):
+                          if owner.get(field) != identity.get(field):
+                              raise RuntimeError(
+                                  f"Persisted engine_owner.json disagreed on {field}: {owner.get(field)!r} vs {identity.get(field)!r}"
+                              )
+
+                      print("Linux clean-environment bundled engine smoke test passed.")
+                  except Exception:
+                      out_f.flush()
+                      err_f.flush()
+                      print("=== engine.out.log ===", file=sys.stderr)
+                      print(stdout_log.read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr)
+                      print("=== engine.err.log ===", file=sys.stderr)
+                      print(stderr_log.read_text(encoding="utf-8", errors="replace")[-4000:], file=sys.stderr)
+                      raise
+                  finally:
+                      if proc.poll() is None:
+                          proc.terminate()
+                          try:
+                              proc.wait(timeout=10)
+                          except subprocess.TimeoutExpired:
+                              proc.kill()
+                              proc.wait(timeout=5)
+          PY
+
+          "${BUNDLED_PY}" -I "${SMOKE_SCRIPT}" "${BUNDLE_DIR}" "${OSTK_MODE}"
+
+      - name: Build Linux Tauri v2 .deb and .AppImage bundles
+        working-directory: desktop
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          APP_VERSION: ${{ inputs.app_version }}
+        run: |
+          set -euo pipefail
+          CONFIG_PATH="${RUNNER_TEMP}/tauri-version-override.json"
+          python -c 'import json, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_text(json.dumps({"version": os.environ["APP_VERSION"]}), encoding="utf-8")' "${CONFIG_PATH}"
+          npx --yes @tauri-apps/cli@2 build --bundles deb,appimage --config "${CONFIG_PATH}"
+
+      - name: Upload Linux .deb and .AppImage artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: youros-linux-prototype-${{ inputs.app_version }}-${{ inputs.ostk_mode }}
+          path: |
+            desktop/src-tauri/target/release/bundle/deb/*.deb
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error

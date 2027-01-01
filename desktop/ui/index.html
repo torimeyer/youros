@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>yourOS Desktop Startup</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --text: #111827;
+      --muted: #4b5563;
+      --border: #d1d5db;
+      --accent: #0f4c81;
+      --accent-hover: #0b3a63;
+      --accent-text: #ffffff;
+      --ok-bg: #ecfdf5;
+      --ok-text: #065f46;
+      --warn-bg: #fffbeb;
+      --warn-text: #92400e;
+      --err-bg: #fef2f2;
+      --err-text: #991b1b;
+      --focus: #2563eb;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --surface: #1e293b;
+        --text: #f8fafc;
+        --muted: #cbd5e1;
+        --border: #334155;
+        --accent: #38bdf8;
+        --accent-hover: #0ea5e9;
+        --accent-text: #0f172a;
+        --ok-bg: #064e3b;
+        --ok-text: #d1fae5;
+        --warn-bg: #78350f;
+        --warn-text: #fef3c7;
+        --err-bg: #7f1d1d;
+        --err-text: #fee2e2;
+        --focus: #60a5fa;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 24px;
+    }
+
+    main {
+      max-width: 960px;
+      margin: 0 auto;
+      display: grid;
+      gap: 20px;
+    }
+
+    header h1 {
+      margin: 0 0 6px;
+      font-size: 1.75rem;
+    }
+
+    header p {
+      margin: 0;
+      color: var(--muted);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+
+    .card h2 {
+      margin: 0 0 8px;
+      font-size: 1.15rem;
+    }
+
+    .card p {
+      margin: 0 0 12px;
+      color: var(--muted);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+
+    .status-pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.875rem;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+
+    .status-ok {
+      background: var(--ok-bg);
+      color: var(--ok-text);
+    }
+
+    .status-warn {
+      background: var(--warn-bg);
+      color: var(--warn-text);
+    }
+
+    .status-err {
+      background: var(--err-bg);
+      color: var(--err-text);
+    }
+
+    dl {
+      display: grid;
+      grid-template-columns: max-content 1fr;
+      gap: 6px 16px;
+      margin: 0 0 16px;
+      font-size: 0.95rem;
+    }
+
+    dt {
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    dd {
+      margin: 0;
+      word-break: break-word;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    button {
+      font: inherit;
+      font-weight: 600;
+      padding: 10px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-text);
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    button:focus-visible,
+    iframe:focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .probe-result {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 0.9rem;
+    }
+
+    .preview-frame {
+      width: 100%;
+      height: 150px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-top: 10px;
+      background: var(--bg);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>yourOS Desktop Shell</h1>
+      <p>Phase 1 startup and verification screen for Windows and Linux.</p>
+    </header>
+
+    <section class="card" aria-labelledby="engine-heading">
+      <h2 id="engine-heading">Local Engine Verification</h2>
+      <div id="engine-pill" class="status-pill status-warn" role="status" aria-live="polite">
+        Checking local engine...
+      </div>
+      <p id="engine-message">
+        Waiting for the local yourOS engine ownership check and challenge response.
+      </p>
+      <dl>
+        <dt>Runtime profile</dt>
+        <dd id="field-profile">Unknown</dd>
+        <dt>Expected local URL</dt>
+        <dd id="field-url">Checking...</dd>
+        <dt>Local engine key</dt>
+        <dd id="field-secret">Checking...</dd>
+        <dt>Engine owner file</dt>
+        <dd id="field-owner">Checking...</dd>
+        <dt>Verified process</dt>
+        <dd id="field-process">Not verified yet</dd>
+      </dl>
+      <div class="actions">
+        <button id="btn-recheck" type="button">Check Engine Again</button>
+        <button id="btn-launch" type="button" class="primary" disabled>
+          Open Verified yourOS
+        </button>
+      </div>
+    </section>
+
+    <section class="grid" aria-label="Phase 1 verification checks">
+      <article class="card" aria-labelledby="iframe-heading">
+        <h2 id="iframe-heading">Embedded Frame Safety Check</h2>
+        <p>
+          Confirms that an embedded frame cannot see or call the desktop bridge.
+        </p>
+        <button id="btn-test-iframe" type="button">Run Frame Check</button>
+        <div id="iframe-result" class="probe-result" role="status" aria-live="polite">
+          Not run yet.
+        </div>
+        <iframe
+          id="bridge-test-frame"
+          class="preview-frame"
+          title="Embedded frame safety check"
+          sandbox="allow-scripts"
+        ></iframe>
+      </article>
+
+      <article class="card" aria-labelledby="pdf-heading">
+        <h2 id="pdf-heading">PDF Preview Check</h2>
+        <p>
+          Loads a small local PDF inside the page to confirm built-in PDF viewing works.
+        </p>
+        <button id="btn-test-pdf" type="button">Load Sample PDF</button>
+        <div id="pdf-result" class="probe-result" role="status" aria-live="polite">
+          Not run yet.
+        </div>
+        <iframe
+          id="pdf-preview-frame"
+          class="preview-frame"
+          title="Sample PDF preview"
+        ></iframe>
+      </article>
+
+      <article class="card" aria-labelledby="speech-heading">
+        <h2 id="speech-heading">Voice and Microphone Check</h2>
+        <p>
+          Checks whether this app window supports browser voice recognition and microphone access.
+        </p>
+        <button id="btn-test-speech" type="button">Check Voice Support</button>
+        <div id="speech-result" class="probe-result" role="status" aria-live="polite">
+          Not run yet.
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      let verifiedUrl = null;
+      let activePdfBlobUrl = null;
+
+      const enginePill = document.getElementById("engine-pill");
+      const engineMessage = document.getElementById("engine-message");
+      const fieldProfile = document.getElementById("field-profile");
+      const fieldUrl = document.getElementById("field-url");
+      const fieldSecret = document.getElementById("field-secret");
+      const fieldOwner = document.getElementById("field-owner");
+      const fieldProcess = document.getElementById("field-process");
+      const btnRecheck = document.getElementById("btn-recheck");
+      const btnLaunch = document.getElementById("btn-launch");
+
+      function setPill(el, cls, text) {
+        el.className = "status-pill " + cls;
+        el.textContent = text;
+      }
+
+      async function probeEngine() {
+        setPill(enginePill, "status-warn", "Checking local engine...");
+        btnLaunch.disabled = true;
+        verifiedUrl = null;
+
+        const internals = window.__TAURI_INTERNALS__;
+        if (!internals || typeof internals.invoke !== "function") {
+          setPill(enginePill, "status-warn", "Preview mode (outside desktop shell)");
+          engineMessage.textContent =
+            "Open this page inside the yourOS Tauri desktop app to run live engine verification.";
+          fieldProfile.textContent = "Browser preview";
+          fieldUrl.textContent = "http://127.0.0.1:18765/";
+          fieldSecret.textContent = "Unavailable in browser preview";
+          fieldOwner.textContent = "Unavailable in browser preview";
+          fieldProcess.textContent = "Unavailable in browser preview";
+          return;
+        }
+
+        try {
+          const status = await internals.invoke("probe_local_engine");
+          fieldProfile.textContent = status.profileMode + " (" + status.platform + ")";
+          fieldUrl.textContent = status.verifiedUrl || status.expectedUrl;
+          fieldSecret.textContent = status.authSecretPresent ? "Found" : "Missing";
+          fieldOwner.textContent = status.ownerRecordPresent ? "Found" : "Missing";
+          fieldProcess.textContent = status.instanceId
+            ? "Process " + status.pid + " (" + status.instanceId + ")"
+            : "Not verified yet";
+          engineMessage.textContent = status.message;
+
+          if (status.ready && status.verifiedUrl) {
+            verifiedUrl = status.verifiedUrl;
+            setPill(enginePill, "status-ok", "Verified and ready");
+            btnLaunch.disabled = false;
+          } else {
+            setPill(enginePill, "status-err", "Engine not verified");
+          }
+        } catch (err) {
+          setPill(enginePill, "status-err", "Verification error");
+          engineMessage.textContent = String(err);
+        }
+      }
+
+      btnRecheck.addEventListener("click", probeEngine);
+      btnLaunch.addEventListener("click", async function () {
+        if (!verifiedUrl) {
+          return;
+        }
+        const internals = window.__TAURI_INTERNALS__;
+        if (internals && typeof internals.invoke === "function") {
+          try {
+            await internals.invoke("open_verified_engine");
+          } catch (err) {
+            setPill(enginePill, "status-err", "Launch error");
+            engineMessage.textContent = String(err);
+          }
+        } else {
+          window.location.assign(verifiedUrl);
+        }
+      });
+
+      // 1. Embedded frame safety check
+      const iframeResult = document.getElementById("iframe-result");
+      const bridgeFrame = document.getElementById("bridge-test-frame");
+
+      window.addEventListener("message", function (event) {
+        if (event.source !== bridgeFrame.contentWindow) {
+          return;
+        }
+        const data = event.data || {};
+        if (data.type === "youros-iframe-probe") {
+          if (data.hasYourOSNative === false && data.isSubframe === true) {
+            iframeResult.textContent =
+              "Passed: the embedded frame cannot see or call the desktop bridge.";
+          } else {
+            iframeResult.textContent =
+              "Failed: the embedded frame unexpectedly detected desktop bridge access.";
+          }
+        }
+      });
+
+      document.getElementById("btn-test-iframe").addEventListener("click", function () {
+        iframeResult.textContent = "Running embedded frame safety check...";
+        bridgeFrame.srcdoc =
+          "<!DOCTYPE html><html><body><p>Embedded frame check active.</p><script>" +
+          "window.parent.postMessage({" +
+          "type: 'youros-iframe-probe'," +
+          "isSubframe: window.top !== window.self," +
+          "hasYourOSNative: typeof window.yourOSNative !== 'undefined'" +
+          "}, '*');" +
+          "<\/script></body></html>";
+      });
+
+      // 2. PDF preview iframe check
+      const pdfResult = document.getElementById("pdf-result");
+      const pdfFrame = document.getElementById("pdf-preview-frame");
+
+      function buildMinimalPdfBytes() {
+        const pdfText =
+          "%PDF-1.4\n" +
+          "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" +
+          "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" +
+          "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 120] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n" +
+          "4 0 obj << /Length 55 >> stream\nBT /F1 14 Tf 24 64 Td (yourOS PDF preview ready) Tj ET\nendstream endobj\n" +
+          "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n" +
+          "xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000346 00000 n \n" +
+          "trailer << /Size 6 /Root 1 0 R >>\nstartxref\n416\n%%EOF\n";
+        return new Blob([pdfText], { type: "application/pdf" });
+      }
+
+      document.getElementById("btn-test-pdf").addEventListener("click", function () {
+        if (activePdfBlobUrl) {
+          URL.revokeObjectURL(activePdfBlobUrl);
+        }
+        const blob = buildMinimalPdfBytes();
+        activePdfBlobUrl = URL.createObjectURL(blob);
+        pdfFrame.src = activePdfBlobUrl;
+        pdfResult.textContent =
+          "Loaded local blob PDF into iframe. Confirm the document renders in the frame below.";
+      });
+
+      // 3. SpeechRecognition and microphone availability probe
+      const speechResult = document.getElementById("speech-result");
+      document.getElementById("btn-test-speech").addEventListener("click", async function () {
+        const hasSpeech =
+          typeof window.SpeechRecognition === "function" ||
+          typeof window.webkitSpeechRecognition === "function";
+        const hasMediaDevices =
+          Boolean(navigator.mediaDevices) &&
+          typeof navigator.mediaDevices.getUserMedia === "function";
+
+        let micCountText = "not enumerated";
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === "function") {
+          try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const mics = devices.filter(function (d) {
+              return d.kind === "audioinput";
+            });
+            micCountText = String(mics.length) + " audio input device(s) visible";
+          } catch (err) {
+            micCountText = "enumeration blocked (" + String(err) + ")";
+          }
+        }
+
+        speechResult.textContent =
+          "Voice recognition: " +
+          (hasSpeech ? "Available" : "Not available") +
+          ". Microphone access: " +
+          (hasMediaDevices ? "Available" : "Not available") +
+          " (" +
+          micCountText +
+          ").";
+      });
+
+      probeEngine();
+    })();
+  </script>
+</body>
+</html>

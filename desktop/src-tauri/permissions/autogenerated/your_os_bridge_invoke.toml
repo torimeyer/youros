@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-your-os-bridge-invoke"
+description = "Enables the your_os_bridge_invoke command without any pre-configured scope."
+commands.allow = ["your_os_bridge_invoke"]
+
+[[permission]]
+identifier = "deny-your-os-bridge-invoke"
+description = "Denies the your_os_bridge_invoke command without any pre-configured scope."
+commands.deny = ["your_os_bridge_invoke"]
