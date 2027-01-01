@@ -493,6 +493,9 @@ async def resume_workflow_run_endpoint(
     request: Request,
 ) -> dict[str, Any]:
     """Resume a paused run after checking limits and agent state, and restart remaining stages."""
+    from services import engine_lifecycle
+
+    engine_lifecycle.assert_not_in_maintenance_mode()
     actor = _resolve_human_controller(request)
     try:
         resumed = resume_workflow_run(run_id, resumed_by=actor)
@@ -590,6 +593,10 @@ async def approve_workflow_stage_endpoint(
     actor = _resolve_human_controller(request)
     stage_id = body.stage_id if body is not None else None
     should_resume = True if body is None else bool(body.resume)
+    from services import engine_lifecycle
+
+    if should_resume:
+        engine_lifecycle.assert_not_in_maintenance_mode()
     try:
         updated = approve_workflow_run_stage(
             run_id,
@@ -614,6 +621,7 @@ async def approve_workflow_stage_endpoint(
         and updated.get("execution_mode") == "until_done"
         and updated.get("status") == WF_PAUSED
     ):
+        engine_lifecycle.assert_not_in_maintenance_mode()
         try:
             resumed_view = resume_workflow_run(run_id, resumed_by=actor)
         except run_limits.RunStateError:
@@ -951,6 +959,9 @@ async def start_workflow(
     body: Optional[WorkflowRunStartBody] = Body(default=None),
 ) -> dict[str, Any]:
     """Start executing a legacy automation or a plan workflow stage / until-done run."""
+    from services import engine_lifecycle
+
+    engine_lifecycle.assert_not_in_maintenance_mode()
     full_wf = get_workflow(workflow_id)
     if full_wf is not None and full_wf.get("id") != workflow_id:
         full_wf = None

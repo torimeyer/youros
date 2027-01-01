@@ -6444,6 +6444,9 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
     if request is not None:
         rate_limit_check(request, "agents.spawn")
 
+    from services import engine_lifecycle as _el_mod
+    _el_mod.assert_not_in_maintenance_mode()
+
     if (
         not getattr(body, "dry_run", False)
         and getattr(body, "workflow_run_id", None)

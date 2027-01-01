@@ -49,6 +49,9 @@ def _bootstrap_bundle_root(bundle_root: Optional[Path] = None) -> Optional[Path]
     os.environ["YOUROS_DIST_DIR"] = str(root / "dist")
     os.environ["YOUROS_APP_ASSETS_DIR"] = str(root / "assets")
     os.environ["YOUROS_MIGRATIONS_DIR"] = str(root / "assets" / "migrations")
+    youros_home_env = os.environ.get("YOUROS_HOME", "").strip()
+    if youros_home_env:
+        os.environ["YOUROS_DATA_DIR"] = youros_home_env
     return root
 
 
@@ -176,6 +179,7 @@ _BUNDLE_PROTECTED_ENV_KEYS: tuple[str, ...] = (
     "YOUROS_PORT",
     "PORT",
     "YOUROS_HOME",
+    "YOUROS_DATA_DIR",
     "YOUROS_BIN_DIR",
     "YOUROS_DIST_DIR",
     "YOUROS_APP_ASSETS_DIR",
@@ -263,11 +267,15 @@ def prepare_environment(
     scheme = "https" if (ssl_certfile or find_local_certificate(data_dir)) else "http"
     ui_port = 3010 if reload else port
     if bundle_mode:
+        os.environ["YOUROS_DATA_DIR"] = os.environ.get("YOUROS_HOME", "").strip() or str(data_dir)
         os.environ["YOUROS_PORT"] = str(port)
         os.environ["PORT"] = str(port)
         os.environ["YOUROS_PROTOCOL"] = scheme
         os.environ["FRONTEND_URL"] = f"{scheme}://localhost:{ui_port}"
     else:
+        youros_home_env = os.environ.get("YOUROS_HOME", "").strip()
+        if youros_home_env:
+            os.environ["YOUROS_DATA_DIR"] = youros_home_env
         os.environ.setdefault("YOUROS_PORT", str(port))
         os.environ.setdefault("FRONTEND_URL", f"{scheme}://localhost:{ui_port}")
 

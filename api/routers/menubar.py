@@ -10,11 +10,18 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
-from services.engine_lifecycle import check_safe_to_restart_or_stop
+from services import native_approval
+from services.engine_lifecycle import (
+    check_safe_to_restart_or_stop,
+    enter_maintenance_mode,
+    get_maintenance_mode_status,
+    leave_maintenance_mode,
+)
 
 router = APIRouter(tags=["menubar"])
 
@@ -34,61 +41,53 @@ def _is_local_today(ts_str: str, today_str: str) -> bool:
 
 
 def _count_running_agents() -> int:
-    """Count active user-spawned agents, failing safely to 0."""
-    try:
-        from routers.agents import _load_deleted_agents, agent_metadata
-        from services.agent_filters import is_user_spawned_agent, is_ws_ghost
+    """Count active user-spawned agents; raises on unexpected store/IO failures."""
+    from routers.agents import _load_deleted_agents, agent_metadata
+    from services.agent_filters import is_user_spawned_agent, is_ws_ghost
 
-        deleted_names = _load_deleted_agents()
-        count = 0
-        for name, meta in list(agent_metadata.items()):
-            if name in deleted_names or not isinstance(meta, dict):
+    deleted_names = _load_deleted_agents()
+    count = 0
+    for name, meta in list(agent_metadata.items()):
+        if name in deleted_names or not isinstance(meta, dict):
+            continue
+        row = {"name": name, **meta}
+        if is_user_spawned_agent(row) and meta.get("status") in _ACTIVE_AGENT_STATUSES:
+            if is_ws_ghost(meta):
                 continue
-            row = {"name": name, **meta}
-            if is_user_spawned_agent(row) and meta.get("status") in _ACTIVE_AGENT_STATUSES:
-                if is_ws_ghost(meta):
-                    continue
-                count += 1
-        return count
-    except Exception:
-        return 0
+            count += 1
+    return count
 
 
 def _count_pending_approvals() -> int:
-    """Count pending tool approvals plus unread approval notifications, failing safely to 0."""
+    """Count pending tool approvals plus unread approval notifications; fails closed on error."""
+    from services import tool_approvals
+    from services.notifications import notifications_service
+
     total = 0
 
-    try:
-        from services import tool_approvals
-
-        now = time.time()
-        ttl = getattr(tool_approvals, "APPROVAL_TTL_SECONDS", 15 * 60)
-        lock = getattr(tool_approvals, "_lock", None)
-        if lock is not None:
-            with lock:
-                pending_map = getattr(tool_approvals, "_pending", None)
-                if isinstance(pending_map, dict):
-                    for entry in pending_map.values():
-                        if not isinstance(entry, dict):
-                            continue
-                        if entry.get("approved"):
-                            continue
-                        created = float(entry.get("created", 0) or 0)
-                        if now - created <= ttl:
-                            total += 1
-    except Exception:
-        pass
-
-    try:
-        from services.notifications import notifications_service
-
-        unread = notifications_service.list_unread()
-        for item in unread:
-            ntype = (getattr(item, "type", "") or "").strip().lower()
-            if ntype in _APPROVAL_NOTIFICATION_TYPES:
+    now = time.time()
+    ttl = getattr(tool_approvals, "APPROVAL_TTL_SECONDS", 15 * 60)
+    lock = getattr(tool_approvals, "_lock", None)
+    if lock is None:
+        raise RuntimeError("tool_approvals lock unavailable")
+    with lock:
+        pending_map = getattr(tool_approvals, "_pending", None)
+        if not isinstance(pending_map, dict):
+            raise RuntimeError("tool_approvals pending store unavailable")
+        for entry in pending_map.values():
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("approved"):
+                continue
+            created = float(entry.get("created", 0) or 0)
+            if now - created <= ttl:
                 total += 1
-    except Exception:
-        pass
+
+    unread = notifications_service.list_unread()
+    for item in unread:
+        ntype = (getattr(item, "type", "") or "").strip().lower()
+        if ntype in _APPROVAL_NOTIFICATION_TYPES:
+            total += 1
 
     return total
 
@@ -135,8 +134,14 @@ def _build_summary_line(
 @router.get("/menubar/summary")
 async def get_menubar_summary() -> dict[str, Any]:
     """Return a fast, resilient status summary for the Mac menu-bar app."""
-    running_agents = _count_running_agents()
-    pending_approvals = _count_pending_approvals()
+    try:
+        running_agents = _count_running_agents()
+    except Exception:
+        running_agents = 0
+    try:
+        pending_approvals = _count_pending_approvals()
+    except Exception:
+        pending_approvals = 0
     tasks_completed_today = await _count_tasks_completed_today()
 
     if pending_approvals > 0:
@@ -164,9 +169,64 @@ async def get_menubar_summary() -> dict[str, Any]:
 @router.get("/menubar/lifecycle-check")
 async def get_menubar_lifecycle_check() -> dict[str, Any]:
     """Return whether stopping or restarting the engine requires user confirmation."""
-    running_agents = _count_running_agents()
-    pending_approvals = _count_pending_approvals()
+    try:
+        running_agents = _count_running_agents()
+        pending_approvals = _count_pending_approvals()
+    except Exception:
+        return {
+            "safe": False,
+            "requires_confirmation": True,
+            "running_agents": 0,
+            "pending_approvals": 0,
+            "status_unavailable": True,
+            "warning": (
+                "Could not verify whether agents or approvals are active. "
+                "Stopping or restarting now may interrupt active work."
+            ),
+        }
     return check_safe_to_restart_or_stop(
         running_agents=running_agents,
         pending_approvals=pending_approvals,
     )
+
+
+class MaintenanceEnterRequest(BaseModel):
+    operation_id: str
+    owner_pid: Optional[int] = None
+    reason: str = ""
+
+
+class MaintenanceLeaveRequest(BaseModel):
+    operation_id: Optional[str] = None
+
+
+@router.post("/menubar/maintenance/enter")
+async def post_menubar_maintenance_enter(body: MaintenanceEnterRequest) -> dict[str, Any]:
+    """Atomically enter local-only maintenance mode if no work is in flight."""
+    native_approval._local()
+    try:
+        return enter_maintenance_mode(
+            body.operation_id,
+            owner_pid=body.owner_pid,
+            reason=body.reason,
+            busy_check=lambda: (_count_running_agents(), _count_pending_approvals()),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/menubar/maintenance/leave")
+async def post_menubar_maintenance_leave(
+    body: Optional[MaintenanceLeaveRequest] = None,
+) -> dict[str, Any]:
+    """Idempotently leave local-only maintenance mode."""
+    native_approval._local()
+    op_id = body.operation_id if body is not None else None
+    return leave_maintenance_mode(op_id)
+
+
+@router.get("/menubar/maintenance/status")
+async def get_menubar_maintenance_status() -> dict[str, Any]:
+    """Return current local-only maintenance mode state."""
+    native_approval._local()
+    return get_maintenance_mode_status()

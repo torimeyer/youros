@@ -40,12 +40,19 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "packaging/windows/hooks.nsh"
       }
     },
     "linux": {
       "deb": {
-        "depends": ["polkitd | policykit-1", "libglib2.0-bin"],
+        "depends": [
+          "polkitd | policykit-1",
+          "libglib2.0-bin",
+          "libayatana-appindicator3-1 | libappindicator3-1"
+        ],
+        "preRemoveScript": "packaging/linux/prerm",
+        "postInstallScript": "packaging/linux/postinst",
         "files": {
           "/usr/share/polkit-1/actions/com.youros.desktop.policy": "packaging/linux/com.youros.desktop.policy"
         }

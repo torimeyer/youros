@@ -521,7 +521,13 @@ async def _run_autonomous_background_loops() -> None:
     await schedule_agent_reconciliation()
     await schedule_agents_snapshotter()
     await agents.schedule_spawn_lock_sweep()
-    await agents.schedule_build_queue_startup_drain()
+    from services import engine_lifecycle as _el_mod
+    if _el_mod.is_maintenance_mode_active():
+        _logging.getLogger("youros.startup").info(
+            "Maintenance mode is active: skipping queued-build startup drain."
+        )
+    else:
+        await agents.schedule_build_queue_startup_drain()
     await schedule_worktree_reaper()
     await schedule_recurring_task_spawner()
     await schedule_merge_debt_watcher()
@@ -596,6 +602,17 @@ async def lifespan(app: FastAPI):
     # local account. Make them owner-only once per start.
     from services.secret_files import tighten_secret_file_modes
     await asyncio.to_thread(tighten_secret_file_modes)
+    try:
+        from services import engine_lifecycle as _startup_el
+        _maint_status = await asyncio.to_thread(_startup_el.get_maintenance_mode_status)
+        if _maint_status.get("active"):
+            _logging.getLogger("youros.startup").info(
+                "Active maintenance mode detected on startup (operation_id=%s, owner_pid=%s).",
+                _maint_status.get("operation_id"),
+                _maint_status.get("owner_pid"),
+            )
+    except Exception:
+        pass
     power_controller = None
     if not _running_under_pytest():
         try:
@@ -606,7 +623,6 @@ async def lifespan(app: FastAPI):
     standby = is_standby_mode()
     app.state.standby = standby
     if standby:
-        import logging as _logging
         _logging.getLogger("youros.startup").info(
             "Standby mode active (YOUROS_STANDBY=1): skipped autonomous startup sweeps and background loops until promoted."
         )

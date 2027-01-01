@@ -335,7 +335,14 @@ async def _start_review_repair_handoff(
 ) -> dict:
     """Attempt to launch a repair agent after a changes_needed review round, deferring cleanly on pause/limit."""
     from routers import agents as core
-    from services import run_limits
+    from services import engine_lifecycle, run_limits
+
+    if engine_lifecycle.is_maintenance_mode_active():
+        rec["state"] = "needs_you"
+        rec["reason"] = engine_lifecycle.MAINTENANCE_MODE_HTTP_DETAIL
+        save_record(rec)
+        await _publish_review_event(canonical, rec)
+        return rec
 
     limited_run = run_limits.get_run(run_id) if run_id else None
     max_rev = get_review_gate_max_revisions()
@@ -897,6 +904,10 @@ async def run_review_for_agent(
 
 def schedule_review_for_agent(agent_name: str, *, force: bool = False) -> Optional[asyncio.Task]:
     """Schedule an independent review task if the review gate is enabled (deduplicated)."""
+    from services import engine_lifecycle
+
+    if engine_lifecycle.is_maintenance_mode_active():
+        return None
     if not is_review_gate_enabled() and not force:
         return None
     from routers import agents as core
@@ -958,6 +969,10 @@ async def _event_bus_review_listener() -> None:
                 continue
             if not is_review_gate_enabled():
                 continue
+            from services import engine_lifecycle
+
+            if engine_lifecycle.is_maintenance_mode_active():
+                continue
             data = event.payload if hasattr(event, "payload") else (event.get("data") or event.get("payload") or {})
             status = str(data.get("status") or "").strip().lower()
             name = str(data.get("name") or data.get("agent") or "").strip()
@@ -973,6 +988,10 @@ async def _missed_completion_sweep_loop() -> None:
     while True:
         await asyncio.sleep(30)
         if not is_review_gate_enabled():
+            continue
+        from services import engine_lifecycle
+
+        if engine_lifecycle.is_maintenance_mode_active():
             continue
         try:
             from routers import agents as core
@@ -1154,6 +1173,9 @@ async def trigger_agent_review_endpoint(
     name: str,
     body: Optional[_ReviewRunRequest] = Body(default=None),
 ):
+    from services import engine_lifecycle
+
+    engine_lifecycle.assert_not_in_maintenance_mode()
     canonical, meta, repo_root, branch_name, _wt_path = _resolve_agent_branch_context(name)
     force = body.force if body is not None else True
     existing = load_record(repo_root, branch_name)
@@ -1175,6 +1197,9 @@ async def override_agent_review_endpoint(
     name: str,
     body: _ReviewOverrideRequest,
 ):
+    from services import engine_lifecycle
+
+    engine_lifecycle.assert_not_in_maintenance_mode()
     reason = (body.reason or "").strip()
     if not reason:
         raise HTTPException(

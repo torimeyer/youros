@@ -8,6 +8,11 @@
     "core:default",
     "allow-probe-local-engine",
     "allow-launch-bundled-engine",
-    "allow-open-verified-engine"
+    "allow-open-verified-engine",
+    "allow-check-cli-readiness",
+    "allow-preview-diagnostic-report",
+    "allow-export-diagnostic-report",
+    "allow-get-migration-status",
+    "allow-repair-bundled-runtime"
   ]
 }

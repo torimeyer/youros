@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Safe post-install / post-upgrade hook for the yourOS Debian package.
+# Preserves ~/.youros user data, clears engine_intentional_stop, and restarts
+# youros-engine.service if it was active prior to upgrade.
+set -euo pipefail
+
+TARGET_USERS=()
+if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+  TARGET_USERS+=("${SUDO_USER}")
+elif [ -n "${PKEXEC_UID:-}" ] && [ "${PKEXEC_UID}" != "0" ]; then
+  PK_USER="$(getent passwd "${PKEXEC_UID}" | cut -d: -f1 || true)"
+  if [ -n "$PK_USER" ] && [ "$PK_USER" != "root" ]; then
+    TARGET_USERS+=("$PK_USER")
+  fi
+elif [ -n "${USER:-}" ] && [ "${USER}" != "root" ]; then
+  TARGET_USERS+=("${USER}")
+else
+  for home_candidate in /home/*/.youros /root/.youros; do
+    if [ -d "$home_candidate" ]; then
+      cand_home="$(dirname "$home_candidate")"
+      cand_user="$(getent passwd | awk -F: -v h="$cand_home" '$6 == h { print $1; exit }' || true)"
+      if [ -n "$cand_user" ]; then
+        TARGET_USERS+=("$cand_user")
+      fi
+    fi
+  done
+fi
+
+if [ "${#TARGET_USERS[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+run_as_user() {
+  local target_user="$1"
+  local cmd="$2"
+  if [ "$target_user" = "root" ]; then
+    /bin/bash -c "$cmd"
+  else
+    su - "$target_user" -s /bin/bash -c "$cmd"
+  fi
+}
+
+for TARGET_USER in "${TARGET_USERS[@]}"; do
+  USER_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6 || true)"
+  if [ -z "$USER_HOME" ] || [ ! -d "$USER_HOME" ]; then
+    continue
+  fi
+
+  YOUROS_HOME="$USER_HOME/.youros"
+  RESTART_FLAG="$YOUROS_HOME/.deb_upgrade_restart_engine"
+  STOP_MARKER="$YOUROS_HOME/engine_intentional_stop"
+  USER_UID="$(id -u "$TARGET_USER" 2>/dev/null || true)"
+
+  if [ -f "$STOP_MARKER" ]; then
+    rm -f "$STOP_MARKER" 2>/dev/null || true
+  fi
+
+  if [ -n "$USER_UID" ] && [ -S "/run/user/$USER_UID/bus" ] && command -v systemctl >/dev/null 2>&1; then
+    run_as_user "$TARGET_USER" "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user daemon-reload" 2>/dev/null || true
+    if [ -f "$RESTART_FLAG" ]; then
+      if run_as_user "$TARGET_USER" "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user restart youros-engine.service" 2>/dev/null; then
+        rm -f "$RESTART_FLAG" 2>/dev/null || true
+      fi
+    elif run_as_user "$TARGET_USER" "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user is-enabled --quiet youros-engine.service" 2>/dev/null; then
+      run_as_user "$TARGET_USER" "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user try-restart youros-engine.service" 2>/dev/null || true
+    fi
+  fi
+done
+
+exit 0

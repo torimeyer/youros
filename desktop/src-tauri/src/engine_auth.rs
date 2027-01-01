@@ -1,14 +1,21 @@
 use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
 use rand::RngCore;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{
+    CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme,
+    Stream,
+};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io::{BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 
@@ -33,6 +40,7 @@ pub enum EngineAuthError {
     PortMismatch { expected: u16, actual: u16 },
     OwnerProcessNotAlive(u32),
     NetworkError(String),
+    TlsConfigError(String),
     InvalidResponse(String),
 }
 
@@ -73,6 +81,9 @@ impl fmt::Display for EngineAuthError {
                 write!(f, "Engine process pid {pid} is not running locally.")
             }
             Self::NetworkError(msg) => write!(f, "Could not reach local engine: {msg}"),
+            Self::TlsConfigError(msg) => {
+                write!(f, "Could not configure pinned local TLS certificate: {msg}")
+            }
             Self::InvalidResponse(msg) => write!(f, "Invalid engine challenge response: {msg}"),
         }
     }
@@ -90,6 +101,8 @@ pub struct EngineOwnerRecord {
     pub port: Option<u16>,
     #[serde(default)]
     pub protocol: Option<String>,
+    #[serde(default)]
+    pub install_method: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -266,9 +279,13 @@ pub fn is_local_pid_alive(pid: u32) -> bool {
 
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         let filter = format!("PID eq {pid}");
         match Command::new("tasklist")
             .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
             Ok(output) if output.status.success() => {
@@ -328,22 +345,9 @@ pub fn verify_engine_challenge(
     })
 }
 
-/// Send POST /api/engine/verify-challenge over loopback HTTP/1.1 with no external dependencies.
-pub fn probe_http_verify_challenge(
-    port: u16,
-    nonce: &str,
-    timeout: Duration,
-) -> Result<ChallengeResponse, EngineAuthError> {
-    validate_nonce(nonce)?;
-
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-
+fn build_verify_challenge_request(port: u16, nonce: &str) -> String {
     let body = serde_json::json!({ "nonce": nonce }).to_string();
-    let request = format!(
+    format!(
         "POST {VERIFY_CHALLENGE_PATH} HTTP/1.1\r\n\
          Host: 127.0.0.1:{port}\r\n\
          Content-Type: application/json\r\n\
@@ -352,17 +356,10 @@ pub fn probe_http_verify_challenge(
          \r\n\
          {body}",
         body.len()
-    );
+    )
+}
 
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
-
-    let mut raw_response = Vec::new();
-    stream
-        .read_to_end(&mut raw_response)
-        .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
-
+fn parse_verify_challenge_response(raw_response: Vec<u8>) -> Result<ChallengeResponse, EngineAuthError> {
     let response_text = String::from_utf8(raw_response)
         .map_err(|err| EngineAuthError::InvalidResponse(err.to_string()))?;
 
@@ -379,6 +376,407 @@ pub fn probe_http_verify_challenge(
 
     serde_json::from_str::<ChallengeResponse>(payload.trim())
         .map_err(|err| EngineAuthError::InvalidResponse(err.to_string()))
+}
+
+/// Load the exact DER bytes of the leaf certificate from a local PEM file.
+/// Rejects missing, empty, or malformed PEM files and never disables TLS verification.
+pub fn load_pinned_leaf_cert_der(cert_pem_path: &Path) -> Result<Vec<u8>, EngineAuthError> {
+    let file = fs::File::open(cert_pem_path).map_err(|err| {
+        EngineAuthError::TlsConfigError(format!(
+            "could not open certificate '{}': {err}",
+            cert_pem_path.display()
+        ))
+    })?;
+    let mut reader = BufReader::new(file);
+
+    for parsed in rustls_pemfile::certs(&mut reader) {
+        let cert = parsed.map_err(|err| {
+            EngineAuthError::TlsConfigError(format!(
+                "invalid PEM certificate in '{}': {err}",
+                cert_pem_path.display()
+            ))
+        })?;
+        let der = cert.as_ref();
+        if der.is_empty() {
+            return Err(EngineAuthError::TlsConfigError(format!(
+                "certificate file '{}' contained an empty DER certificate",
+                cert_pem_path.display()
+            )));
+        }
+        return Ok(der.to_vec());
+    }
+
+    Err(EngineAuthError::TlsConfigError(format!(
+        "certificate file '{}' contained no valid PEM certificates",
+        cert_pem_path.display()
+    )))
+}
+
+/// Custom rustls verifier that pins strictly to the exact leaf certificate DER bytes
+/// for loopback IP `127.0.0.1` while still cryptographically verifying TLS 1.2 and 1.3
+/// handshake signatures using rustls's ring crypto provider.
+#[derive(Debug)]
+pub struct PinnedLeafCertVerifier {
+    expected_der: Vec<u8>,
+}
+
+impl PinnedLeafCertVerifier {
+    pub fn new(expected_der: Vec<u8>) -> Result<Self, EngineAuthError> {
+        if expected_der.is_empty() {
+            return Err(EngineAuthError::TlsConfigError(
+                "pinned leaf certificate DER bytes cannot be empty".to_string(),
+            ));
+        }
+        Ok(Self { expected_der })
+    }
+}
+
+impl ServerCertVerifier for PinnedLeafCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let is_loopback_ip = match server_name {
+            ServerName::IpAddress(ip) => IpAddr::from(*ip) == IpAddr::V4(Ipv4Addr::LOCALHOST),
+            _ => false,
+        };
+        if !is_loopback_ip {
+            return Err(rustls::Error::InvalidCertificate(
+                CertificateError::NotValidForName,
+            ));
+        }
+
+        let actual = end_entity.as_ref();
+        let exact_match = actual.len() == self.expected_der.len()
+            && bool::from(actual.ct_eq(self.expected_der.as_slice()));
+        if !exact_match {
+            return Err(rustls::Error::InvalidCertificate(
+                CertificateError::UnknownIssuer,
+            ));
+        }
+
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        #[allow(deprecated)]
+        let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &algs)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        #[allow(deprecated)]
+        let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        #[allow(deprecated)]
+        let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        algs.supported_schemes()
+    }
+}
+
+fn build_pinned_tls_client_config(cert_pem_path: &Path) -> Result<ClientConfig, EngineAuthError> {
+    let expected_der = load_pinned_leaf_cert_der(cert_pem_path)?;
+    let verifier = Arc::new(PinnedLeafCertVerifier::new(expected_der)?);
+    #[allow(deprecated)]
+    let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls_config = ClientConfig::builder_with_provider(crypto_provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|err| EngineAuthError::TlsConfigError(err.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    Ok(tls_config)
+}
+
+fn read_der_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8], &[u8]), EngineAuthError> {
+    if input.len() < 2 {
+        return Err(EngineAuthError::TlsConfigError(
+            "truncated ASN.1 DER element".to_string(),
+        ));
+    }
+    let tag = input[0];
+    let first_len = input[1];
+    let (content_len, header_len) = if first_len & 0x80 == 0 {
+        (first_len as usize, 2usize)
+    } else {
+        let count = (first_len & 0x7f) as usize;
+        if count == 0 || count > 4 || input.len() < 2 + count {
+            return Err(EngineAuthError::TlsConfigError(
+                "invalid ASN.1 DER length encoding".to_string(),
+            ));
+        }
+        let mut len = 0usize;
+        for &b in &input[2..2 + count] {
+            len = (len << 8) | (b as usize);
+        }
+        (len, 2 + count)
+    };
+    let end = header_len
+        .checked_add(content_len)
+        .ok_or_else(|| EngineAuthError::TlsConfigError("ASN.1 DER length overflow".to_string()))?;
+    if end > input.len() {
+        return Err(EngineAuthError::TlsConfigError(
+            "ASN.1 DER element exceeds buffer".to_string(),
+        ));
+    }
+    Ok((tag, &input[..end], &input[header_len..end], &input[end..]))
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Extract the X.509 SubjectPublicKeyInfo (SPKI) bytes from a DER certificate
+/// and return its base64-encoded SHA-256 digest (used for WebView2 SPKI pinning).
+pub fn extract_cert_spki_sha256_base64(cert_der: &[u8]) -> Result<String, EngineAuthError> {
+    let (cert_tag, _, cert_content, _) = read_der_tlv(cert_der)?;
+    if cert_tag != 0x30 {
+        return Err(EngineAuthError::TlsConfigError(
+            "expected X.509 Certificate SEQUENCE".to_string(),
+        ));
+    }
+    let (tbs_tag, _, mut cursor, _) = read_der_tlv(cert_content)?;
+    if tbs_tag != 0x30 {
+        return Err(EngineAuthError::TlsConfigError(
+            "expected X.509 TBSCertificate SEQUENCE".to_string(),
+        ));
+    }
+
+    // Optional explicit version [0] (tag 0xA0).
+    if let Some(&0xA0) = cursor.first() {
+        let (_, _, _, rest) = read_der_tlv(cursor)?;
+        cursor = rest;
+    }
+
+    // Skip serialNumber, signature, issuer, validity, subject (5 fields).
+    for _ in 0..5 {
+        let (_, _, _, rest) = read_der_tlv(cursor)?;
+        cursor = rest;
+    }
+
+    let (spki_tag, spki_tlv, _, _) = read_der_tlv(cursor)?;
+    if spki_tag != 0x30 {
+        return Err(EngineAuthError::TlsConfigError(
+            "expected X.509 SubjectPublicKeyInfo SEQUENCE".to_string(),
+        ));
+    }
+
+    let digest = Sha256::digest(spki_tlv);
+    Ok(base64_encode(&digest))
+}
+
+/// Send an HTTP/1.1 JSON request to the local loopback engine over HTTP or pinned HTTPS.
+pub fn local_engine_json_request(
+    port: u16,
+    use_https: bool,
+    cert_pem_path: Option<&Path>,
+    method: &str,
+    path: &str,
+    json_body: Option<&serde_json::Value>,
+    timeout: Duration,
+) -> Result<serde_json::Value, EngineAuthError> {
+    let body_str = json_body.map(|v| v.to_string()).unwrap_or_default();
+    let request = if body_str.is_empty() {
+        format!(
+            "{method} {path} HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Connection: close\r\n\
+             \r\n"
+        )
+    } else {
+        format!(
+            "{method} {path} HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\
+             \r\n\
+             {body_str}",
+            body_str.len()
+        )
+    };
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut tcp_stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+    let _ = tcp_stream.set_read_timeout(Some(timeout));
+    let _ = tcp_stream.set_write_timeout(Some(timeout));
+
+    let mut raw_response = Vec::new();
+    if use_https {
+        let cert_path = cert_pem_path.ok_or_else(|| {
+            EngineAuthError::TlsConfigError(
+                "HTTPS local request requires a pinned certificate path".to_string(),
+            )
+        })?;
+        let tls_config = build_pinned_tls_client_config(cert_path)?;
+        let server_name = ServerName::try_from("127.0.0.1")
+            .map_err(|err| EngineAuthError::TlsConfigError(err.to_string()))?;
+        let mut conn = ClientConnection::new(Arc::new(tls_config), server_name)
+            .map_err(|err| EngineAuthError::TlsConfigError(err.to_string()))?;
+        let mut tls_stream = Stream::new(&mut conn, &mut tcp_stream);
+        tls_stream
+            .write_all(request.as_bytes())
+            .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+        tls_stream
+            .flush()
+            .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+        match tls_stream.read_to_end(&mut raw_response) {
+            Ok(_) => {}
+            Err(err)
+                if err.kind() == std::io::ErrorKind::UnexpectedEof && !raw_response.is_empty() => {}
+            Err(err) => return Err(EngineAuthError::NetworkError(err.to_string())),
+        }
+    } else {
+        tcp_stream
+            .write_all(request.as_bytes())
+            .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+        tcp_stream
+            .read_to_end(&mut raw_response)
+            .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+    }
+
+    let response_text = String::from_utf8(raw_response)
+        .map_err(|err| EngineAuthError::InvalidResponse(err.to_string()))?;
+    let (head, payload) = response_text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| EngineAuthError::InvalidResponse("missing HTTP header separator".into()))?;
+    let status_line = head.lines().next().unwrap_or_default();
+    if !status_line.contains(" 200 ") && !status_line.contains(" 201 ") {
+        return Err(EngineAuthError::InvalidResponse(format!(
+            "unexpected HTTP status: {status_line}"
+        )));
+    }
+    serde_json::from_str::<serde_json::Value>(payload.trim())
+        .map_err(|err| EngineAuthError::InvalidResponse(err.to_string()))
+}
+
+/// Send POST /api/engine/verify-challenge over loopback HTTP/1.1 with no external dependencies.
+pub fn probe_http_verify_challenge(
+    port: u16,
+    nonce: &str,
+    timeout: Duration,
+) -> Result<ChallengeResponse, EngineAuthError> {
+    validate_nonce(nonce)?;
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+
+    let request = build_verify_challenge_request(port, nonce);
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+
+    let mut raw_response = Vec::new();
+    stream
+        .read_to_end(&mut raw_response)
+        .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+
+    parse_verify_challenge_response(raw_response)
+}
+
+/// Send POST /api/engine/verify-challenge over loopback HTTPS using PinnedLeafCertVerifier
+/// pinned strictly to `cert_pem_path` (such as `<profile.youros_home>/localhost.crt`).
+pub fn probe_https_challenge_response(
+    port: u16,
+    cert_pem_path: &Path,
+    nonce: &str,
+    timeout: Duration,
+) -> Result<ChallengeResponse, EngineAuthError> {
+    validate_nonce(nonce)?;
+
+    let tls_config = build_pinned_tls_client_config(cert_pem_path)?;
+
+    let server_name = ServerName::try_from("127.0.0.1")
+        .map_err(|err| EngineAuthError::TlsConfigError(err.to_string()))?;
+    let mut conn = ClientConnection::new(Arc::new(tls_config), server_name)
+        .map_err(|err| EngineAuthError::TlsConfigError(err.to_string()))?;
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut tcp_stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+    let _ = tcp_stream.set_read_timeout(Some(timeout));
+    let _ = tcp_stream.set_write_timeout(Some(timeout));
+
+    let request = build_verify_challenge_request(port, nonce);
+    let mut tls_stream = Stream::new(&mut conn, &mut tcp_stream);
+    tls_stream
+        .write_all(request.as_bytes())
+        .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+    tls_stream
+        .flush()
+        .map_err(|err| EngineAuthError::NetworkError(err.to_string()))?;
+
+    let mut raw_response = Vec::new();
+    match tls_stream.read_to_end(&mut raw_response) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof && !raw_response.is_empty() => {}
+        Err(err) => return Err(EngineAuthError::NetworkError(err.to_string())),
+    }
+
+    parse_verify_challenge_response(raw_response)
+}
+
+/// Probe and verify an HTTPS local engine challenge using a strictly pinned local certificate.
+pub fn probe_https_verify_challenge(
+    port: u16,
+    cert_pem_path: &Path,
+    expected_secret: &str,
+    expected_instance_id: &str,
+    expected_pid: u32,
+) -> Result<VerifiedEngine, EngineAuthError> {
+    let nonce = generate_nonce();
+    let response =
+        probe_https_challenge_response(port, cert_pem_path, &nonce, Duration::from_secs(2))?;
+    let owner = EngineOwnerRecord {
+        service: Some(EXPECTED_ENGINE_SERVICE.to_string()),
+        instance_id: expected_instance_id.to_string(),
+        pid: expected_pid,
+        port: Some(port),
+        protocol: Some("https".to_string()),
+        install_method: None,
+    };
+    verify_engine_challenge(expected_secret, &owner, &nonce, port, &response, true)
 }
 
 fn validate_nonce(nonce: &str) -> Result<(), EngineAuthError> {
@@ -452,6 +850,7 @@ mod tests {
             pid: current_pid,
             port: Some(18765),
             protocol: Some("http".to_string()),
+            install_method: None,
         };
 
         let response = ChallengeResponse {
@@ -605,6 +1004,7 @@ mod tests {
             pid: current_pid,
             port: Some(port),
             protocol: Some("http".to_string()),
+            install_method: None,
         };
 
         let verified = verify_engine_challenge(secret, &owner, &nonce, port, &response, true)
@@ -711,5 +1111,121 @@ mod tests {
                 v.name
             );
         }
+    }
+
+    #[test]
+    fn pinned_cert_loader_rejects_missing_empty_and_invalid_pem() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "youros-tls-pin-test-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let missing = dir.join("missing.crt");
+        assert!(matches!(
+            load_pinned_leaf_cert_der(&missing),
+            Err(EngineAuthError::TlsConfigError(_))
+        ));
+
+        let empty = dir.join("empty.crt");
+        fs::write(&empty, "").expect("write empty pem");
+        assert!(matches!(
+            load_pinned_leaf_cert_der(&empty),
+            Err(EngineAuthError::TlsConfigError(_))
+        ));
+
+        let invalid = dir.join("invalid.crt");
+        fs::write(
+            &invalid,
+            "-----BEGIN CERTIFICATE-----\nNOT_VALID_BASE64_OR_DER!!!\n-----END CERTIFICATE-----\n",
+        )
+        .expect("write invalid pem");
+        assert!(matches!(
+            load_pinned_leaf_cert_der(&invalid),
+            Err(EngineAuthError::TlsConfigError(_))
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pinned_leaf_cert_verifier_accepts_exact_der_and_rejects_mismatch_and_wrong_host() {
+        let expected_der = vec![0x30, 0x82, 0x01, 0x0a, 0x11, 0x22, 0x33, 0x44];
+        let mismatched_der = vec![0x30, 0x82, 0x01, 0x0a, 0x11, 0x22, 0x33, 0x45];
+        let verifier = PinnedLeafCertVerifier::new(expected_der.clone())
+            .expect("non-empty DER should build verifier");
+
+        let loopback = ServerName::try_from("127.0.0.1").unwrap();
+        let wrong_ip = ServerName::try_from("127.0.0.2").unwrap();
+        let dns_name = ServerName::try_from("localhost").unwrap();
+        let now = UnixTime::now();
+
+        let exact_cert = CertificateDer::from(expected_der);
+        let wrong_cert = CertificateDer::from(mismatched_der);
+
+        assert!(
+            verifier
+                .verify_server_cert(&exact_cert, &[], &loopback, &[], now)
+                .is_ok(),
+            "exact pinned DER on 127.0.0.1 must succeed"
+        );
+        assert!(
+            verifier
+                .verify_server_cert(&wrong_cert, &[], &loopback, &[], now)
+                .is_err(),
+            "mismatched DER on 127.0.0.1 must be rejected"
+        );
+        assert!(
+            verifier
+                .verify_server_cert(&exact_cert, &[], &wrong_ip, &[], now)
+                .is_err(),
+            "non-127.0.0.1 IP must be rejected even with matching DER"
+        );
+        assert!(
+            verifier
+                .verify_server_cert(&exact_cert, &[], &dns_name, &[], now)
+                .is_err(),
+            "DNS server name must be rejected in favor of 127.0.0.1 IP"
+        );
+        assert!(
+            !verifier.supported_verify_schemes().is_empty(),
+            "signature verification schemes must be populated from ring provider"
+        );
+    }
+
+    #[test]
+    fn extract_cert_spki_sha256_base64_hashes_spki_and_rejects_malformed() {
+        // Minimal synthetic X.509 DER structure with:
+        // Certificate SEQUENCE -> TBSCertificate SEQUENCE ->
+        // version[0], serial, sigAlg, issuer, validity, subject, SPKI SEQUENCE.
+        let spki = [0x30u8, 0x04, 0x05, 0x00, 0x03, 0x00];
+        let mut tbs_body = Vec::new();
+        tbs_body.extend_from_slice(&[0xA0, 0x03, 0x02, 0x01, 0x02]); // version v3
+        tbs_body.extend_from_slice(&[0x02, 0x01, 0x01]); // serial
+        tbs_body.extend_from_slice(&[0x30, 0x00]); // signature
+        tbs_body.extend_from_slice(&[0x30, 0x00]); // issuer
+        tbs_body.extend_from_slice(&[0x30, 0x00]); // validity
+        tbs_body.extend_from_slice(&[0x30, 0x00]); // subject
+        tbs_body.extend_from_slice(&spki); // SubjectPublicKeyInfo
+
+        let mut tbs = vec![0x30, tbs_body.len() as u8];
+        tbs.extend_from_slice(&tbs_body);
+
+        let mut cert_body = tbs;
+        cert_body.extend_from_slice(&[0x30, 0x00]); // signatureAlgorithm
+        cert_body.extend_from_slice(&[0x03, 0x01, 0x00]); // signatureValue
+
+        let mut cert_der = vec![0x30, cert_body.len() as u8];
+        cert_der.extend_from_slice(&cert_body);
+
+        let expected = base64_encode(&Sha256::digest(&spki));
+        let actual = extract_cert_spki_sha256_base64(&cert_der).expect("valid synthetic cert");
+        assert_eq!(actual, expected);
+
+        assert!(extract_cert_spki_sha256_base64(&[0x01, 0x02]).is_err());
     }
 }

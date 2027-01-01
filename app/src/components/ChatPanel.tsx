@@ -37,6 +37,7 @@ import { useMemoryToastStore } from '../stores/memoryToast'
 import { useWebSocket, type WSMessage } from '../hooks/useWebSocket'
 import { apiFetch } from '../lib/remoteCsrf'
 import { getServerOrigin, isNativeIos } from '../lib/serverOrigin'
+import { isVoiceCaptureSupported } from '../lib/desktopBridge'
 import { isDemoMode, useDemoMode } from '../lib/demoMode'
 import { privacyEpoch } from '../lib/privacyEpoch'
 import { createDemoChatTurn } from '../lib/demoFixtures'
@@ -2106,6 +2107,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const speechRecRef = useRef<SpeechRecognition | null>(null)
   const [speechSupported] = useState(() =>
     !isNativeIos() &&
+    isVoiceCaptureSupported() &&
     typeof window !== 'undefined' &&
     ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
   )
@@ -6145,6 +6147,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setIsListening(false)
       return
     }
+    if (!isVoiceCaptureSupported()) return
     const SpeechRec = (window as unknown as Record<string, unknown>).SpeechRecognition || (window as unknown as Record<string, unknown>).webkitSpeechRecognition
     if (!SpeechRec) return
     const recognition = new (SpeechRec as new () => SpeechRecognition)()

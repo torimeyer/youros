@@ -931,6 +931,7 @@ class Watchdog:
         start: Callable[[], bool] = lambda: _run_task(TASK_BACKEND),
         sleep: Callable[[float], None] = time.sleep,
         log_path: Optional[Path] = None,
+        data_dir: Optional[Path] = None,
     ) -> None:
         self.probe = probe
         self.backend_pid = backend_pid
@@ -938,10 +939,22 @@ class Watchdog:
         self.kill = kill
         self.start = start
         self.sleep = sleep
-        self.log_path = log_path or youros_home() / "logs" / "watchdog.log"
+        self._explicit_data_dir = Path(data_dir).expanduser() if data_dir is not None else None
+        self.log_path = log_path or self._data_dir() / "logs" / "watchdog.log"
         self.frozen_checks = 0
         self.failed_starts = 0
         self._last_worker_identity: Optional[tuple[Any, ...]] = None
+
+    def _data_dir(self) -> Path:
+        if self._explicit_data_dir is not None:
+            return self._explicit_data_dir
+        override = os.environ.get("YOUROS_DATA_DIR", "").strip()
+        if override:
+            return Path(override).expanduser()
+        return youros_home()
+
+    def _intentional_stop_marker(self) -> Path:
+        return self._data_dir() / "engine_intentional_stop"
 
     def _current_worker(self) -> tuple[Optional[WorkerIdentity], Optional[int], Optional[tuple[Any, ...]]]:
         if self.backend_worker is not None:
@@ -987,11 +1000,25 @@ class Watchdog:
         return False
 
     def check_once(self) -> str:
+        if self._intentional_stop_marker().exists():
+            self.frozen_checks = 0
+            self.failed_starts = 0
+            self._last_worker_identity = None
+            self.log("INFO intentional stop marker present; skipping restart")
+            return "intentional_stop"
+
         if self._healthy_after_retries():
             self.frozen_checks = 0
             self.failed_starts = 0
             self._last_worker_identity = None
             return "healthy"
+
+        if self._intentional_stop_marker().exists():
+            self.frozen_checks = 0
+            self.failed_starts = 0
+            self._last_worker_identity = None
+            self.log("INFO intentional stop marker present; skipping restart")
+            return "intentional_stop"
 
         worker, pid, worker_key = self._current_worker()
         if pid is not None and worker_key is not None:
@@ -1014,6 +1041,12 @@ class Watchdog:
                 self.frozen_checks = 0
                 self._last_worker_identity = None
                 return "waiting"
+            if self._intentional_stop_marker().exists():
+                self.frozen_checks = 0
+                self.failed_starts = 0
+                self._last_worker_identity = None
+                self.log("INFO intentional stop marker present; skipping restart")
+                return "intentional_stop"
             self.kill(pid)
         self.frozen_checks = 0
         self._last_worker_identity = None
@@ -1022,9 +1055,17 @@ class Watchdog:
             delay = min(self.MAX_BACKOFF, self.INTERVAL * 2**self.failed_starts)
             self.log(f"INFO start {self.failed_starts} did not help; waiting {delay:.0f}s")
             self.sleep(delay)
+            if self._intentional_stop_marker().exists():
+                self.failed_starts = 0
+                self.log("INFO intentional stop marker present; skipping restart")
+                return "intentional_stop"
             if self.probe():
                 self.failed_starts = 0
                 return "healthy"
+        if self._intentional_stop_marker().exists():
+            self.failed_starts = 0
+            self.log("INFO intentional stop marker present; skipping restart")
+            return "intentional_stop"
         self.failed_starts += 1
         if self.start():
             self.log("WARNING server was down; started it again")

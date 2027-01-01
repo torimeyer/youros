@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Safe pre-removal / pre-upgrade hook for the yourOS Debian package.
+# Checks for active agents or pending approvals before stopping the local engine,
+# enters maintenance mode when idle, and always preserves user data in ~/.youros.
+set -euo pipefail
+
+ACTION="${1:-remove}"
+PARENT_PID="$$"
+
+# Identify target user(s). Never silently skip checks when invoked directly as root.
+TARGET_USERS=()
+if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+  TARGET_USERS+=("${SUDO_USER}")
+elif [ -n "${PKEXEC_UID:-}" ] && [ "${PKEXEC_UID}" != "0" ]; then
+  PK_USER="$(getent passwd "${PKEXEC_UID}" | cut -d: -f1 || true)"
+  if [ -n "$PK_USER" ] && [ "$PK_USER" != "root" ]; then
+    TARGET_USERS+=("$PK_USER")
+  fi
+elif [ -n "${USER:-}" ] && [ "${USER}" != "root" ]; then
+  TARGET_USERS+=("${USER}")
+else
+  for owner_candidate in /home/*/.youros/engine_owner.json /root/.youros/engine_owner.json; do
+    if [ -f "$owner_candidate" ]; then
+      cand_home="$(dirname "$(dirname "$owner_candidate")")"
+      cand_user="$(getent passwd | awk -F: -v h="$cand_home" '$6 == h { print $1; exit }' || true)"
+      if [ -n "$cand_user" ]; then
+        TARGET_USERS+=("$cand_user")
+      fi
+    fi
+  done
+fi
+
+if [ "${#TARGET_USERS[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+run_as_user() {
+  local target_user="$1"
+  local cmd="$2"
+  if [ "$target_user" = "root" ]; then
+    /bin/bash -c "$cmd"
+  else
+    su - "$target_user" -s /bin/bash -c "$cmd"
+  fi
+}
+
+for TARGET_USER in "${TARGET_USERS[@]}"; do
+  USER_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6 || true)"
+  if [ -z "$USER_HOME" ] || [ ! -d "$USER_HOME" ]; then
+    continue
+  fi
+
+  YOUROS_HOME="$USER_HOME/.youros"
+  OWNER_FILE="$YOUROS_HOME/engine_owner.json"
+  if [ -f "$OWNER_FILE" ]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+      echo "yourOS package ${ACTION} paused: python3 is required to verify that the running local engine is idle." >&2
+      exit 1
+    fi
+
+    CHECK_EXIT=0
+    python3 - "$OWNER_FILE" "$YOUROS_HOME" "$ACTION" "$PARENT_PID" <<'PY' || CHECK_EXIT=$?
+import json
+import os
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+
+owner_file, youros_home, action, parent_pid_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+try:
+    parent_pid = int(parent_pid_raw)
+except Exception:
+    parent_pid = os.getppid()
+
+try:
+    with open(owner_file, "r", encoding="utf-8") as fh:
+        owner = json.load(fh)
+except Exception as exc:
+    sys.stderr.write(
+        f"yourOS package {action} paused: could not read {owner_file} ({exc}). "
+        "Verify the local engine is stopped and retry.\n"
+    )
+    sys.exit(1)
+
+pid = int(owner.get("pid") or 0)
+if pid <= 0:
+    sys.exit(0)
+
+try:
+    os.kill(pid, 0)
+except ProcessLookupError:
+    sys.exit(0)
+except PermissionError:
+    pass
+
+port = int(owner.get("port") or 8000)
+protocol = str(owner.get("protocol") or "http").strip().lower()
+if protocol not in ("http", "https"):
+    sys.stderr.write(
+        f"yourOS package {action} paused: unsupported engine protocol '{protocol}'.\n"
+    )
+    sys.exit(1)
+
+ctx = None
+if protocol == "https":
+    cert_path = os.path.join(youros_home, "localhost.crt")
+    if not os.path.isfile(cert_path):
+        sys.stderr.write(
+            f"yourOS package {action} paused: pinned TLS certificate {cert_path} is missing.\n"
+        )
+        sys.exit(1)
+    try:
+        ctx = ssl.create_default_context(cafile=cert_path)
+    except Exception as exc:
+        sys.stderr.write(
+            f"yourOS package {action} paused: could not load pinned TLS certificate {cert_path} ({exc}).\n"
+        )
+        sys.exit(1)
+
+base = f"{protocol}://127.0.0.1:{port}"
+try:
+    req = urllib.request.Request(f"{base}/api/menubar/lifecycle-check", method="GET")
+    with urllib.request.urlopen(req, timeout=3.0, context=ctx) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+except Exception as exc:
+    sys.stderr.write(
+        f"yourOS package {action} paused: running engine (PID {pid}) failed lifecycle check ({exc}). "
+        "Stop active work or stop the engine cleanly and retry.\n"
+    )
+    sys.exit(1)
+
+running = int(data.get("running_agents") or 0)
+pending = int(data.get("pending_approvals") or 0)
+requires_confirm = bool(data.get("requires_confirmation", False))
+is_busy = bool(data.get("busy", False))
+is_ok = data.get("ok", True)
+if running > 0 or pending > 0 or requires_confirm or is_busy or is_ok is False:
+    warning = str(data.get("warning") or "").strip()
+    if warning:
+        sys.stderr.write(f"yourOS package {action} paused: {warning}\n")
+    else:
+        sys.stderr.write(
+            f"yourOS package {action} paused: {running} agent(s) running and "
+            f"{pending} approval(s) pending. Wait for active work to finish and retry.\n"
+        )
+    sys.exit(1)
+
+payload = json.dumps({
+    "operation_id": f"deb-prerm-{parent_pid}-{int(time.time())}",
+    "owner_pid": parent_pid,
+    "reason": f"deb_{action}",
+    "force": False,
+}).encode("utf-8")
+try:
+    enter_req = urllib.request.Request(
+        f"{base}/api/menubar/maintenance/enter",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(enter_req, timeout=3.0, context=ctx) as resp:
+        enter_data = json.loads(resp.read().decode("utf-8"))
+except Exception as exc:
+    sys.stderr.write(
+        f"yourOS package {action} paused: could not enter maintenance mode on running engine (PID {pid}) ({exc}).\n"
+    )
+    sys.exit(1)
+
+if enter_data.get("busy") is True or enter_data.get("ok") is not True:
+    detail = str(enter_data.get("warning") or enter_data.get("detail") or "").strip()
+    if detail:
+        sys.stderr.write(f"yourOS package {action} paused: {detail}\n")
+    else:
+        sys.stderr.write(
+            "yourOS package operation paused: active work started before maintenance mode took effect.\n"
+        )
+    sys.exit(1)
+PY
+    if [ "$CHECK_EXIT" -ne 0 ]; then
+      exit 1
+    fi
+  fi
+
+  # Write engine_intentional_stop and stop youros-engine.service cleanly if active.
+  # User data in ~/.youros is never removed.
+  USER_UID="$(id -u "$TARGET_USER" 2>/dev/null || true)"
+  if [ -n "$USER_UID" ] && [ -S "/run/user/$USER_UID/bus" ] && command -v systemctl >/dev/null 2>&1; then
+    if run_as_user "$TARGET_USER" "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user is-active --quiet youros-engine.service" 2>/dev/null; then
+      if [ -d "$YOUROS_HOME" ]; then
+        run_as_user "$TARGET_USER" "printf '%s\n' 'deb_${ACTION}' > '$YOUROS_HOME/engine_intentional_stop'" 2>/dev/null || true
+        if [ "$ACTION" = "upgrade" ]; then
+          run_as_user "$TARGET_USER" "touch '$YOUROS_HOME/.deb_upgrade_restart_engine'" 2>/dev/null || true
+        fi
+      fi
+      if ! run_as_user "$TARGET_USER" "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user stop youros-engine.service"; then
+        echo "yourOS package ${ACTION} paused: failed to stop youros-engine.service cleanly for ${TARGET_USER}." >&2
+        exit 1
+      fi
+    fi
+  fi
+done
+
+exit 0

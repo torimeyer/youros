@@ -28,6 +28,7 @@ import {
   getDesktopPlatform,
   isAllowedDesktopExternalUrl,
   isDesktopShell,
+  isVoiceCaptureSupported,
   openDesktopExternalUrl,
   pickWorkspaceFolder,
   type YourOSNativeBridge,
@@ -236,5 +237,66 @@ describe('desktopBridge and nativeBridge external URL routing', () => {
     }
     expect(invoke).not.toHaveBeenCalled()
     expect(openSpy).not.toHaveBeenCalled()
+  })
+
+  it('gates browser voice capture on Windows and Linux desktop shells while preserving browser and macOS support', () => {
+    // Normal browser: defers to SpeechRecognition / webkitSpeechRecognition
+    expect(isVoiceCaptureSupported()).toBe(true)
+
+    // Native macOS app and macOS desktop shell: preserved
+    setNativeBridge({ isNativeMacApp: true, invoke: vi.fn() })
+    expect(isVoiceCaptureSupported()).toBe(true)
+
+    setNativeBridge({ isDesktopApp: true, platform: 'macos', invoke: vi.fn() })
+    expect(isVoiceCaptureSupported()).toBe(true)
+
+    // Windows and Linux desktop shells: gated off unless explicitly verified
+    setNativeBridge({ isDesktopApp: true, platform: 'windows', invoke: vi.fn() })
+    expect(isVoiceCaptureSupported()).toBe(false)
+
+    setNativeBridge({ isDesktopApp: true, platform: 'win32', invoke: vi.fn() })
+    expect(isVoiceCaptureSupported()).toBe(false)
+
+    setNativeBridge({ isDesktopApp: true, platform: 'linux', invoke: vi.fn() })
+    expect(isVoiceCaptureSupported()).toBe(false)
+
+    // Missing or unknown platform on a non-Mac desktop shell fails closed
+    setNativeBridge({ isDesktopApp: true, invoke: vi.fn() })
+    expect(isVoiceCaptureSupported()).toBe(false)
+
+    setNativeBridge({ isDesktopApp: true, platform: 'unknown', invoke: vi.fn() })
+    expect(isVoiceCaptureSupported()).toBe(false)
+
+    // Explicit opt-in / verification unlocks voice capture
+    setNativeBridge({
+      isDesktopApp: true,
+      platform: 'windows',
+      voiceCaptureVerified: true,
+      invoke: vi.fn(),
+    })
+    expect(isVoiceCaptureSupported()).toBe(true)
+
+    setNativeBridge({
+      isDesktopApp: true,
+      platform: 'linux',
+      voiceCaptureVerified: true,
+      invoke: vi.fn(),
+    })
+    expect(isVoiceCaptureSupported()).toBe(true)
+
+    setNativeBridge({
+      isDesktopApp: true,
+      voiceCaptureVerified: true,
+      invoke: vi.fn(),
+    })
+    expect(isVoiceCaptureSupported()).toBe(true)
+
+    setNativeBridge({
+      isDesktopApp: true,
+      platform: 'unknown',
+      voiceCaptureVerified: true,
+      invoke: vi.fn(),
+    })
+    expect(isVoiceCaptureSupported()).toBe(true)
   })
 })

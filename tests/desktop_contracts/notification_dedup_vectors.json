@@ -1,0 +1,311 @@
+{
+  "schema_version": 1,
+  "ring_buffer_capacity": 256,
+  "approval_ttl_seconds": 900,
+  "urgent_types": [
+    "approval_needed",
+    "approval_required",
+    "agent_failed"
+  ],
+  "safe_routes": [
+    "/",
+    "/agents",
+    "/plans",
+    "/tasks",
+    "/settings",
+    "/activity"
+  ],
+  "blocked_routes": [
+    "https://evil.example",
+    "javascript:alert(1)",
+    "//evil.example/agents",
+    "/../../etc/passwd"
+  ],
+  "vectors": [
+    {
+      "name": "initial_snapshot_seeding",
+      "description": "Initial snapshot suppresses all initial items and advances high-water mark to the newest created_at.",
+      "snapshot_items": [
+        {
+          "id": "snap-1",
+          "type": "info",
+          "title": "Earlier notice",
+          "body": "Seeded from initial snapshot",
+          "read": false,
+          "created_at": "2027-01-01T10:00:00Z",
+          "action_url": "/activity"
+        },
+        {
+          "id": "snap-2",
+          "type": "approval_needed",
+          "title": "Pending approval",
+          "body": "Seeded from initial snapshot",
+          "read": false,
+          "created_at": "2027-01-01T10:05:00Z",
+          "action_url": "/agents"
+        }
+      ],
+      "live_events": [],
+      "expected_high_water_created_at": "2027-01-01T10:05:00Z"
+    },
+    {
+      "name": "duplicate_id_suppression",
+      "description": "Live event with an ID already seen in snapshot or prior live stream is suppressed.",
+      "snapshot_items": [
+        {
+          "id": "dup-1",
+          "type": "info",
+          "title": "Initial item",
+          "body": "Already delivered in snapshot",
+          "read": false,
+          "created_at": "2027-01-01T10:00:00Z"
+        }
+      ],
+      "live_events": [
+        {
+          "item": {
+            "id": "dup-1",
+            "type": "approval_needed",
+            "title": "Replayed item",
+            "body": "Duplicate ID must stay silent",
+            "read": false,
+            "created_at": "2027-01-01T10:01:00Z"
+          },
+          "is_main_window_focused": false,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:02:00Z",
+          "expected_deliver": false
+        },
+        {
+          "item": {
+            "id": "dup-2",
+            "type": "info",
+            "title": "Fresh live item",
+            "body": "Delivered once",
+            "read": false,
+            "created_at": "2027-01-01T10:02:00Z"
+          },
+          "is_main_window_focused": false,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:02:05Z",
+          "expected_deliver": true
+        },
+        {
+          "item": {
+            "id": "dup-2",
+            "type": "info",
+            "title": "Fresh live item replay",
+            "body": "Suppressed on second delivery",
+            "read": false,
+            "created_at": "2027-01-01T10:02:00Z"
+          },
+          "is_main_window_focused": false,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:02:10Z",
+          "expected_deliver": false
+        }
+      ],
+      "expected_high_water_created_at": "2027-01-01T10:02:00Z"
+    },
+    {
+      "name": "read_true_suppression",
+      "description": "Read notifications are suppressed and recorded so later updates for the same ID remain silent.",
+      "snapshot_items": [],
+      "live_events": [
+        {
+          "item": {
+            "id": "read-1",
+            "type": "approval_needed",
+            "title": "Already read",
+            "body": "User already saw this",
+            "read": true,
+            "created_at": "2027-01-01T10:05:00Z"
+          },
+          "is_main_window_focused": false,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:05:30Z",
+          "expected_deliver": false
+        },
+        {
+          "item": {
+            "id": "read-1",
+            "type": "approval_needed",
+            "title": "Already read update",
+            "body": "Still suppressed after being recorded",
+            "read": false,
+            "created_at": "2027-01-01T10:05:00Z"
+          },
+          "is_main_window_focused": false,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:05:45Z",
+          "expected_deliver": false
+        }
+      ],
+      "expected_high_water_created_at": null
+    },
+    {
+      "name": "older_than_high_water_suppression",
+      "description": "Live items with created_at older than high_water_created_at are suppressed.",
+      "snapshot_items": [
+        {
+          "id": "hw-1",
+          "type": "info",
+          "title": "High-water anchor",
+          "body": "Sets high-water mark",
+          "read": false,
+          "created_at": "2027-01-01T10:10:00Z"
+        }
+      ],
+      "live_events": [
+        {
+          "item": {
+            "id": "hw-older",
+            "type": "approval_needed",
+            "title": "Late arrival",
+            "body": "Created before high-water mark",
+            "read": false,
+            "created_at": "2027-01-01T10:09:59Z"
+          },
+          "is_main_window_focused": false,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:10:05Z",
+          "expected_deliver": false
+        },
+        {
+          "item": {
+            "id": "hw-newer",
+            "type": "info",
+            "title": "Current item",
+            "body": "Created at or after high-water mark",
+            "read": false,
+            "created_at": "2027-01-01T10:10:00Z"
+          },
+          "is_main_window_focused": false,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:10:05Z",
+          "expected_deliver": true
+        }
+      ],
+      "expected_high_water_created_at": "2027-01-01T10:10:00Z"
+    },
+    {
+      "name": "expired_approval_ttl_suppression",
+      "description": "Approval prompts older than 900 seconds are suppressed while fresh approvals are delivered.",
+      "snapshot_items": [],
+      "live_events": [
+        {
+          "item": {
+            "id": "apr-expired",
+            "type": "approval_needed",
+            "title": "Stale approval",
+            "body": "Older than 900s TTL",
+            "read": false,
+            "created_at": "2027-01-01T10:00:00Z"
+          },
+          "is_main_window_focused": false,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:15:01Z",
+          "expected_deliver": false
+        },
+        {
+          "item": {
+            "id": "apr-fresh",
+            "type": "approval_required",
+            "title": "Fresh approval",
+            "body": "Within 900s TTL",
+            "read": false,
+            "created_at": "2027-01-01T10:14:00Z"
+          },
+          "is_main_window_focused": false,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:15:01Z",
+          "expected_deliver": true
+        }
+      ],
+      "expected_high_water_created_at": "2027-01-01T10:14:00Z"
+    },
+    {
+      "name": "focused_window_non_urgent_suppression",
+      "description": "Routine non-urgent notifications are suppressed when the main window is focused.",
+      "snapshot_items": [],
+      "live_events": [
+        {
+          "item": {
+            "id": "focus-info",
+            "type": "info",
+            "title": "Routine update",
+            "body": "Suppressed while focused",
+            "read": false,
+            "created_at": "2027-01-01T10:20:00Z"
+          },
+          "is_main_window_focused": true,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:20:05Z",
+          "expected_deliver": false
+        }
+      ],
+      "expected_high_water_created_at": "2027-01-01T10:20:00Z"
+    },
+    {
+      "name": "focused_window_urgent_suppressed_on_agents",
+      "description": "Urgent notifications are suppressed when the main window is focused on /agents.",
+      "snapshot_items": [],
+      "live_events": [
+        {
+          "item": {
+            "id": "focus-agents-urgent",
+            "type": "approval_needed",
+            "title": "Approval needed",
+            "body": "User is already viewing /agents",
+            "read": false,
+            "created_at": "2027-01-01T10:25:00Z",
+            "action_url": "/agents"
+          },
+          "is_main_window_focused": true,
+          "active_frontend_path": "/agents?tab=approvals",
+          "reference_now": "2027-01-01T10:25:05Z",
+          "expected_deliver": false
+        }
+      ],
+      "expected_high_water_created_at": "2027-01-01T10:25:00Z"
+    },
+    {
+      "name": "focused_window_urgent_delivered_on_tasks",
+      "description": "Urgent notifications are delivered when the main window is focused on /tasks.",
+      "snapshot_items": [],
+      "live_events": [
+        {
+          "item": {
+            "id": "focus-tasks-approval",
+            "type": "approval_needed",
+            "title": "Approval needed",
+            "body": "Deliver banner while user is on /tasks",
+            "read": false,
+            "created_at": "2027-01-01T10:30:00Z",
+            "action_url": "/agents"
+          },
+          "is_main_window_focused": true,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:30:05Z",
+          "expected_deliver": true
+        },
+        {
+          "item": {
+            "id": "focus-tasks-failed",
+            "type": "agent_failed",
+            "title": "Agent failed",
+            "body": "Deliver failure banner while user is on /tasks",
+            "read": false,
+            "created_at": "2027-01-01T10:30:10Z",
+            "action_url": "/agents"
+          },
+          "is_main_window_focused": true,
+          "active_frontend_path": "/tasks",
+          "reference_now": "2027-01-01T10:30:15Z",
+          "expected_deliver": true
+        }
+      ],
+      "expected_high_water_created_at": "2027-01-01T10:30:10Z"
+    }
+  ]
+}

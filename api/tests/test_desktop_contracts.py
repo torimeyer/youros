@@ -206,3 +206,135 @@ def test_owner_approval_vectors_binding_and_platform_metadata() -> None:
         meta = native_approval.platform_metadata(plat)
         assert meta["platform_label"] == pvec["platform_label"]
         assert isinstance(meta["auth_method_label"], str) and meta["auth_method_label"]
+
+
+def _is_safe_notification_route(raw_route: str, safe_routes: set[str]) -> bool:
+    trimmed = raw_route.strip()
+    if not trimmed or not trimmed.startswith("/") or trimmed.startswith("//"):
+        return False
+    if "\\" in trimmed or ".." in trimmed:
+        return False
+    base = trimmed.split("?", 1)[0].split("#", 1)[0]
+    if base != "/":
+        base = base.rstrip("/")
+    return base in safe_routes
+
+
+def _parse_iso8601_utc(raw: str):
+    from datetime import datetime, timezone
+
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    dt = datetime.fromisoformat(cleaned)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def test_notification_dedup_vectors_contract() -> None:
+    from collections import deque
+
+    data = _load_contract("notification_dedup_vectors.json")
+    assert data["schema_version"] == 1
+    assert data["ring_buffer_capacity"] == 256
+    assert data["approval_ttl_seconds"] == 900
+
+    urgent_types = set(data["urgent_types"])
+    assert urgent_types == {"approval_needed", "approval_required", "agent_failed"}
+    approval_types = {"approval_needed", "approval_required"}
+
+    safe_routes = set(data["safe_routes"])
+    assert safe_routes == {"/", "/agents", "/plans", "/tasks", "/settings", "/activity"}
+    for route in data["safe_routes"]:
+        assert _is_safe_notification_route(route, safe_routes), (
+            f"Safe route unexpectedly rejected: {route!r}"
+        )
+    for route in data["blocked_routes"]:
+        assert not _is_safe_notification_route(route, safe_routes), (
+            f"Blocked route unexpectedly accepted: {route!r}"
+        )
+
+    vector_names = {vec["name"] for vec in data["vectors"]}
+    expected_vectors = {
+        "initial_snapshot_seeding",
+        "duplicate_id_suppression",
+        "read_true_suppression",
+        "older_than_high_water_suppression",
+        "expired_approval_ttl_suppression",
+        "focused_window_non_urgent_suppression",
+        "focused_window_urgent_suppressed_on_agents",
+        "focused_window_urgent_delivered_on_tasks",
+    }
+    assert expected_vectors.issubset(vector_names)
+
+    capacity = data["ring_buffer_capacity"]
+    ttl_seconds = data["approval_ttl_seconds"]
+
+    for vec in data["vectors"]:
+        seen_order: deque[str] = deque()
+        seen_set: set[str] = set()
+        high_water = None
+
+        def record_seen(item_id: str) -> None:
+            if item_id in seen_set:
+                return
+            if len(seen_order) >= capacity:
+                evicted = seen_order.popleft()
+                seen_set.discard(evicted)
+            seen_order.append(item_id)
+            seen_set.add(item_id)
+
+        for snap in vec["snapshot_items"]:
+            item_id = snap["id"].strip()
+            if item_id:
+                record_seen(item_id)
+            dt = _parse_iso8601_utc(snap.get("created_at", ""))
+            if dt is not None and (high_water is None or dt > high_water):
+                high_water = dt
+
+        for event in vec["live_events"]:
+            item = event["item"]
+            item_id = item["id"].strip()
+            deliver = True
+            if not item_id or item_id in seen_set:
+                deliver = False
+            elif item.get("read", False):
+                record_seen(item_id)
+                deliver = False
+            else:
+                item_dt = _parse_iso8601_utc(item.get("created_at", ""))
+                if item_dt is not None and high_water is not None and item_dt < high_water:
+                    record_seen(item_id)
+                    deliver = False
+                else:
+                    norm_type = item.get("type", "").strip().lower()
+                    ref_now = _parse_iso8601_utc(event.get("reference_now", ""))
+                    if norm_type in approval_types and item_dt is not None and ref_now is not None:
+                        if (ref_now - item_dt).total_seconds() > ttl_seconds:
+                            record_seen(item_id)
+                            deliver = False
+                    if deliver:
+                        record_seen(item_id)
+                        if item_dt is not None and (high_water is None or item_dt > high_water):
+                            high_water = item_dt
+                        if event["is_main_window_focused"]:
+                            if norm_type not in urgent_types:
+                                deliver = False
+                            else:
+                                active = event["active_frontend_path"].split("?", 1)[0].split("#", 1)[0]
+                                if active != "/":
+                                    active = active.rstrip("/")
+                                if active == "/agents":
+                                    deliver = False
+
+            assert deliver is event["expected_deliver"], (
+                f"Vector {vec['name']} item {item_id!r}: expected {event['expected_deliver']}, got {deliver}"
+            )
+
+        expected_hw = _parse_iso8601_utc(vec.get("expected_high_water_created_at") or "")
+        assert high_water == expected_hw, (
+            f"Vector {vec['name']} high-water mismatch: expected {expected_hw}, got {high_water}"
+        )

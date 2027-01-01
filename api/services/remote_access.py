@@ -186,6 +186,7 @@ _MAC_ONLY_PATH_PATTERNS = (
     re.compile(r"^/api/remote-access/devices(?:/.*)?$"),
     re.compile(r"^/api/settings/data/?$"),
     re.compile(r"^/api/engine(?:/.*)?$"),
+    re.compile(r"^/api/menubar/maintenance(?:/|$)"),
     re.compile(r"^/api/internal(?:/.*)?$"),
     re.compile(r"^/api/secrets(?:/.*)?$"),
     re.compile(r"^/api/agents/[^/]+/review/(?:override|confirm-requirement)/?$"),

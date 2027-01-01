@@ -6,6 +6,11 @@ fn main() {
                 "launch_bundled_engine",
                 "open_verified_engine",
                 "your_os_bridge_invoke",
+                "check_cli_readiness",
+                "preview_diagnostic_report",
+                "export_diagnostic_report",
+                "get_migration_status",
+                "repair_bundled_runtime",
             ]),
         ),
     )

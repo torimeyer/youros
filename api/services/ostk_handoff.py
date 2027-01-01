@@ -954,6 +954,9 @@ async def execute_runtime_handoff(
 ) -> dict[str, Any]:
     """Execute a cross-runtime handoff preserving worktree, commits, uncommitted files, and ostk state."""
     import routers.agents as agents_mod
+    from services import engine_lifecycle
+
+    engine_lifecycle.assert_not_in_maintenance_mode()
 
     norm_runtime = str(target_runtime or "").strip().lower()
     if norm_runtime not in {"gemini", "claude", "codex"}:
@@ -1242,6 +1245,8 @@ async def execute_runtime_handoff(
                 "handed_off_from": source_agent,
             },
         )
+
+        engine_lifecycle.assert_not_in_maintenance_mode()
 
         if norm_runtime == "gemini":
             from services.gemini_cli_provider import GeminiCliRuntimeProvider

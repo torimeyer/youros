@@ -437,6 +437,148 @@ class TestReversibleMigrationSnapshot:
         get_migration_backup_path().write_text("not json!", encoding="utf-8")
         assert get_rollback_plan() is None
 
+    def test_journaled_migration_phases_and_multi_os_service_backup_restore(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.engine_ownership import (
+            MIGRATION_PHASES,
+            advance_migration_phase,
+            get_migration_backup_path,
+            get_rollback_plan,
+            read_engine_owner_record,
+            record_migration_snapshot,
+            restore_migration_snapshot,
+            write_engine_owner_record,
+        )
+
+        # 1. Windows dev profile: \yourOS-Dev\ task prefix + step-by-step journal + restore.
+        win_dev_dir = tmp_path / "win_dev_profile"
+        win_dev_dir.mkdir(parents=True)
+        monkeypatch.setenv("YOUROS_DATA_DIR", str(win_dev_dir))
+        monkeypatch.setattr(sys, "platform", "win32")
+
+        prev_win = _make_sample_identity(
+            install_method="terminal",
+            version="5.20.0",
+            protocol="https",
+            port=18765,
+        )
+        new_win = _make_sample_identity(
+            install_method="windows_app",
+            version="5.21.0",
+            protocol="https",
+            port=18765,
+        )
+        write_engine_owner_record(new_win)
+
+        snap = record_migration_snapshot(
+            prev_win,
+            new_win,
+            profile="dev",
+            notes="Windows dev migration",
+        )
+        assert get_migration_backup_path() == win_dev_dir / "engine_migration_backup.json"
+        assert snap["phase"] == "backup_created"
+        assert snap["profile"] == "dev"
+        assert snap["previous_owner"]["windows_task_prefix"] == "\\yourOS-Dev\\"
+        assert snap["previous_owner"]["windows_task_names"] == [
+            "\\yourOS-Dev\\Backend",
+            "\\yourOS-Dev\\Watchdog",
+            "\\yourOS-Dev\\Restart",
+        ]
+        assert snap["service_metadata"]["windows_task_prefix"] == "\\yourOS-Dev\\"
+        assert any("\\yourOS-Dev\\" in step for step in snap["rollback_steps"])
+
+        for phase in ("terminal_stopped", "desktop_registered", "verifying", "completed"):
+            updated = advance_migration_phase(phase, detail=f"reached {phase}")
+            assert updated["phase"] == phase
+
+        plan = get_rollback_plan()
+        assert plan is not None
+        assert plan["phase"] == "completed"
+        assert [entry["phase"] for entry in plan["phase_history"]] == [
+            "backup_created",
+            "terminal_stopped",
+            "desktop_registered",
+            "verifying",
+            "completed",
+        ]
+
+        with pytest.raises(ValueError, match="Unsupported migration phase"):
+            advance_migration_phase("invalid_phase")
+
+        restored = restore_migration_snapshot(detail="user reverted to terminal")
+        assert restored is not None
+        assert restored["ok"] is True
+        assert restored["phase"] == "rolled_back"
+        assert restored["restored_owner"]["install_method"] == "terminal"
+        assert restored["restored_owner"]["version"] == "5.20.0"
+        assert restored["service_metadata"]["windows_task_prefix"] == "\\yourOS-Dev\\"
+        assert restored["service_metadata"]["windows_task_names"] == [
+            "\\yourOS-Dev\\Backend",
+            "\\yourOS-Dev\\Watchdog",
+            "\\yourOS-Dev\\Restart",
+        ]
+        assert read_engine_owner_record()["install_method"] == "terminal"
+        assert get_rollback_plan()["phase"] == "rolled_back"
+        assert set(MIGRATION_PHASES) == {
+            "backup_created",
+            "terminal_stopped",
+            "desktop_registered",
+            "verifying",
+            "completed",
+            "rolled_back",
+        }
+
+        # 2. Linux prod vs dev systemd unit capture in separate profile data_dirs.
+        linux_prod_dir = tmp_path / "linux_prod_profile"
+        linux_dev_dir = tmp_path / "linux_dev_profile"
+        linux_prod_dir.mkdir(parents=True)
+        linux_dev_dir.mkdir(parents=True)
+        monkeypatch.setattr(sys, "platform", "linux")
+
+        linux_prod_snap = record_migration_snapshot(
+            _make_sample_identity(install_method="terminal", version="5.20.0"),
+            _make_sample_identity(install_method="linux_app", version="5.21.0"),
+            profile="prod",
+            data_dir=linux_prod_dir,
+        )
+        assert linux_prod_snap["previous_owner"]["systemd_unit_name"] == "youros-engine.service"
+        assert linux_prod_snap["service_metadata"]["systemd_unit_name"] == "youros-engine.service"
+        assert (linux_prod_dir / "engine_migration_backup.json").is_file()
+
+        linux_dev_snap = record_migration_snapshot(
+            _make_sample_identity(install_method="terminal", version="5.20.0"),
+            _make_sample_identity(install_method="linux_app", version="5.21.0"),
+            profile="dev",
+            data_dir=linux_dev_dir,
+        )
+        assert (
+            linux_dev_snap["previous_owner"]["systemd_unit_name"]
+            == "youros-engine-dev.service"
+        )
+        assert any(
+            "youros-engine-dev.service" in step
+            for step in linux_dev_snap["rollback_steps"]
+        )
+
+        # 3. macOS dev profile plist_path capture in explicit data_dir.
+        mac_dev_dir = tmp_path / "mac_dev_profile"
+        mac_dev_dir.mkdir(parents=True)
+        monkeypatch.setattr(sys, "platform", "darwin")
+        mac_dev_snap = record_migration_snapshot(
+            _make_sample_identity(install_method="terminal", version="5.20.0"),
+            _make_sample_identity(install_method="mac_app", version="5.21.0"),
+            profile="dev",
+            data_dir=mac_dev_dir,
+        )
+        assert mac_dev_snap["previous_owner"]["plist_path"].endswith(
+            "com.youros.dev.backend.plist"
+        )
+        assert mac_dev_snap["service_metadata"]["plist_path"].endswith(
+            "com.youros.dev.backend.plist"
+        )
+
 
 class TestEngineRouter:
     @pytest.fixture
@@ -714,3 +856,176 @@ class TestCrossPlatformAdoptionAndInstallDirGuard:
         monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(install_dir).upper())
         assert is_inside_install_dir(str(install_sub).lower()) is True
         assert is_inside_install_dir(str(external_workspace).lower()) is False
+
+
+class TestUnifiedMigrationSchemaV2:
+    def test_python_writes_and_reads_unified_schema_v2_shared_with_rust(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.engine_ownership import (
+            MIGRATION_BACKUP_SCHEMA_VERSION,
+            advance_migration_phase,
+            get_migration_backup_path,
+            get_rollback_plan,
+            record_migration_snapshot,
+        )
+
+        profile_dir = tmp_path / "youros_v2"
+        profile_dir.mkdir(parents=True)
+        monkeypatch.setenv("YOUROS_DATA_DIR", str(profile_dir))
+        monkeypatch.setattr(sys, "platform", "linux")
+
+        prev = _make_sample_identity(install_method="terminal", version="5.20.0", port=18765)
+        new = _make_sample_identity(install_method="linux_app", version="5.21.0", port=18765)
+
+        snap = record_migration_snapshot(
+            prev,
+            new,
+            profile="dev",
+            migration_id="mig-unified-001",
+            notes="start migration",
+        )
+        raw = json.loads(get_migration_backup_path().read_text(encoding="utf-8"))
+
+        # All unified schema v2 top-level keys must be present on disk, with zero
+        # duplicate legacy alias keys (serde rejects primary+alias in the same JSON object).
+        canonical_keys = {
+            "schema_version",
+            "migration_id",
+            "phase",
+            "profile_mode",
+            "youros_home",
+            "started_at",
+            "updated_at",
+            "previous_owner",
+            "new_owner",
+            "service_backup",
+            "phase_history",
+            "last_error",
+        }
+        assert set(raw.keys()) == canonical_keys
+        for forbidden_alias in ("profile", "data_dir", "created_at", "service_metadata"):
+            assert forbidden_alias not in raw
+        assert MIGRATION_BACKUP_SCHEMA_VERSION == 2
+        assert raw["schema_version"] == 2
+        assert raw["migration_id"] == "mig-unified-001"
+        assert raw["phase"] == "backup_created"
+        assert raw["profile_mode"] == "development"
+        assert raw["youros_home"] == str(profile_dir)
+        assert isinstance(raw["started_at"], str) and raw["started_at"]
+        assert isinstance(raw["updated_at"], str) and raw["updated_at"]
+        assert isinstance(raw["previous_owner"], dict)
+        assert isinstance(raw["new_owner"], dict)
+        assert raw["service_backup"] == {
+            "plist_path": None,
+            "windows_task_prefix": None,
+            "windows_task_names": [],
+            "systemd_unit_name": "youros-engine-dev.service",
+        }
+        assert isinstance(raw["phase_history"], list) and len(raw["phase_history"]) == 1
+        assert raw["last_error"] is None
+        assert snap["service_backup"] == raw["service_backup"]
+
+        # Advancing phase preserves ONLY canonical keys on disk and records/clears last_error.
+        failed_step = advance_migration_phase(
+            "verifying", detail="probe failed", last_error="health timeout"
+        )
+        assert failed_step["schema_version"] == 2
+        assert failed_step["last_error"] == "health timeout"
+        raw_after_advance = json.loads(get_migration_backup_path().read_text(encoding="utf-8"))
+        assert set(raw_after_advance.keys()) == canonical_keys
+
+        done_step = advance_migration_phase("completed", detail="verified")
+        assert done_step["last_error"] is None
+
+        # Python cleanly reads and advances a minimal Rust-written schema v2 journal.
+        rust_dir = tmp_path / "rust_written_v2"
+        rust_dir.mkdir(parents=True)
+        rust_payload = {
+            "schema_version": 2,
+            "migration_id": "mig-from-rust",
+            "phase": "terminal_stopped",
+            "profile_mode": "release",
+            "youros_home": str(rust_dir),
+            "started_at": "2027-01-01T10:00:00+00:00",
+            "updated_at": "2027-01-01T10:01:00+00:00",
+            "previous_owner": _make_sample_identity(install_method="terminal", port=8000),
+            "new_owner": None,
+            "service_backup": {
+                "plist_path": None,
+                "windows_task_prefix": "\\yourOS\\",
+                "windows_task_names": ["\\yourOS\\Backend", "\\yourOS\\Watchdog"],
+                "systemd_unit_name": None,
+            },
+            "phase_history": [
+                {"phase": "backup_created", "at": "2027-01-01T10:00:00+00:00", "detail": ""}
+            ],
+            "last_error": None,
+        }
+        (rust_dir / "engine_migration_backup.json").write_text(
+            json.dumps(rust_payload), encoding="utf-8"
+        )
+
+        plan = get_rollback_plan(data_dir=rust_dir)
+        assert plan is not None
+        assert plan["schema_version"] == 2
+        assert plan["migration_id"] == "mig-from-rust"
+        assert plan["profile_mode"] == "release"
+        assert plan["youros_home"] == str(rust_dir)
+        assert plan["new_owner"] is None
+        assert plan["service_backup"]["windows_task_prefix"] == "\\yourOS\\"
+        assert plan["service_metadata"]["windows_task_names"] == [
+            "\\yourOS\\Backend",
+            "\\yourOS\\Watchdog",
+        ]
+
+        advanced_rust = advance_migration_phase(
+            "desktop_registered", detail="python saw rust journal", data_dir=rust_dir
+        )
+        assert advanced_rust["schema_version"] == 2
+        assert advanced_rust["migration_id"] == "mig-from-rust"
+        assert advanced_rust["phase"] == "desktop_registered"
+        assert len(advanced_rust["phase_history"]) == 2
+
+        # Rust-written journal with previous_owner=None is still readable and restorable.
+        rust_null_dir = tmp_path / "rust_null_prev_owner"
+        rust_null_dir.mkdir(parents=True)
+        rust_null_payload = {
+            "schema_version": 2,
+            "migration_id": "mig-rust-null-owner",
+            "phase": "terminal_stopped",
+            "profile_mode": "release",
+            "youros_home": str(rust_null_dir),
+            "started_at": "2027-01-01T10:00:00+00:00",
+            "updated_at": "2027-01-01T10:01:00+00:00",
+            "previous_owner": None,
+            "new_owner": None,
+            "service_backup": {
+                "plist_path": None,
+                "windows_task_prefix": None,
+                "windows_task_names": [],
+                "systemd_unit_name": "youros-engine.service",
+            },
+            "phase_history": [
+                {"phase": "backup_created", "at": "2027-01-01T10:00:00+00:00", "detail": ""}
+            ],
+            "last_error": None,
+        }
+        (rust_null_dir / "engine_migration_backup.json").write_text(
+            json.dumps(rust_null_payload), encoding="utf-8"
+        )
+
+        from services.engine_ownership import restore_migration_snapshot
+
+        null_plan = get_rollback_plan(data_dir=rust_null_dir)
+        assert null_plan is not None
+        assert null_plan["previous_owner"] is None
+        assert null_plan["service_backup"]["systemd_unit_name"] == "youros-engine.service"
+        assert any("youros-engine.service" in step for step in null_plan["rollback_steps"])
+
+        null_restored = restore_migration_snapshot(data_dir=rust_null_dir)
+        assert null_restored is not None
+        assert null_restored["ok"] is True
+        assert null_restored["phase"] == "rolled_back"
+        assert null_restored["restored_owner"] is None
+        assert null_restored["service_backup"]["systemd_unit_name"] == "youros-engine.service"

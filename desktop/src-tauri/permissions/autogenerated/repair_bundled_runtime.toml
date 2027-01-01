@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-repair-bundled-runtime"
+description = "Enables the repair_bundled_runtime command without any pre-configured scope."
+commands.allow = ["repair_bundled_runtime"]
+
+[[permission]]
+identifier = "deny-repair-bundled-runtime"
+description = "Denies the repair_bundled_runtime command without any pre-configured scope."
+commands.deny = ["repair_bundled_runtime"]

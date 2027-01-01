@@ -30,6 +30,7 @@ from services.youros_paths import youros_home
 
 ENGINE_SERVICE_NAME = "youros-engine"
 ENGINE_API_SCHEMA_VERSION = 1
+MIGRATION_BACKUP_SCHEMA_VERSION = 2
 OWNER_RECORD_FILENAME = "engine_owner.json"
 MIGRATION_BACKUP_FILENAME = "engine_migration_backup.json"
 AUTH_SECRET_FILENAME = "engine_auth_secret"
@@ -114,9 +115,10 @@ def get_engine_owner_path() -> Path:
     return _get_data_dir() / OWNER_RECORD_FILENAME
 
 
-def get_migration_backup_path() -> Path:
-    """Return the path to the reversible engine migration backup file."""
-    return _get_data_dir() / MIGRATION_BACKUP_FILENAME
+def get_migration_backup_path(data_dir: Optional[Path] = None) -> Path:
+    """Return the profile-scoped path to the reversible engine migration backup file."""
+    base = Path(data_dir).expanduser() if data_dir is not None else _get_data_dir()
+    return base / MIGRATION_BACKUP_FILENAME
 
 
 def get_engine_auth_secret_path() -> Path:
@@ -657,16 +659,104 @@ def evaluate_adoption(
     }
 
 
+MIGRATION_PHASES = (
+    "backup_created",
+    "terminal_stopped",
+    "desktop_registered",
+    "verifying",
+    "completed",
+    "rolled_back",
+)
+VALID_MIGRATION_PHASES = frozenset(MIGRATION_PHASES)
+
+
+def _normalize_windows_task_prefix(prefix: str) -> str:
+    cleaned = prefix.strip().replace("/", "\\")
+    if not cleaned:
+        return ""
+    if not cleaned.startswith("\\"):
+        cleaned = "\\" + cleaned
+    if not cleaned.endswith("\\"):
+        cleaned = cleaned + "\\"
+    return cleaned
+
+
+def _resolve_profile_name(
+    owner: dict[str, Any], profile: Optional[str] = None
+) -> str:
+    raw = (
+        profile
+        or owner.get("profile")
+        or os.environ.get("YOUROS_PROFILE", "")
+        or ""
+    )
+    cleaned = str(raw).strip().lower()
+    return "dev" if cleaned == "dev" else "prod"
+
+
 def _extract_owner_snapshot(
-    owner: dict[str, Any], *, plist_path: Optional[str] = None
+    owner: dict[str, Any],
+    *,
+    plist_path: Optional[str] = None,
+    windows_task_prefix: Optional[str] = None,
+    windows_task_names: Optional[list[str]] = None,
+    systemd_unit_name: Optional[str] = None,
+    profile: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Extract the portable ownership metadata needed for clean rollback."""
+    """Extract portable ownership and profile-scoped service metadata for clean rollback."""
     method = str(owner.get("install_method", "terminal"))
+    effective_profile = _resolve_profile_name(owner, profile=profile)
+    is_dev = effective_profile == "dev"
+
     resolved_plist = plist_path or owner.get("plist_path")
     if resolved_plist is None and method == "terminal" and sys.platform == "darwin":
+        label = "com.youros.dev.backend" if is_dev else "com.youros.backend"
         resolved_plist = str(
-            Path.home() / "Library" / "LaunchAgents" / "com.youros.backend.plist"
+            Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
         )
+
+    raw_win_prefix = (
+        windows_task_prefix
+        if windows_task_prefix is not None
+        else owner.get("windows_task_prefix")
+    )
+    resolved_win_prefix: Optional[str] = (
+        _normalize_windows_task_prefix(str(raw_win_prefix))
+        if raw_win_prefix
+        else None
+    )
+    if resolved_win_prefix is None and sys.platform == "win32":
+        resolved_win_prefix = "\\yourOS-Dev\\" if is_dev else "\\yourOS\\"
+
+    raw_win_tasks = (
+        windows_task_names
+        if windows_task_names is not None
+        else owner.get("windows_task_names")
+    )
+    if isinstance(raw_win_tasks, (list, tuple)) and raw_win_tasks:
+        resolved_win_tasks = [str(item).strip() for item in raw_win_tasks if str(item).strip()]
+    elif resolved_win_prefix:
+        resolved_win_tasks = [
+            f"{resolved_win_prefix}Backend",
+            f"{resolved_win_prefix}Watchdog",
+            f"{resolved_win_prefix}Restart",
+        ]
+    else:
+        resolved_win_tasks = []
+
+    raw_systemd_unit = (
+        systemd_unit_name
+        if systemd_unit_name is not None
+        else owner.get("systemd_unit_name")
+    )
+    resolved_systemd_unit: Optional[str] = (
+        str(raw_systemd_unit).strip() if raw_systemd_unit else None
+    )
+    if resolved_systemd_unit is None and sys.platform.startswith("linux"):
+        resolved_systemd_unit = (
+            "youros-engine-dev.service" if is_dev else "youros-engine.service"
+        )
+
     return {
         "service": owner.get("service", ENGINE_SERVICE_NAME),
         "install_method": method,
@@ -679,79 +769,395 @@ def _extract_owner_snapshot(
         "pid": owner.get("pid"),
         "instance_id": owner.get("instance_id", ""),
         "started_at": owner.get("started_at", ""),
+        "profile": effective_profile,
         "plist_path": resolved_plist,
+        "windows_task_prefix": resolved_win_prefix,
+        "windows_task_names": resolved_win_tasks,
+        "systemd_unit_name": resolved_systemd_unit,
     }
+
+
+def _extract_service_metadata(owner_snapshot: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "plist_path": owner_snapshot.get("plist_path"),
+        "windows_task_prefix": owner_snapshot.get("windows_task_prefix"),
+        "windows_task_names": list(owner_snapshot.get("windows_task_names") or []),
+        "systemd_unit_name": owner_snapshot.get("systemd_unit_name"),
+    }
+
+
+def _normalize_service_backup(
+    raw: Any, fallback_owner: Optional[dict[str, Any]] = None
+) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        raw_tasks = raw.get("windows_task_names")
+        tasks = (
+            [str(item).strip() for item in raw_tasks if str(item).strip()]
+            if isinstance(raw_tasks, (list, tuple))
+            else []
+        )
+        return {
+            "plist_path": raw.get("plist_path"),
+            "windows_task_prefix": raw.get("windows_task_prefix"),
+            "windows_task_names": tasks,
+            "systemd_unit_name": raw.get("systemd_unit_name"),
+        }
+    if isinstance(fallback_owner, dict):
+        return _extract_service_metadata(fallback_owner)
+    return {
+        "plist_path": None,
+        "windows_task_prefix": None,
+        "windows_task_names": [],
+        "systemd_unit_name": None,
+    }
+
+
+def _profile_mode_for_profile(profile: str) -> str:
+    return "development" if str(profile).strip().lower() in {"dev", "development"} else "release"
+
+
+def _build_rollback_steps(
+    prev_owner: Optional[dict[str, Any]],
+    new_owner: Optional[dict[str, Any]],
+    service_backup: dict[str, Any],
+) -> list[str]:
+    new_method_label = (
+        new_owner.get("install_method", "desktop") if isinstance(new_owner, dict) else "desktop"
+    )
+    rollback_steps = [f"Stop the active {new_method_label} engine service."]
+    if isinstance(prev_owner, dict):
+        prev_method = prev_owner.get("install_method", "terminal")
+        prev_proto = str(prev_owner.get("protocol", "http")).upper()
+        prev_port = prev_owner.get("port", DEFAULT_ENGINE_PORT)
+        rollback_steps.append(
+            f"Restore the previous {prev_method} engine ownership record ({prev_proto} on port {prev_port})."
+        )
+    plist_path = service_backup.get("plist_path") or (
+        prev_owner.get("plist_path") if isinstance(prev_owner, dict) else None
+    )
+    win_prefix = service_backup.get("windows_task_prefix") or (
+        prev_owner.get("windows_task_prefix") if isinstance(prev_owner, dict) else None
+    )
+    win_tasks = service_backup.get("windows_task_names") or (
+        prev_owner.get("windows_task_names") if isinstance(prev_owner, dict) else []
+    )
+    systemd_unit = service_backup.get("systemd_unit_name") or (
+        prev_owner.get("systemd_unit_name") if isinstance(prev_owner, dict) else None
+    )
+    if plist_path:
+        rollback_steps.append(f"Reload the saved launchd service at {plist_path}.")
+    if win_prefix:
+        task_list = ", ".join(win_tasks)
+        rollback_steps.append(
+            f"Re-enable Windows Scheduled Tasks under {win_prefix}"
+            + (f" ({task_list})." if task_list else ".")
+        )
+    if systemd_unit:
+        rollback_steps.append(f"Re-enable the saved systemd user unit {systemd_unit}.")
+    if (
+        not plist_path
+        and not win_prefix
+        and not systemd_unit
+        and isinstance(prev_owner, dict)
+        and prev_owner.get("executable_path")
+    ):
+        rollback_steps.append(
+            f"Restart the previous engine executable at {prev_owner['executable_path']}."
+        )
+    return rollback_steps
 
 
 def record_migration_snapshot(
     previous_owner: dict[str, Any],
-    new_owner: dict[str, Any],
+    new_owner: Optional[dict[str, Any]] = None,
     *,
     previous_plist_path: Optional[str] = None,
+    previous_windows_task_prefix: Optional[str] = None,
+    previous_windows_task_names: Optional[list[str]] = None,
+    previous_systemd_unit_name: Optional[str] = None,
+    profile: Optional[str] = None,
+    phase: str = "backup_created",
+    migration_id: Optional[str] = None,
+    last_error: Optional[str] = None,
+    data_dir: Optional[Path] = None,
     notes: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Save a reversible migration snapshot before switching engine ownership.
+    """Save a reversible, journaled migration snapshot before switching engine ownership.
 
-    Persists previous owner metadata (executable, plist/install method,
-    protocol, port, version) to ``engine_migration_backup.json`` with strict
-    ``0600`` permissions so users can revert cleanly.
+    Persists previous owner metadata and profile-scoped service metadata
+    (macOS ``plist_path``, Windows ``windows_task_prefix`` / ``windows_task_names``,
+    and Linux ``systemd_unit_name``) to ``<data_dir>/engine_migration_backup.json``
+    using ONLY the canonical unified schema_version=2 keys shared with the Rust
+    desktop shell (no duplicate legacy alias keys) with strict ``0600`` permissions.
     """
-    prev_meta = _extract_owner_snapshot(previous_owner, plist_path=previous_plist_path)
-    new_meta = _extract_owner_snapshot(new_owner)
-
-    prev_method = prev_meta["install_method"]
-    prev_proto = str(prev_meta["protocol"]).upper()
-    prev_port = prev_meta["port"]
-
-    rollback_steps = [
-        f"Stop the active {new_meta['install_method']} engine service.",
-        f"Restore the previous {prev_method} engine ownership record ({prev_proto} on port {prev_port}).",
-    ]
-    if prev_meta.get("plist_path"):
-        rollback_steps.append(
-            f"Reload the saved launchd service at {prev_meta['plist_path']}."
-        )
-    elif prev_meta.get("executable_path"):
-        rollback_steps.append(
-            f"Restart the previous engine executable at {prev_meta['executable_path']}."
+    clean_phase = (phase or "").strip()
+    if clean_phase not in VALID_MIGRATION_PHASES:
+        raise ValueError(
+            f"Unsupported migration phase '{phase}'. Expected one of: {', '.join(MIGRATION_PHASES)}."
         )
 
-    snapshot: dict[str, Any] = {
-        "schema_version": 1,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "reversible": True,
+    resolved_dir = Path(data_dir).expanduser() if data_dir is not None else _get_data_dir()
+    effective_profile = _resolve_profile_name(previous_owner, profile=profile)
+    profile_mode = _profile_mode_for_profile(effective_profile)
+    prev_meta = _extract_owner_snapshot(
+        previous_owner,
+        plist_path=previous_plist_path,
+        windows_task_prefix=previous_windows_task_prefix,
+        windows_task_names=previous_windows_task_names,
+        systemd_unit_name=previous_systemd_unit_name,
+        profile=effective_profile,
+    )
+    new_meta = (
+        _extract_owner_snapshot(new_owner, profile=effective_profile)
+        if isinstance(new_owner, dict)
+        else None
+    )
+    service_backup = _extract_service_metadata(prev_meta)
+    rollback_steps = _build_rollback_steps(prev_meta, new_meta, service_backup)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    resolved_migration_id = (
+        str(migration_id).strip()
+        if isinstance(migration_id, str) and migration_id.strip()
+        else f"mig-{uuid.uuid4().hex[:12]}"
+    )
+    on_disk: dict[str, Any] = {
+        "schema_version": MIGRATION_BACKUP_SCHEMA_VERSION,
+        "migration_id": resolved_migration_id,
+        "phase": clean_phase,
+        "profile_mode": profile_mode,
+        "youros_home": str(resolved_dir),
+        "started_at": now_iso,
+        "updated_at": now_iso,
         "previous_owner": prev_meta,
         "new_owner": new_meta,
+        "service_backup": service_backup,
+        "phase_history": [
+            {
+                "phase": clean_phase,
+                "at": now_iso,
+                "detail": notes or "",
+            }
+        ],
+        "last_error": str(last_error) if last_error is not None else None,
+    }
+    atomic_write_json(
+        get_migration_backup_path(resolved_dir), on_disk, mode=SECRET_FILE_MODE
+    )
+    return {
+        **on_disk,
+        "reversible": True,
+        "profile": effective_profile,
+        "service_metadata": dict(service_backup),
         "rollback_steps": rollback_steps,
         "notes": notes or "",
     }
-    atomic_write_json(get_migration_backup_path(), snapshot, mode=SECRET_FILE_MODE)
-    return snapshot
 
 
-def get_rollback_plan() -> Optional[dict[str, Any]]:
-    """Return the saved reversible rollback plan, or None if none exists."""
-    backup_path = get_migration_backup_path()
+def advance_migration_phase(
+    phase: str,
+    *,
+    detail: str = "",
+    last_error: Optional[str] = None,
+    data_dir: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Advance and persist the step-by-step migration journal phase."""
+    clean_phase = (phase or "").strip()
+    if clean_phase not in VALID_MIGRATION_PHASES:
+        raise ValueError(
+            f"Unsupported migration phase '{phase}'. Expected one of: {', '.join(MIGRATION_PHASES)}."
+        )
+
+    backup_path = get_migration_backup_path(data_dir)
+    if not backup_path.is_file():
+        raise FileNotFoundError(f"Migration backup journal not found at {backup_path}.")
+    try:
+        data = json.loads(backup_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Migration backup journal at {backup_path} is unreadable.") from exc
+    if not isinstance(data, dict) or (
+        not isinstance(data.get("previous_owner"), dict)
+        and not isinstance(data.get("service_backup"), dict)
+        and not isinstance(data.get("service_metadata"), dict)
+    ):
+        raise ValueError(f"Migration backup journal at {backup_path} is malformed.")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    history = data.get("phase_history")
+    if not isinstance(history, list):
+        history = []
+    history.append(
+        {
+            "phase": clean_phase,
+            "at": now_iso,
+            "detail": str(detail or "").strip(),
+        }
+    )
+    prev_owner = data.get("previous_owner") if isinstance(data.get("previous_owner"), dict) else None
+    new_owner = data.get("new_owner") if isinstance(data.get("new_owner"), dict) else None
+    service_backup = _normalize_service_backup(
+        data.get("service_backup") or data.get("service_metadata"),
+        fallback_owner=prev_owner,
+    )
+    resolved_last_error: Optional[str]
+    if last_error is not None:
+        resolved_last_error = str(last_error)
+    elif clean_phase == "completed":
+        resolved_last_error = None
+    else:
+        resolved_last_error = data.get("last_error")
+
+    canonical: dict[str, Any] = {
+        "schema_version": MIGRATION_BACKUP_SCHEMA_VERSION,
+        "migration_id": str(data.get("migration_id") or f"mig-{uuid.uuid4().hex[:12]}"),
+        "phase": clean_phase,
+        "profile_mode": str(
+            data.get("profile_mode")
+            or _profile_mode_for_profile(str(data.get("profile") or "prod"))
+        ),
+        "youros_home": str(data.get("youros_home") or data.get("data_dir") or backup_path.parent),
+        "started_at": str(data.get("started_at") or data.get("created_at") or now_iso),
+        "updated_at": now_iso,
+        "previous_owner": prev_owner,
+        "new_owner": new_owner,
+        "service_backup": service_backup,
+        "phase_history": history,
+        "last_error": resolved_last_error,
+    }
+    atomic_write_json(backup_path, canonical, mode=SECRET_FILE_MODE)
+    return canonical
+
+
+def restore_migration_snapshot(
+    *,
+    data_dir: Optional[Path] = None,
+    detail: str = "",
+) -> Optional[dict[str, Any]]:
+    """Restore previous engine ownership and mark the migration journal rolled_back."""
+    resolved_dir = Path(data_dir).expanduser() if data_dir is not None else _get_data_dir()
+    backup_path = get_migration_backup_path(resolved_dir)
     if not backup_path.is_file():
         return None
     try:
         data = json.loads(backup_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("previous_owner"), dict):
+    if not isinstance(data, dict) or (
+        not isinstance(data.get("previous_owner"), dict)
+        and not isinstance(data.get("service_backup"), dict)
+        and not isinstance(data.get("service_metadata"), dict)
+    ):
         return None
 
-    prev = data["previous_owner"]
-    prev_method = prev.get("install_method", "terminal")
-    prev_proto = str(prev.get("protocol", "http")).upper()
-    prev_port = prev.get("port", DEFAULT_ENGINE_PORT)
-    prev_version = prev.get("version", "unknown")
+    prev = data.get("previous_owner") if isinstance(data.get("previous_owner"), dict) else None
+    restored_owner: Optional[dict[str, Any]] = None
+    if prev is not None:
+        restored_owner = EngineOwnerRecord.from_dict(prev).to_dict()
+        atomic_write_json(
+            resolved_dir / OWNER_RECORD_FILENAME,
+            restored_owner,
+            mode=SECRET_FILE_MODE,
+        )
+    updated_journal = advance_migration_phase(
+        "rolled_back",
+        detail=detail
+        or (
+            "Restored previous engine ownership record."
+            if restored_owner is not None
+            else "Marked migration rolled back using saved service backup metadata."
+        ),
+        data_dir=resolved_dir,
+    )
+    service_backup = _normalize_service_backup(
+        updated_journal.get("service_backup") or updated_journal.get("service_metadata"),
+        fallback_owner=prev,
+    )
+    new_owner = (
+        updated_journal.get("new_owner")
+        if isinstance(updated_journal.get("new_owner"), dict)
+        else None
+    )
+    rollback_steps = _build_rollback_steps(prev, new_owner, service_backup)
+    return {
+        "ok": True,
+        "schema_version": updated_journal["schema_version"],
+        "migration_id": updated_journal["migration_id"],
+        "phase": updated_journal["phase"],
+        "profile_mode": updated_journal["profile_mode"],
+        "youros_home": updated_journal["youros_home"],
+        "phase_history": updated_journal["phase_history"],
+        "backup_path": str(backup_path),
+        "owner_path": str(resolved_dir / OWNER_RECORD_FILENAME),
+        "restored_owner": restored_owner,
+        "service_backup": service_backup,
+        "service_metadata": dict(service_backup),
+        "rollback_steps": rollback_steps,
+    }
+
+
+def get_rollback_plan(*, data_dir: Optional[Path] = None) -> Optional[dict[str, Any]]:
+    """Return the saved reversible rollback plan, or None if none exists."""
+    backup_path = get_migration_backup_path(data_dir)
+    if not backup_path.is_file():
+        return None
+    try:
+        data = json.loads(backup_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict) or (
+        not isinstance(data.get("previous_owner"), dict)
+        and not isinstance(data.get("service_backup"), dict)
+        and not isinstance(data.get("service_metadata"), dict)
+    ):
+        return None
+
+    prev = data.get("previous_owner") if isinstance(data.get("previous_owner"), dict) else None
+    new_owner = data.get("new_owner") if isinstance(data.get("new_owner"), dict) else None
+    service_backup = _normalize_service_backup(
+        data.get("service_backup") or data.get("service_metadata"),
+        fallback_owner=prev,
+    )
+    profile_mode = str(
+        data.get("profile_mode")
+        or _profile_mode_for_profile(str(data.get("profile") or "prod"))
+    )
+    youros_home_str = str(data.get("youros_home") or data.get("data_dir") or backup_path.parent)
+    started_at = str(data.get("started_at") or data.get("created_at") or "")
+    updated_at = str(data.get("updated_at") or started_at)
+    rollback_steps = list(data.get("rollback_steps") or _build_rollback_steps(prev, new_owner, service_backup))
+
+    if prev is not None:
+        prev_method = prev.get("install_method", "terminal")
+        prev_proto = str(prev.get("protocol", "http")).upper()
+        prev_port = prev.get("port", DEFAULT_ENGINE_PORT)
+        prev_version = prev.get("version", "unknown")
+        summary = (
+            f"Reversible rollback available to restore the previous {prev_method} engine "
+            f"(version {prev_version}, {prev_proto} on port {prev_port})."
+        )
+    else:
+        summary = (
+            "Reversible rollback available to restore the previous service configuration "
+            f"for profile {profile_mode}."
+        )
 
     return {
         **data,
+        "schema_version": int(data.get("schema_version") or MIGRATION_BACKUP_SCHEMA_VERSION),
+        "migration_id": str(data.get("migration_id") or ""),
+        "phase": data.get("phase", "backup_created"),
+        "profile_mode": profile_mode,
+        "youros_home": youros_home_str,
+        "started_at": started_at,
+        "updated_at": updated_at,
+        "previous_owner": prev,
+        "new_owner": new_owner,
+        "service_backup": service_backup,
+        "service_metadata": dict(service_backup),
+        "phase_history": list(data.get("phase_history") or []),
+        "last_error": data.get("last_error"),
+        "reversible": bool(data.get("reversible", True)),
+        "rollback_steps": rollback_steps,
         "backup_path": str(backup_path),
-        "summary": (
-            f"Reversible rollback available to restore the previous {prev_method} engine "
-            f"(version {prev_version}, {prev_proto} on port {prev_port})."
-        ),
+        "summary": summary,
     }

@@ -404,6 +404,9 @@ async def run_agentfile(name: str, body: Optional[AgentfileRunRequest] = None):
     will appear in the Active tab automatically.
     """
     _validate_agentfile_name(name)
+    from services.engine_lifecycle import assert_not_in_maintenance_mode
+
+    assert_not_in_maintenance_mode()
     body = body or AgentfileRunRequest()
 
     # Find the Agentfile

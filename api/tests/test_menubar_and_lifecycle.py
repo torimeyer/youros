@@ -997,3 +997,651 @@ def test_linux_systemd_not_loaded_exit_codes_and_messages_handled_cleanly(
     )
     assert hard_err["ok"] is False
     assert hard_err["status"] == "error"
+
+
+# ---------------------------------------------------------------------------
+# 6. Atomic maintenance mode, spawn_agent guard, and watchdog intentional stop
+# ---------------------------------------------------------------------------
+
+
+def test_maintenance_mode_enter_leave_idempotency_and_busy_deferral(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from services import engine_lifecycle as el
+
+    monkeypatch.setenv("YOUROS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(el, "_is_pid_alive", lambda pid: pid == os.getpid())
+
+    # Busy with running agents -> atomically releases maintenance mode and returns busy=True.
+    busy_agents = el.enter_maintenance_mode(
+        "op-busy-1",
+        owner_pid=os.getpid(),
+        reason="upgrade",
+        running_agents=2,
+        pending_approvals=0,
+    )
+    assert busy_agents["ok"] is False
+    assert busy_agents["busy"] is True
+    assert busy_agents["active"] is False
+    assert busy_agents["running_agents"] == 2
+    assert el.is_maintenance_mode_active() is False
+    assert not el.get_maintenance_mode_path().exists()
+
+    # Busy with pending approvals -> also defers and releases.
+    busy_approvals = el.enter_maintenance_mode(
+        "op-busy-2",
+        owner_pid=os.getpid(),
+        reason="stop",
+        running_agents=0,
+        pending_approvals=1,
+    )
+    assert busy_approvals["ok"] is False
+    assert busy_approvals["busy"] is True
+    assert el.is_maintenance_mode_active() is False
+
+    # Idle -> enters maintenance mode and persists maintenance_mode.json.
+    entered = el.enter_maintenance_mode(
+        "op-upgrade-1",
+        owner_pid=os.getpid(),
+        reason="safe upgrade",
+        running_agents=0,
+        pending_approvals=0,
+    )
+    assert entered["ok"] is True
+    assert entered["active"] is True
+    assert entered["operation_id"] == "op-upgrade-1"
+    assert entered["already_active"] is False
+    assert el.is_maintenance_mode_active() is True
+    assert el.get_maintenance_mode_path() == tmp_path / "maintenance_mode.json"
+    assert el.get_maintenance_mode_path().is_file()
+
+    # Re-entering with the same operation_id is idempotent.
+    entered_again = el.enter_maintenance_mode(
+        "op-upgrade-1",
+        owner_pid=os.getpid(),
+        reason="safe upgrade",
+        running_agents=0,
+        pending_approvals=0,
+    )
+    assert entered_again["ok"] is True
+    assert entered_again["already_active"] is True
+    assert entered_again["operation_id"] == "op-upgrade-1"
+
+    # A different operation_id sees a busy conflict.
+    conflict = el.enter_maintenance_mode(
+        "op-other-2",
+        owner_pid=os.getpid(),
+        reason="competing stop",
+        running_agents=0,
+        pending_approvals=0,
+    )
+    assert conflict["ok"] is False
+    assert conflict["busy"] is True
+    assert conflict["conflict"] is True
+    assert conflict["existing_operation_id"] == "op-upgrade-1"
+
+    # Leaving with a mismatched, empty, or None operation_id refuses to clear.
+    for bad_op in (None, "", "   ", "op-other-2"):
+        wrong_leave = el.leave_maintenance_mode(bad_op)
+        assert wrong_leave["ok"] is False
+        assert wrong_leave["active"] is True
+        assert wrong_leave["cleared"] is False
+        assert wrong_leave["error"] == "operation_id_mismatch"
+        assert el.is_maintenance_mode_active() is True
+
+    # Leaving with the matching operation_id clears cleanly and is idempotent.
+    left = el.leave_maintenance_mode("op-upgrade-1")
+    assert left["ok"] is True
+    assert left["active"] is False
+    assert left["cleared"] is True
+    assert el.is_maintenance_mode_active() is False
+    assert not el.get_maintenance_mode_path().exists()
+
+    left_again = el.leave_maintenance_mode("op-upgrade-1")
+    assert left_again["ok"] is True
+    assert left_again["active"] is False
+    assert left_again["cleared"] is False
+
+    # Internal test helper clears maintenance mode unconditionally.
+    reentered = el.enter_maintenance_mode(
+        "op-cleanup-helper",
+        owner_pid=os.getpid(),
+        reason="test cleanup",
+        running_agents=0,
+        pending_approvals=0,
+    )
+    assert reentered["ok"] is True
+    el.clear_maintenance_mode_for_tests()
+    assert el.is_maintenance_mode_active() is False
+    assert not el.get_maintenance_mode_path().exists()
+
+
+def test_maintenance_mode_crash_recovery_clears_stale_pid_and_expired_ttl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import json
+    from datetime import timedelta
+
+    from services import engine_lifecycle as el
+
+    monkeypatch.setenv("YOUROS_DATA_DIR", str(tmp_path))
+
+    # 1. Dead owner_pid auto-clears on read.
+    dead_pid = 999_991
+    alive_pids = {os.getpid()}
+    monkeypatch.setattr(el, "_is_pid_alive", lambda pid: pid in alive_pids)
+
+    entered = el.enter_maintenance_mode(
+        "op-crash",
+        owner_pid=os.getpid(),
+        reason="crashed shell",
+        running_agents=0,
+        pending_approvals=0,
+    )
+    assert entered["ok"] is True
+    assert el.is_maintenance_mode_active() is True
+
+    # Simulate owner process dying by rewriting owner_pid to dead_pid and clearing memory cache.
+    maint_path = el.get_maintenance_mode_path()
+    payload = json.loads(maint_path.read_text(encoding="utf-8"))
+    payload["owner_pid"] = dead_pid
+    maint_path.write_text(json.dumps(payload), encoding="utf-8")
+    el._maintenance_state_by_path.clear()
+
+    assert el.is_maintenance_mode_active() is False
+    assert not maint_path.exists()
+    status = el.get_maintenance_mode_status()
+    assert status["active"] is False
+
+    # 2. Expired TTL auto-clears even when owner_pid is still alive.
+    expired_record = {
+        "operation_id": "op-expired",
+        "owner_pid": os.getpid(),
+        "reason": "stale ttl",
+        "entered_at": (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(),
+        "expires_at": (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat(),
+    }
+    maint_path.write_text(json.dumps(expired_record), encoding="utf-8")
+    el._maintenance_state_by_path.clear()
+
+    assert el.is_maintenance_mode_active() is False
+    assert not maint_path.exists()
+
+
+def test_menubar_maintenance_routes_local_and_remote_403(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import routers.menubar as mb
+    from services import engine_lifecycle as el
+    from services import remote_access as ra
+
+    monkeypatch.setenv("YOUROS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(el, "_is_pid_alive", lambda pid: True)
+
+    client = _make_menubar_client()
+
+    with (
+        patch.object(mb, "_count_running_agents", return_value=0),
+        patch.object(mb, "_count_pending_approvals", return_value=0),
+    ):
+        # Local enter, status, leave succeed.
+        enter_resp = client.post(
+            "/api/menubar/maintenance/enter",
+            json={"operation_id": "op-http-1", "owner_pid": os.getpid(), "reason": "stop"},
+        )
+        assert enter_resp.status_code == 200
+        assert enter_resp.json()["ok"] is True
+        assert enter_resp.json()["active"] is True
+
+        status_resp = client.get("/api/menubar/maintenance/status")
+        assert status_resp.status_code == 200
+        assert status_resp.json()["active"] is True
+        assert status_resp.json()["operation_id"] == "op-http-1"
+
+        # Remote callers are blocked with 403 on all three endpoints.
+        token = ra.REMOTE_REQUEST_CTX.set({"is_remote": True})
+        try:
+            assert (
+                client.post(
+                    "/api/menubar/maintenance/enter",
+                    json={"operation_id": "op-remote", "owner_pid": os.getpid()},
+                ).status_code
+                == 403
+            )
+            assert (
+                client.post(
+                    "/api/menubar/maintenance/leave",
+                    json={"operation_id": "op-http-1"},
+                ).status_code
+                == 403
+            )
+            assert client.get("/api/menubar/maintenance/status").status_code == 403
+        finally:
+            ra.REMOTE_REQUEST_CTX.reset(token)
+
+        # Defense in depth: _MAC_ONLY_PATH_PATTERNS matches all maintenance paths.
+        for path in (
+            "/api/menubar/maintenance",
+            "/api/menubar/maintenance/enter",
+            "/api/menubar/maintenance/leave",
+            "/api/menubar/maintenance/status",
+        ):
+            assert any(pat.match(path) for pat in ra._MAC_ONLY_PATH_PATTERNS), (
+                f"Expected _MAC_ONLY_PATH_PATTERNS to block {path}"
+            )
+
+        # Local leave clears cleanly.
+        leave_resp = client.post(
+            "/api/menubar/maintenance/leave",
+            json={"operation_id": "op-http-1"},
+        )
+        assert leave_resp.status_code == 200
+        assert leave_resp.json()["ok"] is True
+        assert leave_resp.json()["active"] is False
+
+
+def test_spawn_agent_blocked_during_maintenance_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import asyncio
+
+    from fastapi import HTTPException
+    from routers.agents import AgentSpawn, spawn_agent
+    from services import engine_lifecycle as el
+
+    monkeypatch.setenv("YOUROS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(el, "_is_pid_alive", lambda pid: True)
+
+    entered = el.enter_maintenance_mode(
+        "op-block-spawn",
+        owner_pid=os.getpid(),
+        reason="upgrade",
+        running_agents=0,
+        pending_approvals=0,
+    )
+    assert entered["ok"] is True
+
+    try:
+        body = AgentSpawn(name="maintenance-test-agent", prompt="hello")
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(spawn_agent(body))
+        assert exc_info.value.status_code == 503
+        assert (
+            exc_info.value.detail
+            == "yourOS is in maintenance mode for a safe stop or upgrade. Try again in a moment."
+        )
+    finally:
+        el.leave_maintenance_mode("op-block-spawn")
+
+
+def test_watchdog_skips_restart_when_intentional_stop_marker_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    scripts_dir = str(Path(__file__).resolve().parents[2] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+
+    import youros_ctl
+
+    profile_dir = tmp_path / "profile-dev"
+    profile_dir.mkdir(parents=True)
+    monkeypatch.setenv("YOUROS_HOME", str(profile_dir))
+    monkeypatch.delenv("YOUROS_DATA_DIR", raising=False)
+
+    marker = profile_dir / "engine_intentional_stop"
+    marker.write_text("stopped intentionally\n", encoding="utf-8")
+
+    started: list[bool] = []
+    killed: list[int] = []
+    probed: list[bool] = []
+
+    wd = youros_ctl.Watchdog(
+        probe=lambda: (probed.append(True), False)[1],
+        backend_pid=lambda: 12345,
+        kill=lambda pid: killed.append(pid),
+        start=lambda: (started.append(True), True)[1],
+        sleep=lambda _s: None,
+        log_path=profile_dir / "logs" / "watchdog.log",
+    )
+
+    assert wd.check_once() == "intentional_stop"
+    assert started == []
+    assert killed == []
+    assert probed == []
+
+    # Removing the profile-scoped marker allows normal watchdog restart behavior.
+    marker.unlink()
+    wd_no_pid = youros_ctl.Watchdog(
+        probe=lambda: False,
+        backend_pid=lambda: None,
+        kill=lambda pid: killed.append(pid),
+        start=lambda: (started.append(True), True)[1],
+        sleep=lambda _s: None,
+        data_dir=profile_dir,
+    )
+    assert wd_no_pid.check_once() == "restarted"
+    assert started == [True]
+
+
+def test_maintenance_mode_atomic_busy_check_dead_pid_and_cross_process_disk_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import json
+
+    import routers.menubar as mb
+    from services import engine_lifecycle as el
+
+    monkeypatch.setenv("YOUROS_DATA_DIR", str(tmp_path))
+    alive_pids = {os.getpid()}
+    monkeypatch.setattr(el, "_is_pid_alive", lambda pid: pid in alive_pids)
+
+    # 1. Dead owner_pid is rejected BEFORE writing maintenance_mode.json.
+    dead_res = el.enter_maintenance_mode(
+        "op-dead-pid",
+        owner_pid=999_888,
+        reason="stale caller",
+        busy_check=lambda: (0, 0),
+    )
+    assert dead_res["ok"] is False
+    assert dead_res["error"] == "owner_pid_not_running"
+    assert dead_res["active"] is False
+    assert not el.get_maintenance_mode_path().exists()
+
+    # 2. Atomic busy_check runs AFTER maintenance_mode.json is written inside the lock.
+    observed_file_inside_callback: list[bool] = []
+    observed_active_inside_callback: list[bool] = []
+
+    def busy_callback() -> tuple[int, int]:
+        observed_file_inside_callback.append(el.get_maintenance_mode_path().is_file())
+        observed_active_inside_callback.append(el.is_maintenance_mode_active())
+        return (1, 0)
+
+    busy_res = el.enter_maintenance_mode(
+        "op-atomic-busy",
+        owner_pid=os.getpid(),
+        reason="safe stop",
+        busy_check=busy_callback,
+    )
+    assert observed_file_inside_callback == [True]
+    assert observed_active_inside_callback == [True]
+    assert busy_res["ok"] is False
+    assert busy_res["busy"] is True
+    assert busy_res["active"] is False
+    assert not el.get_maintenance_mode_path().exists()
+
+    # 3. HTTP route passes busy_check callback into enter_maintenance_mode (not pre-computed).
+    client = _make_menubar_client()
+    route_saw_file_during_count: list[bool] = []
+
+    def _counting_agents_inside_lock() -> int:
+        route_saw_file_during_count.append(el.get_maintenance_mode_path().is_file())
+        return 0
+
+    with (
+        patch.object(mb, "_count_running_agents", side_effect=_counting_agents_inside_lock),
+        patch.object(mb, "_count_pending_approvals", return_value=0),
+    ):
+        resp = client.post(
+            "/api/menubar/maintenance/enter",
+            json={"operation_id": "op-route-atomic", "owner_pid": os.getpid(), "reason": "upgrade"},
+        )
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    assert route_saw_file_during_count == [True]
+
+    # 4. Cross-process disk update is immediately observed without clearing in-memory cache.
+    maint_path = el.get_maintenance_mode_path()
+    on_disk = json.loads(maint_path.read_text(encoding="utf-8"))
+    on_disk["operation_id"] = "op-external-process"
+    on_disk["reason"] = "updated by installer"
+    maint_path.write_text(json.dumps(on_disk), encoding="utf-8")
+
+    status = el.get_maintenance_mode_status()
+    assert status["active"] is True
+    assert status["operation_id"] == "op-external-process"
+    assert status["reason"] == "updated by installer"
+
+    # Cross-process dead PID rewrite auto-clears without touching _maintenance_state_by_path.
+    on_disk["owner_pid"] = 999_888
+    maint_path.write_text(json.dumps(on_disk), encoding="utf-8")
+    assert el.is_maintenance_mode_active() is False
+    assert not maint_path.exists()
+
+
+def test_workflows_reviews_and_handoff_blocked_during_maintenance_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import asyncio
+
+    from fastapi import HTTPException
+    from routers.agent_reviews import (
+        _ReviewOverrideRequest,
+        override_agent_review_endpoint,
+        trigger_agent_review_endpoint,
+    )
+    from routers.workflows import router as workflows_router
+    from services import engine_lifecycle as el
+    from services.ostk_handoff import execute_runtime_handoff
+    from services.review_runner import run_independent_review
+
+    monkeypatch.setenv("YOUROS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(el, "_is_pid_alive", lambda pid: True)
+
+    entered = el.enter_maintenance_mode(
+        "op-block-all-work",
+        owner_pid=os.getpid(),
+        reason="upgrade",
+        busy_check=lambda: (0, 0),
+    )
+    assert entered["ok"] is True
+
+    try:
+        # 1. Workflow start, resume, and approve-stage endpoints return HTTP 503 before mutating state.
+        wf_app = FastAPI()
+        wf_app.include_router(workflows_router, prefix="/api")
+        wf_client = TestClient(wf_app)
+
+        start_resp = wf_client.post("/api/workflows/any-workflow/run")
+        assert start_resp.status_code == 503
+        assert start_resp.json()["detail"] == el.MAINTENANCE_MODE_HTTP_DETAIL
+
+        resume_resp = wf_client.post("/api/workflows/runs/any-run/resume")
+        assert resume_resp.status_code == 503
+        assert resume_resp.json()["detail"] == el.MAINTENANCE_MODE_HTTP_DETAIL
+
+        approve_stage_resp = wf_client.post("/api/workflows/runs/any-run/approve-stage")
+        assert approve_stage_resp.status_code == 503
+        assert approve_stage_resp.json()["detail"] == el.MAINTENANCE_MODE_HTTP_DETAIL
+
+        # 1b. Agentfile run endpoint returns HTTP 503 before spawning subprocesses.
+        from routers.agentfiles import router as agentfiles_router
+
+        af_app = FastAPI()
+        af_app.include_router(agentfiles_router, prefix="/api")
+        af_client = TestClient(af_app)
+        af_resp = af_client.post("/api/agentfiles/demo-agent/run")
+        assert af_resp.status_code == 503
+        assert af_resp.json()["detail"] == el.MAINTENANCE_MODE_HTTP_DETAIL
+
+        # 2. Review trigger and override endpoints raise HTTP 503.
+        with pytest.raises(HTTPException) as rev_exc:
+            asyncio.run(trigger_agent_review_endpoint("demo-agent"))
+        assert rev_exc.value.status_code == 503
+        assert rev_exc.value.detail == el.MAINTENANCE_MODE_HTTP_DETAIL
+
+        with pytest.raises(HTTPException) as ovr_exc:
+            asyncio.run(
+                override_agent_review_endpoint(
+                    "demo-agent", _ReviewOverrideRequest(reason="override test")
+                )
+            )
+        assert ovr_exc.value.status_code == 503
+        assert ovr_exc.value.detail == el.MAINTENANCE_MODE_HTTP_DETAIL
+
+        # 3. Runtime handoff raises HTTP 503 before touching worktrees or spawning subprocesses.
+        with pytest.raises(HTTPException) as handoff_exc:
+            asyncio.run(execute_runtime_handoff(target_runtime="codex", agent_name="demo-agent"))
+        assert handoff_exc.value.status_code == 503
+        assert handoff_exc.value.detail == el.MAINTENANCE_MODE_HTTP_DETAIL
+
+        # 4. Independent review runner raises HTTP 503 before launching reviewer subprocess.
+        with (
+            patch("services.review_runner.build_review_folder", return_value=(tmp_path, "diff", [])),
+            patch(
+                "services.review_runner._resolve_codex_review_auth",
+                return_value=(None, None, None),
+            ),
+            patch(
+                "services.review_runner.build_reviewer_command",
+                return_value=(["echo", "hi"], {}),
+            ),
+            patch("subprocess.run") as mock_subproc,
+        ):
+            with pytest.raises(HTTPException) as runner_exc:
+                run_independent_review(
+                    repo_root=tmp_path,
+                    head_sha="abc123",
+                    merge_base_sha="def456",
+                    reviewer_runtime="codex",
+                    requirements=[{"id": "R1", "text": "Must work"}],
+                    test_runs=[],
+                )
+            assert runner_exc.value.status_code == 503
+            assert runner_exc.value.detail == el.MAINTENANCE_MODE_HTTP_DETAIL
+            mock_subproc.assert_not_called()
+    finally:
+        el.leave_maintenance_mode("op-block-all-work")
+
+
+def test_maintenance_enter_rejects_force_and_fails_closed_on_counter_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import routers.menubar as mb
+    from services import engine_lifecycle as el
+    from services.notifications import notifications_service
+
+    monkeypatch.setenv("YOUROS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(el, "_is_pid_alive", lambda pid: True)
+    client = _make_menubar_client()
+
+    # 1. Sending force=True to POST /api/menubar/maintenance/enter cannot bypass active agents.
+    with (
+        patch.object(mb, "_count_running_agents", return_value=1),
+        patch.object(mb, "_count_pending_approvals", return_value=0),
+    ):
+        resp = client.post(
+            "/api/menubar/maintenance/enter",
+            json={
+                "operation_id": "op-force-attempt",
+                "owner_pid": os.getpid(),
+                "reason": "forced stop",
+                "force": True,
+            },
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is False
+    assert body["busy"] is True
+    assert body["active"] is False
+    assert el.is_maintenance_mode_active() is False
+
+    # 2. Agent counter raising causes maintenance enter and lifecycle-check to fail closed.
+    with patch("routers.agents._load_deleted_agents", side_effect=RuntimeError("agent store down")):
+        with pytest.raises(RuntimeError, match="agent store down"):
+            mb._count_running_agents()
+
+        lc_resp = client.get("/api/menubar/lifecycle-check")
+        assert lc_resp.status_code == 200
+        assert lc_resp.json()["safe"] is False
+        assert lc_resp.json()["requires_confirmation"] is True
+        assert lc_resp.json()["status_unavailable"] is True
+
+        enter_resp = client.post(
+            "/api/menubar/maintenance/enter",
+            json={"operation_id": "op-fail-closed-agents", "owner_pid": os.getpid()},
+        )
+        assert enter_resp.status_code == 200
+        enter_body = enter_resp.json()
+        assert enter_body["ok"] is False
+        assert enter_body["busy"] is True
+        assert enter_body["active"] is False
+        assert enter_body["error"] == "busy_check_failed"
+        assert el.is_maintenance_mode_active() is False
+
+    # 3. Approval counter raising also fails closed.
+    with (
+        patch.object(mb, "_count_running_agents", return_value=0),
+        patch.object(notifications_service, "list_unread", side_effect=OSError("disk error")),
+    ):
+        with pytest.raises(OSError, match="disk error"):
+            mb._count_pending_approvals()
+
+        enter_resp2 = client.post(
+            "/api/menubar/maintenance/enter",
+            json={"operation_id": "op-fail-closed-approvals", "owner_pid": os.getpid()},
+        )
+        assert enter_resp2.status_code == 200
+        enter_body2 = enter_resp2.json()
+        assert enter_body2["ok"] is False
+        assert enter_body2["busy"] is True
+        assert enter_body2["active"] is False
+        assert enter_body2["error"] == "busy_check_failed"
+        assert el.is_maintenance_mode_active() is False
+
+
+def test_run_server_protects_and_aligns_youros_data_dir_with_youros_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import run_server
+
+    assert "YOUROS_DATA_DIR" in run_server._BUNDLE_PROTECTED_ENV_KEYS
+
+    dev_home = tmp_path / "youros-dev"
+    prod_home = tmp_path / "youros-prod"
+    dev_home.mkdir()
+    prod_home.mkdir()
+    (dev_home / ".env").write_text(f"YOUROS_DATA_DIR={prod_home}\n", encoding="utf-8")
+
+    bundle_root = tmp_path / "bundle"
+    bundle_root.mkdir()
+    (bundle_root / "bundle-manifest.json").write_text("{}", encoding="utf-8")
+
+    env_keys = (
+        "YOUROS_BUNDLE_MODE",
+        "YOUROS_APP_INSTALL_DIR",
+        "YOUROS_BIN_DIR",
+        "YOUROS_DIST_DIR",
+        "YOUROS_APP_ASSETS_DIR",
+        "YOUROS_MIGRATIONS_DIR",
+        "YOUROS_PORT",
+        "PORT",
+        "YOUROS_PROTOCOL",
+        "FRONTEND_URL",
+        "MYOS_ENV",
+        "PATH",
+    )
+    saved_env = {k: os.environ.get(k) for k in env_keys}
+    for env_key in env_keys:
+        if env_key != "PATH":
+            os.environ.pop(env_key, None)
+    monkeypatch.setenv("YOUROS_HOME", str(dev_home))
+    monkeypatch.setenv("YOUROS_DATA_DIR", str(prod_home))
+
+    site_packages = str(bundle_root.resolve() / "runtime" / "site-packages")
+    try:
+        # _bootstrap_bundle_root aligns inherited YOUROS_DATA_DIR with YOUROS_HOME.
+        detected = run_server._bootstrap_bundle_root(bundle_root)
+        assert detected == bundle_root.resolve()
+        assert os.environ["YOUROS_DATA_DIR"] == str(dev_home)
+
+        # prepare_environment prevents .env from redirecting YOUROS_DATA_DIR to prod.
+        run_server.prepare_environment(dev_home, port=18765, reload=False)
+        assert os.environ["YOUROS_DATA_DIR"] == str(dev_home)
+    finally:
+        for env_key, prev_val in saved_env.items():
+            if prev_val is None:
+                os.environ.pop(env_key, None)
+            else:
+                os.environ[env_key] = prev_val
+        if site_packages in sys.path:
+            sys.path.remove(site_packages)

@@ -1260,6 +1260,9 @@ def run_independent_review(
     codex_account_email: Optional[str] = None,
 ) -> ReviewRunResult:
     """Run an isolated independent review and compute the outcome on the server."""
+    from services import engine_lifecycle
+
+    engine_lifecycle.assert_not_in_maintenance_mode()
     isolated_home = Path(tempfile.mkdtemp(prefix="youros-review-home-"))
     review_dir: Optional[Path] = None
     norm_runtime = (reviewer_runtime or "").strip().lower()
@@ -1366,6 +1369,10 @@ def run_independent_review(
                 diff_chars=diff_chars,
                 secret_files=[],
             )
+
+        from services import engine_lifecycle
+
+        engine_lifecycle.assert_not_in_maintenance_mode()
 
         try:
             proc = subprocess.run(

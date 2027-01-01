@@ -762,6 +762,44 @@ describe('QuickCaptureModal', () => {
       )
     })
   })
+
+  it('hides the mic button on Windows and Linux desktop shells even when webkitSpeechRecognition exists', () => {
+    class FakeSpeechRecognition {}
+    Object.defineProperty(window, 'webkitSpeechRecognition', {
+      configurable: true,
+      writable: true,
+      value: FakeSpeechRecognition,
+    })
+
+    try {
+      window.yourOSNative = { isDesktopApp: true, platform: 'linux', invoke: vi.fn() }
+      const { unmount } = render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+      expect(screen.queryByTestId('quick-capture-mic-btn')).not.toBeInTheDocument()
+      unmount()
+
+      window.yourOSNative = { isDesktopApp: true, platform: 'windows', invoke: vi.fn() }
+      const { unmount: unmountWin } = render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+      expect(screen.queryByTestId('quick-capture-mic-btn')).not.toBeInTheDocument()
+      unmountWin()
+
+      window.yourOSNative = { isNativeMacApp: true, invoke: vi.fn() }
+      const { unmount: unmountMac } = render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+      expect(screen.getByTestId('quick-capture-mic-btn')).toBeInTheDocument()
+      unmountMac()
+
+      window.yourOSNative = {
+        isDesktopApp: true,
+        platform: 'windows',
+        voiceCaptureVerified: true,
+        invoke: vi.fn(),
+      }
+      render(<QuickCaptureModal open={true} onClose={vi.fn()} />)
+      expect(screen.getByTestId('quick-capture-mic-btn')).toBeInTheDocument()
+    } finally {
+      delete window.yourOSNative
+      clearSpeechGlobals()
+    }
+  })
 })
 
 describe('TopBar Quick Capture trigger and shortcut', () => {

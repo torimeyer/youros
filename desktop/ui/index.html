@@ -343,6 +343,98 @@
       background: #ffffff;
     }
 
+    .readiness-section {
+      display: grid;
+      gap: 10px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .readiness-section h2 {
+      margin: 0;
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .cli-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .cli-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .cli-chip.cli-ready {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-text);
+    }
+
+    .diag-export-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .diag-preview {
+      margin: 0;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.76rem;
+      line-height: 1.45;
+      max-height: 180px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .diag-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .migration-banner {
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--warn-border);
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }
+
+    .migration-banner strong {
+      display: block;
+      margin-bottom: 2px;
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation: none !important;
@@ -413,6 +505,56 @@
             <div id="speech-result" class="probe-result" role="status" aria-live="polite">Not run yet.</div>
           </article>
         </div>
+
+        <section class="readiness-section" aria-labelledby="readiness-heading">
+          <h2 id="readiness-heading">Readiness &amp; Tools</h2>
+
+          <div id="migration-banner" class="migration-banner" role="status" aria-live="polite" hidden>
+            <strong>Terminal engine detected</strong>
+            <span id="migration-banner-text">
+              A terminal yourOS engine is already running. Switching to desktop management is reversible and keeps a backup journal on disk.
+            </span>
+          </div>
+
+          <div class="check-card">
+            <h3>Detected AI CLIs</h3>
+            <div id="cli-readiness-list" class="cli-chips" aria-live="polite">
+              <span class="cli-chip">Claude: Checking...</span>
+              <span class="cli-chip">Codex: Checking...</span>
+              <span class="cli-chip">Gemini: Checking...</span>
+            </div>
+          </div>
+
+          <div class="check-card">
+            <h3>Diagnostic report</h3>
+            <div class="diag-export-row">
+              <label class="checkbox-label" for="diag-include-logs">
+                <input id="diag-include-logs" type="checkbox" />
+                <span>Include scrubbed logs</span>
+              </label>
+              <button id="btn-preview-diag" type="button">Preview Report</button>
+            </div>
+            <pre id="diag-preview-box" class="diag-preview" hidden></pre>
+            <div id="diag-confirm-actions" class="diag-actions" hidden>
+              <button id="btn-save-diag" type="button">Save Local File</button>
+              <button id="btn-copy-diag" type="button">Copy Preview</button>
+            </div>
+            <div id="diag-export-result" class="probe-result" role="status" aria-live="polite">
+              Preview the scrubbed report first. Nothing is saved or copied until you confirm.
+            </div>
+          </div>
+
+          <div class="check-card">
+            <h3>Bundled runtime</h3>
+            <div class="diag-export-row">
+              <span class="checkbox-label">Verifies app files and clears stale locks without touching your workspace data.</span>
+              <button id="btn-repair-runtime" type="button">Repair Runtime</button>
+            </div>
+            <div id="repair-runtime-result" class="probe-result" role="status" aria-live="polite">
+              Ready to verify bundled runtime integrity.
+            </div>
+          </div>
+        </section>
       </div>
     </details>
   </main>
@@ -616,7 +758,199 @@
           ").";
       });
 
+      const cliReadinessList = document.getElementById("cli-readiness-list");
+      const migrationBanner = document.getElementById("migration-banner");
+      const migrationBannerText = document.getElementById("migration-banner-text");
+      const diagIncludeLogs = document.getElementById("diag-include-logs");
+      const btnPreviewDiag = document.getElementById("btn-preview-diag");
+      const diagPreviewBox = document.getElementById("diag-preview-box");
+      const diagConfirmActions = document.getElementById("diag-confirm-actions");
+      const btnSaveDiag = document.getElementById("btn-save-diag");
+      const btnCopyDiag = document.getElementById("btn-copy-diag");
+      const diagExportResult = document.getElementById("diag-export-result");
+      const btnRepairRuntime = document.getElementById("btn-repair-runtime");
+      const repairRuntimeResult = document.getElementById("repair-runtime-result");
+      let lastPreviewText = null;
+      let lastPreviewId = null;
+      let lastPreviewIncludeLogs = false;
+
+      function cliDisplayName(raw) {
+        if (raw === "claude") return "Claude";
+        if (raw === "codex") return "Codex";
+        if (raw === "gemini") return "Gemini";
+        return raw;
+      }
+
+      function renderCliReadiness(entries) {
+        cliReadinessList.textContent = "";
+        entries.forEach(function (entry) {
+          const chip = document.createElement("span");
+          chip.className = "cli-chip" + (entry.installed ? " cli-ready" : "");
+          const label = cliDisplayName(entry.name);
+          chip.textContent = entry.installed
+            ? label + ": Installed"
+            : label + ": Not found";
+          if (entry.version) {
+            chip.title = entry.version;
+          }
+          cliReadinessList.appendChild(chip);
+        });
+      }
+
+      async function loadReadinessTools() {
+        const internals = window.__TAURI_INTERNALS__;
+        if (!internals || typeof internals.invoke !== "function") {
+          renderCliReadiness([
+            { name: "claude", installed: false, version: null },
+            { name: "codex", installed: false, version: null },
+            { name: "gemini", installed: false, version: null }
+          ]);
+          return;
+        }
+
+        try {
+          const cliEntries = await internals.invoke("check_cli_readiness");
+          if (Array.isArray(cliEntries)) {
+            renderCliReadiness(cliEntries);
+          }
+        } catch (_err) {
+          // Leave default placeholder chips if check fails.
+        }
+
+        try {
+          const mig = await internals.invoke("get_migration_status");
+          if (mig && (mig.terminalEngineDetected || mig.hasJournal)) {
+            migrationBanner.hidden = false;
+            if (mig.interruptedRecoveryRequired || mig.interrupted_recovery_required) {
+              migrationBannerText.textContent =
+                "An earlier terminal-to-desktop migration was interrupted at phase '" +
+                String(mig.phase || "unknown") +
+                "'. Your backup journal is preserved locally until recovery is completed.";
+            } else if (mig.hasJournal && mig.phase) {
+              migrationBannerText.textContent =
+                "Terminal migration status: " +
+                String(mig.phase) +
+                ". Backup journal is saved locally so you can switch back at any time.";
+            } else {
+              migrationBannerText.textContent =
+                "A terminal yourOS engine is currently running on this profile. Switching to desktop management is reversible and keeps a backup journal on disk.";
+            }
+          } else {
+            migrationBanner.hidden = true;
+          }
+        } catch (_err) {
+          migrationBanner.hidden = true;
+        }
+      }
+
+      diagIncludeLogs.addEventListener("change", function () {
+        lastPreviewText = null;
+        lastPreviewId = null;
+        diagPreviewBox.hidden = true;
+        diagPreviewBox.textContent = "";
+        diagConfirmActions.hidden = true;
+        diagExportResult.textContent =
+          "Options changed. Click Preview Report to inspect the updated scrubbed summary before saving or copying.";
+      });
+
+      btnPreviewDiag.addEventListener("click", async function () {
+        const internals = window.__TAURI_INTERNALS__;
+        const includeLogs = Boolean(diagIncludeLogs && diagIncludeLogs.checked);
+        if (!internals || typeof internals.invoke !== "function") {
+          diagExportResult.textContent = "Diagnostic preview is available inside the desktop app.";
+          return;
+        }
+
+        btnPreviewDiag.disabled = true;
+        diagExportResult.textContent = "Building local scrubbed preview...";
+        try {
+          const result = await internals.invoke("preview_diagnostic_report", {
+            includeLogs: includeLogs
+          });
+          lastPreviewText = result && result.previewText ? String(result.previewText) : "";
+          lastPreviewId = result && result.previewId ? String(result.previewId) : null;
+          lastPreviewIncludeLogs = includeLogs;
+          diagPreviewBox.textContent = lastPreviewText;
+          diagPreviewBox.hidden = false;
+          diagConfirmActions.hidden = false;
+          diagExportResult.textContent =
+            "Preview ready. Review the scrubbed text above, then choose Save Local File or Copy Preview.";
+        } catch (err) {
+          lastPreviewText = null;
+          lastPreviewId = null;
+          diagPreviewBox.hidden = true;
+          diagConfirmActions.hidden = true;
+          diagExportResult.textContent = "Could not build preview: " + String(err);
+        } finally {
+          btnPreviewDiag.disabled = false;
+        }
+      });
+
+      btnSaveDiag.addEventListener("click", async function () {
+        const internals = window.__TAURI_INTERNALS__;
+        if (!internals || typeof internals.invoke !== "function" || !lastPreviewText) {
+          return;
+        }
+
+        btnSaveDiag.disabled = true;
+        diagExportResult.textContent = "Saving local diagnostic report...";
+        try {
+          const result = await internals.invoke("export_diagnostic_report", {
+            previewId: lastPreviewId,
+            includeLogs: lastPreviewIncludeLogs
+          });
+          diagExportResult.textContent =
+            "Saved locally to " +
+            String(result.path || "diagnostics folder") +
+            ". Nothing was uploaded.";
+        } catch (err) {
+          diagExportResult.textContent = "Could not save report: " + String(err);
+        } finally {
+          btnSaveDiag.disabled = false;
+        }
+      });
+
+      btnCopyDiag.addEventListener("click", async function () {
+        if (!lastPreviewText) {
+          return;
+        }
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          try {
+            await navigator.clipboard.writeText(lastPreviewText);
+            diagExportResult.textContent = "Scrubbed preview copied to clipboard.";
+          } catch (err) {
+            diagExportResult.textContent = "Could not copy preview: " + String(err);
+          }
+        } else {
+          diagExportResult.textContent = "Clipboard copy is unavailable in this view.";
+        }
+      });
+
+      btnRepairRuntime.addEventListener("click", async function () {
+        const internals = window.__TAURI_INTERNALS__;
+        if (!internals || typeof internals.invoke !== "function") {
+          repairRuntimeResult.textContent = "Runtime repair is available inside the desktop app.";
+          return;
+        }
+
+        btnRepairRuntime.disabled = true;
+        repairRuntimeResult.textContent = "Checking bundled runtime integrity...";
+        try {
+          const result = await internals.invoke("repair_bundled_runtime");
+          repairRuntimeResult.textContent =
+            (result && result.message) || "Bundled runtime check completed.";
+          if (result && result.ok) {
+            probeEngine();
+          }
+        } catch (err) {
+          repairRuntimeResult.textContent = "Runtime check failed: " + String(err);
+        } finally {
+          btnRepairRuntime.disabled = false;
+        }
+      });
+
       probeEngine();
+      loadReadinessTools();
     })();
   </script>
 </body>

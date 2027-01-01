@@ -5731,4 +5731,41 @@ describe('ChatPanel', () => {
     })
   })
 
+  describe('Desktop shell voice capture gating', () => {
+    it('hides the mic button on Windows and Linux desktop shells even when webkitSpeechRecognition exists', () => {
+      const win = window as unknown as Record<string, unknown>
+      const prevSpeech = win.webkitSpeechRecognition
+      const prevBridge = window.yourOSNative
+      win.webkitSpeechRecognition = vi.fn()
+
+      try {
+        window.yourOSNative = { isDesktopApp: true, platform: 'windows', invoke: vi.fn() }
+        const { unmount: unmountWin } = render(<ChatPanel />)
+        expect(screen.queryByRole('button', { name: 'Voice input' })).toBeNull()
+        unmountWin()
+
+        window.yourOSNative = { isDesktopApp: true, platform: 'linux', invoke: vi.fn() }
+        const { unmount: unmountLinux } = render(<ChatPanel />)
+        expect(screen.queryByRole('button', { name: 'Voice input' })).toBeNull()
+        unmountLinux()
+
+        // Sanity check: normal browser with webkitSpeechRecognition still renders the mic button.
+        delete window.yourOSNative
+        render(<ChatPanel />)
+        expect(screen.getByRole('button', { name: 'Voice input' })).toBeTruthy()
+      } finally {
+        if (prevSpeech === undefined) {
+          delete win.webkitSpeechRecognition
+        } else {
+          win.webkitSpeechRecognition = prevSpeech
+        }
+        if (prevBridge === undefined) {
+          delete window.yourOSNative
+        } else {
+          window.yourOSNative = prevBridge
+        }
+      }
+    })
+  })
+
 })

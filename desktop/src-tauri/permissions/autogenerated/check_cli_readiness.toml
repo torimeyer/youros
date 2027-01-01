@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-check-cli-readiness"
+description = "Enables the check_cli_readiness command without any pre-configured scope."
+commands.allow = ["check_cli_readiness"]
+
+[[permission]]
+identifier = "deny-check-cli-readiness"
+description = "Denies the check_cli_readiness command without any pre-configured scope."
+commands.deny = ["check_cli_readiness"]

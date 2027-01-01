@@ -19,6 +19,7 @@ export interface YourOSNativeBridge {
   isNativeMacApp?: boolean
   isDesktopApp?: boolean
   platform?: string
+  voiceCaptureVerified?: boolean
   invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>
 }
 
@@ -74,6 +75,24 @@ export function getDesktopPlatform(): DesktopPlatform | null {
   if (raw === 'windows' || raw === 'win32') return 'windows'
   if (raw === 'linux') return 'linux'
   return 'unknown'
+}
+
+export function isVoiceCaptureSupported(): boolean {
+  if (typeof window === 'undefined') return false
+  const bridge = window.yourOSNative
+  if (
+    bridge &&
+    typeof bridge === 'object' &&
+    bridge.isDesktopApp === true &&
+    bridge.isNativeMacApp !== true
+  ) {
+    const raw = typeof bridge.platform === 'string' ? bridge.platform.trim().toLowerCase() : ''
+    if (raw === 'macos' || raw === 'darwin') {
+      return true
+    }
+    return bridge.voiceCaptureVerified === true
+  }
+  return true
 }
 
 const ASCII_CONTROL_RE = /[\u0000-\u001f\u007f]/
