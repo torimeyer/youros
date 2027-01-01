@@ -6148,6 +6148,142 @@ def _build_plan_step_providers(steps: list[dict[str, Any]]) -> list[dict[str, An
     ]
 
 
+def _resolve_active_plan_run(
+    existing_plan_wf: Optional[dict[str, Any]],
+    *,
+    run_id: Optional[str],
+    start_again: bool,
+) -> Optional[dict[str, Any]]:
+    """Return the active (non-terminal) workflow run for a plan when continuing an in-progress run."""
+    if existing_plan_wf is None:
+        return None
+    if run_id:
+        found = (existing_plan_wf.get("plan_runs") or {}).get(run_id)
+        if (
+            found is None
+            and isinstance(existing_plan_wf.get("active_run"), dict)
+            and existing_plan_wf["active_run"].get("run_id") == run_id
+        ):
+            found = existing_plan_wf["active_run"]
+        return found if isinstance(found, dict) else None
+    if start_again:
+        return None
+    cand = existing_plan_wf.get("active_run")
+    if not isinstance(cand, dict):
+        return None
+    if cand.get("stop_requested") or cand.get("completed_at"):
+        return None
+    if cand.get("status") in (
+        workflows_service.WF_DONE,
+        workflows_service.WF_STOPPED,
+        workflows_service.WF_FAILED,
+    ):
+        return None
+    return cand
+
+
+def _select_actionable_plan_stage(
+    steps: list[dict[str, Any]],
+    active_run: Optional[dict[str, Any]],
+    explicit_stage_id: Optional[str],
+) -> tuple[int, Optional[str], Optional[dict[str, Any]], bool]:
+    """Select the actionable stage index, optional approval action, waiting step, and running flag."""
+    idx_by_id = {s["id"]: idx for idx, s in enumerate(steps) if s.get("id")}
+    run_steps = list(active_run.get("steps") or []) if isinstance(active_run, dict) else []
+    run_by_id = {s["id"]: s for s in run_steps if isinstance(s, dict) and s.get("id")}
+
+    cleaned_sid = (explicit_stage_id or "").strip()
+    if cleaned_sid:
+        chosen_idx = idx_by_id.get(cleaned_sid, 0)
+        run_step = run_by_id.get(cleaned_sid)
+        if (
+            run_step is not None
+            and run_step.get("requires_human_approval")
+            and run_step.get("status") == workflows_service.STEP_WAITING_FOR_APPROVAL
+            and run_step.get("finished") is True
+        ):
+            if run_step.get("approval_kind") == "final_result":
+                return chosen_idx, "approve_final", run_step, False
+            return chosen_idx, "approve_stage", run_step, False
+        if (
+            isinstance(active_run, dict)
+            and active_run.get("pending_final_approval")
+            and run_step is not None
+            and run_step.get("approval_kind") == "final_result"
+        ):
+            return chosen_idx, "approve_final", run_step, False
+        return chosen_idx, None, None, False
+
+    if isinstance(active_run, dict) and run_steps:
+        # 1. Stage finished and waiting for non-final human approval (such as Plan in Feature development).
+        waiting_non_final = next(
+            (
+                rs
+                for rs in run_steps
+                if rs.get("requires_human_approval")
+                and rs.get("status") == workflows_service.STEP_WAITING_FOR_APPROVAL
+                and rs.get("finished") is True
+                and rs.get("approval_kind") != "final_result"
+            ),
+            None,
+        )
+        if waiting_non_final is not None and waiting_non_final["id"] in idx_by_id:
+            return idx_by_id[waiting_non_final["id"]], "approve_stage", waiting_non_final, False
+
+        # 2. Next pending stage whose dependencies are all done and verified/approved.
+        approved_ids = set(active_run.get("approved_stage_ids") or [])
+        for idx, step in enumerate(steps):
+            sid = step.get("id")
+            rs = run_by_id.get(sid) if sid else None
+            if rs is None:
+                continue
+            if (
+                rs.get("status") == workflows_service.STEP_PENDING
+                and sid not in approved_ids
+                and not workflows_service._is_step_truly_done(rs)
+                and all(
+                    workflows_service._is_step_truly_done(run_by_id[dep])
+                    for dep in (rs.get("depends_on") or [])
+                    if dep in run_by_id
+                )
+            ):
+                return idx, None, None, False
+
+        # 3. Run waiting on Mac-only final approval.
+        waiting_final = next(
+            (
+                rs
+                for rs in run_steps
+                if rs.get("requires_human_approval")
+                and rs.get("status") == workflows_service.STEP_WAITING_FOR_APPROVAL
+                and rs.get("approval_kind") == "final_result"
+            ),
+            None,
+        )
+        if waiting_final is not None or active_run.get("pending_final_approval"):
+            final_idx = (
+                idx_by_id.get(waiting_final["id"], len(steps) - 1)
+                if waiting_final is not None
+                else len(steps) - 1
+            )
+            return final_idx, "approve_final", waiting_final, False
+
+        # 4. Stage currently executing.
+        running_step = next(
+            (
+                rs
+                for rs in run_steps
+                if rs.get("status")
+                in (workflows_service.STEP_RUNNING, workflows_service.STEP_WAITING_FOR_REVIEW)
+            ),
+            None,
+        )
+        if running_step is not None:
+            return idx_by_id.get(running_step["id"], 0), None, None, True
+
+    return 0, None, None, False
+
+
 def _build_workflow_stage_preview_response(
     *,
     workflow_id: str,
@@ -6158,20 +6294,19 @@ def _build_workflow_stage_preview_response(
     allowed_files: list[str],
     stage_id: Optional[str],
     limits_cfg: dict[str, Any],
+    active_run: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Build the read-only stage preview + pre-run limits summary without mutating disk."""
     steps = list(wf_def.get("steps") or [])
     if not steps:
         raise HTTPException(status_code=422, detail="Selected workflow has no stages.")
 
-    chosen_idx = 0
-    if stage_id:
-        for idx, step in enumerate(steps):
-            if step.get("id") == stage_id:
-                chosen_idx = idx
-                break
+    chosen_idx, approval_action, _waiting_step, already_running = _select_actionable_plan_stage(
+        steps, active_run, stage_id
+    )
     stage = steps[chosen_idx]
-    stage_files = list(stage.get("files") or []) or list(allowed_files)
+    stage_name = stage.get("name") or stage["id"]
+    stage_files = list(stage.get("files") or []) or (list(allowed_files) if stage.get("edits_files") else [])
     approvals: list[str] = []
     if stage.get("requires_human_approval"):
         approvals.append(str(stage.get("approval_kind") or "Human approval"))
@@ -6196,7 +6331,16 @@ def _build_workflow_stage_preview_response(
     except run_limits.RunLimitsError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    return {
+    if already_running:
+        msg = f"Stage '{stage_name}' is already running. Watch the Agents tab."
+    elif approval_action == "approve_stage":
+        msg = f"Stage '{stage_name}' finished and is waiting for your approval."
+    elif approval_action == "approve_final":
+        msg = "Final result approval requires your Mac on the Agents tab."
+    else:
+        msg = f"Ready to run stage '{stage_name}'."
+
+    payload: dict[str, Any] = {
         "preview": True,
         "workflow_id": workflow_id,
         "plan_workflow_id": plan_wf_id,
@@ -6204,7 +6348,7 @@ def _build_workflow_stage_preview_response(
         "spec_revision": spec_rev,
         "stage": {
             "id": stage["id"],
-            "name": stage.get("name") or stage["id"],
+            "name": stage_name,
             "index": chosen_idx + 1,
             "total": len(steps),
             "provider": str(stage.get("provider") or "claude"),
@@ -6214,8 +6358,19 @@ def _build_workflow_stage_preview_response(
             "estimated_cost": stage.get("budget"),
         },
         "limits_summary": limits_summary,
-        "message": f"Ready to run stage '{stage.get('name') or stage['id']}'.",
+        "message": msg,
     }
+    if isinstance(active_run, dict) and active_run.get("run_id"):
+        payload["run_id"] = active_run["run_id"]
+    if already_running:
+        payload["already_building"] = True
+    if approval_action == "approve_stage":
+        payload["approval_action"] = "approve_stage"
+        payload["waiting_for_approval"] = True
+    elif approval_action == "approve_final":
+        payload["approval_action"] = "approve_final"
+        payload["pending_final_approval"] = True
+    return payload
 
 
 _PLAN_CONTEXT_MARKER = "\n\nPlan context:\n"
@@ -6469,6 +6624,12 @@ async def _dispatch_plan_workflow_build(
         )
         preview_wf_def = {**wf_def, "steps": preview_steps}
 
+    active_run = _resolve_active_plan_run(
+        existing_plan_wf,
+        run_id=run_id,
+        start_again=start_again,
+    )
+
     preview_payload = _build_workflow_stage_preview_response(
         workflow_id=workflow_id,
         plan_wf_id=plan_wf_id,
@@ -6478,12 +6639,113 @@ async def _dispatch_plan_workflow_build(
         allowed_files=allowed_files,
         stage_id=stage_id,
         limits_cfg=limits_cfg,
+        active_run=active_run,
     )
     if preview:
         return preview_payload
 
     wf_steps = list(preview_wf_def.get("steps") or [])
     step_ids = {s["id"] for s in wf_steps}
+    explicit_stage = (stage_id or "").strip()
+    if explicit_stage and explicit_stage not in step_ids:
+        raise HTTPException(
+            status_code=422,
+            detail="Choose a valid workflow stage to run.",
+        )
+
+    effective_stage_id = explicit_stage or str((preview_payload.get("stage") or {}).get("id") or "").strip()
+    _sel_idx, approval_action, waiting_step, _already_running = _select_actionable_plan_stage(
+        wf_steps, active_run, explicit_stage or None
+    )
+
+    # Never approve final_result via /specs/.../build; final approval stays Mac-only via /approve-final.
+    if approval_action == "approve_final":
+        raise HTTPException(
+            status_code=403,
+            detail="Final result approval requires your Mac via /approve-final.",
+        )
+
+    # When the targeted or active stage finished and is waiting for non-final human approval
+    # (such as Plan in Feature development), approve it cleanly here instead of returning 409 or 422.
+    if approval_action == "approve_stage" and active_run is not None and waiting_step is not None:
+        persisted_wf = _materialize_plan_workflow(
+            plan_wf_id=plan_wf_id,
+            wf_def=wf_def,
+            spec_path=spec_path,
+            spec_id=spec_id,
+            spec_title=spec_title,
+            spec_repo_path=spec_repo_path,
+            allowed_files=allowed_files,
+        )
+        files_by_step = {
+            s["id"]: list(s.get("files") or allowed_files)
+            for s in (persisted_wf.get("steps") or wf_steps)
+            if s.get("edits_files") and (s.get("files") or allowed_files)
+        }
+        workflows_service.sync_pending_run_steps_from_workflow(
+            plan_wf_id,
+            active_run["run_id"],
+            files_by_step=files_by_step or None,
+            spec_title=spec_title,
+            spec_revision=str(spec_rev),
+        )
+        try:
+            approved_run = workflows_service.approve_workflow_run_stage(
+                active_run["run_id"],
+                stage_id=waiting_step["id"],
+                approved_by=agreed_by,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except (workflows_service.WorkflowBusyError, run_limits.RunStateError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (workflows_service.WorkflowPlanError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        stage_label = waiting_step.get("name") or waiting_step["id"]
+        if (
+            approved_run.get("execution_mode") == "until_done"
+            and approved_run.get("status") == workflows_service.WF_PAUSED
+        ):
+            try:
+                resumed_view = workflows_service.resume_workflow_run(
+                    approved_run["run_id"],
+                    resumed_by=agreed_by,
+                )
+            except run_limits.RunStateError:
+                resumed_view = None
+            if resumed_view is not None and resumed_view.get("status") == workflows_service.WF_RUNNING:
+                from routers.workflows import _schedule_plan_run_continuation
+
+                _schedule_plan_run_continuation(approved_run["run_id"])
+                approved_run = workflows_service.get_workflow_run(approved_run["run_id"]) or approved_run
+            next_steps = [
+                s for s in (approved_run.get("steps") or []) if s.get("status") == workflows_service.STEP_PENDING
+            ]
+            return {
+                "agents": [str(s.get("agent_name") or s.get("id") or "stage") for s in next_steps],
+                "run_id": approved_run["run_id"],
+                "workflow_id": plan_wf_id,
+                "execution_mode": "until_done",
+                "stage_approved": waiting_step["id"],
+                "next_ready_stage_ids": [s["id"] for s in next_steps],
+                "run": approved_run,
+                "message": f"Approved stage '{stage_label}' and resumed the workflow.",
+                "has_unchecked_acs": True,
+            }
+
+        return {
+            "agents": [],
+            "run_id": approved_run["run_id"],
+            "workflow_id": plan_wf_id,
+            "execution_mode": approved_run.get("execution_mode", run_mode),
+            "stage_approved": waiting_step["id"],
+            "next_ready_stage_ids": list(approved_run.get("next_ready_stage_ids") or []),
+            "run": approved_run,
+            "message": f"Approved stage '{stage_label}'. Ready for the next stage.",
+            "has_unchecked_acs": True,
+        }
+
     if run_mode == "until_done":
         expected_digest = preview_payload["limits_summary"]["summary_digest"]
         provided_digest = str(agreed_summary_digest or "").strip()
@@ -6506,8 +6768,7 @@ async def _dispatch_plan_workflow_build(
                 },
             )
     else:
-        chosen_stage = (stage_id or "").strip()
-        if not chosen_stage or chosen_stage not in step_ids:
+        if not effective_stage_id or effective_stage_id not in step_ids:
             raise HTTPException(
                 status_code=422,
                 detail="Choose a valid workflow stage to run.",
@@ -6556,11 +6817,21 @@ async def _dispatch_plan_workflow_build(
                 for s in (persisted_wf.get("steps") or wf_steps)
                 if s.get("edits_files") and (s.get("files") or allowed_files)
             }
+            effective_run_id = run_id
+            if (
+                effective_run_id is None
+                and not start_again
+                and run_mode == "one_stage_at_a_time"
+                and isinstance(active_run, dict)
+                and active_run.get("status") == workflows_service.WF_WAITING_FOR_STAGE_APPROVAL
+            ):
+                effective_run_id = active_run.get("run_id")
+
             _wf_snap, run_snap, wf_start = workflows_service.prepare_plan_workflow_run(
                 plan_wf_id,
-                run_id=run_id,
+                run_id=effective_run_id,
                 execution_mode=run_mode,
-                approved_stage_id=stage_id if run_mode == "one_stage_at_a_time" else None,
+                approved_stage_id=effective_stage_id if run_mode == "one_stage_at_a_time" else None,
                 spec_id=spec_id,
                 spec_title=spec_title,
                 spec_revision=str(spec_rev),
@@ -6615,8 +6886,8 @@ async def _dispatch_plan_workflow_build(
         bg_task.add_done_callback(_spec_background_tasks.discard)
 
         active_steps = (
-            [s for s in run_snap.get("steps", []) if s.get("id") == stage_id]
-            if run_mode == "one_stage_at_a_time" and stage_id
+            [s for s in run_snap.get("steps", []) if s.get("id") == effective_stage_id]
+            if run_mode == "one_stage_at_a_time" and effective_stage_id
             else list(run_snap.get("steps", []))
         )
         agent_names = [

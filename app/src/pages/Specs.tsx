@@ -1066,11 +1066,17 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
   const [expandedWorkflowPaths, setExpandedWorkflowPaths] = useState<Record<string, boolean>>({});
   const [changingWorkflowPath, setChangingWorkflowPath] = useState<string | null>(null);
   const [editingWorkflowPath, setEditingWorkflowPath] = useState<string | null>(null);
+  type PlanStagePreview = BuildStagePreview & {
+    run_id?: string;
+    approval_action?: "approve_stage" | "approve_final";
+    waiting_for_approval?: boolean;
+    pending_final_approval?: boolean;
+  };
   const [stagePreviewModal, setStagePreviewModal] = useState<{
     specPath: string;
     specTitle: string;
     workflow: PlanWorkflowTemplate;
-    preview: BuildStagePreview;
+    preview: PlanStagePreview;
   } | null>(null);
   const [limitsSummaryModal, setLimitsSummaryModal] = useState<{
     specPath: string;
@@ -1867,6 +1873,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
       runMode?: "one_stage_at_a_time" | "until_done";
       agreedLimitsDigest?: string;
       limits?: Record<string, unknown>;
+      isStageApproval?: boolean;
     } = {}
   ) => {
     if (isReadOnlyPhone) return;
@@ -1974,6 +1981,18 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
         setTimeout(() => {
           fetchLinkedTasks(path);
         }, 500);
+      } else if (
+        extra.isStageApproval ||
+        /^Approved stage\b/i.test(result.message || "")
+      ) {
+        setLinkedTasks((prev) => {
+          const next = { ...prev };
+          delete next[path];
+          return next;
+        });
+        showMessage(result.message || "Stage approved. Ready for the next stage.");
+        bumpAgents();
+        bumpTasks();
       } else {
         setLinkedTasks((prev) => {
           const next = { ...prev };
@@ -4360,7 +4379,20 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
       />
 
       {/* Next Stage Preview Modal for One Stage at a Time workflows (2D) */}
-      {stagePreviewModal && (
+      {stagePreviewModal && (() => {
+        const previewData = stagePreviewModal.preview;
+        const stageName = previewData.stage?.name || "Stage 1";
+        const stageIndex = previewData.stage?.index;
+        const stageTotal = previewData.stage?.total;
+        const isFinalApproval =
+          previewData.approval_action === "approve_final" ||
+          Boolean(previewData.pending_final_approval);
+        const isStageApproval =
+          !isFinalApproval &&
+          (previewData.approval_action === "approve_stage" ||
+            Boolean(previewData.waiting_for_approval));
+
+        return (
         <div
           role="dialog"
           aria-modal="true"
@@ -4376,10 +4408,15 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Next stage: {stagePreviewModal.preview.stage?.name || "Stage 1"}
+                  {isFinalApproval
+                    ? "Final approval required"
+                    : isStageApproval
+                      ? `Approve stage: ${stageName}`
+                      : `Next stage: ${stageName}`}
                 </h2>
                 <p className="text-slate-500 dark:text-slate-400 mt-0.5">
                   {stagePreviewModal.workflow.name} · One stage at a time
+                  {stageIndex && stageTotal ? ` · Stage ${stageIndex} of ${stageTotal}` : ""}
                 </p>
               </div>
               <button
@@ -4392,33 +4429,46 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
               </button>
             </div>
 
-            {Array.isArray(stagePreviewModal.preview.stale_items) &&
-              stagePreviewModal.preview.stale_items.length > 0 && (
+            {isFinalApproval && (
+              <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
+                Final result approval requires your Mac on the Agents tab.
+              </div>
+            )}
+
+            {isStageApproval && (
+              <div className="rounded-lg border border-blue-400/40 bg-blue-500/10 px-3 py-2 text-blue-900 dark:text-blue-200">
+                {previewData.message ||
+                  `Stage '${stageName}' finished and is waiting for your approval before the next stage can start.`}
+              </div>
+            )}
+
+            {Array.isArray(previewData.stale_items) &&
+              previewData.stale_items.length > 0 && (
                 <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
                   The plan changed since the last stage. Check again:{" "}
-                  {stagePreviewModal.preview.stale_items.join(", ")}
+                  {previewData.stale_items.join(", ")}
                 </div>
               )}
 
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2 text-slate-700 dark:text-slate-300">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium">AI</span>
-                <span>{formatProviderDisplayName(stagePreviewModal.preview.stage?.provider)}</span>
+                <span>{formatProviderDisplayName(previewData.stage?.provider)}</span>
               </div>
               <div>
                 <span className="font-medium">Files this stage may touch:</span>{" "}
                 <span className="font-mono">
-                  {stagePreviewModal.preview.stage?.files &&
-                  stagePreviewModal.preview.stage.files.length > 0
-                    ? stagePreviewModal.preview.stage.files.join(", ")
+                  {previewData.stage?.files &&
+                  previewData.stage.files.length > 0
+                    ? previewData.stage.files.join(", ")
                     : "Read-only stage (no code edits)"}
                 </span>
               </div>
               <div>
                 <span className="font-medium">Approvals:</span>{" "}
-                {stagePreviewModal.preview.stage?.approvals &&
-                stagePreviewModal.preview.stage.approvals.length > 0
-                  ? stagePreviewModal.preview.stage.approvals.join(", ")
+                {previewData.stage?.approvals &&
+                previewData.stage.approvals.length > 0
+                  ? previewData.stage.approvals.join(", ")
                   : "Stops after this stage and waits for your yes before the next stage."}
               </div>
               <div
@@ -4427,10 +4477,10 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
               >
                 <span className="font-medium">Estimated cost</span>
                 <span>
-                  {stagePreviewModal.preview.stage?.estimated_cost !== null &&
-                  stagePreviewModal.preview.stage?.estimated_cost !== undefined &&
-                  String(stagePreviewModal.preview.stage.estimated_cost).trim() !== ""
-                    ? String(stagePreviewModal.preview.stage.estimated_cost)
+                  {previewData.stage?.estimated_cost !== null &&
+                  previewData.stage?.estimated_cost !== undefined &&
+                  String(previewData.stage.estimated_cost).trim() !== ""
+                    ? String(previewData.stage.estimated_cost)
                     : "Cost unknown"}
                 </span>
               </div>
@@ -4444,26 +4494,30 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                data-testid="confirm-start-stage-button"
-                onClick={() => {
-                  const targetPath = stagePreviewModal.specPath;
-                  const stageId = stagePreviewModal.preview.stage?.id;
-                  setStagePreviewModal(null);
-                  void executeBuild(targetPath, {
-                    stageId,
-                    runMode: "one_stage_at_a_time",
-                  });
-                }}
-                className="min-h-[44px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors"
-              >
-                Start this stage
-              </button>
+              {!isFinalApproval && (
+                <button
+                  type="button"
+                  data-testid="confirm-start-stage-button"
+                  onClick={() => {
+                    const targetPath = stagePreviewModal.specPath;
+                    const stageId = previewData.stage?.id;
+                    setStagePreviewModal(null);
+                    void executeBuild(targetPath, {
+                      stageId,
+                      runMode: "one_stage_at_a_time",
+                      isStageApproval,
+                    });
+                  }}
+                  className="min-h-[44px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors"
+                >
+                  {isStageApproval ? `Approve ${stageName}` : "Start this stage"}
+                </button>
+              )}
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Before You Start Limits Summary Modal for Run Until Done (3B) */}
       {limitsSummaryModal &&

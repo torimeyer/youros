@@ -462,3 +462,16 @@ class TestRemoveBulletPrecision:
         assert "sidebar open" in result.lower()
         assert "sidebar open" not in tmp_memory_path.read_text(encoding="utf-8").lower()
 
+    def test_noisy_partial_overlap_does_not_delete_long_memory(self, tmp_memory_path):
+        store.append_bullet("Preferences", "Always keep the settings page in dark mode")
+        assert store.remove_bullet("the settings page layout bug") is None
+        remaining = tmp_memory_path.read_text(encoding="utf-8")
+        assert "Always keep the settings page in dark mode" in remaining
+
+    def test_plural_memory_meta_words_ignored_in_explicit_forget(self, tmp_memory_path):
+        store.append_bullet("Preferences", "Always keep the settings page in dark mode")
+        result = store.remove_bullet("my preferences about dark mode")
+        assert isinstance(result, str)
+        assert "dark mode" in result.lower()
+        assert "dark mode" not in tmp_memory_path.read_text(encoding="utf-8").lower()
+

@@ -342,16 +342,27 @@ async def test_another_device_can_stop_a_reply_that_is_still_waiting(chat):
     await mac.inbox.put(_ask())
     await asyncio.wait_for(turn.started.wait(), 2)
     await phone.inbox.put(_ask(reply_id="a2", text="and this?"))
-    await asyncio.sleep(0.02)
+    deadline = asyncio.get_running_loop().time() + 2.0
+    while not any(
+        item.get("assistant_message_id") == "a2"
+        for _ws, q in router._not_started
+        for item in q
+    ):
+        if asyncio.get_running_loop().time() >= deadline:
+            break
+        await asyncio.sleep(0.01)
     await tablet.inbox.put({"type": "cancel", "tab_id": "tab-1", "assistant_message_id": "a2"})
-    await asyncio.sleep(0.03)
+    deadline = asyncio.get_running_loop().time() + 2.0
+    while not any(msg.get("type") == "done" for msg in tablet.sent):
+        if asyncio.get_running_loop().time() >= deadline:
+            break
+        await asyncio.sleep(0.01)
     assert router._running_turns["tab-1"].message_id == "a1"
     turn.release.set()
-    await asyncio.sleep(0.05)
-    assert turn.calls == 1 and tablet.sent[-1]["type"] == "done"
     for s in (mac, phone, tablet):
         await s.inbox.put(None)
     await asyncio.wait_for(asyncio.gather(*tasks), 2)
+    assert turn.calls == 1 and tablet.sent[-1]["type"] == "done"
 
 
 @pytest.mark.asyncio

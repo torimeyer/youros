@@ -343,6 +343,32 @@ class TestFalsePositiveGuards:
             "Remember " + "xoxb-" + "1234567890-abcdef123456",
             "Remember " + "eyJ" + "hbGciOiJIUzI1NiJ9." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0.sig1234567890",
             "Remember " + "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA",
+            # R2 SHOULD 1: expanded secret, token, password, PIN, and credential phrasings
+            "Remember my AWS secret is " + "wJalrXUtn" + "FEMI/K7MDENG/bPxRfiCY",
+            "Remember my token is " + "tok_live_" + "9876543210abcdef",
+            "Remember the passwords are " + "alpha-123" + " and " + "beta-456",
+            "Remember my pin number is 4829",
+            "Keep in mind my AWS secret is " + "demo-aws-" + "secret-999",
+            "From now on my token is " + "demo-tok-" + "abc123",
+            "Remember my secrets are stored in 1Password",
+            "Remember my tokens are rotated every Monday",
+            "Remember my passcodes are 1234 and 5678",
+            "Remember my pin code is 4829",
+            "Remember my pin is 4829",
+            "Remember the pins are 1234 and 5678",
+            "Remember my credentials are admin and hunter2",
+            "Remember my credential is prod-service-user",
+            "Remember my API keys are " + "key_" + "111111 and " + "key_" + "222222",
+            "Remember my access key is " + "AKIA" + "IOSFODNN7EXAMPLE",
+            "Remember my private keys are in my backup drive",
+            "Remember my recovery code is 1111-2222-3333",
+            "Remember my seed phrase is apple banana cherry dog",
+            "Remember my CVV is 904",
+            "Remember my credit card number is 4111 2222 3333 4444",
+            "Remember my social security numbers are in the safe",
+            "Remember my OpenAI key is demo-key-123456",
+            "Remember my 2FA code is 884210",
+            "Remember postgres://admin:hunter2@db.example.com/prod",
         ],
     )
     def test_false_positives_are_rejected(self, message):
@@ -359,6 +385,10 @@ class TestFalsePositiveGuards:
             "From: Dave <dave@example.com>\nSubject: Hello\n\nHi Tori,\nCall me Dave.\nBest,\nDave",
             "Remember my API key is " + "sk-" + "ant-api03-1234567890abcdef123456",
             "Remember my password is hunter2",
+            "Remember my AWS secret is " + "wJalrXUtn" + "FEMI/K7MDENG/bPxRfiCY",
+            "Remember my token is " + "tok_live_" + "9876543210abcdef",
+            "Remember the passwords are " + "alpha-123" + " and " + "beta-456",
+            "Remember my pin number is 4829",
         ]
         for msg in samples:
             fired = await trigger.handle(msg, ws)

@@ -512,6 +512,7 @@ async def test_journey_3_cross_runtime_handoff_preserves_worktree(
         "branch_name": lease.branch_name,
         "base_sha": lease.base_sha,
         "isolation": "worktree",
+        "locks": ["src/handoff_step.py"],
         "spawned_at": now_iso,
     }
 

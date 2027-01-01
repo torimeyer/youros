@@ -17,11 +17,11 @@ Natural automatic capture (anywhere in a message, with strict false-positive gua
     my name is / call me / I go by / I live in / I'm based in / my timezone is / I work as|at|for X
 
 Forget grammar:
-    forget X                (excludes "forget when...", "forget to <verb>...")
+    forget X                (dedicated short message only; excludes "forget when...", "forget to <verb>...")
     stop remembering X
     don't remember X
-    remove / delete X from memory
-    never mind [about] X
+    remove / delete X from your/my/saved/chat memory
+    never mind [about] X    (dedicated short message only)
 
 Public surface (backwards-compatible):
     match_trigger(text)        -> Optional[str]
@@ -99,15 +99,22 @@ _CONVERSATIONAL_PREFIX: re.Pattern[str] = re.compile(
 _MAX_DEDICATED_FORGET_LEN = 120
 _MAX_DEDICATED_FORGET_WORDS = 15
 
+# Explicit personal/saved/chat qualifier required before "memory" so coding
+# instructions like "delete new users from memory after the test" (RAM/cache)
+# never delete saved user memories.
+_QUALIFIED_MEMORY_PHRASE = (
+    r"(?:(?:my|your)\s+(?:saved\s+|chat\s+)?|(?:the\s+)?(?:saved|chat)\s+)memor(?:y|ies)\b"
+)
+
 _FORGET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # Explicit memory-framed forget: "forget that I ...", "forget my preference ...", "forget X from memory"
+    # Explicit memory-framed forget: "forget that I ...", "forget my preference/rule/memory/fact ...",
+    # or "forget X from your/my/saved/chat memory".
     (
         re.compile(
             r"^forget\s*[,:]?\s*("
             r"(?:that\s+(?:i|we|my|our)\b.+)"
-            r"|(?:(?:about\s+)?(?:my|our|the)\s+(?:preference|preferences|memory|memories|rule|rules|fact|facts|setting|settings|default|defaults|note|notes|habit|habits)\b.+)"
-            r"|(?:(?:about\s+)?what\s+(?:i|we)\s+said\b.+)"
-            r"|(?:.+?\s+from\s+(?:my\s+|your\s+)?memory\b.*)"
+            r"|(?:(?:about\s+)?(?:(?:my|our)\s+(?:preference|preferences|memory|memories|rule|rules|fact|facts)|(?:your|saved|chat)\s+(?:memory|memories))\b.+)"
+            r"|(?:.+?\s+from\s+" + _QUALIFIED_MEMORY_PHRASE + r".*)"
             r")",
             re.IGNORECASE | re.DOTALL,
         ),
@@ -118,9 +125,15 @@ _FORGET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # "stop remembering X"
     (re.compile(r"^stop\s+remembering\s*[,:]?\s*(.+)", re.IGNORECASE | re.DOTALL), "stop_remembering"),
     # "don't remember X" / "do not remember X"
-    (re.compile(r"^(?:don'?t|do\s+not)\s+remember\s*[,:]?\s*(.+)", re.IGNORECASE | re.DOTALL), "dont_remember"),
-    # "remove X from memory" / "delete X from memory"
-    (re.compile(r"^(?:remove|delete|drop|clear)\s+(.+?)\s+from\s+(?:my\s+|your\s+)?memory\b.*", re.IGNORECASE | re.DOTALL), "remove_from_memory"),
+    (re.compile(r"^(?:don'?t|do\s+not)\s+remember\s*[,:]?\s*(?!when\b)(?!to\s+\w)(.+)", re.IGNORECASE | re.DOTALL), "dont_remember"),
+    # "remove X from your/my/saved/chat memory" / "delete X from your/my/saved/chat memory"
+    (
+        re.compile(
+            r"^(?:remove|delete|drop|clear)\s+(.+?)\s+from\s+" + _QUALIFIED_MEMORY_PHRASE + r".*",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        "remove_from_memory",
+    ),
     # "never mind X" / "never mind about X" (dedicated short message only)
     (re.compile(r"^never\s+mind\s+(?:about\s+)?(.+)", re.IGNORECASE | re.DOTALL), "never_mind"),
 ]
@@ -140,7 +153,23 @@ _DEDICATED_ONLY_FORGET_KINDS: frozenset[str] = frozenset({
 })
 
 _TRAILING_FROM_MEMORY_RE: re.Pattern[str] = re.compile(
-    r"\s+from\s+(?:my\s+|your\s+)?memory\b.*$",
+    r"\s+from\s+" + _QUALIFIED_MEMORY_PHRASE + r".*$",
+    re.IGNORECASE,
+)
+
+_MEMORY_META_WORD_RE: re.Pattern[str] = re.compile(
+    r"\b(?:preference|preferences|memory|memories|rule|rules|fact|facts)\b",
+    re.IGNORECASE,
+)
+
+_NON_MEMORY_UI_OR_CODE_TARGET_RE: re.Pattern[str] = re.compile(
+    r"^(?:the|a|an|this|that)\s+(?:[\w-]+\s+){0,2}"
+    r"(?:banner|modal|dialog|popup|popover|tooltip|toast|alert|notification|badge|spinner|loader|skeleton|overlay|drawer|sidebar|navbar|header|footer|menu|dropdown|button|card|panel|tab|page|screen|view|form|input|field|checkbox|toggle|switch|slider|icon|avatar|image|thumbnail|widget|toolbar|statusbar|breadcrumbs?|pagination|table|row|column|border|shadow|placeholder|counter|indicator|settings?|defaults?|notes?|bug|bugs|issue|issues|error|errors|crash|test|tests|pr|commit|branch|diff|file|endpoint|route|query|cache|layout|styling)\b",
+    re.IGNORECASE,
+)
+
+_FORGET_TASK_PIVOT_RE: re.Pattern[str] = re.compile(
+    r"\binstead\b|,\s*(?:fix|let'?s|work|focus|check|update|use)\b",
     re.IGNORECASE,
 )
 
@@ -264,27 +293,40 @@ _CHAT_STYLE_SCOPE_RE: re.Pattern[str] = re.compile(
     re.IGNORECASE,
 )
 
-# Secret / credential guard: NEVER store secrets, tokens, passwords, or private keys in MEMORY.md.
+# Secret / credential guard: NEVER store secrets, tokens, passwords, PINs, or private keys in MEMORY.md.
 _SECRET_KEYWORD_RE: re.Pattern[str] = re.compile(
     r"(?:"
-    r"\bapi[\s_-]?key\b"
-    r"|\bsecret[\s_-]?key\b"
-    r"|\bclient[\s_-]?secret\b"
-    r"|\baccess[\s_-]?token\b"
-    r"|\bauth[\s_-]?token\b"
-    r"|\brefresh[\s_-]?token\b"
-    r"|\bapi[\s_-]?token\b"
-    r"|\bsession[\s_-]?token\b"
-    r"|\bsecret[\s_-]?token\b"
-    r"|\bpassword\b"
-    r"|\bpasscode\b"
-    r"|\bpassphrase\b"
-    r"|\bprivate[\s_-]?key\b"
-    r"|\bssh[\s_-]?key\b"
+    r"\bapi[\s_-]?keys?\b"
+    r"|\baccess[\s_-]?keys?\b"
+    r"|\bprivate[\s_-]?keys?\b"
+    r"|\bssh[\s_-]?keys?\b"
+    r"|\bsigning[\s_-]?keys?\b"
+    r"|\bencryption[\s_-]?keys?\b"
+    r"|\bmaster[\s_-]?keys?\b"
+    r"|\blicense[\s_-]?keys?\b"
+    r"|\bauth[\s_-]?keys?\b"
+    r"|\b(?:aws|gcp|azure|openai|anthropic|claude|gemini|stripe|github|gitlab|slack|twilio|sendgrid|supabase|firebase|vercel|cloudflare|datadog|sentry|npm|pypi|docker|heroku|netlify|digitalocean|prod|production|staging|root|admin|db|database|webhook|oauth|jwt|gpg|pgp|tls|ssl)[\s_-]+keys?\b"
+    r"|\bsecrets?\b"
+    r"|\btokens?\b"
+    r"|\bpasswords?\b"
+    r"|\bpasswd\b"
+    r"|\bpasscodes?\b"
+    r"|\bpassphrases?\b"
+    r"|\bcredentials?\b"
+    r"|\brecovery[\s_-]?(?:codes?|keys?|phrases?)\b"
+    r"|\bbackup[\s_-]?codes?\b"
+    r"|\bseed[\s_-]?phrases?\b"
+    r"|\bmnemonic[\s_-]?phrases?\b"
+    r"|\b(?:totp|2fa|mfa)[\s_-]?(?:codes?|secrets?|keys?|tokens?)?\b"
+    r"|\bpin\s*(?:numbers?|codes?|#)\b"
+    r"|\bpins?\s*(?:is|are|was|were|:|=|\d)"
+    r"|\b(?:my|our|the|atm|card|debit|credit|bank|phone|unlock|login|security|door|gate|safe|vault|voicemail|sim)\s+(?:[\w-]+\s+){0,2}pins?\b"
     r"|\bbearer\s+\S"
-    r"|\b(?:ssn|social\s+security(?:\s+number)?)\b"
-    r"|\bcredit\s+card(?:\s+number)?\b"
-    r"|\bpin\s+(?:is|code)\b"
+    r"|\bbasic\s+[A-Za-z0-9+/=]{12,}"
+    r"|\b(?:ssn|ssns|social\s+security(?:\s+numbers?)?)\b"
+    r"|\b(?:credit|debit)\s+cards?(?:\s+numbers?)?\b"
+    r"|\b(?:cvv2?|cvc|security\s+codes?)\b"
+    r"|\b(?:bank\s+)?(?:routing|account)\s+numbers?\b"
     r")",
     re.IGNORECASE,
 )
@@ -292,16 +334,21 @@ _SECRET_KEYWORD_RE: re.Pattern[str] = re.compile(
 _SECRET_TOKEN_SHAPE_RE: re.Pattern[str] = re.compile(
     r"(?:"
     r"\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{8,}"
-    r"|\bpk_(?:live|test)_[A-Za-z0-9]{8,}"
+    r"|\b[pr]k_(?:live|test)_[A-Za-z0-9]{8,}"
+    r"|\bwhsec_[A-Za-z0-9]{12,}"
     r"|\bAIza[0-9A-Za-z_-]{16,}"
-    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
     r"|\bgh[pousr]_[A-Za-z0-9]{16,}"
     r"|\bgithub_pat_[A-Za-z0-9_]{16,}"
+    r"|\bglpat-[A-Za-z0-9_-]{16,}"
+    r"|\bnpm_[A-Za-z0-9]{16,}"
     r"|\bxox[baprs]-[A-Za-z0-9-]{10,}"
     r"|\bAQ\.Ab[0-9A-Za-z_-]{20,}"
     r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     r"|-----BEGIN\s+[A-Z0-9 ]*PRIVATE\s+KEY-----"
+    r"|\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|mssql)://[^\s:@]+:[^\s@]+@"
     r"|\b\d{3}-\d{2}-\d{4}\b"
+    r"|\b(?:\d{4}[-\s]?){3}\d{4}\b"
     r")"
 )
 
@@ -692,11 +739,22 @@ def _match_single_segment(segment: str, *, is_standalone: bool = False) -> Optio
 
 
 def _clean_forget_capture(raw_capture: str, kind: str) -> str:
-    """Clean captured forget target, stripping trailing 'from memory' clauses."""
+    """Clean captured forget target, stripping trailing 'from ... memory' clauses."""
     text = raw_capture
     if kind == "forget_explicit":
         text = _TRAILING_FROM_MEMORY_RE.sub("", text)
     return _clean_extracted_bullet(text)
+
+
+def _is_non_memory_dedicated_forget(raw_text: str, extracted: str) -> bool:
+    """Return True when a bare 'forget X' / 'never mind X' looks like a UI or code task pivot."""
+    if _EPHEMERAL_RE.search(raw_text) or _CODE_OR_LOG_RE.search(raw_text):
+        return True
+    if _FORGET_TASK_PIVOT_RE.search(raw_text):
+        return True
+    if _NON_MEMORY_UI_OR_CODE_TARGET_RE.match(extracted) and not _MEMORY_META_WORD_RE.search(extracted):
+        return True
+    return False
 
 
 def match_forget_trigger(text: str) -> Optional[str]:
@@ -704,10 +762,10 @@ def match_forget_trigger(text: str) -> Optional[str]:
 
     Returns None when the message is not a forget trigger.
     Bare "forget X" and "never mind X" only match short, single-sentence
-    dedicated messages. Multi-sentence mid-message scanning is restricted
-    strictly to explicit memory-targeted phrasing ("stop remembering ...",
-    "don't remember ...", "remove/delete ... from memory", or "forget that I
-    / my preference ...").
+    dedicated messages that are not UI/code task pivots. Multi-sentence
+    mid-message scanning is restricted strictly to explicit personal memory
+    commands ("stop remembering ...", "don't remember ...", "remove/delete ...
+    from your/my/saved/chat memory", or "forget that I / my preference ...").
     """
     if not text or not text.strip():
         return None
@@ -736,8 +794,11 @@ def match_forget_trigger(text: str) -> Optional[str]:
         m = pattern.match(normalized)
         if m:
             extracted = _clean_forget_capture(m.group(1), kind)
-            if extracted:
-                return extracted
+            if not extracted:
+                continue
+            if kind in _DEDICATED_ONLY_FORGET_KINDS and _is_non_memory_dedicated_forget(stripped, extracted):
+                continue
+            return extracted
 
     # 2. Scan individual sentences ONLY for explicit memory-targeted forget phrases.
     for segment in segments:

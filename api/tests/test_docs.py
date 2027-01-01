@@ -944,6 +944,33 @@ async def test_spec_verify_not_found(client):
     assert resp.status_code == 404
 
 
+def _stub_spec_file(filename: str, content: str):
+    """Patch Path.exists and Path.read_text only for one spec filename."""
+    from contextlib import contextmanager
+    from pathlib import Path as _Path
+
+    @contextmanager
+    def _cm():
+        real_exists = _Path.exists
+        real_read_text = _Path.read_text
+
+        def _fake_exists(self: _Path, *args, **kwargs):
+            if self.name == filename:
+                return True
+            return real_exists(self, *args, **kwargs)
+
+        def _fake_read_text(self: _Path, *args, **kwargs):
+            if self.name == filename:
+                return content
+            return real_read_text(self, *args, **kwargs)
+
+        with patch("pathlib.Path.exists", new=_fake_exists), \
+             patch("pathlib.Path.read_text", new=_fake_read_text):
+            yield
+
+    return _cm()
+
+
 @pytest.mark.asyncio
 async def test_spec_build_spawns_agent_per_open_task(client):
     """Each open task on the spec produces one spawn_agent call."""
@@ -956,8 +983,7 @@ async def test_spec_build_spawns_agent_per_open_task(client):
     }
     with patch("routers.specs.ostk") as mock_ostk, \
          patch("routers.agents.spawn_agent", new_callable=AsyncMock) as mock_spawn, \
-         patch("routers.specs.Path.exists", return_value=True), \
-         patch("routers.specs.Path.read_text", return_value="# Plan\n\n- [ ] item\n"):
+         _stub_spec_file("plan.md", "# Plan\n\n- [ ] item\n"):
         mock_ostk.spec_build = AsyncMock(return_value=mock_result)
         resp = await client.post("/api/specs/docs/spec/plan.md/build")
 
@@ -968,13 +994,12 @@ async def test_spec_build_spawns_agent_per_open_task(client):
         body = call.args[0]
         assert body.template == "builder"
         assert body.source == "spec-build"
-        # The finish instruction must be appended to the prompt. The
-        # spec router now DELETEs the per-build task row instead of
-        # closing it, so the Tasks page does not pile up spec-build
-        # residue after the demo. Either shape (DELETE or close) is
-        # an acceptable "tell the backend you finished" verb.
-        assert "/api/tasks/" in body.prompt
-        assert ("/close" in body.prompt) or ("DELETE" in body.prompt)
+        # The finish instruction must be appended to the prompt, telling the
+        # agent to run tests and let yourOS close the task automatically
+        # rather than calling DELETE/close on /api/tasks/ itself.
+        assert "## When done" in body.prompt
+        assert "Do not remove" in body.prompt
+        assert "closes it automatically" in body.prompt or "close the task after merge" in body.prompt
         # The friendly task label must include the task title so the
         # Agents page shows what each builder is working on instead of
         # the opaque spec-plan-<id> name.
@@ -995,8 +1020,7 @@ async def test_spec_build_returns_agent_names(client):
     }
     with patch("routers.specs.ostk") as mock_ostk, \
          patch("routers.agents.spawn_agent", new_callable=AsyncMock), \
-         patch("routers.specs.Path.exists", return_value=True), \
-         patch("routers.specs.Path.read_text", return_value="# Plan\n\n- [ ] item\n"):
+         _stub_spec_file("plan.md", "# Plan\n\n- [ ] item\n"):
         mock_ostk.spec_build = AsyncMock(return_value=mock_result)
         resp = await client.post("/api/specs/docs/spec/plan.md/build")
 
@@ -1018,8 +1042,7 @@ async def test_spec_build_is_idempotent_when_no_open_tasks(client):
     """
     with patch("routers.specs.ostk") as mock_ostk, \
          patch("routers.agents.spawn_agent", new_callable=AsyncMock) as mock_spawn, \
-         patch("routers.specs.Path.exists", return_value=True), \
-         patch("routers.specs.Path.read_text", return_value="# Plan\n\n- [ ] item\n"):
+         _stub_spec_file("done.md", "# Plan\n\n- [ ] item\n"):
         mock_ostk.spec_build = AsyncMock(return_value={"agents": []})
         # Wave 2: build now tries a decompose when there are no tasks.
         mock_ostk.doc_decompose = AsyncMock(return_value={"result": "ok", "task_ids": []})
@@ -1365,8 +1388,7 @@ async def test_spec_tasks_includes_assigned_agent_after_build(client):
     with (
         patch("routers.specs.ostk") as mock_ostk,
         patch("routers.agents.spawn_agent", new_callable=AsyncMock),
-        patch("routers.specs.Path.exists", return_value=True),
-        patch("routers.specs.Path.read_text", return_value="# Plan\n\n- [ ] item\n"),
+        _stub_spec_file("plan.md", "# Plan\n\n- [ ] item\n"),
     ):
         mock_ostk.spec_build = AsyncMock(return_value=build_result)
         mock_ostk.spec_tasks = AsyncMock(return_value=tasks_result)

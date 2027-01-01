@@ -469,7 +469,8 @@ _QUERY_STOPWORDS: frozenset[str] = frozenset({
     "the", "and", "for", "that", "this", "with", "from", "about",
     "into", "your", "our", "use", "using", "prefer", "like", "hate",
     "dislike", "always", "never", "remember", "remembering", "forget",
-    "preference", "memory", "rule", "fact", "please", "just", "really",
+    "preference", "preferences", "memory", "memories", "rule", "rules",
+    "fact", "facts", "saved", "please", "just", "really",
     "also", "have", "been", "was", "were", "are", "said", "what",
     "anymore", "old", "dont", "not",
 })
@@ -646,10 +647,14 @@ def _match_bullets_for_removal(query: str, bullets: list[str]) -> list[str]:
     if all_kw_matches:
         return all_kw_matches
 
-    # Partial overlap requires at least 2 meaningful shared tokens and >= 50% of query tokens.
+    # Partial overlap requires at least 2 meaningful shared tokens,
+    # >= 60% of query tokens, and >= 50% of bullet tokens so noisy
+    # multi-word phrases never delete loosely related memories.
     return [
-        b for b, _raw, _b_set, shared in scored
-        if len(shared) >= 2 and (len(shared) / len(q_set)) >= 0.5
+        b for b, _raw, b_set, shared in scored
+        if len(shared) >= 2
+        and (len(shared) / len(q_set)) >= 0.6
+        and (len(shared) / len(b_set)) >= 0.5
     ]
 
 

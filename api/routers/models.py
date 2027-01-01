@@ -203,6 +203,11 @@ async def get_chat_model_options():
         "chatgpt_plan": connections["codex"],
     }
 
+    from services.settings_store import settings_store
+
+    auto_paid_fallback_allowed = settings_store.get("allow_paid_fallback", False) is True
+    claude_plan_seen = bool(settings_store.get("claude_plan_seen", False))
+
     return {
         "claude": {
             "models": tagged_claude_models,
@@ -211,6 +216,8 @@ async def get_chat_model_options():
                 {**dict(p), "connected": claude_pathway_connected[p["id"]]}
                 for p in CLAUDE_PATHWAYS
             ],
+            "auto_paid_fallback_allowed": auto_paid_fallback_allowed,
+            "claude_plan_seen": claude_plan_seen,
         },
         "gemini": {
             "models": tagged_gemini_models,

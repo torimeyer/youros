@@ -32,6 +32,8 @@ export interface ProviderModelOptions {
   default: string
   models: ChatModelOption[]
   pathways?: PathwayOption[]
+  auto_paid_fallback_allowed?: boolean
+  claude_plan_seen?: boolean
 }
 
 export type ChatOptionsCatalog = Record<PickerProvider, ProviderModelOptions>
@@ -330,7 +332,20 @@ function parseProviderBlock(
     }
   }
 
-  return { default: defaultId, models: parsed, pathways }
+  const autoPaidFallbackAllowed =
+    typeof obj.auto_paid_fallback_allowed === 'boolean'
+      ? obj.auto_paid_fallback_allowed
+      : undefined
+  const claudePlanSeen =
+    typeof obj.claude_plan_seen === 'boolean' ? obj.claude_plan_seen : undefined
+
+  return {
+    default: defaultId,
+    models: parsed,
+    pathways,
+    auto_paid_fallback_allowed: autoPaidFallbackAllowed,
+    claude_plan_seen: claudePlanSeen,
+  }
 }
 
 function parseChatOptionsResponse(data: unknown): ChatOptionsCatalog {
@@ -709,13 +724,30 @@ function isPathwayConnected(
   return found.connected
 }
 
+function isClaudeAutoLockedToSignedOutPlan(
+  provider: PickerProvider,
+  pathways: PathwayOption[] | undefined,
+  options?: Pick<ProviderModelOptions, 'auto_paid_fallback_allowed' | 'claude_plan_seen'>,
+): boolean {
+  return (
+    provider === 'claude' &&
+    !isPathwayConnected(pathways, 'claude_plan') &&
+    options?.claude_plan_seen === true &&
+    options?.auto_paid_fallback_allowed !== true
+  )
+}
+
 function resolveEffectiveAccount(
   provider: PickerProvider,
   pathway: string,
   pathways: PathwayOption[] | undefined,
+  options?: Pick<ProviderModelOptions, 'auto_paid_fallback_allowed' | 'claude_plan_seen'>,
 ): string {
   if (provider === 'codex') return 'chatgpt_plan'
   if (pathway !== 'auto') return pathway
+  if (isClaudeAutoLockedToSignedOutPlan(provider, pathways, options)) {
+    return 'claude_plan'
+  }
   const order = provider === 'claude' ? CLAUDE_AUTO_ORDER : GEMINI_AUTO_ORDER
   const firstConnected = order.find((acct) => isPathwayConnected(pathways, acct))
   return firstConnected ?? order[0]
@@ -755,6 +787,7 @@ function findMatchingModelInAccount(
 function getAutoExplanation(
   provider: PickerProvider,
   pathways: PathwayOption[] | undefined,
+  options?: Pick<ProviderModelOptions, 'auto_paid_fallback_allowed' | 'claude_plan_seen'>,
 ): string | null {
   if (provider === 'claude') {
     const claudePlanOk = isPathwayConnected(pathways, 'claude_plan')
@@ -762,6 +795,9 @@ function getAutoExplanation(
     const googlePlanOk = isPathwayConnected(pathways, 'google_plan')
     if (claudePlanOk) {
       return 'Uses your Claude plan. Asks before switching if it runs out.'
+    }
+    if (isClaudeAutoLockedToSignedOutPlan(provider, pathways, options)) {
+      return 'Claude plan is signed out. Sign in again, or pick Google plan or API key.'
     }
     if (apiKeyOk) {
       return 'Uses your Anthropic API key because your Claude plan is not connected.'
@@ -944,7 +980,12 @@ export function ChatModelPicker({
         : 'chatgpt_plan'
 
   const effectiveAccount = pickerProvider
-    ? resolveEffectiveAccount(pickerProvider, activePathway, providerOptions?.pathways)
+    ? resolveEffectiveAccount(
+        pickerProvider,
+        activePathway,
+        providerOptions?.pathways,
+        providerOptions ?? undefined,
+      )
     : ''
 
   const visibleModels = useMemo(() => {
@@ -1008,9 +1049,17 @@ export function ChatModelPicker({
           )
         : false
 
+  const isClaudePlanSignedOutAuto =
+    activePathway === 'auto' &&
+    isClaudeAutoLockedToSignedOutPlan(
+      pickerProvider,
+      providerOptions.pathways,
+      providerOptions,
+    )
+
   const accountNote =
     activePathway === 'auto'
-      ? getAutoExplanation(pickerProvider, providerOptions.pathways)
+      ? getAutoExplanation(pickerProvider, providerOptions.pathways, providerOptions)
       : pickerProvider === 'claude' && claudePathway === 'google_plan'
         ? 'Runs through Antigravity and uses your Google plan, not your Claude plan.'
         : null
@@ -1050,6 +1099,7 @@ export function ChatModelPicker({
       pickerProvider,
       newPathway,
       providerOptions.pathways,
+      providerOptions,
     )
     const nextModels = filterModelsForAccount(providerOptions.models, nextAccount)
     if (nextModels.some((m) => m.id === effectiveModelId)) return
@@ -1213,7 +1263,11 @@ export function ChatModelPicker({
         {accountNote && (
           <p
             data-testid="chat-account-explanation"
-            className="mt-1.5 px-1.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400"
+            className={`mt-1.5 px-1.5 text-[11px] leading-snug ${
+              isClaudePlanSignedOutAuto
+                ? 'text-amber-700 dark:text-amber-300'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
           >
             {accountNote}
           </p>

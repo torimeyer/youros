@@ -99,7 +99,15 @@ class TestMatchForgetTrigger:
             == "my timezone"
         )
         assert (
-            match_forget_trigger("Fix the header. Also, remove em-dashes from memory.")
+            match_forget_trigger("Fix the header. Also, remove em-dashes from your memory.")
+            == "em-dashes"
+        )
+        assert (
+            match_forget_trigger("Fix the header. Also, remove em-dashes from saved memory.")
+            == "em-dashes"
+        )
+        assert (
+            match_forget_trigger("Fix the header. Also, remove em-dashes from chat memory.")
             == "em-dashes"
         )
         assert (
@@ -116,6 +124,54 @@ class TestMatchForgetTrigger:
         )
         assert explicit_pref is not None
         assert "em-dashes" in explicit_pref
+        explicit_rule = match_forget_trigger(
+            "Also, forget my rule about dark mode. Now check the layout."
+        )
+        assert explicit_rule is not None
+        assert "dark mode" in explicit_rule
+
+    def test_mid_message_everyday_nouns_and_ram_memory_are_excluded(self):
+        """Ordinary messages mentioning settings/defaults/notes or RAM memory must not fire."""
+        assert (
+            match_forget_trigger(
+                "The layout is off. Forget the settings page. Fix the header instead."
+            )
+            is None
+        )
+        assert (
+            match_forget_trigger(
+                "The layout is off. Forget the default theme. Fix the header instead."
+            )
+            is None
+        )
+        assert (
+            match_forget_trigger(
+                "The layout is off. Forget the notes view. Fix the header instead."
+            )
+            is None
+        )
+        assert (
+            match_forget_trigger(
+                "Fix the logout bug. Delete new users from memory after the test."
+            )
+            is None
+        )
+        assert (
+            match_forget_trigger("Delete new users from memory after the test.")
+            is None
+        )
+        assert (
+            match_forget_trigger("Remove expired sessions from memory.")
+            is None
+        )
+        assert (
+            match_forget_trigger("Forget the settings page.")
+            is None
+        )
+        assert (
+            match_forget_trigger("Forget the settings page for now.")
+            is None
+        )
 
 
 class TestRemoveBullet:
@@ -245,6 +301,44 @@ class TestHandleForget:
         ws.send_json.assert_not_called()
         content = tmp_memory_path.read_text(encoding="utf-8")
         assert "Always keep the sidebar open on my Mac" in content
+
+    @pytest.mark.asyncio
+    async def test_ordinary_forget_settings_page_preserves_saved_memory(
+        self, tmp_memory_path
+    ):
+        """R2 BLOCKER 3a: 'Forget the settings page.' in a layout message must not delete memory."""
+        self._seed(
+            tmp_memory_path,
+            "# Preferences\n- Always keep the settings page in dark mode\n",
+        )
+        ws = AsyncMock()
+        result = await trigger_handle(
+            "The layout is off. Forget the settings page. Fix the header instead.",
+            ws,
+        )
+        assert result is False
+        ws.send_json.assert_not_called()
+        content = tmp_memory_path.read_text(encoding="utf-8")
+        assert "Always keep the settings page in dark mode" in content
+
+    @pytest.mark.asyncio
+    async def test_coding_delete_from_memory_preserves_saved_memory(
+        self, tmp_memory_path
+    ):
+        """R2 BLOCKER 3b: coding 'Delete ... from memory' (RAM) must not delete saved memory."""
+        self._seed(
+            tmp_memory_path,
+            "# Preferences\n- Show dates for new users in US format\n",
+        )
+        ws = AsyncMock()
+        result = await trigger_handle(
+            "Fix the logout bug. Delete new users from memory after the test.",
+            ws,
+        )
+        assert result is False
+        ws.send_json.assert_not_called()
+        content = tmp_memory_path.read_text(encoding="utf-8")
+        assert "Show dates for new users in US format" in content
 
     @pytest.mark.asyncio
     async def test_dedicated_forget_unique_term_removes_fact(self, tmp_memory_path):

@@ -170,12 +170,34 @@ def test_build_spec_code_uses_existing_flow():
     async def mock_spawn(body):
         spawned_bodies.append(body)
 
+    real_exists = Path.exists
+    real_read_text = Path.read_text
+    real_write_text = Path.write_text
+
+    def _is_code_spec(self: Path) -> bool:
+        return self.name == "code-spec.md"
+
+    def _fake_exists(self: Path, *args, **kwargs):
+        if _is_code_spec(self):
+            return True
+        return real_exists(self, *args, **kwargs)
+
+    def _fake_read_text(self: Path, *args, **kwargs):
+        if _is_code_spec(self):
+            return SPEC_BODY["code"]
+        return real_read_text(self, *args, **kwargs)
+
+    def _fake_write_text(self: Path, *args, **kwargs):
+        if _is_code_spec(self):
+            return len(args[0]) if args else 0
+        return real_write_text(self, *args, **kwargs)
+
     with patch("routers.specs._validate_doc_path"), \
          patch("routers.specs._resolve_task_configs", new_callable=AsyncMock, return_value=task_configs) as mock_resolve, \
          patch("routers.agents.spawn_agent", new_callable=AsyncMock, side_effect=mock_spawn), \
-         patch("pathlib.Path.exists", return_value=True), \
-         patch("pathlib.Path.read_text", return_value=SPEC_BODY["code"]), \
-         patch("pathlib.Path.write_text"):
+         patch("pathlib.Path.exists", new=_fake_exists), \
+         patch("pathlib.Path.read_text", new=_fake_read_text), \
+         patch("pathlib.Path.write_text", new=_fake_write_text):
         resp = client.post("/api/specs/docs/spec/code-spec.md/build")
 
     # Code path must use _resolve_task_configs

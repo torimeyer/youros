@@ -307,6 +307,7 @@ async def test_spawn_with_ostk_run_dry_run_succeeds():
                         "model": "sonnet",
                         "budget": 1.0,
                         "source": "test",
+                        "locks": ["README.md"],
                         "use_ostk_run": True,
                         "dry_run": True,
                     },

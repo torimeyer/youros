@@ -1112,5 +1112,94 @@ describe('ChatModelPicker', () => {
       expect(explanation2).toContain('Google plan')
       expect(explanation2).not.toContain('\u2014')
     })
+
+    it('matches server no-surprise-billing rule for Claude Auto when Claude plan was seen and paid fallback is off', async () => {
+      // Case 1: claude_plan disconnected, api_key connected, claude_plan_seen=true, auto_paid_fallback_allowed=false
+      // Server stays on claude_plan and refuses to bill the API key, so Auto must warn instead of claiming API key.
+      mockFetchOk({
+        ...MOCK_CHAT_OPTIONS,
+        claude: {
+          default: 'claude-sonnet-5-6',
+          claude_plan_seen: true,
+          auto_paid_fallback_allowed: false,
+          models: [
+            { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', tier: 'sonnet', accounts: ['claude_plan', 'api_key'] },
+            { id: 'claude-opus-5-6', label: 'Opus 5.6', tier: 'opus', accounts: ['claude_plan', 'api_key'] },
+            { id: 'claude-opus-5-5-high', label: 'Opus 5.5 (High)', tier: 'opus', accounts: ['google_plan'] },
+          ],
+          pathways: [
+            { id: 'auto', label: 'Auto', connected: true },
+            { id: 'claude_plan', label: 'Claude plan', connected: false },
+            { id: 'google_plan', label: 'Google plan', connected: true },
+            { id: 'api_key', label: 'API key', connected: true },
+          ],
+        },
+      })
+
+      const { unmount } = render(
+        <ChatModelPicker
+          provider="claude"
+          selectedModelId=""
+          onSelectModel={vi.fn()}
+          claudePathway="auto"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      await screen.findByTestId('chat-model-option-claude-sonnet-5-6')
+      expect(screen.queryByTestId('chat-model-option-claude-opus-5-5-high')).toBeNull()
+      const warningEl = screen.getByTestId('chat-account-explanation')
+      expect(warningEl).toHaveTextContent(
+        'Claude plan is signed out. Sign in again, or pick Google plan or API key.',
+      )
+      expect(warningEl.textContent ?? '').not.toContain('Uses your Anthropic API key')
+      expect(warningEl.textContent ?? '').not.toContain('\u2014')
+      expect(warningEl.className).toContain('text-amber-700')
+      unmount()
+
+      // Case 2: Same disconnected Claude plan, but auto_paid_fallback_allowed=true -> server falls back to API key.
+      resetChatOptionsCacheForTests()
+      mockFetchOk({
+        ...MOCK_CHAT_OPTIONS,
+        claude: {
+          default: 'claude-sonnet-5-6',
+          claude_plan_seen: true,
+          auto_paid_fallback_allowed: true,
+          models: [
+            { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', tier: 'sonnet', accounts: ['claude_plan', 'api_key'] },
+            { id: 'claude-opus-5-5-high', label: 'Opus 5.5 (High)', tier: 'opus', accounts: ['google_plan'] },
+          ],
+          pathways: [
+            { id: 'auto', label: 'Auto', connected: true },
+            { id: 'claude_plan', label: 'Claude plan', connected: false },
+            { id: 'google_plan', label: 'Google plan', connected: true },
+            { id: 'api_key', label: 'API key', connected: true },
+          ],
+        },
+      })
+
+      render(
+        <ChatModelPicker
+          provider="claude"
+          selectedModelId=""
+          onSelectModel={vi.fn()}
+          claudePathway="auto"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      await screen.findByTestId('chat-model-option-claude-sonnet-5-6')
+      const fallbackEl = screen.getByTestId('chat-account-explanation')
+      expect(fallbackEl).toHaveTextContent(
+        'Uses your Anthropic API key because your Claude plan is not connected.',
+      )
+      expect(fallbackEl.textContent ?? '').not.toContain('\u2014')
+    })
   })
 })

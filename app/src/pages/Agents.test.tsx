@@ -8723,5 +8723,140 @@ describe('Section 3E - Active Workflow Runs supervision card across phone and Ma
     const panel = await screen.findByTestId('active-workflow-runs-panel')
     expect(within(panel).queryByTestId('resume-workflow-run-run-paused')).not.toBeInTheDocument()
   })
+
+  it('shows a 44px Approve stage button for non-final stage approval on local Mac and control phone, posts to /approve-stage, and hides it for final approval or view/interact phones', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/remote-access/session') {
+        return { is_remote: false, authenticated: true }
+      }
+      if (path === '/workflows/active-runs') {
+        return {
+          runs: [
+            {
+              ...sampleRun,
+              run_id: 'run-plan-wait',
+              status: 'waiting_for_approval',
+              current_step_name: 'Plan',
+              pause_reason: 'awaiting_plan_approval',
+              pending_final_approval: false,
+              pending_stage_approval: {
+                stage_id: 'plan',
+                stage_name: 'Plan',
+                approval_kind: 'plan',
+              },
+            },
+            {
+              ...sampleRun,
+              run_id: 'run-final-wait',
+              status: 'waiting_for_approval',
+              current_step_name: 'Approve',
+              pause_reason: 'awaiting_final_approval',
+              pending_final_approval: true,
+            },
+          ],
+        }
+      }
+      return {}
+    })
+    mockedApiPost.mockResolvedValue({ run: { ...sampleRun, run_id: 'run-plan-wait', status: 'running' } })
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const panel = await screen.findByTestId('active-workflow-runs-panel')
+    const approveStageBtn = within(panel).getByTestId('approve-workflow-stage-run-plan-wait')
+    expect(approveStageBtn).toHaveTextContent('Approve Plan')
+    expect(approveStageBtn.className).toContain('min-h-[44px]')
+
+    // Final approval run must NOT render the non-final stage approval button.
+    expect(within(panel).queryByTestId('approve-workflow-stage-run-final-wait')).not.toBeInTheDocument()
+    expect(within(panel).getByTestId('approve-final-result-run-final-wait')).toBeInTheDocument()
+
+    fireEvent.click(approveStageBtn)
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/workflows/runs/run-plan-wait/approve-stage',
+        { stage_id: 'plan' },
+      )
+    })
+
+    unmount()
+
+    // Control phone can approve non-final stage.
+    mockedApiPost.mockClear()
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/remote-access/session') {
+        return { is_remote: true, authenticated: true, permission: 'control' }
+      }
+      if (path === '/workflows/active-runs') {
+        return {
+          runs: [
+            {
+              ...sampleRun,
+              run_id: 'run-stage-ctl',
+              status: 'waiting_for_stage_approval',
+              current_step_name: 'Plan',
+              pause_reason: 'awaiting_plan_approval',
+              pending_final_approval: false,
+            },
+          ],
+        }
+      }
+      return {}
+    })
+
+    const ctlRender = render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+    const ctlPanel = await screen.findByTestId('active-workflow-runs-panel')
+    const ctlApproveBtn = within(ctlPanel).getByTestId('approve-workflow-stage-run-stage-ctl')
+    expect(ctlApproveBtn.className).toContain('min-h-[44px]')
+    fireEvent.click(ctlApproveBtn)
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/workflows/runs/run-stage-ctl/approve-stage', {})
+    })
+    ctlRender.unmount()
+
+    // View and interact phones hide the Approve stage button.
+    for (const perm of ['view', 'interact'] as const) {
+      mockedApiGet.mockImplementation(async (path: string) => {
+        if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+        if (path === '/remote-access/session') {
+          return { is_remote: true, authenticated: true, permission: perm }
+        }
+        if (path === '/workflows/active-runs') {
+          return {
+            runs: [
+              {
+                ...sampleRun,
+                run_id: `run-${perm}`,
+                status: 'waiting_for_approval',
+                current_step_name: 'Plan',
+                pause_reason: 'awaiting_plan_approval',
+                pending_final_approval: false,
+              },
+            ],
+          }
+        }
+        return {}
+      })
+
+      const phoneRender = render(
+        <MemoryRouter initialEntries={['/agents']}>
+          <Agents />
+        </MemoryRouter>,
+      )
+      const phonePanel = await screen.findByTestId('active-workflow-runs-panel')
+      expect(within(phonePanel).queryByTestId(`approve-workflow-stage-run-${perm}`)).not.toBeInTheDocument()
+      phoneRender.unmount()
+    }
+  })
 })
 

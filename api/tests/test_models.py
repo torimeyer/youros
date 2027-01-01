@@ -310,3 +310,50 @@ async def test_chat_options_cold_cache_fallback_label_is_neon_not_hydrogen(monke
     assert neon is not None
     assert neon["label"] == "Gemini Neon (High)"
     assert "Hydrogen" not in neon["label"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("plan_seen", "allow_fallback"),
+    [
+        (False, False),
+        (True, False),
+        (True, True),
+    ],
+)
+async def test_chat_options_exposes_claude_no_surprise_billing_flags(
+    monkeypatch, plan_seen: bool, allow_fallback: bool
+):
+    """GET /api/models/chat-options exposes claude_plan_seen and auto_paid_fallback_allowed."""
+    from routers import models as models_router
+    from services.settings_store import settings_store
+
+    async def _fake_connections():
+        return {
+            "claude_plan": False,
+            "antigravity": True,
+            "gemini_cli": False,
+            "anthropic_api": True,
+            "gemini_api": False,
+            "codex": False,
+        }
+
+    orig_get = settings_store.get
+
+    def _fake_get(key: str, default=None):
+        if key == "claude_plan_seen":
+            return plan_seen
+        if key == "allow_paid_fallback":
+            return allow_fallback
+        return orig_get(key, default)
+
+    monkeypatch.setattr(models_router, "_detect_pathway_connections", _fake_connections)
+    monkeypatch.setattr(settings_store, "get", _fake_get)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/models/chat-options")
+    assert resp.status_code == 200
+    claude_block = resp.json()["claude"]
+    assert claude_block["claude_plan_seen"] is plan_seen
+    assert claude_block["auto_paid_fallback_allowed"] is allow_fallback

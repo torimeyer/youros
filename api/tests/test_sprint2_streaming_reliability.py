@@ -204,32 +204,41 @@ class TestGeminiCliHeartbeatAndNonBlockingGit:
 
         provider = gcp.GeminiCliRuntimeProvider()
 
-        with (
-            patch.object(gcp, "_find_gemini_binary", return_value="/usr/local/bin/gemini"),
-            patch.object(gcp, "_gemini_signed_in", return_value=True),
-            patch("services.spawn_pipeline.resolve_target_repo", return_value=repo_dir),
-            patch("services.youros_paths.youros_home", return_value=tmp_path / ".youros"),
-            patch("services.gemini_cli_provider.asyncio.to_thread", side_effect=tracking_to_thread),
-            patch("subprocess.run", side_effect=fail_direct_run),
-            patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=FakeProc())),
-            patch("services.event_bus.bus.publish", new=AsyncMock()),
-        ):
-            # Case 1: reuse_worktree_path exercises both branch and base_sha git calls.
-            res1 = await provider.spawn_subagent(
-                name="test-reuse-wt",
-                prompt="do work",
-                extra={"reuse_worktree_path": str(wt_dir)},
-            )
-            assert res1.branch_name == "agent-branch"
-            assert res1.base_sha == "deadbeef1234"
+        from routers import agents as agents_mod
+        from services.spawn_isolation import release_spawn_locks
 
-            # Case 2: isolation="none" exercises base_sha git call.
-            res2 = await provider.spawn_subagent(
-                name="test-no-iso",
-                prompt="do work",
-                isolation="none",
-            )
-            assert res2.base_sha == "deadbeef1234"
+        try:
+            with (
+                patch.object(gcp, "_find_gemini_binary", return_value="/usr/local/bin/gemini"),
+                patch.object(gcp, "_gemini_signed_in", return_value=True),
+                patch("services.spawn_pipeline.resolve_target_repo", return_value=repo_dir),
+                patch("services.youros_paths.youros_home", return_value=tmp_path / ".youros"),
+                patch("services.gemini_cli_provider.asyncio.to_thread", side_effect=tracking_to_thread),
+                patch("subprocess.run", side_effect=fail_direct_run),
+                patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=FakeProc())),
+                patch("services.event_bus.bus.publish", new=AsyncMock()),
+            ):
+                # Case 1: reuse_worktree_path exercises both branch and base_sha git calls.
+                res1 = await provider.spawn_subagent(
+                    name="test-reuse-wt",
+                    prompt="do work",
+                    extra={"reuse_worktree_path": str(wt_dir), "locks": ["README.md"]},
+                )
+                assert res1.branch_name == "agent-branch"
+                assert res1.base_sha == "deadbeef1234"
+
+                # Case 2: isolation="none" exercises base_sha git call on a disjoint lock path.
+                res2 = await provider.spawn_subagent(
+                    name="test-no-iso",
+                    prompt="do work",
+                    isolation="none",
+                    extra={"locks": ["CHANGELOG.md"]},
+                )
+                assert res2.base_sha == "deadbeef1234"
+        finally:
+            for spawned_name in ("test-reuse-wt", "test-no-iso"):
+                agents_mod.active_agents.pop(spawned_name, None)
+                release_spawn_locks(spawn_id=spawned_name)
 
         assert direct_run_calls == []
         assert len(git_thread_calls) == 3, (

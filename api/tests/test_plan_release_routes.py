@@ -394,3 +394,220 @@ async def test_rebuild_refreshes_allowed_files_and_plan_context_on_materialized_
     assert len(runs) == 3
     assert workflows.get_workflow(plan_wf_id)["version"] == version_after_refresh
 
+
+async def _drain_spec_bg_tasks():
+    pending = list(specs._spec_background_tasks)
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def test_one_stage_plan_advances_past_stage_one_approves_plan_and_refreshes_files(
+    client, plan, monkeypatch
+):
+    """R2 BLOCKER 1 + SHOULD 3: Plans advance past stage 1, approve waiting non-final stages, and refresh mid-run files."""
+    from unittest.mock import MagicMock
+
+    path, repo = plan
+    selection = {"workflow_id": "feature_development", "run_mode": "one_stage_at_a_time"}
+    saved = await client.patch(BASE + "/workflow", json=selection)
+    assert saved.status_code == 200, saved.text
+    url = f"/api/specs/{path}/build"
+
+    spawned_bodies = []
+    active = {}
+    metadata = {}
+
+    async def fake_spawn(body):
+        spawned_bodies.append(body)
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "verification_passed": True,
+        }
+        return {"result": "ok"}
+
+    monkeypatch.setattr(agents, "spawn_agent", fake_spawn)
+    monkeypatch.setattr(agents, "active_agents", active)
+    monkeypatch.setattr(agents, "agent_metadata", metadata)
+
+    # Stage 1: Preview (no stage_id) offers research.
+    p1 = await client.post(url + "?preview=true", json={"workflow_id": "feature_development"})
+    assert p1.status_code == 200, p1.text
+    assert p1.json()["stage"]["id"] == "research"
+    assert p1.json()["stage"]["index"] == 1
+
+    b1 = await client.post(url, json={"workflow_id": "feature_development", "run_mode": "one_stage_at_a_time", "stage_id": "research"})
+    assert b1.status_code == 200, b1.text
+    run_id = b1.json()["run_id"]
+    await _drain_spec_bg_tasks()
+    assert [b.workflow_step_id for b in spawned_bodies] == ["research"]
+
+    # Stage 2: Preview WITHOUT stage_id must offer 'plan' (NOT stage 1 'research').
+    p2 = await client.post(url + "?preview=true", json={"workflow_id": "feature_development"})
+    assert p2.status_code == 200, p2.text
+    assert p2.json()["stage"]["id"] == "plan"
+    assert p2.json()["stage"]["index"] == 2
+
+    # Build without explicit stage_id must advance to 'plan' on the same run (no 409/422).
+    b2 = await client.post(url, json={"workflow_id": "feature_development", "run_mode": "one_stage_at_a_time"})
+    assert b2.status_code == 200, b2.text
+    assert b2.json()["run_id"] == run_id
+    await _drain_spec_bg_tasks()
+    assert [b.workflow_step_id for b in spawned_bodies] == ["research", "plan"]
+
+    # Plan finished and is waiting for non-final human approval.
+    # Preview WITHOUT stage_id must offer approving 'plan'.
+    p3 = await client.post(url + "?preview=true", json={"workflow_id": "feature_development"})
+    assert p3.status_code == 200, p3.text
+    assert p3.json()["stage"]["id"] == "plan"
+    assert p3.json().get("approval_action") == "approve_stage"
+
+    # AI agent caller cannot approve Plan via /specs/.../build.
+    ai_try = await client.post(
+        url,
+        headers={"X-YourOS-Agent": "sneaky-bot"},
+        json={"workflow_id": "feature_development", "run_mode": "one_stage_at_a_time", "stage_id": "plan"},
+    )
+    assert ai_try.status_code == 403
+
+    # Human approves Plan via /specs/.../build cleanly (200, NOT 409 or 422).
+    b3_approve = await client.post(
+        url,
+        json={"workflow_id": "feature_development", "run_mode": "one_stage_at_a_time", "stage_id": "plan"},
+    )
+    assert b3_approve.status_code == 200, b3_approve.text
+    assert b3_approve.json().get("stage_approved") == "plan"
+    assert "implement" in (b3_approve.json().get("next_ready_stage_ids") or [])
+
+    # R2 SHOULD 3: Edit allowed_files mid-run AFTER Plan and BEFORE Implement.
+    updated_text = path.read_text(encoding="utf-8").replace(
+        "allowed_files: README.md", "allowed_files: src/new.py"
+    )
+    path.write_text(updated_text, encoding="utf-8")
+
+    # Preview WITHOUT stage_id must now offer 'implement' with updated files ['src/new.py'].
+    p4 = await client.post(url + "?preview=true", json={"workflow_id": "feature_development"})
+    assert p4.status_code == 200, p4.text
+    assert p4.json()["stage"]["id"] == "implement"
+    assert p4.json()["stage"]["index"] == 3
+    assert p4.json()["stage"]["files"] == ["src/new.py"]
+
+    # Starting 'implement' must pass refreshed files ['src/new.py'] to the builder, NOT stale ['README.md'].
+    b4 = await client.post(
+        url,
+        json={"workflow_id": "feature_development", "run_mode": "one_stage_at_a_time", "stage_id": "implement"},
+    )
+    assert b4.status_code == 200, b4.text
+    assert b4.json()["run_id"] == run_id
+    await _drain_spec_bg_tasks()
+    assert [b.workflow_step_id for b in spawned_bodies] == ["research", "plan", "implement"]
+    assert spawned_bodies[2].locks == ["src/new.py"]
+
+
+async def test_plan_build_never_approves_final_result_stage(client, plan, monkeypatch):
+    """R2 BLOCKER 1 safety: /specs/.../build must never approve a final_result stage."""
+    from unittest.mock import MagicMock
+
+    path, repo = plan
+    selection = {"workflow_id": "release_readiness", "run_mode": "one_stage_at_a_time"}
+    saved = await client.patch(BASE + "/workflow", json=selection)
+    assert saved.status_code == 200, saved.text
+    url = f"/api/specs/{path}/build"
+
+    active = {}
+    metadata = {}
+
+    async def fake_spawn(body):
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "verification_passed": True,
+        }
+        return {"result": "ok"}
+
+    monkeypatch.setattr(agents, "spawn_agent", fake_spawn)
+    monkeypatch.setattr(agents, "active_agents", active)
+    monkeypatch.setattr(agents, "agent_metadata", metadata)
+
+    # Advance release_readiness through all stages before 'approve'.
+    for expected_sid in ("audit", "test", "verify", "approve"):
+        pr = await client.post(url + "?preview=true", json={"workflow_id": "release_readiness"})
+        assert pr.status_code == 200, pr.text
+        assert pr.json()["stage"]["id"] == expected_sid
+        br = await client.post(
+            url,
+            json={"workflow_id": "release_readiness", "run_mode": "one_stage_at_a_time", "stage_id": expected_sid},
+        )
+        assert br.status_code == 200, br.text
+        await _drain_spec_bg_tasks()
+
+    # Now 'approve' is waiting on final_result approval: preview flags Mac-only final approval
+    # and /specs/.../build refuses to approve final_result (403).
+    p_final = await client.post(url + "?preview=true", json={"workflow_id": "release_readiness"})
+    assert p_final.status_code == 200, p_final.text
+    assert p_final.json().get("pending_final_approval") is True
+    assert p_final.json().get("approval_action") == "approve_final"
+
+    try_final = await client.post(
+        url,
+        json={"workflow_id": "release_readiness", "run_mode": "one_stage_at_a_time", "stage_id": "approve"},
+    )
+    assert try_final.status_code == 403
+
+
+async def test_quick_change_one_stage_advances_all_three_stages_without_409(
+    client, plan, monkeypatch
+):
+    """R2 BLOCKER 1: Quick change in one-stage mode advances stage 1 -> 2 -> 3 without returning 409."""
+    from unittest.mock import MagicMock
+
+    path, repo = plan
+    selection = {"workflow_id": "quick_change", "run_mode": "one_stage_at_a_time"}
+    saved = await client.patch(BASE + "/workflow", json=selection)
+    assert saved.status_code == 200, saved.text
+    url = f"/api/specs/{path}/build"
+
+    spawned: list[str] = []
+    active = {}
+    metadata = {}
+
+    async def fake_spawn(body):
+        spawned.append(str(body.workflow_step_id))
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "verification_passed": True,
+        }
+        return {"result": "ok"}
+
+    monkeypatch.setattr(agents, "spawn_agent", fake_spawn)
+    monkeypatch.setattr(agents, "active_agents", active)
+    monkeypatch.setattr(agents, "agent_metadata", metadata)
+
+    run_ids = set()
+    for expected_idx, expected_sid in enumerate(("implement", "test", "review"), start=1):
+        pr = await client.post(url + "?preview=true", json={"workflow_id": "quick_change"})
+        assert pr.status_code == 200, pr.text
+        assert pr.json()["stage"]["id"] == expected_sid
+        assert pr.json()["stage"]["index"] == expected_idx
+
+        br = await client.post(
+            url,
+            json={
+                "workflow_id": "quick_change",
+                "run_mode": "one_stage_at_a_time",
+                "stage_id": pr.json()["stage"]["id"],
+            },
+        )
+        assert br.status_code == 200, br.text
+        run_ids.add(br.json()["run_id"])
+        await _drain_spec_bg_tasks()
+
+    assert len(run_ids) == 1
+    assert spawned == ["implement", "test", "review"]
+
+
+

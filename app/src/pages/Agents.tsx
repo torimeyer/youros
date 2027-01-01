@@ -2207,7 +2207,30 @@ interface RaiseLimitDraft {
   newValue: number;
 }
 
-function formatWorkflowRunStatusLabel(status: ActiveWorkflowRunStatus): string {
+type WorkflowRunStepSummary = {
+  id?: string;
+  name?: string;
+  status?: string;
+  requires_human_approval?: boolean;
+  approval_kind?: string | null;
+};
+
+type ActiveWorkflowRunStatusExtended =
+  | ActiveWorkflowRunStatus
+  | "waiting_for_stage_approval";
+
+type ActiveWorkflowRunWithStage = Omit<ActiveWorkflowRun, "status"> & {
+  status: ActiveWorkflowRunStatusExtended;
+  approval_kind?: string | null;
+  pending_stage_approval?: {
+    stage_id: string;
+    stage_name?: string;
+    approval_kind?: string | null;
+  } | null;
+  steps?: WorkflowRunStepSummary[];
+};
+
+function formatWorkflowRunStatusLabel(status: ActiveWorkflowRunStatusExtended): string {
   switch (status) {
     case "running":
       return "Running";
@@ -2218,6 +2241,7 @@ function formatWorkflowRunStatusLabel(status: ActiveWorkflowRunStatus): string {
     case "stopped":
       return "Stopped";
     case "waiting_for_approval":
+    case "waiting_for_stage_approval":
       return "Waiting for approval";
     case "limit_reached":
       return "Limit reached";
@@ -2230,13 +2254,14 @@ function formatWorkflowRunStatusLabel(status: ActiveWorkflowRunStatus): string {
   }
 }
 
-function workflowRunStatusStyle(status: ActiveWorkflowRunStatus): string {
+function workflowRunStatusStyle(status: ActiveWorkflowRunStatusExtended): string {
   switch (status) {
     case "running":
       return "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30";
     case "stopping":
     case "paused":
     case "waiting_for_approval":
+    case "waiting_for_stage_approval":
     case "limit_reached":
       return "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30";
     case "interrupted":
@@ -2250,7 +2275,7 @@ function workflowRunStatusStyle(status: ActiveWorkflowRunStatus): string {
 }
 
 function buildDefaultRaiseDraft(
-  run: ActiveWorkflowRun,
+  run: ActiveWorkflowRunWithStage,
   field: RaiseLimitField = "max_active_minutes",
 ): RaiseLimitDraft {
   if (field === "max_starts") {
@@ -2289,22 +2314,24 @@ function ActiveWorkflowRunsStrip({
   onResume,
   onStop,
   onApproveLimitRaise,
+  onApproveStage,
   onApproveFinal,
 }: {
-  runs: ActiveWorkflowRun[];
+  runs: ActiveWorkflowRunWithStage[];
   isRemote: boolean;
   remotePermission: "view" | "interact" | "control";
   busyMap: Record<string, string>;
   notices: Record<string, { kind: "info" | "error"; text: string }>;
   raiseDrafts: Record<string, RaiseLimitDraft>;
-  onOpenRaiseSummary: (run: ActiveWorkflowRun) => void;
-  onChangeRaiseField: (run: ActiveWorkflowRun, field: RaiseLimitField) => void;
+  onOpenRaiseSummary: (run: ActiveWorkflowRunWithStage) => void;
+  onChangeRaiseField: (run: ActiveWorkflowRunWithStage, field: RaiseLimitField) => void;
   onCancelRaiseSummary: (runId: string) => void;
-  onConfirmRaiseSummary: (run: ActiveWorkflowRun, draft: RaiseLimitDraft) => void;
+  onConfirmRaiseSummary: (run: ActiveWorkflowRunWithStage, draft: RaiseLimitDraft) => void;
   onPause: (runId: string) => void;
   onResume: (runId: string) => void;
   onStop: (runId: string) => void;
-  onApproveLimitRaise: (run: ActiveWorkflowRun) => void;
+  onApproveLimitRaise: (run: ActiveWorkflowRunWithStage) => void;
+  onApproveStage: (runId: string, stageId?: string, stageName?: string) => void;
   onApproveFinal: (runId: string) => void;
 }) {
   if (runs.length === 0) return null;
@@ -2352,6 +2379,58 @@ function ActiveWorkflowRunsStrip({
             run.status !== "stopping" &&
             run.status !== "stopped" &&
             run.status !== "done";
+          const waitingStageStep = Array.isArray(run.steps)
+            ? run.steps.find(
+                (s) =>
+                  s.status === "waiting_for_approval" &&
+                  s.approval_kind !== "final_result",
+              )
+            : undefined;
+          const hasFinalWaitingStep = Array.isArray(run.steps)
+            ? run.steps.some(
+                (s) =>
+                  s.status === "waiting_for_approval" &&
+                  s.approval_kind === "final_result",
+              )
+            : false;
+          const isFinalApprovalPending = Boolean(
+            run.pending_final_approval ||
+              run.approval_kind === "final_result" ||
+              run.pause_reason === "awaiting_final_approval" ||
+              hasFinalWaitingStep,
+          );
+          const isNonApprovalPause =
+            run.pause_reason === "out_of_scope_files" ||
+            run.pause_reason === "missing_file_list" ||
+            run.pause_reason === "repairs_exhausted";
+          const pendingStageInfo =
+            !isFinalApprovalPending && !isNonApprovalPause
+              ? run.pending_stage_approval &&
+                run.pending_stage_approval.approval_kind !== "final_result"
+                ? {
+                    stageId: run.pending_stage_approval.stage_id,
+                    stageName:
+                      run.pending_stage_approval.stage_name?.trim() ||
+                      run.current_step_name?.trim() ||
+                      undefined,
+                  }
+                : waitingStageStep
+                  ? {
+                      stageId: waitingStageStep.id,
+                      stageName:
+                        waitingStageStep.name?.trim() ||
+                        run.current_step_name?.trim() ||
+                        undefined,
+                    }
+                  : run.status === "waiting_for_stage_approval" ||
+                      (run.status === "waiting_for_approval" &&
+                        (!Array.isArray(run.steps) || run.steps.length === 0))
+                    ? {
+                        stageId: undefined,
+                        stageName: run.current_step_name?.trim() || undefined,
+                      }
+                    : null
+              : null;
 
           return (
             <div
@@ -2520,6 +2599,28 @@ function ActiveWorkflowRunsStrip({
                       className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg border border-blue-400 dark:border-blue-700 bg-blue-500/10 hover:bg-blue-500/20 text-xs font-semibold text-blue-700 dark:text-blue-300 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       Raise limit
+                    </button>
+                  )}
+
+                  {(isLocalMac || isControlPhone) && pendingStageInfo && (
+                    <button
+                      type="button"
+                      data-testid={`approve-workflow-stage-${run.run_id}`}
+                      disabled={isBusy}
+                      onClick={() =>
+                        onApproveStage(
+                          run.run_id,
+                          pendingStageInfo.stageId,
+                          pendingStageInfo.stageName,
+                        )
+                      }
+                      className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {busyAction === "approve-stage"
+                        ? "Approving..."
+                        : pendingStageInfo.stageName
+                          ? `Approve ${pendingStageInfo.stageName}`
+                          : "Approve stage"}
                     </button>
                   )}
 
@@ -2972,7 +3073,7 @@ export default function Agents() {
   const [contextPressure, setContextPressure] = useState<Record<string, { available: boolean; pressure_pct?: number }>>({});
 
   // Active workflow runs supervision & remote phone permission state (Release 3E)
-  const [workflowRuns, setWorkflowRuns] = useState<ActiveWorkflowRun[]>([]);
+  const [workflowRuns, setWorkflowRuns] = useState<ActiveWorkflowRunWithStage[]>([]);
   const [remoteSession, setRemoteSession] = useState<{
     isRemote: boolean;
     permission: "view" | "interact" | "control";
@@ -3008,7 +3109,7 @@ export default function Agents() {
       return;
     }
     try {
-      const data = await api.get<{ runs?: ActiveWorkflowRun[] }>("/workflows/active-runs");
+      const data = await api.get<{ runs?: ActiveWorkflowRunWithStage[] }>("/workflows/active-runs");
       setWorkflowRuns(Array.isArray(data?.runs) ? data.runs : []);
     } catch {
       // Gracefully ignore 404 or transient errors so existing screens never break.
@@ -3103,7 +3204,7 @@ export default function Agents() {
     }
   };
 
-  const handleOpenRaiseSummary = (run: ActiveWorkflowRun) => {
+  const handleOpenRaiseSummary = (run: ActiveWorkflowRunWithStage) => {
     const defaultField: RaiseLimitField =
       run.starts_used >= run.max_starts &&
       Math.floor((run.active_elapsed_seconds || 0) / 60) < run.max_active_minutes
@@ -3115,7 +3216,7 @@ export default function Agents() {
     }));
   };
 
-  const handleChangeRaiseField = (run: ActiveWorkflowRun, field: RaiseLimitField) => {
+  const handleChangeRaiseField = (run: ActiveWorkflowRunWithStage, field: RaiseLimitField) => {
     setRaiseDrafts((prev) => ({
       ...prev,
       [run.run_id]: buildDefaultRaiseDraft(run, field),
@@ -3130,7 +3231,7 @@ export default function Agents() {
     });
   };
 
-  const handleConfirmRaiseSummary = async (run: ActiveWorkflowRun, draft: RaiseLimitDraft) => {
+  const handleConfirmRaiseSummary = async (run: ActiveWorkflowRunWithStage, draft: RaiseLimitDraft) => {
     const runId = run.run_id;
     if (workflowRunBusy[runId]) return;
     setWorkflowRunBusy((prev) => ({ ...prev, [runId]: "raise-request" }));
@@ -3184,7 +3285,7 @@ export default function Agents() {
     }
   };
 
-  const handleApprovePendingLimitRaise = async (run: ActiveWorkflowRun) => {
+  const handleApprovePendingLimitRaise = async (run: ActiveWorkflowRunWithStage) => {
     const raise = run.pending_limit_raise;
     if (!raise || workflowRunBusy[run.run_id]) return;
     setWorkflowRunBusy((prev) => ({ ...prev, [run.run_id]: "approve-raise" }));
@@ -3217,6 +3318,47 @@ export default function Agents() {
       setWorkflowRunBusy((prev) => {
         const next = { ...prev };
         delete next[run.run_id];
+        return next;
+      });
+    }
+  };
+
+  const handleApproveWorkflowStage = async (
+    runId: string,
+    stageId?: string,
+    stageName?: string,
+  ) => {
+    if (workflowRunBusy[runId]) return;
+    setWorkflowRunBusy((prev) => ({ ...prev, [runId]: "approve-stage" }));
+    try {
+      await api.post(
+        `/workflows/runs/${encodeURIComponent(runId)}/approve-stage`,
+        stageId ? { stage_id: stageId } : {},
+      );
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [runId]: {
+          kind: "info",
+          text: stageName ? `Approved ${stageName}.` : "Stage approved.",
+        },
+      }));
+      await fetchWorkflowRuns({ force: true });
+    } catch (err) {
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [runId]: {
+          kind: "error",
+          text:
+            err instanceof ApiError
+              ? err.message
+              : "Could not approve this stage. Please try again.",
+        },
+      }));
+      await fetchWorkflowRuns({ force: true });
+    } finally {
+      setWorkflowRunBusy((prev) => {
+        const next = { ...prev };
+        delete next[runId];
         return next;
       });
     }
@@ -4775,6 +4917,9 @@ export default function Agents() {
           onResume={(runId) => void handleResumeWorkflowRun(runId)}
           onStop={(runId) => void handleStopWorkflowRun(runId)}
           onApproveLimitRaise={(run) => void handleApprovePendingLimitRaise(run)}
+          onApproveStage={(runId, stageId, stageName) =>
+            void handleApproveWorkflowStage(runId, stageId, stageName)
+          }
           onApproveFinal={(runId) => void handleApproveFinalResult(runId)}
         />
 

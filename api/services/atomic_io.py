@@ -235,12 +235,12 @@ def quarantine_corrupt_file(path: Union[str, Path]) -> Optional[Path]:
     be renamed aside so callers stop instead of overwriting damaged data.
     """
     p = Path(path)
-    if not p.exists():
+    if not os.path.exists(str(p)):
         return None
     ts_ms = int(time.time() * 1000)
     dest = p.with_name(f"{p.name}.corrupt.{ts_ms}")
     seq = 1
-    while dest.exists():
+    while seq < 1000 and os.path.exists(str(dest)):
         dest = p.with_name(f"{p.name}.corrupt.{ts_ms}.{seq}")
         seq += 1
     try:

@@ -116,15 +116,24 @@ def _schedule_plan_run_continuation(run_id: str) -> bool:
         return False
 
     steps = wf_run.get("steps") or []
+    by_id = {s["id"]: s for s in steps if isinstance(s, dict) and s.get("id")}
     mode = wf_run.get("execution_mode")
     if mode == "until_done":
-        has_work = any(s.get("status") == STEP_PENDING for s in steps) or (
+        has_work = any(
+            s.get("status") == STEP_PENDING
+            and all(_is_step_truly_done(by_id[d]) for d in (s.get("depends_on") or []) if d in by_id)
+            for s in steps
+        ) or (
             bool(steps) and all(_is_step_truly_done(s) for s in steps) and not wf_run.get("completed_at")
         )
     else:
         target_id = wf_run.get("current_approved_stage_id")
-        target_step = next((s for s in steps if s.get("id") == target_id), None)
-        has_work = target_step is not None and target_step.get("status") == STEP_PENDING
+        target_step = by_id.get(target_id) if target_id else None
+        has_work = (
+            target_step is not None
+            and target_step.get("status") == STEP_PENDING
+            and all(_is_step_truly_done(by_id[d]) for d in (target_step.get("depends_on") or []) if d in by_id)
+        )
 
     if not has_work:
         return False

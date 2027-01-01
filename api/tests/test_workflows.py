@@ -2966,3 +2966,390 @@ async def test_refused_until_done_start_leaves_no_ghost_run_in_run_limits(client
             await _finish_background_runs()
 
 
+@pytest.mark.asyncio
+async def test_resume_after_time_limit_runs_interrupted_step_and_downstream_stages(
+    client, tmp_workflows_file, monkeypatch
+):
+    """R2 BLOCKER 2a: Hitting time limit resets the interrupted step to pending so Resume runs it and downstream steps."""
+    import asyncio
+    import time as time_mod
+    import routers.agents as agents_mod
+    import services.native_approval as na_mod
+    from services.workflows import check_and_enforce_run_clock
+
+    monkeypatch.setattr(na_mod, "platform", "darwin")
+    monkeypatch.setattr(na_mod, "_active_console", lambda: True)
+    monkeypatch.setattr(na_mod, "_authenticate", lambda reason: True)
+
+    two_step = {
+        "name": "Time Limit Resume Pipeline",
+        "execution_mode": "one_stage_at_a_time",
+        "steps": [
+            {
+                "id": "step_one",
+                "name": "Step One",
+                "agent_name": "tl-step-one",
+                "prompt": "first stage",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+            {
+                "id": "step_two",
+                "name": "Step Two",
+                "agent_name": "tl-step-two",
+                "prompt": "second stage",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": ["step_one"],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+        ],
+    }
+
+    step1_started = asyncio.Event()
+    step1_killed = asyncio.Event()
+    spawn_counts: dict[str, int] = {}
+    active: dict = {}
+
+    async def fake_spawn(body):
+        sid = str(body.workflow_step_id)
+        spawn_counts[sid] = spawn_counts.get(sid, 0) + 1
+        if sid == "step_one" and spawn_counts[sid] == 1:
+            async def _wait_killed():
+                await step1_killed.wait()
+                return -15
+            proc = MagicMock(pid=717171, returncode=None, wait=_wait_killed)
+            active[body.name] = proc
+            agents_mod.agent_metadata[body.name] = {
+                "name": body.name,
+                "status": "running",
+                "pid": 717171,
+                "spawned_at": "2099-01-01T00:00:00+00:00",
+                "workflow_run_id": body.workflow_run_id,
+            }
+            step1_started.set()
+            return {"result": "ok", "pid": 717171}
+
+        active[body.name] = MagicMock(pid=None, returncode=0, wait=AsyncMock(return_value=0))
+        agents_mod.agent_metadata[body.name] = {
+            "name": body.name,
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "workflow_run_id": body.workflow_run_id,
+        }
+        return {"result": "ok"}
+
+    async def fake_terminate(proc):
+        proc.returncode = -15
+        step1_killed.set()
+        return True
+
+    try:
+        with patch("routers.agents.spawn_agent", new=fake_spawn), \
+             patch("routers.agents.active_agents", active), \
+             patch("routers.agents_stopping._terminate_with_sigkill_fallback", new=fake_terminate):
+            async with client as c:
+                wf = (await c.post("/api/workflows/plan", json=two_step)).json()["workflow"]
+                summary = (
+                    await c.get(f"/api/workflows/{wf['id']}/limits-summary?max_active_minutes=5")
+                ).json()["summary"]
+                start_r = await c.post(
+                    f"/api/workflows/{wf['id']}/run",
+                    json={
+                        "execution_mode": "until_done",
+                        "max_active_minutes": 5,
+                        "agreed_summary_digest": summary["summary_digest"],
+                    },
+                )
+                assert start_r.status_code == 200
+                run_id = start_r.json()["run"]["run_id"]
+                await asyncio.wait_for(step1_started.wait(), 5)
+
+                # Trigger the 5-minute time limit hard stop while step_one is active.
+                clock = await check_and_enforce_run_clock(run_id, now=time_mod.time() + 400.0)
+                assert clock["hard_stop_due"] is True
+                await _finish_background_runs()
+
+                paused_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+                assert paused_run["status"] == "limit_reached"
+                s1 = next(s for s in paused_run["steps"] if s["id"] == "step_one")
+                s2 = next(s for s in paused_run["steps"] if s["id"] == "step_two")
+                assert s1["status"] == "pending"
+                assert s2["status"] == "pending"
+
+                # Raise the time limit on Mac and click Resume.
+                raise_r = await c.post(
+                    f"/api/workflows/runs/{run_id}/approve-limit-raise",
+                    json={"field": "max_active_minutes", "new_value": 30},
+                )
+                assert raise_r.status_code == 200, raise_r.text
+
+                resume_r = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+                assert resume_r.status_code == 200, resume_r.text
+                await _finish_background_runs()
+
+                final_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+                assert spawn_counts.get("step_one") == 2
+                assert spawn_counts.get("step_two") == 1
+                assert next(s for s in final_run["steps"] if s["id"] == "step_one")["status"] == "done"
+                assert next(s for s in final_run["steps"] if s["id"] == "step_two")["status"] == "done"
+    finally:
+        for name in ("tl-step-one", "tl-step-two"):
+            agents_mod.agent_metadata.pop(name, None)
+
+
+@pytest.mark.asyncio
+async def test_pause_and_resume_while_waiting_for_approval_restores_waiting_status(
+    client, tmp_workflows_file
+):
+    """R2 BLOCKER 2b: Pausing and resuming a run waiting for human approval restores waiting status and unblocks next action."""
+    from services import run_limits
+    from services.plan_workflow_templates import get_plan_workflow_template
+
+    feat_tpl = get_plan_workflow_template("feature_development")
+    assert feat_tpl is not None
+    feat_tpl["steps"][2]["files"] = ["src/app.py"]
+
+    spawned: list[str] = []
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        spawned.append(str(body.workflow_step_id))
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "verification_passed": True,
+        }
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        async with client as c:
+            # Case A: one_stage_at_a_time waiting between stage 1 (research) and stage 2 (plan).
+            wf1 = (await c.post("/api/workflows/plan", json=feat_tpl)).json()["workflow"]
+            r1 = await c.post(f"/api/workflows/{wf1['id']}/run", json={"approved_stage_id": "research"})
+            assert r1.status_code == 200
+            rid1 = r1.json()["run"]["run_id"]
+            await _finish_background_runs()
+
+            p1 = await c.post(f"/api/workflows/runs/{rid1}/pause", json={})
+            assert p1.status_code == 200
+            assert p1.json()["run"]["status"] == "paused"
+
+            res1 = await c.post(f"/api/workflows/runs/{rid1}/resume", json={})
+            assert res1.status_code == 200, res1.text
+            assert res1.json()["run"]["status"] == "waiting_for_approval"
+            stored1 = (await c.get(f"/api/workflows/runs/{rid1}")).json()["run"]
+            assert stored1["status"] == "waiting_for_stage_approval"
+
+            # Starting the next stage ('plan') works without 422.
+            r2 = await c.post(
+                f"/api/workflows/{wf1['id']}/run",
+                json={"approved_stage_id": "plan"},
+            )
+            assert r2.status_code == 200, r2.text
+            assert r2.json()["run"]["run_id"] == rid1
+            await _finish_background_runs()
+
+            # Case B: Pausing while 'plan' is waiting for human approval, then resuming.
+            p2 = await c.post(f"/api/workflows/runs/{rid1}/pause", json={})
+            assert p2.status_code == 200
+            assert p2.json()["run"]["status"] == "paused"
+
+            res2 = await c.post(f"/api/workflows/runs/{rid1}/resume", json={})
+            assert res2.status_code == 200, res2.text
+            assert res2.json()["run"]["status"] == "waiting_for_approval"
+            stored2 = (await c.get(f"/api/workflows/runs/{rid1}")).json()["run"]
+            assert stored2["status"] == "waiting_for_approval"
+
+            # Approving 'plan' and starting 'implement' works cleanly afterward.
+            app2 = await c.post(f"/api/workflows/runs/{rid1}/approve-stage", json={"stage_id": "plan"})
+            assert app2.status_code == 200, app2.text
+            r3 = await c.post(
+                f"/api/workflows/{wf1['id']}/run",
+                json={"approved_stage_id": "implement"},
+            )
+            assert r3.status_code == 200, r3.text
+            await _finish_background_runs()
+            assert spawned == ["research", "plan", "implement"]
+
+            # Case C: until_done paused while 'plan' is waiting for human approval.
+            spawned.clear()
+            wf2 = (await c.post("/api/workflows/plan", json=feat_tpl)).json()["workflow"]
+            summary = (await c.get(f"/api/workflows/{wf2['id']}/limits-summary")).json()["summary"]
+            ud = await c.post(
+                f"/api/workflows/{wf2['id']}/run",
+                json={"execution_mode": "until_done", "agreed_summary_digest": summary["summary_digest"]},
+            )
+            assert ud.status_code == 200
+            rid2 = ud.json()["run"]["run_id"]
+            await _finish_background_runs()
+            assert spawned == ["research", "plan"]
+
+            await c.post(f"/api/workflows/runs/{rid2}/pause", json={})
+            res_ud = await c.post(f"/api/workflows/runs/{rid2}/resume", json={})
+            assert res_ud.status_code == 200, res_ud.text
+            assert res_ud.json()["run"]["status"] == "waiting_for_approval"
+            stored_ud = (await c.get(f"/api/workflows/runs/{rid2}")).json()["run"]
+            assert stored_ud["status"] == "waiting_for_approval"
+            assert run_limits.get_run(rid2)["status"] == "waiting_for_approval"
+
+            app_ud = await c.post(f"/api/workflows/runs/{rid2}/approve-stage", json={"stage_id": "plan"})
+            assert app_ud.status_code == 200, app_ud.text
+            await _finish_background_runs()
+            assert spawned == ["research", "plan", "implement", "verify", "review"]
+
+
+@pytest.mark.asyncio
+async def test_parallel_stages_pause_one_finishes_resume_while_other_running_starts_downstream(
+    client, tmp_workflows_file
+):
+    """R2 BLOCKER 2c: Resuming while one parallel stage already finished paused and the other is still running starts downstream."""
+    import asyncio
+
+    parallel_payload = {
+        "name": "Parallel Pause Resume Test",
+        "execution_mode": "one_stage_at_a_time",
+        "steps": [
+            {
+                "id": "branch_a",
+                "name": "Branch A",
+                "agent_name": "par-branch-a",
+                "prompt": "parallel branch A",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+            {
+                "id": "branch_b",
+                "name": "Branch B",
+                "agent_name": "par-branch-b",
+                "prompt": "parallel branch B",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+            {
+                "id": "merge_step",
+                "name": "Merge Step",
+                "agent_name": "par-merge-step",
+                "prompt": "combine branch A and branch B",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": ["branch_a", "branch_b"],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+        ],
+    }
+
+    a_started = asyncio.Event()
+    b_started = asyncio.Event()
+    release_a = asyncio.Event()
+    release_b = asyncio.Event()
+    merge_started = asyncio.Event()
+    spawn_counts: dict[str, int] = {}
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        sid = str(body.workflow_step_id)
+        spawn_counts[sid] = spawn_counts.get(sid, 0) + 1
+        if sid == "branch_a":
+            a_started.set()
+            async def _wa():
+                await release_a.wait()
+                return 0
+            active[body.name] = MagicMock(pid=None, returncode=0, wait=_wa)
+            metadata[body.name] = {"status": "completed", "spawned_at": "2099-01-01T00:00:00+00:00"}
+        elif sid == "branch_b":
+            b_started.set()
+            async def _wb():
+                await release_b.wait()
+                return 0
+            active[body.name] = MagicMock(pid=None, returncode=0, wait=_wb)
+            metadata[body.name] = {"status": "completed", "spawned_at": "2099-01-01T00:00:00+00:00"}
+        else:
+            merge_started.set()
+            active[body.name] = MagicMock(pid=None, returncode=0, wait=AsyncMock(return_value=0))
+            metadata[body.name] = {"status": "completed", "spawned_at": "2099-01-01T00:00:00+00:00"}
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        async with client as c:
+            wf = (await c.post("/api/workflows/plan", json=parallel_payload)).json()["workflow"]
+            summary = (await c.get(f"/api/workflows/{wf['id']}/limits-summary")).json()["summary"]
+            start_r = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={"execution_mode": "until_done", "agreed_summary_digest": summary["summary_digest"]},
+            )
+            assert start_r.status_code == 200
+            run_id = start_r.json()["run"]["run_id"]
+
+            await asyncio.wait_for(a_started.wait(), 5)
+            await asyncio.wait_for(b_started.wait(), 5)
+
+            # 1. Pause while both parallel stages are running.
+            pause_r = await c.post(f"/api/workflows/runs/{run_id}/pause", json={})
+            assert pause_r.status_code == 200
+
+            # 2. branch_a finishes while paused (persisting paused status into the runner task).
+            release_a.set()
+            for _ in range(50):
+                cur = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+                sa = next(s for s in cur["steps"] if s["id"] == "branch_a")
+                if sa["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            assert sa["status"] == "done"
+
+            # 3. Resume while branch_b is STILL running.
+            resume_r = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+            assert resume_r.status_code == 200
+            assert resume_r.json()["run"]["status"] == "running"
+
+            # 4. Now branch_b finishes. Status must NOT flip back to paused, and merge_step must run!
+            release_b.set()
+            await asyncio.wait_for(merge_started.wait(), 5)
+            await _finish_background_runs()
+
+            final_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            assert final_run["status"] != "paused"
+            assert spawn_counts.get("merge_step") == 1
+            assert next(s for s in final_run["steps"] if s["id"] == "merge_step")["status"] == "done"
+
+
+

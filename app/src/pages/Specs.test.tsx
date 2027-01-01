@@ -4744,4 +4744,155 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
     expect(screen.queryByTestId('build-button')).not.toBeInTheDocument()
     expect(screen.queryByTestId('unlock-spec-button')).not.toBeInTheDocument()
   })
+
+  it('advances past stage 1 in one-stage mode and approves a waiting non-final stage cleanly', async () => {
+    let previewCallCount = 0
+    let currentSpecStatus: 'ready' | 'in-progress' = 'ready'
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') {
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/spec/feat-multi.md',
+              filename: 'feat-multi.md',
+              title: 'Multi Stage Feature',
+              spec_id: 'S320',
+              spec_revision: 1,
+              workflow_id: 'feature_development',
+              workflow_run_mode: 'one_stage_at_a_time',
+              status: currentSpecStatus,
+              stage: currentSpecStatus === 'in-progress' ? 'in_progress' : 'ready',
+              created_at: '2026-12-31T12:00:00Z',
+              promoted_at: '2026-12-31T12:05:00Z',
+              body: '- [ ] Complete all stages',
+              acceptance_criteria: [{ text: 'Complete all stages', checked: false }],
+            },
+          ],
+        })
+      }
+      if (path.includes('spawn-preflight')) return Promise.resolve({ conflicts: [] })
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
+      return Promise.resolve({ repos: [] })
+    })
+
+    mockedApiPost.mockImplementation((path: string, body?: Record<string, unknown>) => {
+      if (path.includes('/build?preview=true')) {
+        previewCallCount += 1
+        if (previewCallCount === 1) {
+          return Promise.resolve({
+            preview: true,
+            run_id: 'run-multi-1',
+            stage: {
+              id: 'plan',
+              name: 'Plan',
+              index: 2,
+              total: 5,
+              provider: 'claude',
+              files: [],
+              approvals: ['plan'],
+              estimated_cost: null,
+            },
+          })
+        }
+        if (previewCallCount === 2) {
+          return Promise.resolve({
+            preview: true,
+            run_id: 'run-multi-1',
+            approval_action: 'approve_stage',
+            waiting_for_approval: true,
+            stage: {
+              id: 'plan',
+              name: 'Plan',
+              index: 2,
+              total: 5,
+              provider: 'claude',
+              files: [],
+              approvals: ['plan'],
+              estimated_cost: null,
+            },
+            message: "Stage 'Plan' finished and is waiting for your approval.",
+          })
+        }
+        return Promise.resolve({
+          preview: true,
+          run_id: 'run-multi-1',
+          stage: {
+            id: 'implement',
+            name: 'Implement',
+            index: 3,
+            total: 5,
+            provider: 'claude',
+            files: ['src/new.py'],
+            approvals: ['Stops after this stage and waits for your approval'],
+            estimated_cost: null,
+          },
+        })
+      }
+      if (path.includes('/build') && body?.stage_id === 'plan' && previewCallCount === 2) {
+        return Promise.resolve({
+          agents: [],
+          run_id: 'run-multi-1',
+          stage_approved: 'plan',
+          next_ready_stage_ids: ['implement'],
+          message: "Approved stage 'Plan'. Ready for the next stage.",
+        })
+      }
+      currentSpecStatus = 'in-progress'
+      return Promise.resolve({
+        agents: [`agent-${String(body?.stage_id || 'stage')}`],
+        run_id: 'run-multi-1',
+        message: 'Started stage.',
+      })
+    })
+
+    renderSpecs()
+    const card = await screen.findByText('Multi Stage Feature')
+    fireEvent.click(card.closest('[data-testid="spec-card"]')!)
+
+    // First Build click shows Stage 2 (Plan) from active run preview and sends stage_id='plan'.
+    fireEvent.click(await screen.findByTestId('build-button'))
+    const modal1 = await screen.findByTestId('workflow-stage-preview-modal')
+    expect(modal1).toHaveTextContent('Next stage: Plan')
+    fireEvent.click(screen.getByTestId('confirm-start-stage-button'))
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        `/specs/${encodeURIComponent('docs/spec/feat-multi.md')}/build`,
+        expect.objectContaining({
+          stage_id: 'plan',
+          run_mode: 'one_stage_at_a_time',
+        })
+      )
+    })
+
+    // Second Build click shows Approve stage: Plan with Approve Plan button and succeeds without error styling.
+    fireEvent.click(await screen.findByTestId('build-button'))
+    const modal2 = await screen.findByTestId('workflow-stage-preview-modal')
+    expect(modal2).toHaveTextContent('Approve stage: Plan')
+    const approveBtn = screen.getByTestId('confirm-start-stage-button')
+    expect(approveBtn).toHaveTextContent('Approve Plan')
+    expect(approveBtn.className).toContain('min-h-[44px]')
+    fireEvent.click(approveBtn)
+    await waitFor(() => {
+      expect(screen.getByText(/Approved stage 'Plan'/i)).toBeInTheDocument()
+    })
+    const statusToast = screen.getByText(/Approved stage 'Plan'/i)
+    expect(statusToast.closest('[class*="red"]')).toBeNull()
+
+    // Third Build click shows Stage 3 (Implement) with refreshed file list src/new.py and sends stage_id='implement'.
+    fireEvent.click(await screen.findByTestId('build-button'))
+    const modal3 = await screen.findByTestId('workflow-stage-preview-modal')
+    expect(modal3).toHaveTextContent('Next stage: Implement')
+    expect(modal3).toHaveTextContent('src/new.py')
+    fireEvent.click(screen.getByTestId('confirm-start-stage-button'))
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        `/specs/${encodeURIComponent('docs/spec/feat-multi.md')}/build`,
+        expect.objectContaining({
+          stage_id: 'implement',
+          run_mode: 'one_stage_at_a_time',
+        })
+      )
+    })
+  })
 })
