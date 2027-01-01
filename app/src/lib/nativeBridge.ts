@@ -4,6 +4,11 @@ import { Browser } from '@capacitor/browser'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import { Keyboard } from '@capacitor/keyboard'
 import { PushNotifications } from '@capacitor/push-notifications'
+import {
+  isAllowedDesktopExternalUrl,
+  isDesktopShell,
+  openDesktopExternalUrl,
+} from './desktopBridge'
 
 export interface KeychainPlugin {
   get(options: { key: string }): Promise<{ value: string | null }>
@@ -196,6 +201,37 @@ export async function openExternalUrl(url: string): Promise<void> {
     return
   }
 
+  // Synchronously pick the target path before any await so browser popups
+  // keep their user-gesture activation and native handlers trigger immediately.
+  if (isNativePlatform()) {
+    if (protocol === 'mailto:' || protocol === 'tel:') {
+      if (typeof window !== 'undefined') {
+        window.location.href = trimmed
+      }
+      return
+    }
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      return
+    }
+    await Browser.open({ url: trimmed })
+    return
+  }
+
+  if (isDesktopShell()) {
+    if (!isAllowedDesktopExternalUrl(trimmed)) {
+      return
+    }
+    const opened = await openDesktopExternalUrl(trimmed)
+    if (!opened && typeof window !== 'undefined') {
+      if (protocol === 'mailto:') {
+        window.location.href = trimmed
+      } else {
+        window.open(trimmed, '_blank', 'noopener,noreferrer')
+      }
+    }
+    return
+  }
+
   if (protocol === 'mailto:' || protocol === 'tel:') {
     if (typeof window !== 'undefined') {
       window.location.href = trimmed
@@ -204,11 +240,6 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
 
   if (protocol !== 'http:' && protocol !== 'https:') {
-    return
-  }
-
-  if (isNativePlatform()) {
-    await Browser.open({ url: trimmed })
     return
   }
 

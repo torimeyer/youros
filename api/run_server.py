@@ -144,10 +144,53 @@ def hide_child_console_windows() -> None:
     subprocess.Popen.__init__ = quiet_init  # type: ignore[method-assign]
 
 
-def prepare_environment(data_dir: Path, port: int, reload: bool) -> None:
+_BUNDLE_PROTECTED_ENV_KEYS: tuple[str, ...] = (
+    "YOUROS_BUNDLE_MODE",
+    "YOUROS_INSTALL_METHOD",
+    "YOUROS_PORT",
+    "PORT",
+    "YOUROS_HOME",
+    "YOUROS_BIN_DIR",
+    "YOUROS_DIST_DIR",
+    "YOUROS_APP_ASSETS_DIR",
+    "YOUROS_MIGRATIONS_DIR",
+    "YOUROS_APP_INSTALL_DIR",
+    "YOUROS_OSTK_STATE_DIR",
+    "YOUROS_TRANSCRIPTS_DIR",
+    "YOUROS_PROTOCOL",
+)
+
+
+def _is_truthy_env(value: Optional[str]) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _norm_path_entry(entry: str, is_win: bool) -> str:
+    cleaned = entry.strip()
+    if not cleaned:
+        return ""
+    if is_win:
+        return cleaned.rstrip("\\/").lower()
+    return cleaned.rstrip("/") or "/"
+
+
+def prepare_environment(
+    data_dir: Path,
+    port: int,
+    reload: bool,
+    ssl_certfile: Optional[str] = None,
+) -> None:
     """Apply the environment the shell launchers set on macOS and Linux."""
     # Python programs started by the server inherit UTF-8 text handling too.
     os.environ["PYTHONUTF8"] = "1"
+
+    bundle_mode = _is_truthy_env(os.environ.get("YOUROS_BUNDLE_MODE"))
+    protected_snapshot: dict[str, Optional[str]] = {}
+    if bundle_mode:
+        protected_snapshot = {
+            key: os.environ[key] if key in os.environ else None
+            for key in _BUNDLE_PROTECTED_ENV_KEYS
+        }
 
     env_file = data_dir / ".env"
     if env_file.is_file():
@@ -155,18 +198,49 @@ def prepare_environment(data_dir: Path, port: int, reload: bool) -> None:
 
         load_dotenv(env_file, override=True, encoding="utf-8")
 
+    if bundle_mode:
+        for key, prev_val in protected_snapshot.items():
+            if prev_val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = prev_val
+
+    is_win = os.name == "nt" or sys.platform == "win32"
+    raw_path = os.environ.get("PATH") or os.environ.get("Path") or ""
+    entries = [e for e in raw_path.split(os.pathsep) if e]
+
     # ostk lives here, and a Scheduled Task can start with an older PATH.
     local_bin = str(Path.home() / ".local" / "bin")
-    entries = os.environ.get("PATH", "").split(os.pathsep)
-    if local_bin not in entries:
-        os.environ["PATH"] = os.pathsep.join([local_bin, *[e for e in entries if e]])
+    local_bin_norm = _norm_path_entry(local_bin, is_win)
+    path_changed = False
+    if not any(_norm_path_entry(e, is_win) == local_bin_norm for e in entries):
+        entries = [local_bin, *entries]
+        path_changed = True
+
+    youros_bin = os.environ.get("YOUROS_BIN_DIR", "").strip()
+    if bundle_mode and youros_bin:
+        bin_norm = _norm_path_entry(youros_bin, is_win)
+        entries = [youros_bin, *[e for e in entries if _norm_path_entry(e, is_win) != bin_norm]]
+        path_changed = True
+
+    if path_changed:
+        if is_win:
+            for key in [k for k in list(os.environ.keys()) if k.lower() == "path" and k != "PATH"]:
+                os.environ.pop(key, None)
+        os.environ["PATH"] = os.pathsep.join(entries)
 
     if not reload:
         os.environ.setdefault("MYOS_ENV", "production")
-    scheme = "https" if find_local_certificate(data_dir) else "http"
+    scheme = "https" if (ssl_certfile or find_local_certificate(data_dir)) else "http"
     ui_port = 3010 if reload else port
-    os.environ.setdefault("YOUROS_PORT", str(port))
-    os.environ.setdefault("FRONTEND_URL", f"{scheme}://localhost:{ui_port}")
+    if bundle_mode:
+        os.environ["YOUROS_PORT"] = str(port)
+        os.environ["PORT"] = str(port)
+        os.environ["YOUROS_PROTOCOL"] = scheme
+        os.environ["FRONTEND_URL"] = f"{scheme}://localhost:{ui_port}"
+    else:
+        os.environ.setdefault("YOUROS_PORT", str(port))
+        os.environ.setdefault("FRONTEND_URL", f"{scheme}://localhost:{ui_port}")
 
 
 def find_local_certificate(data_dir: Path) -> Optional[tuple[str, str]]:
@@ -233,7 +307,12 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if sys.platform == "win32" and not _has_console_window():
         hide_child_console_windows()
-    prepare_environment(data_dir, args.port, args.reload)
+    prepare_environment(
+        data_dir,
+        args.port,
+        args.reload,
+        ssl_certfile=args.ssl_certfile if (args.ssl_keyfile and args.ssl_certfile) else None,
+    )
 
     import uvicorn
 

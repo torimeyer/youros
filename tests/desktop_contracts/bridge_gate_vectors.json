@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "allowed_commands": [
+    "pickWorkspaceFolder",
+    "openExternalURL",
+    "getShellCapabilities",
+    "focusMainWindow"
+  ],
+  "disallowed_commands": [
+    "exec",
+    "shell",
+    "runCommand",
+    "readFile",
+    "writeFile",
+    "deleteFile",
+    "openPath",
+    ""
+  ],
+  "allowed_external_url_schemes": [
+    "http:",
+    "https:",
+    "mailto:"
+  ],
+  "external_urls": {
+    "allowed": [
+      "https://getyouros.com/docs",
+      "http://127.0.0.1:8000/api/health",
+      "https://github.com/torimeyer/torios?tab=readme#top",
+      "mailto:support@getyouros.com",
+      "HTTPS://GETYOUROS.COM/Guide",
+      "  https://getyouros.com/trimmed  "
+    ],
+    "blocked": [
+      "javascript:alert(1)",
+      "JAVASCRIPT:void(0)",
+      "file:///etc/passwd",
+      "file:///C:/Windows/System32/cmd.exe",
+      "ms-msdt:/id PCWDiagnostic",
+      "cmd:/c calc.exe",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:msgbox(1)",
+      "ftp://example.com/file.zip",
+      "tel:+15551234567",
+      "not-a-valid-url",
+      ""
+    ]
+  }
+}

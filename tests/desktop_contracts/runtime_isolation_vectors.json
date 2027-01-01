@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "release": {
+    "bundle_identifier": "com.getyouros.desktop",
+    "port": 8000,
+    "home_dir_name": ".youros",
+    "backend_label": "com.youros.backend",
+    "watchdog_label": "com.youros.watchdog"
+  },
+  "development": {
+    "bundle_identifier": "com.getyouros.desktop.dev",
+    "port": 18765,
+    "home_dir_name": ".youros-dev",
+    "backend_label": "com.youros.dev.backend",
+    "watchdog_label": "com.youros.dev.watchdog"
+  },
+  "blocked_production_targets_in_dev": {
+    "ports": [8000],
+    "home_dir_names": [".youros"],
+    "service_labels": [
+      "com.youros.backend",
+      "com.youros.watchdog",
+      "youros-backend",
+      "youros-watchdog",
+      "\\yourOS\\Backend",
+      "\\yourOS\\Watchdog",
+      "\\yourOS\\Restart",
+      "youros-engine.service"
+    ]
+  }
+}

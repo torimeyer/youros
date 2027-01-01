@@ -612,4 +612,104 @@ mod tests {
         assert_eq!(verified.port, port);
         assert_eq!(verified.instance_id, "inst-http");
     }
+
+    #[test]
+    fn shared_contract_engine_auth_vectors_match_rust_hmac() {
+        #[derive(Deserialize)]
+        struct ValidVector {
+            name: String,
+            secret: String,
+            nonce: String,
+            instance_id: String,
+            port: u16,
+            message: String,
+            expected_hmac_sha256: String,
+        }
+
+        #[derive(Deserialize)]
+        struct TamperedVector {
+            name: String,
+            secret: String,
+            nonce: String,
+            instance_id: String,
+            port: u16,
+            provided_hmac_sha256: String,
+        }
+
+        #[derive(Deserialize)]
+        struct InvalidNonceVector {
+            name: String,
+            nonce: String,
+        }
+
+        #[derive(Deserialize)]
+        struct EngineAuthContract {
+            valid_vectors: Vec<ValidVector>,
+            tampered_vectors: Vec<TamperedVector>,
+            invalid_nonce_vectors: Vec<InvalidNonceVector>,
+        }
+
+        let raw = include_str!("../../../tests/desktop_contracts/engine_auth_vectors.json");
+        let contract: EngineAuthContract =
+            serde_json::from_str(raw).expect("parse shared engine_auth_vectors.json");
+
+        assert!(
+            !contract.valid_vectors.is_empty(),
+            "shared contract must include valid HMAC vectors"
+        );
+
+        for v in &contract.valid_vectors {
+            assert_eq!(
+                v.message,
+                format!("{}:{}:{}", v.nonce, v.instance_id, v.port),
+                "vector {} message mismatch",
+                v.name
+            );
+            let computed = compute_challenge_hmac(&v.secret, &v.nonce, &v.instance_id, v.port)
+                .unwrap_or_else(|err| panic!("vector {} failed to compute: {err}", v.name));
+            assert_eq!(
+                computed, v.expected_hmac_sha256,
+                "vector {} digest mismatch",
+                v.name
+            );
+            assert!(
+                verify_challenge_hmac(
+                    &v.secret,
+                    &v.nonce,
+                    &v.instance_id,
+                    v.port,
+                    &v.expected_hmac_sha256
+                )
+                .is_ok(),
+                "vector {} failed verification",
+                v.name
+            );
+        }
+
+        for v in &contract.tampered_vectors {
+            assert_eq!(
+                verify_challenge_hmac(
+                    &v.secret,
+                    &v.nonce,
+                    &v.instance_id,
+                    v.port,
+                    &v.provided_hmac_sha256
+                ),
+                Err(EngineAuthError::HmacMismatch),
+                "tampered vector {} must fail with HmacMismatch",
+                v.name
+            );
+        }
+
+        for v in &contract.invalid_nonce_vectors {
+            assert!(
+                matches!(
+                    compute_challenge_hmac("valid-test-secret", &v.nonce, "inst-test", 8000),
+                    Err(EngineAuthError::InvalidNonce(_))
+                ),
+                "invalid nonce vector {} must fail with InvalidNonce",
+                v.name
+            );
+        }
+    }
 }

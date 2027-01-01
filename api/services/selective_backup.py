@@ -40,6 +40,7 @@ ALLOWLISTED_FILES: tuple[str, ...] = (
     "rules.json",
     "notifications.json",
     "mac_preferences.json",
+    "desktop_preferences.json",
     "engine_owner.json",
     "chat_history.json",
     "threads.json",
@@ -168,9 +169,11 @@ def _sha256_and_size(file_path: Path) -> tuple[str, int]:
 
 def _copy_file_0600(src_path: Path, dest_path: Path) -> None:
     _mkdir_0700(dest_path.parent)
-    fd = os.open(str(dest_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, BACKUP_FILE_MODE)
+    open_flags = os.O_CREAT | os.O_WRONLY | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    fd = os.open(str(dest_path), open_flags, BACKUP_FILE_MODE)
     try:
-        os.fchmod(fd, BACKUP_FILE_MODE)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, BACKUP_FILE_MODE)
         with os.fdopen(fd, "wb") as out_f:
             fd = -1
             with open(src_path, "rb") as in_f:
@@ -189,8 +192,10 @@ def _backup_sqlite_db_0600(src_db: Path, dest_db: Path) -> None:
     """Create a consistent SQLite snapshot using sqlite3's online .backup() API."""
     _mkdir_0700(dest_db.parent)
     # Pre-create destination file with strict 0600 mode before sqlite writes pages.
-    pre_fd = os.open(str(dest_db), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, BACKUP_FILE_MODE)
-    os.fchmod(pre_fd, BACKUP_FILE_MODE)
+    open_flags = os.O_CREAT | os.O_WRONLY | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    pre_fd = os.open(str(dest_db), open_flags, BACKUP_FILE_MODE)
+    if hasattr(os, "fchmod"):
+        os.fchmod(pre_fd, BACKUP_FILE_MODE)
     os.close(pre_fd)
 
     with contextlib.closing(sqlite3.connect(str(src_db))) as src_conn:
@@ -520,7 +525,8 @@ def restore_selective_backup(
             )
             tmp_path = Path(tmp_str)
             try:
-                os.fchmod(fd, BACKUP_FILE_MODE)
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, BACKUP_FILE_MODE)
                 with os.fdopen(fd, "wb") as handle:
                     fd = -1
                     with open(src_file, "rb") as in_f:

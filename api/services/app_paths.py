@@ -8,15 +8,46 @@ signed ``.app`` bundle.
 
 from __future__ import annotations
 
+import logging
 import os
+import sys
 from pathlib import Path
 
 from services.youros_paths import youros_home
+
+logger = logging.getLogger(__name__)
 
 _API_DIR = Path(__file__).resolve().parent.parent
 _REPO_ROOT = _API_DIR.parent
 
 _TRUTHY_BUNDLE_FLAGS = frozenset({"1", "true", "yes", "on"})
+
+
+def _resolve_safe(path: Path) -> Path:
+    expanded = path.expanduser()
+    try:
+        return expanded.resolve(strict=False)
+    except OSError:
+        return expanded
+
+
+def _is_root_path(path: Path, raw_str: str = "") -> bool:
+    if path == path.parent:
+        return True
+    cleaned = raw_str.strip().replace("\\", "/")
+    if len(cleaned) >= 2 and cleaned[0].isalpha() and cleaned[1] == ":" and cleaned[2:].strip("/") == "":
+        return True
+    return False
+
+
+def _is_same_or_child(candidate: Path, parent: Path) -> bool:
+    if sys.platform == "win32":
+        cand_str = str(candidate).replace("\\", "/").rstrip("/").lower()
+        parent_str = str(parent).replace("\\", "/").rstrip("/").lower()
+        if not parent_str:
+            return False
+        return cand_str == parent_str or cand_str.startswith(parent_str + "/")
+    return candidate == parent or parent in candidate.parents
 
 
 def is_inside_app_bundle(path: Path | str) -> bool:
@@ -33,6 +64,59 @@ def is_inside_app_bundle(path: Path | str) -> bool:
     for candidate in candidates:
         for part in candidate.parts:
             if part.lower().endswith(".app"):
+                return True
+    return False
+
+
+def is_inside_install_dir(path: Path | str) -> bool:
+    """Return True when bundled and ``path`` is equal to or inside ``YOUROS_APP_INSTALL_DIR``."""
+    bundle_flag = os.environ.get("YOUROS_BUNDLE_MODE", "").strip().lower()
+    if bundle_flag not in _TRUTHY_BUNDLE_FLAGS:
+        return False
+
+    raw_install = os.environ.get("YOUROS_APP_INSTALL_DIR", "").strip()
+    if not raw_install:
+        logger.debug(
+            "YOUROS_BUNDLE_MODE is enabled but YOUROS_APP_INSTALL_DIR is unset; skipping install directory guard."
+        )
+        return False
+
+    install_expanded = Path(raw_install).expanduser()
+    install_resolved = _resolve_safe(install_expanded)
+
+    if _is_root_path(install_resolved, raw_install):
+        logger.warning("Ignoring YOUROS_APP_INSTALL_DIR because it resolves to a root directory: %s", raw_install)
+        return False
+
+    home_resolved = _resolve_safe(Path.home())
+    if _is_same_or_child(home_resolved, install_resolved):
+        logger.warning(
+            "Ignoring YOUROS_APP_INSTALL_DIR because it matches or contains the user home directory: %s",
+            raw_install,
+        )
+        return False
+
+    data_home_resolved = _resolve_safe(youros_home())
+    if _is_same_or_child(data_home_resolved, install_resolved):
+        logger.warning(
+            "Ignoring YOUROS_APP_INSTALL_DIR because it contains youros_home(): %s",
+            raw_install,
+        )
+        return False
+
+    expanded = Path(path).expanduser()
+    candidates = [expanded]
+    resolved = _resolve_safe(expanded)
+    if resolved != expanded:
+        candidates.append(resolved)
+
+    install_targets = [install_resolved]
+    if install_expanded != install_resolved:
+        install_targets.append(install_expanded)
+
+    for candidate in candidates:
+        for install_target in install_targets:
+            if _is_same_or_child(candidate, install_target):
                 return True
     return False
 

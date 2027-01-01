@@ -37,7 +37,14 @@ DEFAULT_ENGINE_PORT = 8000
 
 _CHALLENGE_NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}\Z", re.ASCII)
 
-VALID_INSTALL_METHODS = frozenset({"terminal", "mac_app"})
+VALID_INSTALL_METHODS = frozenset({"terminal", "mac_app", "windows_app", "linux_app"})
+_DESKTOP_INSTALL_METHODS = frozenset({"mac_app", "windows_app", "linux_app"})
+_INSTALL_METHOD_LABELS = {
+    "terminal": "Terminal",
+    "mac_app": "Mac app",
+    "windows_app": "Windows app",
+    "linux_app": "Linux app",
+}
 VALID_PROTOCOLS = frozenset({"http", "https"})
 
 # Stable per-process identity values generated once when the backend loads.
@@ -142,7 +149,8 @@ def get_or_create_engine_auth_secret() -> str:
     )
     tmp_path = Path(tmp_str)
     try:
-        os.fchmod(fd, SECRET_FILE_MODE)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, SECRET_FILE_MODE)
         with os.fdopen(fd, "wb") as handle:
             fd = -1
             handle.write(f"{generated}\n".encode("utf-8"))
@@ -256,8 +264,17 @@ def _detect_bundle_path() -> Optional[str]:
     return None
 
 
+def _bundled_install_method_for_platform() -> str:
+    """Return the desktop app install method matching the active OS."""
+    if sys.platform == "win32":
+        return "windows_app"
+    if sys.platform.startswith("linux"):
+        return "linux_app"
+    return "mac_app"
+
+
 def _detect_install_method(bundle_path: Optional[str] = None) -> str:
-    """Determine whether this engine belongs to a Terminal install or the Mac app."""
+    """Determine whether this engine belongs to a Terminal install or a desktop app."""
     env_method = os.environ.get("YOUROS_INSTALL_METHOD", "").strip().lower()
     if env_method in VALID_INSTALL_METHODS:
         return env_method
@@ -266,7 +283,7 @@ def _detect_install_method(bundle_path: Optional[str] = None) -> str:
     if callable(is_bundled_fn):
         try:
             if bool(is_bundled_fn()):
-                return "mac_app"
+                return _bundled_install_method_for_platform()
         except Exception:
             pass
 
@@ -576,34 +593,51 @@ def evaluate_adoption(
             "summary": reason,
         }
 
-    # Verified compatible yourOS engine owned by the other install method.
-    if remote_method == "terminal" and resolved_caller_method == "mac_app":
-        recommended_action = "switch_to_mac_app"
+    # Verified compatible yourOS engine owned by another install method.
+    caller_label = _INSTALL_METHOD_LABELS.get(resolved_caller_method, resolved_caller_method)
+    remote_label = _INSTALL_METHOD_LABELS.get(remote_method, remote_method)
+
+    if remote_method == "terminal" and resolved_caller_method in _DESKTOP_INSTALL_METHODS:
+        recommended_action = f"switch_to_{resolved_caller_method}"
         if protocol_mismatch:
             reason = (
                 f"An existing Terminal yourOS engine is running over {remote_protocol.upper()}, "
-                f"while the Mac app uses {resolved_caller_protocol.upper()}. "
+                f"while the {caller_label} uses {resolved_caller_protocol.upper()}. "
                 "Do not send plain HTTP to an HTTPS Terminal engine. "
-                "Switch to the Mac app engine with a reversible backup so you can revert anytime."
+                f"Switch to the {caller_label} engine with a reversible backup so you can revert anytime."
             )
         else:
+            tray_label = "menu bar" if resolved_caller_method == "mac_app" else "system tray"
             reason = (
                 "An existing Terminal yourOS engine is running. "
-                "Switch to the Mac app engine with a reversible backup so updates and "
-                "menu bar controls stay in sync."
+                f"Switch to the {caller_label} engine with a reversible backup so updates and "
+                f"{tray_label} controls stay in sync."
             )
-    else:
+    elif resolved_caller_method == "terminal":
         recommended_action = "switch_to_terminal"
         if protocol_mismatch:
             reason = (
-                f"An existing Mac app yourOS engine is running over {remote_protocol.upper()}, "
+                f"An existing {remote_label} yourOS engine is running over {remote_protocol.upper()}, "
                 f"while Terminal expects {resolved_caller_protocol.upper()}. "
                 "Use a reversible migration before changing engine ownership."
             )
         else:
             reason = (
-                "An existing Mac app yourOS engine is running. "
+                f"An existing {remote_label} yourOS engine is running. "
                 "Use a reversible migration if you want Terminal to take over ownership."
+            )
+    else:
+        recommended_action = f"switch_to_{resolved_caller_method}"
+        if protocol_mismatch:
+            reason = (
+                f"An existing {remote_label} yourOS engine is running over {remote_protocol.upper()}, "
+                f"while the {caller_label} uses {resolved_caller_protocol.upper()}. "
+                "Use a reversible migration before changing engine ownership."
+            )
+        else:
+            reason = (
+                f"An existing {remote_label} yourOS engine is running. "
+                f"Use a reversible migration if you want the {caller_label} to take over ownership."
             )
 
     return {

@@ -51,15 +51,29 @@ LIFECYCLE_LOCK_MODE = 0o600
 BACKEND_TASK_NAME = "\\yourOS\\Backend"
 WATCHDOG_TASK_NAME = "\\yourOS\\Watchdog"
 RESTART_TASK_NAME = "\\yourOS\\Restart"
+DEV_BACKEND_TASK_NAME = "\\yourOS-Dev\\Backend"
+DEV_WATCHDOG_TASK_NAME = "\\yourOS-Dev\\Watchdog"
+DEV_RESTART_TASK_NAME = "\\yourOS-Dev\\Restart"
+PRODUCTION_WINDOWS_TASK_NAMES = frozenset(
+    {BACKEND_TASK_NAME, WATCHDOG_TASK_NAME, RESTART_TASK_NAME}
+)
+_PRODUCTION_WINDOWS_TASK_PREFIX = "\\youros\\"
+
+LINUX_BACKEND_UNIT = "youros-engine.service"
 
 _DEFAULT_COMMAND_TIMEOUT_S = 10.0
 
-# launchctl exit codes / messages indicating a service is simply not loaded.
-_NOT_LOADED_CODES = frozenset({3, 113})
+# launchctl (3, 113) and systemctl (4, 5) exit codes / messages indicating a
+# service or unit is simply not loaded or not found.
+_NOT_LOADED_CODES = frozenset({3, 4, 5, 113})
 _NOT_LOADED_MARKERS = (
     "could not find service",
     "no such process",
     "service cannot be found",
+    "not loaded",
+    "not found",
+    "could not be found",
+    "does not exist",
 )
 
 _WINDOWS_NOT_MANAGED_MESSAGE = (
@@ -70,6 +84,29 @@ _WINDOWS_NOT_MANAGED_MESSAGE = (
 
 def _is_windows() -> bool:
     return platform_helpers.is_windows()
+
+
+def _is_linux() -> bool:
+    return platform_helpers.is_linux()
+
+
+def _is_linux_unit_installed(backend_unit: str = LINUX_BACKEND_UNIT) -> bool:
+    """Return True when the systemd --user unit file exists on disk.
+
+    Checks the unit file itself rather than whether the unit is enabled or
+    running, so stopping or disabling never locks the user out of restarting.
+    """
+    unit_name = (backend_unit or "").strip()
+    if not unit_name or "/" in unit_name or "\\" in unit_name or ".." in unit_name:
+        return False
+    xdg_config = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    user_base = Path(xdg_config).expanduser() if xdg_config else (Path.home() / ".config")
+    search_dirs = [
+        user_base / "systemd" / "user",
+        Path("/etc/systemd/user"),
+        Path("/usr/lib/systemd/user"),
+    ]
+    return any((directory / unit_name).is_file() for directory in search_dirs)
 
 
 def _resolve_uid(uid: Optional[int]) -> int:
@@ -87,25 +124,107 @@ def _service_target(uid: int, label: str) -> str:
     return f"gui/{uid}/{label}"
 
 
+def _is_production_windows_task(task_name: str) -> bool:
+    cleaned = (task_name or "").strip().replace("/", "\\").lower()
+    if not cleaned:
+        return False
+    if cleaned in {"youros-backend", "youros-watchdog"}:
+        return True
+    normalized = "\\" + cleaned.lstrip("\\")
+    return normalized == "\\youros" or normalized.startswith(_PRODUCTION_WINDOWS_TASK_PREFIX)
+
+
+def _is_production_linux_unit(unit_name: str) -> bool:
+    cleaned = (unit_name or "").strip().lower()
+    return cleaned in {LINUX_BACKEND_UNIT.lower(), "youros-backend", "youros-watchdog"}
+
+
+def validate_windows_task_names(
+    *,
+    is_dev_profile: bool = False,
+    profile: Optional[str] = None,
+    backend_task_name: str = BACKEND_TASK_NAME,
+    watchdog_task_name: str = WATCHDOG_TASK_NAME,
+    restart_task_name: str = RESTART_TASK_NAME,
+) -> None:
+    """Reject empty or duplicate Windows task names and block dev profiles from \\yourOS\\*."""
+    effective_dev = is_dev_profile or (profile or "").strip().lower() == "dev"
+    clean_backend = (backend_task_name or "").strip()
+    clean_watchdog = (watchdog_task_name or "").strip()
+    clean_restart = (restart_task_name or "").strip()
+    if not clean_backend or not clean_watchdog or not clean_restart:
+        raise ValueError(
+            "backend_task_name, watchdog_task_name, and restart_task_name must be non-empty strings."
+        )
+    if len({clean_backend.lower(), clean_watchdog.lower(), clean_restart.lower()}) < 3:
+        raise ValueError(
+            "backend_task_name, watchdog_task_name, and restart_task_name must be distinct task names."
+        )
+    if effective_dev:
+        for candidate in (clean_backend, clean_watchdog, clean_restart):
+            if _is_production_windows_task(candidate):
+                raise ValueError(
+                    f"Development profile refuses to target production Windows task '{candidate}'."
+                )
+
+
 def validate_profile_labels(
     *,
-    is_dev_profile: bool,
-    backend_label: str,
-    watchdog_label: str,
+    is_dev_profile: bool = False,
+    profile: Optional[str] = None,
+    backend_label: Optional[str] = None,
+    watchdog_label: Optional[str] = None,
+    backend_task_name: Optional[str] = None,
+    watchdog_task_name: Optional[str] = None,
+    restart_task_name: Optional[str] = None,
+    backend_unit: Optional[str] = None,
 ) -> None:
-    """Reject empty launchd labels and block dev profiles from production labels."""
-    clean_backend = (backend_label or "").strip()
-    clean_watchdog = (watchdog_label or "").strip()
-    if not clean_backend or not clean_watchdog:
-        raise ValueError("Both backend_label and watchdog_label must be non-empty strings.")
-    if clean_backend == clean_watchdog:
-        raise ValueError("backend_label and watchdog_label must be distinct launchd labels.")
-    if is_dev_profile:
-        for candidate in (clean_backend, clean_watchdog):
-            if candidate in PRODUCTION_LAUNCHD_LABELS:
-                raise ValueError(
-                    f"Development profile refuses to target production launchd label '{candidate}'."
-                )
+    """Reject empty labels/task names/units and block dev profiles from production targets."""
+    effective_dev = is_dev_profile or (profile or "").strip().lower() == "dev"
+    has_windows_tasks = any(
+        val is not None for val in (backend_task_name, watchdog_task_name, restart_task_name)
+    )
+    has_linux_unit = backend_unit is not None
+    has_launchd_labels = backend_label is not None or watchdog_label is not None
+
+    if has_launchd_labels or (not has_windows_tasks and not has_linux_unit):
+        clean_backend = (backend_label or "").strip()
+        clean_watchdog = (watchdog_label or "").strip()
+        if not clean_backend or not clean_watchdog:
+            raise ValueError("Both backend_label and watchdog_label must be non-empty strings.")
+        if clean_backend == clean_watchdog:
+            raise ValueError("backend_label and watchdog_label must be distinct launchd labels.")
+        if effective_dev:
+            for candidate in (clean_backend, clean_watchdog):
+                if candidate in PRODUCTION_LAUNCHD_LABELS:
+                    raise ValueError(
+                        f"Development profile refuses to target production launchd label '{candidate}'."
+                    )
+                if _is_production_windows_task(candidate):
+                    raise ValueError(
+                        f"Development profile refuses to target production Windows task '{candidate}'."
+                    )
+                if _is_production_linux_unit(candidate):
+                    raise ValueError(
+                        f"Development profile refuses to target production Linux unit '{candidate}'."
+                    )
+
+    if has_windows_tasks:
+        validate_windows_task_names(
+            is_dev_profile=effective_dev,
+            backend_task_name=backend_task_name if backend_task_name is not None else BACKEND_TASK_NAME,
+            watchdog_task_name=watchdog_task_name if watchdog_task_name is not None else WATCHDOG_TASK_NAME,
+            restart_task_name=restart_task_name if restart_task_name is not None else RESTART_TASK_NAME,
+        )
+
+    if has_linux_unit:
+        clean_unit = (backend_unit or "").strip()
+        if not clean_unit or "/" in clean_unit or "\\" in clean_unit or ".." in clean_unit:
+            raise ValueError("backend_unit must be a non-empty systemd unit name without path separators.")
+        if effective_dev and _is_production_linux_unit(clean_unit):
+            raise ValueError(
+                f"Development profile refuses to target production Linux unit '{clean_unit}'."
+            )
 
 
 @contextlib.contextmanager
@@ -146,12 +265,21 @@ def build_stop_engine_commands(
     *,
     backend_label: str = BACKEND_LAUNCHD_LABEL,
     watchdog_label: str = WATCHDOG_LAUNCHD_LABEL,
+    backend_task_name: str = BACKEND_TASK_NAME,
+    watchdog_task_name: str = WATCHDOG_TASK_NAME,
+    restart_task_name: str = RESTART_TASK_NAME,
+    backend_unit: str = LINUX_BACKEND_UNIT,
 ) -> list[list[str]]:
     """Build persistent stop sequence (watchdog FIRST, backend SECOND)."""
+    del restart_task_name  # accepted for parameter symmetry across command builders
     if _is_windows():
         return [
-            ["schtasks", "/End", "/TN", WATCHDOG_TASK_NAME],
-            ["schtasks", "/End", "/TN", BACKEND_TASK_NAME],
+            ["schtasks", "/End", "/TN", watchdog_task_name],
+            ["schtasks", "/End", "/TN", backend_task_name],
+        ]
+    if _is_linux():
+        return [
+            ["systemctl", "--user", "disable", "--now", backend_unit],
         ]
     effective_uid = _resolve_uid(uid)
     watchdog_target = _service_target(effective_uid, watchdog_label)
@@ -172,8 +300,32 @@ def build_start_engine_commands(
     backend_label: str = BACKEND_LAUNCHD_LABEL,
     watchdog_label: str = WATCHDOG_LAUNCHD_LABEL,
     include_watchdog: bool = True,
+    backend_task_name: str = BACKEND_TASK_NAME,
+    watchdog_task_name: str = WATCHDOG_TASK_NAME,
+    restart_task_name: str = RESTART_TASK_NAME,
+    backend_unit: str = LINUX_BACKEND_UNIT,
 ) -> list[list[str]]:
     """Build non-destructive start commands (enable + bootstrap or kickstart without -k)."""
+    del restart_task_name  # accepted for parameter symmetry across command builders
+    if _is_windows():
+        win_commands: list[list[str]] = [
+            ["schtasks", "/Change", "/TN", backend_task_name, "/Enable"],
+            ["schtasks", "/Run", "/TN", backend_task_name],
+        ]
+        if include_watchdog:
+            win_commands.extend(
+                [
+                    ["schtasks", "/Change", "/TN", watchdog_task_name, "/Enable"],
+                    ["schtasks", "/Run", "/TN", watchdog_task_name],
+                ]
+            )
+        return win_commands
+
+    if _is_linux():
+        return [
+            ["systemctl", "--user", "enable", "--now", backend_unit],
+        ]
+
     effective_uid = _resolve_uid(uid)
     domain = _domain_target(effective_uid)
     backend_target = _service_target(effective_uid, backend_label)
@@ -203,11 +355,20 @@ def build_restart_engine_commands(
     include_watchdog: bool = True,
     backend_label: str = BACKEND_LAUNCHD_LABEL,
     watchdog_label: str = WATCHDOG_LAUNCHD_LABEL,
+    backend_task_name: str = BACKEND_TASK_NAME,
+    watchdog_task_name: str = WATCHDOG_TASK_NAME,
+    restart_task_name: str = RESTART_TASK_NAME,
+    backend_unit: str = LINUX_BACKEND_UNIT,
 ) -> list[list[str]]:
     """Build the commands restarting backend (and watchdog when present)."""
+    del backend_task_name, watchdog_task_name  # accepted for parameter symmetry
     if _is_windows():
         # The Restart task always handles both, whatever include_watchdog says.
-        return [["schtasks", "/Run", "/TN", RESTART_TASK_NAME]]
+        return [["schtasks", "/Run", "/TN", restart_task_name]]
+    if _is_linux():
+        # --no-block ensures restarting from inside the engine does not kill the
+        # caller before the HTTP response is sent.
+        return [["systemctl", "--user", "restart", "--no-block", backend_unit]]
     effective_uid = _resolve_uid(uid)
     commands: list[list[str]] = [
         ["launchctl", "kickstart", "-k", _service_target(effective_uid, backend_label)],
@@ -263,11 +424,17 @@ def _default_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _windows_tasks_registered(runner: Optional[Callable[[list[str]], Any]]) -> bool:
+def _windows_tasks_registered(
+    runner: Optional[Callable[[list[str]], Any]],
+    backend_task_name: str = BACKEND_TASK_NAME,
+) -> bool:
     # schtasks reports every problem as exit code 1 with text in the user's own
     # language, so ask a yes/no question instead of reading the message.
-    query = _run_commands([["schtasks", "/Query", "/TN", BACKEND_TASK_NAME]], runner)
+    query = _run_commands([["schtasks", "/Query", "/TN", backend_task_name]], runner)
     return query[0]["returncode"] == 0
+
+
+_is_windows_task_registered = _windows_tasks_registered
 
 
 def _not_managed_response(
@@ -335,10 +502,24 @@ def execute_stop_engine(
     pending_approvals: int = 0,
     uid: Optional[int] = None,
     runner: Optional[Callable[[list[str]], Any]] = None,
+    backend_label: str = BACKEND_LAUNCHD_LABEL,
+    watchdog_label: str = WATCHDOG_LAUNCHD_LABEL,
+    backend_task_name: str = BACKEND_TASK_NAME,
+    watchdog_task_name: str = WATCHDOG_TASK_NAME,
+    restart_task_name: str = RESTART_TASK_NAME,
+    backend_unit: str = LINUX_BACKEND_UNIT,
 ) -> dict[str, Any]:
     """Stop both watchdog (first) and backend (second)."""
     safety = check_safe_to_restart_or_stop(running_agents, pending_approvals)
-    commands = build_stop_engine_commands(uid=uid)
+    commands = build_stop_engine_commands(
+        uid=uid,
+        backend_label=backend_label,
+        watchdog_label=watchdog_label,
+        backend_task_name=backend_task_name,
+        watchdog_task_name=watchdog_task_name,
+        restart_task_name=restart_task_name,
+        backend_unit=backend_unit,
+    )
 
     if safety["requires_confirmation"] and not force:
         return {
@@ -364,8 +545,18 @@ def execute_stop_engine(
             **safety,
         }
 
-    if _is_windows() and not _windows_tasks_registered(runner):
+    if _is_windows() and not _windows_tasks_registered(
+        runner, backend_task_name=backend_task_name
+    ):
         return _not_managed_response("stop", commands, safety)
+
+    if _is_linux() and not _is_linux_unit_installed(backend_unit):
+        resp = _not_managed_response("stop", commands, safety)
+        resp["message"] = (
+            "yourOS was started directly in a terminal, not as a Linux user service. "
+            "Stop it from that terminal or run stop.sh."
+        )
+        return resp
 
     results = _run_commands(commands, runner)
     hard_failure = any(
@@ -373,7 +564,7 @@ def execute_stop_engine(
         and not _is_not_loaded_result(r["returncode"], r["stderr"])
         # schtasks also fails when a task is registered but idle, which is what
         # we want for the watchdog. The backend is this very process.
-        and r["command"][-1] != WATCHDOG_TASK_NAME
+        and r["command"][-1] != watchdog_task_name
         for r in results
     )
     return {
@@ -396,10 +587,26 @@ def execute_restart_engine(
     pending_approvals: int = 0,
     uid: Optional[int] = None,
     runner: Optional[Callable[[list[str]], Any]] = None,
+    include_watchdog: bool = True,
+    backend_label: str = BACKEND_LAUNCHD_LABEL,
+    watchdog_label: str = WATCHDOG_LAUNCHD_LABEL,
+    backend_task_name: str = BACKEND_TASK_NAME,
+    watchdog_task_name: str = WATCHDOG_TASK_NAME,
+    restart_task_name: str = RESTART_TASK_NAME,
+    backend_unit: str = LINUX_BACKEND_UNIT,
 ) -> dict[str, Any]:
     """Restart backend (and watchdog if present)."""
     safety = check_safe_to_restart_or_stop(running_agents, pending_approvals)
-    commands = build_restart_engine_commands(uid=uid)
+    commands = build_restart_engine_commands(
+        uid=uid,
+        include_watchdog=include_watchdog,
+        backend_label=backend_label,
+        watchdog_label=watchdog_label,
+        backend_task_name=backend_task_name,
+        watchdog_task_name=watchdog_task_name,
+        restart_task_name=restart_task_name,
+        backend_unit=backend_unit,
+    )
 
     if safety["requires_confirmation"] and not force:
         return {
@@ -425,8 +632,18 @@ def execute_restart_engine(
             **safety,
         }
 
-    if _is_windows() and not _windows_tasks_registered(runner):
+    if _is_windows() and not _windows_tasks_registered(
+        runner, backend_task_name=backend_task_name
+    ):
         return _not_managed_response("restart", commands, safety)
+
+    if _is_linux() and not _is_linux_unit_installed(backend_unit):
+        resp = _not_managed_response("restart", commands, safety)
+        resp["message"] = (
+            "yourOS was started directly in a terminal, not as a Linux user service. "
+            "Restart it from that terminal or run stop.sh and start.sh."
+        )
+        return resp
 
     results = _run_commands(commands, runner)
     backend_failed = False
@@ -435,7 +652,7 @@ def execute_restart_engine(
         if r["returncode"] == 0:
             continue
         target = r["command"][-1] if r["command"] else ""
-        if target.endswith(WATCHDOG_LAUNCHD_LABEL):
+        if target.endswith(watchdog_label) or target == watchdog_task_name:
             if not _is_not_loaded_result(r["returncode"], r["stderr"]):
                 watchdog_hard_failed = True
         else:

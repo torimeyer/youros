@@ -35,6 +35,23 @@ def _is_windows() -> bool:
     return os.name == "nt" or sys.platform == "win32"
 
 
+def _is_bundle_mode(env: Optional[dict[str, str]] = None) -> bool:
+    if env is not None and "YOUROS_BUNDLE_MODE" in env:
+        raw = env.get("YOUROS_BUNDLE_MODE") or ""
+    else:
+        raw = os.environ.get("YOUROS_BUNDLE_MODE", "")
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _norm_path_entry(entry: str) -> str:
+    cleaned = entry.strip()
+    if not cleaned:
+        return ""
+    if _is_windows():
+        return cleaned.rstrip("\\/").lower()
+    return cleaned.rstrip("/") or "/"
+
+
 def _nvm_version_sort_key(bin_dir: Path) -> tuple[tuple[int, ...], str]:
     """Sort NVM node version directories newest-first by numeric semver tuple."""
     version_name = bin_dir.name if bin_dir.name.lower().startswith("v") else bin_dir.parent.name
@@ -241,6 +258,13 @@ def resolve_cli_binary(
                 if found_override:
                     return found_override
 
+    if _is_bundle_mode():
+        youros_bin = os.environ.get("YOUROS_BIN_DIR", "").strip()
+        if youros_bin:
+            bundled_hit = _probe_directory_for_binary(Path(youros_bin).expanduser(), name)
+            if bundled_hit:
+                return bundled_hit
+
     found = shutil.which(name)
     if found:
         found_path = Path(found)
@@ -345,6 +369,10 @@ def augmented_subprocess_env(
 ) -> dict[str, str]:
     """Return a copy of ``base_env`` (or ``os.environ``) with ``extra_cli_dirs()``
     merged into ``PATH``, preserving existing entries first and deduplicating.
+
+    When ``YOUROS_BUNDLE_MODE`` is truthy and ``YOUROS_BIN_DIR`` is set,
+    ``YOUROS_BIN_DIR`` is deduplicated and prepended at the very front of
+    ``PATH`` so bundled binaries always beat older user-installed copies.
     """
     env = dict(os.environ if base_env is None else base_env)
     raw_path = env.get("PATH") or env.get("Path") or ""
@@ -352,18 +380,36 @@ def augmented_subprocess_env(
     entries: list[str] = []
     seen: set[str] = set()
 
+    if _is_bundle_mode(env):
+        raw_bin_dir = (
+            env.get("YOUROS_BIN_DIR")
+            if "YOUROS_BIN_DIR" in env
+            else os.environ.get("YOUROS_BIN_DIR", "")
+        )
+        cleaned_bin_dir = (raw_bin_dir or "").strip()
+        if cleaned_bin_dir:
+            expanded_bin_dir = str(Path(cleaned_bin_dir).expanduser())
+            norm_bin = _norm_path_entry(expanded_bin_dir)
+            if norm_bin:
+                seen.add(norm_bin)
+                entries.append(expanded_bin_dir)
+
     for part in raw_path.split(os.pathsep):
-        norm = part.lower() if _is_windows() else part
-        if part and norm not in seen:
+        norm = _norm_path_entry(part)
+        if part and norm and norm not in seen:
             seen.add(norm)
             entries.append(part)
 
     for directory in extra_cli_dirs():
         entry = str(directory)
-        norm = entry.lower() if _is_windows() else entry
-        if entry and norm not in seen:
+        norm = _norm_path_entry(entry)
+        if entry and norm and norm not in seen:
             seen.add(norm)
             entries.append(entry)
+
+    if _is_windows():
+        for key in [k for k in list(env.keys()) if k.lower() == "path" and k != "PATH"]:
+            del env[key]
 
     env["PATH"] = os.pathsep.join(entries)
     return env

@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Optional
 
-from services.app_paths import is_inside_app_bundle
+from services.app_paths import is_inside_app_bundle, is_inside_install_dir
 from services.atomic_io import SECRET_FILE_MODE, atomic_write_json
 from services.cli_paths import resolve_cli_binary
 from services.youros_paths import youros_home
@@ -120,13 +120,13 @@ def _is_usable_workspace_dir(raw_path: str) -> Optional[Path]:
     expanded = Path(cleaned).expanduser()
     if not expanded.is_absolute():
         return None
-    if is_inside_app_bundle(expanded) or _is_forbidden_system_path(expanded):
+    if is_inside_app_bundle(expanded) or is_inside_install_dir(expanded) or _is_forbidden_system_path(expanded):
         return None
     try:
         resolved = expanded.resolve()
     except OSError:
         return None
-    if is_inside_app_bundle(resolved) or _is_forbidden_system_path(resolved):
+    if is_inside_app_bundle(resolved) or is_inside_install_dir(resolved) or _is_forbidden_system_path(resolved):
         return None
     if not _is_writable_dir(resolved):
         return None
@@ -223,6 +223,11 @@ def validate_and_save_workspace(
             "Cannot use a folder inside an application bundle. Please choose a folder in your home directory, such as ~/Projects."
         )
 
+    if is_inside_install_dir(expanded):
+        raise WorkspaceValidationError(
+            "Cannot use a folder inside the installed application directory. Please choose a folder in your home directory, such as ~/Projects."
+        )
+
     if _is_forbidden_system_path(expanded):
         raise WorkspaceValidationError(
             "Cannot use a protected system folder. Please choose a folder in your home directory, such as ~/Projects."
@@ -238,7 +243,12 @@ def validate_and_save_workspace(
                 "That folder does not exist yet. Choose an existing folder or allow yourOS to create it."
             )
         ancestor = _nearest_existing_ancestor(expanded)
-        if ancestor is None or is_inside_app_bundle(ancestor) or _is_forbidden_system_path(ancestor):
+        if (
+            ancestor is None
+            or is_inside_app_bundle(ancestor)
+            or is_inside_install_dir(ancestor)
+            or _is_forbidden_system_path(ancestor)
+        ):
             raise WorkspaceValidationError(
                 "Cannot create a folder inside a protected location. Please choose a folder in your home directory."
             )
@@ -262,6 +272,11 @@ def validate_and_save_workspace(
     if is_inside_app_bundle(resolved):
         raise WorkspaceValidationError(
             "Cannot use a folder inside an application bundle. Please choose a folder in your home directory, such as ~/Projects."
+        )
+
+    if is_inside_install_dir(resolved):
+        raise WorkspaceValidationError(
+            "Cannot use a folder inside the installed application directory. Please choose a folder in your home directory, such as ~/Projects."
         )
 
     if _is_forbidden_system_path(resolved):

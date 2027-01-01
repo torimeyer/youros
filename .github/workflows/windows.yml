@@ -94,6 +94,10 @@ jobs:
             tests/test_conversation_index.py \
             tests/test_lock_overlap.py \
             tests/test_search.py \
+            tests/test_engine_ownership.py \
+            tests/test_menubar_and_lifecycle.py \
+            tests/test_selective_backup_rollback.py \
+            tests/test_desktop_contracts.py \
             --timeout-method=thread -q
 
   install-and-smoke:

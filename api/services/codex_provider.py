@@ -927,7 +927,9 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
                 ostk_signed_af = str(cand_af)
 
         if ostk_signed_af:
-            ostk_bin = shutil.which("ostk") or "ostk"
+            from services.cli_paths import resolve_cli_binary
+
+            ostk_bin = resolve_cli_binary("ostk") or "ostk"
             cmd: list[str] = [ostk_bin, "agentfile", "run", str(ostk_signed_af)]
         else:
             if req.template:

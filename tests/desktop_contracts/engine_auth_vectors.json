@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "algorithm": "HMAC-SHA256",
+  "message_format": "{nonce}:{instance_id}:{port}",
+  "valid_vectors": [
+    {
+      "name": "release_port_8000_hex_nonce",
+      "secret": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "nonce": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "instance_id": "youros-inst-release-001",
+      "port": 8000,
+      "message": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90:youros-inst-release-001:8000",
+      "expected_hmac_sha256": "a44fd70d862a035cb0abe82fb54dab173f5c9e1cddf11da97a3843200f1e3c76"
+    },
+    {
+      "name": "dev_port_18765_urlsafe_nonce",
+      "secret": "dev-engine-shared-secret-2026-phase2a",
+      "nonce": "nonce_dev-Phase2a_0123456789",
+      "instance_id": "550e8400-e29b-41d4-a716-446655440000",
+      "port": 18765,
+      "message": "nonce_dev-Phase2a_0123456789:550e8400-e29b-41d4-a716-446655440000:18765",
+      "expected_hmac_sha256": "dc7e43b9df076882b1bf8ad4bf6f11c048d78b4b449feed2be88af2026556542"
+    },
+    {
+      "name": "trimmed_secret_whitespace",
+      "secret": "  padded-engine-secret-key-999  ",
+      "nonce": "16charMinimumKey",
+      "instance_id": "inst-trimmed-secret",
+      "port": 18765,
+      "message": "16charMinimumKey:inst-trimmed-secret:18765",
+      "expected_hmac_sha256": "1dfc5c8d4977352bd44038c200961ce4b7d38c0ddd26b048d3ae7c43a12052eb"
+    }
+  ],
+  "tampered_vectors": [
+    {
+      "name": "wrong_port",
+      "secret": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "nonce": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "instance_id": "youros-inst-release-001",
+      "port": 18765,
+      "provided_hmac_sha256": "a44fd70d862a035cb0abe82fb54dab173f5c9e1cddf11da97a3843200f1e3c76",
+      "reason": "digest was signed for port 8000, not 18765"
+    },
+    {
+      "name": "wrong_instance_id",
+      "secret": "dev-engine-shared-secret-2026-phase2a",
+      "nonce": "nonce_dev-Phase2a_0123456789",
+      "instance_id": "other-instance-id",
+      "port": 18765,
+      "provided_hmac_sha256": "dc7e43b9df076882b1bf8ad4bf6f11c048d78b4b449feed2be88af2026556542",
+      "reason": "digest was signed for a different instance_id"
+    },
+    {
+      "name": "wrong_secret",
+      "secret": "wrong-secret-key",
+      "nonce": "nonce_dev-Phase2a_0123456789",
+      "instance_id": "550e8400-e29b-41d4-a716-446655440000",
+      "port": 18765,
+      "provided_hmac_sha256": "dc7e43b9df076882b1bf8ad4bf6f11c048d78b4b449feed2be88af2026556542",
+      "reason": "digest was signed with a different secret"
+    },
+    {
+      "name": "flipped_last_hex_nibble",
+      "secret": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "nonce": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "instance_id": "youros-inst-release-001",
+      "port": 8000,
+      "provided_hmac_sha256": "a44fd70d862a035cb0abe82fb54dab173f5c9e1cddf11da97a3843200f1e3c77",
+      "reason": "single hex character tampered"
+    }
+  ],
+  "invalid_nonce_vectors": [
+    {
+      "name": "too_short",
+      "nonce": "short_nonce_15c",
+      "reason": "nonce must be at least 16 characters"
+    },
+    {
+      "name": "contains_colon",
+      "nonce": "invalid:nonce:with:colons:12345",
+      "reason": "nonce must only contain ASCII alphanumeric, hyphen, or underscore"
+    },
+    {
+      "name": "contains_space",
+      "nonce": "invalid nonce with spaces 12345",
+      "reason": "nonce cannot contain whitespace"
+    }
+  ]
+}

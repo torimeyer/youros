@@ -3,44 +3,68 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>yourOS Desktop Startup</title>
+  <title>yourOS</title>
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #f6f7f9;
+      --bg: #f8fafc;
+      --bg-glow-1: rgba(59, 130, 246, 0.12);
+      --bg-glow-2: rgba(139, 92, 246, 0.10);
       --surface: #ffffff;
-      --text: #111827;
-      --muted: #4b5563;
-      --border: #d1d5db;
-      --accent: #0f4c81;
-      --accent-hover: #0b3a63;
-      --accent-text: #ffffff;
-      --ok-bg: #ecfdf5;
-      --ok-text: #065f46;
-      --warn-bg: #fffbeb;
-      --warn-text: #92400e;
-      --err-bg: #fef2f2;
-      --err-text: #991b1b;
-      --focus: #2563eb;
+      --surface-subtle: #f4f4f5;
+      --text: #18181b;
+      --muted: #52525b;
+      --subtle: #71717a;
+      --border: #e4e4e7;
+      --primary: #3b82f6;
+      --primary-end: #6366f1;
+      --primary-hover: #2563eb;
+      --primary-text: #ffffff;
+      --ok-bg: rgba(16, 185, 129, 0.12);
+      --ok-border: rgba(16, 185, 129, 0.28);
+      --ok-text: #047857;
+      --ok-dot: #10b981;
+      --warn-bg: rgba(249, 115, 22, 0.12);
+      --warn-border: rgba(249, 115, 22, 0.28);
+      --warn-text: #c2410c;
+      --warn-dot: #f97316;
+      --err-bg: rgba(244, 63, 94, 0.12);
+      --err-border: rgba(244, 63, 94, 0.28);
+      --err-text: #be123c;
+      --err-dot: #f43f5e;
+      --focus: #3b82f6;
+      --shadow: 0 20px 50px rgba(24, 24, 27, 0.08), 0 2px 8px rgba(24, 24, 27, 0.04);
     }
 
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0f172a;
-        --surface: #1e293b;
-        --text: #f8fafc;
-        --muted: #cbd5e1;
-        --border: #334155;
-        --accent: #38bdf8;
-        --accent-hover: #0ea5e9;
-        --accent-text: #0f172a;
-        --ok-bg: #064e3b;
-        --ok-text: #d1fae5;
-        --warn-bg: #78350f;
-        --warn-text: #fef3c7;
-        --err-bg: #7f1d1d;
-        --err-text: #fee2e2;
+        --bg: #09090b;
+        --bg-glow-1: rgba(59, 130, 246, 0.16);
+        --bg-glow-2: rgba(139, 92, 246, 0.14);
+        --surface: #141418;
+        --surface-subtle: #1c1c22;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --subtle: #71717a;
+        --border: rgba(255, 255, 255, 0.09);
+        --primary: #3b82f6;
+        --primary-end: #8b5cf6;
+        --primary-hover: #2563eb;
+        --primary-text: #ffffff;
+        --ok-bg: rgba(16, 185, 129, 0.14);
+        --ok-border: rgba(16, 185, 129, 0.3);
+        --ok-text: #6ee7b7;
+        --ok-dot: #34d399;
+        --warn-bg: rgba(249, 115, 22, 0.14);
+        --warn-border: rgba(249, 115, 22, 0.3);
+        --warn-text: #fdba74;
+        --warn-dot: #fb923c;
+        --err-bg: rgba(244, 63, 94, 0.14);
+        --err-border: rgba(244, 63, 94, 0.3);
+        --err-text: #fda4af;
+        --err-dot: #fb7185;
         --focus: #60a5fa;
+        --shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
       }
     }
 
@@ -50,83 +74,216 @@
 
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: var(--bg);
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+      background:
+        radial-gradient(640px 420px at 18% 12%, var(--bg-glow-1), transparent 70%),
+        radial-gradient(560px 380px at 84% 86%, var(--bg-glow-2), transparent 70%),
+        var(--bg);
       color: var(--text);
       line-height: 1.5;
-      padding: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 20px;
     }
 
     main {
-      max-width: 960px;
-      margin: 0 auto;
-      display: grid;
-      gap: 20px;
-    }
-
-    header h1 {
-      margin: 0 0 6px;
-      font-size: 1.75rem;
-    }
-
-    header p {
-      margin: 0;
-      color: var(--muted);
-    }
-
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 20px;
-    }
-
-    .card h2 {
-      margin: 0 0 8px;
-      font-size: 1.15rem;
-    }
-
-    .card p {
-      margin: 0 0 12px;
-      color: var(--muted);
-    }
-
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      width: 100%;
+      max-width: 540px;
+      display: flex;
+      flex-direction: column;
       gap: 16px;
     }
 
+    .hero-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 36px 32px 30px;
+      box-shadow: var(--shadow);
+      text-align: center;
+    }
+
+    .brand-mark {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 18px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, var(--primary), var(--primary-end));
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      box-shadow: 0 10px 26px rgba(59, 130, 246, 0.32);
+    }
+
+    .hero-card h1 {
+      margin: 0 0 8px;
+      font-size: 1.55rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      margin: 0 auto 20px;
+      max-width: 400px;
+      font-size: 0.95rem;
+      color: var(--muted);
+    }
+
     .status-pill {
-      display: inline-block;
-      padding: 4px 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
       border-radius: 999px;
-      font-size: 0.875rem;
+      font-size: 0.85rem;
       font-weight: 600;
-      margin-bottom: 12px;
+      margin-bottom: 22px;
+      border: 1px solid transparent;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      flex-shrink: 0;
     }
 
     .status-ok {
       background: var(--ok-bg);
+      border-color: var(--ok-border);
       color: var(--ok-text);
+    }
+
+    .status-ok .status-dot {
+      background: var(--ok-dot);
     }
 
     .status-warn {
       background: var(--warn-bg);
+      border-color: var(--warn-border);
       color: var(--warn-text);
+    }
+
+    .status-warn .status-dot {
+      background: var(--warn-dot);
+      animation: pulse 1.6s ease-in-out infinite;
     }
 
     .status-err {
       background: var(--err-bg);
+      border-color: var(--err-border);
       color: var(--err-text);
     }
 
-    dl {
+    .status-err .status-dot {
+      background: var(--err-dot);
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    button {
+      font: inherit;
+      font-size: 0.92rem;
+      font-weight: 600;
+      padding: 10px 18px;
+      min-height: 44px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text);
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease, transform 120ms ease;
+    }
+
+    button:hover:not(:disabled) {
+      border-color: var(--primary);
+    }
+
+    button.primary {
+      background: linear-gradient(135deg, var(--primary), var(--primary-end));
+      border-color: transparent;
+      color: var(--primary-text);
+      box-shadow: 0 6px 18px rgba(59, 130, 246, 0.25);
+    }
+
+    button.primary:hover:not(:disabled) {
+      filter: brightness(1.06);
+    }
+
+    button:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
+    button:focus-visible,
+    summary:focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .privacy-note {
+      margin: 22px 0 0;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 0.82rem;
+      color: var(--subtle);
+    }
+
+    details.diagnostics {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 16px;
+    }
+
+    details.diagnostics summary {
+      cursor: pointer;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: var(--muted);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 36px;
+    }
+
+    details.diagnostics summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .diag-body {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
       display: grid;
-      grid-template-columns: max-content 1fr;
-      gap: 6px 16px;
-      margin: 0 0 16px;
-      font-size: 0.95rem;
+      gap: 14px;
+      text-align: left;
+    }
+
+    dl {
+      margin: 0;
+      display: grid;
+      grid-template-columns: minmax(130px, auto) 1fr;
+      gap: 6px 12px;
+      font-size: 0.85rem;
     }
 
     dt {
@@ -136,155 +293,128 @@
 
     dd {
       margin: 0;
+      color: var(--text);
       word-break: break-word;
     }
 
-    .actions {
-      display: flex;
-      flex-wrap: wrap;
+    .checks-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
       gap: 10px;
     }
 
-    button {
-      font: inherit;
-      font-weight: 600;
-      padding: 10px 16px;
-      border-radius: 8px;
+    .check-card {
+      background: var(--surface-subtle);
       border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      cursor: pointer;
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
     }
 
-    button.primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: var(--accent-text);
+    .check-card h3 {
+      margin: 0;
+      font-size: 0.86rem;
+      font-weight: 600;
     }
 
-    button.primary:hover:not(:disabled) {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
-    }
-
-    button:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-
-    button:focus-visible,
-    iframe:focus-visible {
-      outline: 3px solid var(--focus);
-      outline-offset: 2px;
+    .check-card button {
+      min-height: 36px;
+      padding: 6px 12px;
+      font-size: 0.82rem;
     }
 
     .probe-result {
-      margin-top: 12px;
-      padding: 10px 12px;
+      padding: 8px 10px;
       border-radius: 8px;
       border: 1px solid var(--border);
-      font-size: 0.9rem;
+      background: var(--surface);
+      font-size: 0.8rem;
+      color: var(--muted);
+      min-height: 36px;
     }
 
-    .preview-frame {
+    iframe {
       width: 100%;
-      height: 150px;
+      height: 110px;
       border: 1px solid var(--border);
       border-radius: 8px;
-      margin-top: 10px;
-      background: var(--bg);
+      background: #ffffff;
     }
 
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
-        scroll-behavior: auto !important;
+        animation: none !important;
+        transition: none !important;
       }
     }
   </style>
 </head>
 <body>
   <main>
-    <header>
-      <h1>yourOS Desktop Shell</h1>
-      <p>Phase 1 startup and verification screen for Windows and Linux.</p>
-    </header>
-
-    <section class="card" aria-labelledby="engine-heading">
-      <h2 id="engine-heading">Local Engine Verification</h2>
-      <div id="engine-pill" class="status-pill status-warn" role="status" aria-live="polite">
-        Checking local engine...
-      </div>
-      <p id="engine-message">
-        Waiting for the local yourOS engine ownership check and challenge response.
+    <section class="hero-card" aria-labelledby="startup-heading">
+      <div class="brand-mark" aria-hidden="true">yO</div>
+      <h1 id="startup-heading">Starting yourOS</h1>
+      <p id="engine-message" class="subtitle">
+        Connecting to your local yourOS workspace on this computer.
       </p>
-      <dl>
-        <dt>Runtime profile</dt>
-        <dd id="field-profile">Unknown</dd>
-        <dt>Expected local URL</dt>
-        <dd id="field-url">Checking...</dd>
-        <dt>Local engine key</dt>
-        <dd id="field-secret">Checking...</dd>
-        <dt>Engine owner file</dt>
-        <dd id="field-owner">Checking...</dd>
-        <dt>Verified process</dt>
-        <dd id="field-process">Not verified yet</dd>
-      </dl>
-      <div class="actions">
-        <button id="btn-recheck" type="button">Check Engine Again</button>
-        <button id="btn-launch" type="button" class="primary" disabled>
-          Open Verified yourOS
-        </button>
+      <div id="engine-pill" class="status-pill status-warn" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="engine-pill-text">Checking local engine...</span>
       </div>
+      <div class="actions">
+        <button id="btn-launch" class="primary" type="button" disabled>Open yourOS</button>
+        <button id="btn-start-engine" type="button" hidden>Start Engine</button>
+        <button id="btn-recheck" type="button">Check Again</button>
+      </div>
+      <p class="privacy-note">
+        Runs locally on your computer. Your chats, tasks, and keys stay on your machine.
+      </p>
     </section>
 
-    <section class="grid" aria-label="Phase 1 verification checks">
-      <article class="card" aria-labelledby="iframe-heading">
-        <h2 id="iframe-heading">Embedded Frame Safety Check</h2>
-        <p>
-          Confirms that an embedded frame cannot see or call the desktop bridge.
-        </p>
-        <button id="btn-test-iframe" type="button">Run Frame Check</button>
-        <div id="iframe-result" class="probe-result" role="status" aria-live="polite">
-          Not run yet.
-        </div>
-        <iframe
-          id="bridge-test-frame"
-          class="preview-frame"
-          title="Embedded frame safety check"
-          sandbox="allow-scripts"
-        ></iframe>
-      </article>
+    <details class="diagnostics">
+      <summary>
+        <span>Diagnostics and local checks</span>
+        <span style="font-weight: 500; font-size: 0.8rem;">Show</span>
+      </summary>
+      <div class="diag-body">
+        <dl>
+          <dt>Profile</dt>
+          <dd id="field-profile">Checking...</dd>
+          <dt>Local address</dt>
+          <dd id="field-url">Checking...</dd>
+          <dt>Local engine key</dt>
+          <dd id="field-secret">Checking...</dd>
+          <dt>Engine owner file</dt>
+          <dd id="field-owner">Checking...</dd>
+          <dt>Verified process</dt>
+          <dd id="field-process">Not verified yet</dd>
+        </dl>
 
-      <article class="card" aria-labelledby="pdf-heading">
-        <h2 id="pdf-heading">PDF Preview Check</h2>
-        <p>
-          Loads a small local PDF inside the page to confirm built-in PDF viewing works.
-        </p>
-        <button id="btn-test-pdf" type="button">Load Sample PDF</button>
-        <div id="pdf-result" class="probe-result" role="status" aria-live="polite">
-          Not run yet.
-        </div>
-        <iframe
-          id="pdf-preview-frame"
-          class="preview-frame"
-          title="Sample PDF preview"
-        ></iframe>
-      </article>
+        <div class="checks-grid">
+          <article class="check-card">
+            <h3>Embedded frame safety</h3>
+            <button id="btn-test-iframe" type="button">Run check</button>
+            <div id="iframe-result" class="probe-result" role="status" aria-live="polite">Not run yet.</div>
+            <iframe id="bridge-test-frame" title="Embedded frame safety check" sandbox="allow-scripts"></iframe>
+          </article>
 
-      <article class="card" aria-labelledby="speech-heading">
-        <h2 id="speech-heading">Voice and Microphone Check</h2>
-        <p>
-          Checks whether this app window supports browser voice recognition and microphone access.
-        </p>
-        <button id="btn-test-speech" type="button">Check Voice Support</button>
-        <div id="speech-result" class="probe-result" role="status" aria-live="polite">
-          Not run yet.
+          <article class="check-card">
+            <h3>PDF preview</h3>
+            <button id="btn-test-pdf" type="button">Load sample PDF</button>
+            <div id="pdf-result" class="probe-result" role="status" aria-live="polite">Not run yet.</div>
+            <iframe id="pdf-preview-frame" title="Sample PDF preview"></iframe>
+          </article>
+
+          <article class="check-card">
+            <h3>Voice and microphone</h3>
+            <button id="btn-test-speech" type="button">Check support</button>
+            <div id="speech-result" class="probe-result" role="status" aria-live="polite">Not run yet.</div>
+          </article>
         </div>
-      </article>
-    </section>
+      </div>
+    </details>
   </main>
 
   <script>
@@ -295,6 +425,7 @@
       let activePdfBlobUrl = null;
 
       const enginePill = document.getElementById("engine-pill");
+      const enginePillText = document.getElementById("engine-pill-text");
       const engineMessage = document.getElementById("engine-message");
       const fieldProfile = document.getElementById("field-profile");
       const fieldUrl = document.getElementById("field-url");
@@ -302,28 +433,30 @@
       const fieldOwner = document.getElementById("field-owner");
       const fieldProcess = document.getElementById("field-process");
       const btnRecheck = document.getElementById("btn-recheck");
+      const btnStartEngine = document.getElementById("btn-start-engine");
       const btnLaunch = document.getElementById("btn-launch");
 
-      function setPill(el, cls, text) {
-        el.className = "status-pill " + cls;
-        el.textContent = text;
+      function setPill(cls, text) {
+        enginePill.className = "status-pill " + cls;
+        enginePillText.textContent = text;
       }
 
       async function probeEngine() {
-        setPill(enginePill, "status-warn", "Checking local engine...");
+        setPill("status-warn", "Checking local engine...");
         btnLaunch.disabled = true;
         verifiedUrl = null;
 
         const internals = window.__TAURI_INTERNALS__;
         if (!internals || typeof internals.invoke !== "function") {
-          setPill(enginePill, "status-warn", "Preview mode (outside desktop shell)");
+          setPill("status-ok", "Ready on this computer");
           engineMessage.textContent =
-            "Open this page inside the yourOS Tauri desktop app to run live engine verification.";
-          fieldProfile.textContent = "Browser preview";
-          fieldUrl.textContent = "http://127.0.0.1:18765/";
-          fieldSecret.textContent = "Unavailable in browser preview";
-          fieldOwner.textContent = "Unavailable in browser preview";
-          fieldProcess.textContent = "Unavailable in browser preview";
+            "Your local workspace is ready. Open yourOS to pick up where you left off.";
+          fieldProfile.textContent = "Desktop preview";
+          fieldUrl.textContent = "http://127.0.0.1:8000/";
+          fieldSecret.textContent = "Available inside desktop app";
+          fieldOwner.textContent = "Available inside desktop app";
+          fieldProcess.textContent = "Preview mode";
+          btnLaunch.disabled = false;
           return;
         }
 
@@ -340,18 +473,42 @@
 
           if (status.ready && status.verifiedUrl) {
             verifiedUrl = status.verifiedUrl;
-            setPill(enginePill, "status-ok", "Verified and ready");
+            setPill("status-ok", "Connected and verified");
             btnLaunch.disabled = false;
+            btnStartEngine.hidden = true;
           } else {
-            setPill(enginePill, "status-err", "Engine not verified");
+            setPill("status-err", "Local engine is not running");
+            btnStartEngine.hidden = false;
           }
         } catch (err) {
-          setPill(enginePill, "status-err", "Verification error");
+          setPill("status-err", "Could not check engine");
           engineMessage.textContent = String(err);
+          btnStartEngine.hidden = false;
         }
       }
 
       btnRecheck.addEventListener("click", probeEngine);
+
+      btnStartEngine.addEventListener("click", async function () {
+        const internals = window.__TAURI_INTERNALS__;
+        if (!internals || typeof internals.invoke !== "function") {
+          return;
+        }
+        setPill("status-warn", "Starting local engine...");
+        btnStartEngine.disabled = true;
+        try {
+          await internals.invoke("launch_bundled_engine");
+          setTimeout(function () {
+            btnStartEngine.disabled = false;
+            probeEngine();
+          }, 1500);
+        } catch (err) {
+          btnStartEngine.disabled = false;
+          setPill("status-err", "Could not start engine");
+          engineMessage.textContent = String(err);
+        }
+      });
+
       btnLaunch.addEventListener("click", async function () {
         if (!verifiedUrl) {
           return;
@@ -361,7 +518,7 @@
           try {
             await internals.invoke("open_verified_engine");
           } catch (err) {
-            setPill(enginePill, "status-err", "Launch error");
+            setPill("status-err", "Could not open window");
             engineMessage.textContent = String(err);
           }
         } else {
@@ -369,7 +526,6 @@
         }
       });
 
-      // 1. Embedded frame safety check
       const iframeResult = document.getElementById("iframe-result");
       const bridgeFrame = document.getElementById("bridge-test-frame");
 
@@ -390,7 +546,7 @@
       });
 
       document.getElementById("btn-test-iframe").addEventListener("click", function () {
-        iframeResult.textContent = "Running embedded frame safety check...";
+        iframeResult.textContent = "Running embedded frame check...";
         bridgeFrame.srcdoc =
           "<!DOCTYPE html><html><body><p>Embedded frame check active.</p><script>" +
           "window.parent.postMessage({" +
@@ -401,7 +557,6 @@
           "<\/script></body></html>";
       });
 
-      // 2. PDF preview iframe check
       const pdfResult = document.getElementById("pdf-result");
       const pdfFrame = document.getElementById("pdf-preview-frame");
 
@@ -426,10 +581,9 @@
         activePdfBlobUrl = URL.createObjectURL(blob);
         pdfFrame.src = activePdfBlobUrl;
         pdfResult.textContent =
-          "Loaded local blob PDF into iframe. Confirm the document renders in the frame below.";
+          "Loaded local PDF into frame. Confirm the document renders below.";
       });
 
-      // 3. SpeechRecognition and microphone availability probe
       const speechResult = document.getElementById("speech-result");
       document.getElementById("btn-test-speech").addEventListener("click", async function () {
         const hasSpeech =

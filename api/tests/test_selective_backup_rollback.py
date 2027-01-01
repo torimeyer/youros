@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -45,6 +46,7 @@ def _populate_sample_youros_home(home_dir: Path) -> None:
         "rules.json": [{"id": "r1", "text": "Plain language"}],
         "notifications.json": [{"id": "n1", "title": "Ready"}],
         "mac_preferences.json": {"sleepPolicy": "keep_awake_on_power"},
+        "desktop_preferences.json": {"sleepPolicy": "keep_awake_on_power", "launchAtLogin": True},
         "engine_owner.json": {"service": "youros-engine", "port": 8000},
         "chat_history.json": [{"role": "user", "content": "hello"}],
         "threads.json": [{"id": "t1", "name": "Main"}],
@@ -131,10 +133,11 @@ def test_create_selective_backup_allowlist_exclusions_sqlite_and_permissions(
     assert snapshot_dir.is_dir()
     assert manifest_path.is_file()
 
-    # Check 0700 dir permissions and 0600 file permissions
-    assert stat.S_IMODE(backup_root.stat().st_mode) == 0o700
-    assert stat.S_IMODE(snapshot_dir.stat().st_mode) == 0o700
-    assert stat.S_IMODE(manifest_path.stat().st_mode) == 0o600
+    # Check 0700 dir permissions and 0600 file permissions on POSIX
+    if sys.platform != "win32":
+        assert stat.S_IMODE(backup_root.stat().st_mode) == 0o700
+        assert stat.S_IMODE(snapshot_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(manifest_path.stat().st_mode) == 0o600
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["schema_version"] == 1
@@ -150,6 +153,7 @@ def test_create_selective_backup_allowlist_exclusions_sqlite_and_permissions(
         "rules.json",
         "notifications.json",
         "mac_preferences.json",
+        "desktop_preferences.json",
         "engine_owner.json",
         "chat_history.json",
         "threads.json",
@@ -173,17 +177,19 @@ def test_create_selective_backup_allowlist_exclusions_sqlite_and_permissions(
     }
     assert set(files_map.keys()) == expected_included
 
-    # Every backed-up file has 0600 mode and every subdirectory has 0700 mode
+    # Every backed-up file has 0600 mode and every subdirectory has 0700 mode on POSIX
     for rel_key, meta in files_map.items():
         backed_file = snapshot_dir / rel_key
         assert backed_file.is_file()
-        assert stat.S_IMODE(backed_file.stat().st_mode) == 0o600
+        if sys.platform != "win32":
+            assert stat.S_IMODE(backed_file.stat().st_mode) == 0o600
         assert backed_file.stat().st_size == meta["size"]
         assert len(meta["sha256"]) == 64
-        parent = backed_file.parent
-        while parent != snapshot_dir:
-            assert stat.S_IMODE(parent.stat().st_mode) == 0o700
-            parent = parent.parent
+        if sys.platform != "win32":
+            parent = backed_file.parent
+            while parent != snapshot_dir:
+                assert stat.S_IMODE(parent.stat().st_mode) == 0o700
+                parent = parent.parent
 
     # Verify SQLite online backup produced a self-contained readable database
     assert _read_sqlite_rows(snapshot_dir / "primitives.db") == {

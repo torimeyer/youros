@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -69,9 +70,10 @@ class TestEngineOwnerRecordPersistence:
         assert owner_path.exists()
         assert secret_path.exists()
 
-        mode = stat.S_IMODE(owner_path.stat().st_mode)
-        assert mode == 0o600
-        assert stat.S_IMODE(secret_path.stat().st_mode) == 0o600
+        if sys.platform != "win32":
+            mode = stat.S_IMODE(owner_path.stat().st_mode)
+            assert mode == 0o600
+            assert stat.S_IMODE(secret_path.stat().st_mode) == 0o600
         secret_val = secret_path.read_text(encoding="utf-8").strip()
         assert len(secret_val) == 64
 
@@ -79,7 +81,7 @@ class TestEngineOwnerRecordPersistence:
         assert raw == written
         assert raw["service"] == ENGINE_SERVICE_NAME
         assert raw["api_schema_version"] == ENGINE_API_SCHEMA_VERSION
-        assert raw["install_method"] in ("terminal", "mac_app")
+        assert raw["install_method"] in ("terminal", "mac_app", "windows_app", "linux_app")
         assert isinstance(raw["version"], str) and raw["version"]
         assert isinstance(raw["executable_path"], str) and raw["executable_path"]
         assert raw["protocol"] in ("http", "https")
@@ -161,7 +163,8 @@ class TestEngineOwnerRecordPersistence:
         from services import app_paths
         from services.engine_ownership import EngineOwnerRecord, build_current_identity
 
-        # .app ancestor in YOUROS_APP_ASSETS_DIR auto-detects mac_app + bundle_path
+        # .app ancestor in YOUROS_APP_ASSETS_DIR auto-detects mac_app + bundle_path on macOS
+        monkeypatch.setattr(sys, "platform", "darwin")
         bundle_resources = tmp_path / "yourOS.app" / "Contents" / "Resources"
         bundle_resources.mkdir(parents=True)
         (bundle_resources / "VERSION").write_text("6.0.0\n", encoding="utf-8")
@@ -184,6 +187,20 @@ class TestEngineOwnerRecordPersistence:
         fallback_id = build_current_identity()
         assert fallback_id["install_method"] == "mac_app"
         assert fallback_id["version"] == "0.1.0"
+
+        # Bundled app on Windows and Linux resolves to windows_app / linux_app
+        monkeypatch.setattr(sys, "platform", "win32")
+        win_id = build_current_identity()
+        assert win_id["install_method"] == "windows_app"
+
+        monkeypatch.setattr(sys, "platform", "linux")
+        linux_id = build_current_identity()
+        assert linux_id["install_method"] == "linux_app"
+
+        # Explicit YOUROS_INSTALL_METHOD still wins over platform detection
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "windows_app")
+        override_id = build_current_identity()
+        assert override_id["install_method"] == "windows_app"
 
     def test_missing_and_corrupt_owner_record_handled_safely(
         self, isolated_data_dir: Path
@@ -387,7 +404,8 @@ class TestReversibleMigrationSnapshot:
         backup_path = get_migration_backup_path()
         assert backup_path == isolated_data_dir / "engine_migration_backup.json"
         assert backup_path.exists()
-        assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
+        if sys.platform != "win32":
+            assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
         assert snapshot["reversible"] is True
 
         plan = get_rollback_plan()
@@ -541,7 +559,8 @@ class TestEngineRouter:
         secret = get_or_create_engine_auth_secret()
         secret_path = get_engine_auth_secret_path()
         assert secret_path.is_file()
-        assert stat.S_IMODE(secret_path.stat().st_mode) == 0o600
+        if sys.platform != "win32":
+            assert stat.S_IMODE(secret_path.stat().st_mode) == 0o600
         assert len(secret) == 64
         assert int(secret, 16) >= 0
         # Calling again returns the exact same persisted secret
@@ -584,3 +603,114 @@ class TestEngineRouter:
 
         missing_resp = client.post("/api/engine/verify-challenge", json={})
         assert missing_resp.status_code == 400
+
+
+class TestCrossPlatformAdoptionAndInstallDirGuard:
+    @pytest.mark.parametrize("method", ["windows_app", "linux_app"])
+    def test_windows_and_linux_app_adopt_own_method_and_migrate_from_terminal(
+        self, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch, method: str
+    ) -> None:
+        from services.engine_ownership import evaluate_adoption
+
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", method)
+        monkeypatch.setenv("YOUROS_TLS_ENABLED", "0")
+
+        same_remote = _make_sample_identity(
+            install_method=method,
+            bundle_path=None,
+            protocol="http",
+        )
+        same_decision = evaluate_adoption(same_remote)
+        assert same_decision["status"] == "compatible_same_method"
+        assert same_decision["can_adopt"] is True
+        assert same_decision["recommended_action"] == "adopt"
+
+        terminal_remote = _make_sample_identity(
+            install_method="terminal",
+            protocol="https",
+            port=8000,
+        )
+        migrate_decision = evaluate_adoption(terminal_remote)
+        assert migrate_decision["status"] == "migration_recommended"
+        assert migrate_decision["can_adopt"] is False
+        assert migrate_decision["reversible_migration_available"] is True
+        assert migrate_decision["protocol_mismatch"] is True
+        assert migrate_decision["recommended_action"] == f"switch_to_{method}"
+        assert "mac app" not in migrate_decision["reason"].lower()
+
+        # Terminal caller encountering running windows_app/linux_app
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "terminal")
+        monkeypatch.setenv("YOUROS_TLS_ENABLED", "0")
+        reverse_decision = evaluate_adoption(same_remote)
+        assert reverse_decision["status"] == "migration_recommended"
+        assert reverse_decision["can_adopt"] is False
+        assert reverse_decision["reversible_migration_available"] is True
+        assert reverse_decision["recommended_action"] == "switch_to_terminal"
+        assert "mac app" not in reverse_decision["reason"].lower()
+
+    def test_is_inside_install_dir_blocks_packaged_install_and_ignores_unsafe_roots(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from services.app_paths import is_inside_app_bundle, is_inside_install_dir
+        from services.workspace_bootstrap import (
+            WorkspaceValidationError,
+            resolve_active_workspace,
+            validate_and_save_workspace,
+        )
+
+        # Isolate YOUROS_HOME away from install_dir
+        data_home = tmp_path / "youros_data"
+        data_home.mkdir()
+        monkeypatch.setenv("YOUROS_HOME", str(data_home))
+        monkeypatch.delenv("YOUROS_DATA_DIR", raising=False)
+        monkeypatch.delenv("YOUROS_BUNDLE_MODE", raising=False)
+        monkeypatch.delenv("YOUROS_APP_INSTALL_DIR", raising=False)
+
+        install_dir = tmp_path / "packaged_youros"
+        install_sub = install_dir / "resources" / "api"
+        install_sub.mkdir(parents=True)
+        external_workspace = tmp_path / "my_projects"
+        external_workspace.mkdir()
+
+        # Source checkout (YOUROS_BUNDLE_MODE unset) never recurses or blocks
+        assert is_inside_app_bundle(install_sub) is False
+        assert is_inside_install_dir(install_sub) is False
+
+        # YOUROS_BUNDLE_MODE=1 with unset YOUROS_APP_INSTALL_DIR returns False
+        monkeypatch.setenv("YOUROS_BUNDLE_MODE", "1")
+        assert is_inside_install_dir(install_sub) is False
+
+        # Filesystem root, Windows drive root, home dir, and parent of youros_home() are ignored
+        for unsafe_root in ("/", "C:\\", str(Path.home()), str(tmp_path)):
+            monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", unsafe_root)
+            assert is_inside_install_dir(install_sub) is False
+
+        # Valid packaged install dir blocks itself and children, allows external and sibling dirs
+        monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(install_dir))
+        assert is_inside_install_dir(install_dir) is True
+        assert is_inside_install_dir(install_sub) is True
+        assert is_inside_install_dir(external_workspace) is False
+        assert is_inside_install_dir(tmp_path / "packaged_youros_extra") is False
+
+        # Workspace bootstrap rejects the packaged install directory and allows external workspace
+        resolved_bad = resolve_active_workspace(
+            env_project_root=str(install_sub),
+            settings_dir=data_home,
+            default_home=tmp_path,
+        )
+        assert resolved_bad["configured"] is False
+        assert resolved_bad["needs_folder_choice"] is True
+
+        with pytest.raises(WorkspaceValidationError) as exc_info:
+            validate_and_save_workspace(str(install_sub), settings_dir=data_home)
+        assert "application" in str(exc_info.value).lower()
+
+        saved = validate_and_save_workspace(str(external_workspace), settings_dir=data_home)
+        assert saved["configured"] is True
+        assert saved["workspace_root"] == str(external_workspace.resolve())
+
+        # Case-insensitive matching on Windows
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(install_dir).upper())
+        assert is_inside_install_dir(str(install_sub).lower()) is True
+        assert is_inside_install_dir(str(external_workspace).lower()) is False

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,12 +15,21 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
+@pytest.fixture()
+def macos_lifecycle(monkeypatch: pytest.MonkeyPatch):
+    """Force macOS launchd branch so parity tests pass on macOS, Linux, and Windows CI."""
+    from services import engine_lifecycle
+
+    monkeypatch.setattr(engine_lifecycle, "_is_windows", lambda: False)
+    monkeypatch.setattr(engine_lifecycle, "_is_linux", lambda: False)
+
+
 # ---------------------------------------------------------------------------
 # 1. Engine lifecycle service tests
 # ---------------------------------------------------------------------------
 
 
-def test_stop_engine_commands_unload_watchdog_before_backend():
+def test_stop_engine_commands_unload_watchdog_before_backend(macos_lifecycle):
     from services.engine_lifecycle import (
         BACKEND_LAUNCHD_LABEL,
         DEV_BACKEND_LAUNCHD_LABEL,
@@ -54,7 +64,7 @@ def test_stop_engine_commands_unload_watchdog_before_backend():
     ]
 
 
-def test_start_engine_commands_enable_without_destructive_kill():
+def test_start_engine_commands_enable_without_destructive_kill(macos_lifecycle):
     from services.engine_lifecycle import (
         DEV_BACKEND_LAUNCHD_LABEL,
         DEV_WATCHDOG_LAUNCHD_LABEL,
@@ -145,6 +155,7 @@ def test_validate_profile_labels_blocks_dev_profile_from_production_labels():
         )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX flock and 0600 file mode test")
 def test_lifecycle_operation_lock_enforces_0600_and_flock_exclusion(tmp_path: Path):
     import fcntl
     import stat
@@ -173,7 +184,7 @@ def test_lifecycle_operation_lock_enforces_0600_and_flock_exclusion(tmp_path: Pa
         os.close(probe_fd)
 
 
-def test_restart_engine_commands_kickstart_backend_and_watchdog():
+def test_restart_engine_commands_kickstart_backend_and_watchdog(macos_lifecycle):
     from services.engine_lifecycle import build_restart_engine_commands
 
     cmds = build_restart_engine_commands(uid=501)
@@ -217,7 +228,7 @@ def test_check_safe_to_restart_or_stop_warnings():
     assert "3 approvals" in with_both["warning"]
 
 
-def test_execute_stop_engine_refuses_without_force_when_busy():
+def test_execute_stop_engine_refuses_without_force_when_busy(macos_lifecycle):
     from services.engine_lifecycle import execute_stop_engine
 
     called: list[list[str]] = []
@@ -251,7 +262,7 @@ def test_execute_stop_engine_refuses_without_force_when_busy():
     assert called == []
 
 
-def test_execute_stop_engine_runs_watchdog_then_backend_when_idle_or_forced():
+def test_execute_stop_engine_runs_watchdog_then_backend_when_idle_or_forced(macos_lifecycle):
     from services.engine_lifecycle import execute_stop_engine
 
     called: list[list[str]] = []
@@ -293,7 +304,7 @@ def test_execute_stop_engine_runs_watchdog_then_backend_when_idle_or_forced():
     assert called[3][-1].endswith("com.youros.backend")
 
 
-def test_execute_stop_and_restart_dry_run_never_invokes_runner():
+def test_execute_stop_and_restart_dry_run_never_invokes_runner(macos_lifecycle):
     from services.engine_lifecycle import execute_restart_engine, execute_stop_engine
 
     called: list[list[str]] = []
@@ -325,7 +336,7 @@ def test_execute_stop_and_restart_dry_run_never_invokes_runner():
     assert called == []
 
 
-def test_execute_restart_engine_gates_and_runs_kickstart():
+def test_execute_restart_engine_gates_and_runs_kickstart(macos_lifecycle):
     from services.engine_lifecycle import execute_restart_engine
 
     called: list[list[str]] = []
@@ -526,6 +537,7 @@ def test_menubar_lifecycle_check_uses_live_counts():
 _FINDER_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX/macOS Homebrew PATH augmentation")
 def test_claude_code_provider_env_augments_finder_path_and_strips_auth(monkeypatch):
     from services.claude_code_provider import _build_subprocess_env
 
@@ -543,6 +555,7 @@ def test_claude_code_provider_env_augments_finder_path_and_strips_auth(monkeypat
     assert "CLAUDE_API_KEY" not in env
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX/macOS Homebrew PATH augmentation")
 @pytest.mark.asyncio
 async def test_claude_invoke_skill_env_augments_finder_path_and_strips_auth(monkeypatch):
     from services.claude_code_provider import ClaudeCodeRuntimeProvider
@@ -577,6 +590,7 @@ async def test_claude_invoke_skill_env_augments_finder_path_and_strips_auth(monk
     assert "CLAUDE_API_KEY" not in captured_env
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX/macOS Homebrew PATH augmentation")
 def test_gemini_cli_provider_env_augments_finder_path_and_preserves_key_rules(monkeypatch):
     import services.gemini_cli_provider as gcp
 
@@ -600,6 +614,7 @@ def test_gemini_cli_provider_env_augments_finder_path_and_preserves_key_rules(mo
     assert "GOOGLE_API_KEY" not in env_key
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX/macOS Homebrew PATH augmentation")
 def test_codex_provider_env_augments_finder_path_and_strips_secrets(monkeypatch, tmp_path):
     import services.codex_provider as cx
 
@@ -620,6 +635,7 @@ def test_codex_provider_env_augments_finder_path_and_strips_secrets(monkeypatch,
     assert env["CODEX_HOME"] == str(tmp_path / "youros-home" / "codex-home")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX/macOS Homebrew PATH augmentation")
 @pytest.mark.asyncio
 async def test_spec_critique_live_llm_augments_finder_path_for_claude_and_gemini(monkeypatch, tmp_path):
     import routers.spec_critique as sc
@@ -662,3 +678,322 @@ async def test_spec_critique_live_llm_augments_finder_path_for_claude_and_gemini
     assert "/opt/homebrew/bin" in gemini_env["PATH"].split(os.pathsep)
     assert "GOOGLE_API_KEY" not in gemini_env
     assert "GEMINI_API_KEY" not in gemini_env
+
+
+# ---------------------------------------------------------------------------
+# 4. Windows task parameterization & dev-isolation lifecycle tests
+# ---------------------------------------------------------------------------
+
+
+def test_windows_command_builders_support_release_and_dev_task_names(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from services import engine_lifecycle as el
+
+    monkeypatch.setattr(el, "_is_windows", lambda: True)
+    monkeypatch.setattr(el, "_is_linux", lambda: False)
+
+    # Release defaults
+    assert el.build_stop_engine_commands() == [
+        ["schtasks", "/End", "/TN", el.WATCHDOG_TASK_NAME],
+        ["schtasks", "/End", "/TN", el.BACKEND_TASK_NAME],
+    ]
+    assert el.build_start_engine_commands() == [
+        ["schtasks", "/Change", "/TN", el.BACKEND_TASK_NAME, "/Enable"],
+        ["schtasks", "/Run", "/TN", el.BACKEND_TASK_NAME],
+        ["schtasks", "/Change", "/TN", el.WATCHDOG_TASK_NAME, "/Enable"],
+        ["schtasks", "/Run", "/TN", el.WATCHDOG_TASK_NAME],
+    ]
+    assert el.build_start_engine_commands(include_watchdog=False) == [
+        ["schtasks", "/Change", "/TN", el.BACKEND_TASK_NAME, "/Enable"],
+        ["schtasks", "/Run", "/TN", el.BACKEND_TASK_NAME],
+    ]
+    assert el.build_restart_engine_commands() == [
+        ["schtasks", "/Run", "/TN", el.RESTART_TASK_NAME],
+    ]
+
+    # Dev task names
+    assert el.build_stop_engine_commands(
+        backend_task_name=el.DEV_BACKEND_TASK_NAME,
+        watchdog_task_name=el.DEV_WATCHDOG_TASK_NAME,
+    ) == [
+        ["schtasks", "/End", "/TN", el.DEV_WATCHDOG_TASK_NAME],
+        ["schtasks", "/End", "/TN", el.DEV_BACKEND_TASK_NAME],
+    ]
+    assert el.build_start_engine_commands(
+        backend_task_name=el.DEV_BACKEND_TASK_NAME,
+        watchdog_task_name=el.DEV_WATCHDOG_TASK_NAME,
+    ) == [
+        ["schtasks", "/Change", "/TN", el.DEV_BACKEND_TASK_NAME, "/Enable"],
+        ["schtasks", "/Run", "/TN", el.DEV_BACKEND_TASK_NAME],
+        ["schtasks", "/Change", "/TN", el.DEV_WATCHDOG_TASK_NAME, "/Enable"],
+        ["schtasks", "/Run", "/TN", el.DEV_WATCHDOG_TASK_NAME],
+    ]
+    assert el.build_restart_engine_commands(
+        restart_task_name=el.DEV_RESTART_TASK_NAME,
+    ) == [
+        ["schtasks", "/Run", "/TN", el.DEV_RESTART_TASK_NAME],
+    ]
+
+
+def test_windows_executors_and_registration_use_custom_dev_task_names(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from services import engine_lifecycle as el
+
+    monkeypatch.setattr(el, "_is_windows", lambda: True)
+    monkeypatch.setattr(el, "_is_linux", lambda: False)
+
+    seen: list[list[str]] = []
+
+    def stop_runner(cmd: list[str]):
+        seen.append(cmd)
+        # Dev watchdog is idle -> schtasks /End exits 1, which must be ignored
+        # for the parameterized dev watchdog task name.
+        if cmd == ["schtasks", "/End", "/TN", el.DEV_WATCHDOG_TASK_NAME]:
+            return {"returncode": 1, "stdout": "", "stderr": "INFO: task not running"}
+        return {"returncode": 0, "stdout": "", "stderr": ""}
+
+    stop_res = el.execute_stop_engine(
+        runner=stop_runner,
+        backend_task_name=el.DEV_BACKEND_TASK_NAME,
+        watchdog_task_name=el.DEV_WATCHDOG_TASK_NAME,
+    )
+    assert stop_res["ok"] is True
+    assert stop_res["status"] == "stopped"
+    assert seen == [
+        ["schtasks", "/Query", "/TN", el.DEV_BACKEND_TASK_NAME],
+        ["schtasks", "/End", "/TN", el.DEV_WATCHDOG_TASK_NAME],
+        ["schtasks", "/End", "/TN", el.DEV_BACKEND_TASK_NAME],
+    ]
+
+    # When the dev backend task is not registered, report not_managed cleanly.
+    seen.clear()
+
+    def missing_dev_runner(cmd: list[str]):
+        seen.append(cmd)
+        return {"returncode": 1, "stdout": "", "stderr": "ERROR: cannot find the file"}
+
+    assert (
+        el._is_windows_task_registered(
+            missing_dev_runner, backend_task_name=el.DEV_BACKEND_TASK_NAME
+        )
+        is False
+    )
+    assert seen == [["schtasks", "/Query", "/TN", el.DEV_BACKEND_TASK_NAME]]
+
+    unmanaged = el.execute_restart_engine(
+        runner=missing_dev_runner,
+        backend_task_name=el.DEV_BACKEND_TASK_NAME,
+        watchdog_task_name=el.DEV_WATCHDOG_TASK_NAME,
+        restart_task_name=el.DEV_RESTART_TASK_NAME,
+    )
+    assert unmanaged["status"] == "not_managed"
+    assert unmanaged["ok"] is False
+
+    # Dev restart runs the dev restart task and fails cleanly if it errors.
+    seen.clear()
+
+    def restart_ok_runner(cmd: list[str]):
+        seen.append(cmd)
+        return {"returncode": 0, "stdout": "", "stderr": ""}
+
+    restarted = el.execute_restart_engine(
+        runner=restart_ok_runner,
+        backend_task_name=el.DEV_BACKEND_TASK_NAME,
+        watchdog_task_name=el.DEV_WATCHDOG_TASK_NAME,
+        restart_task_name=el.DEV_RESTART_TASK_NAME,
+    )
+    assert restarted["ok"] is True
+    assert restarted["status"] == "restarted"
+    assert seen == [
+        ["schtasks", "/Query", "/TN", el.DEV_BACKEND_TASK_NAME],
+        ["schtasks", "/Run", "/TN", el.DEV_RESTART_TASK_NAME],
+    ]
+
+    def restart_fail_runner(cmd: list[str]):
+        if cmd[1] == "/Query":
+            return {"returncode": 0, "stdout": "", "stderr": ""}
+        return {"returncode": 1, "stdout": "", "stderr": "ERROR: access denied"}
+
+    failed = el.execute_restart_engine(
+        runner=restart_fail_runner,
+        backend_task_name=el.DEV_BACKEND_TASK_NAME,
+        watchdog_task_name=el.DEV_WATCHDOG_TASK_NAME,
+        restart_task_name=el.DEV_RESTART_TASK_NAME,
+    )
+    assert failed["ok"] is False
+    assert failed["status"] == "error"
+
+
+def test_windows_dev_profile_validation_rejects_production_task_names():
+    from services import engine_lifecycle as el
+
+    # Release profile allows production task names.
+    el.validate_profile_labels(
+        profile="release",
+        backend_task_name=el.BACKEND_TASK_NAME,
+        watchdog_task_name=el.WATCHDOG_TASK_NAME,
+        restart_task_name=el.RESTART_TASK_NAME,
+    )
+    # Dev profile allows \yourOS-Dev\* task names.
+    el.validate_profile_labels(
+        profile="dev",
+        backend_task_name=el.DEV_BACKEND_TASK_NAME,
+        watchdog_task_name=el.DEV_WATCHDOG_TASK_NAME,
+        restart_task_name=el.DEV_RESTART_TASK_NAME,
+    )
+
+    # Dev profile rejects any \yourOS\* production task name.
+    with pytest.raises(ValueError, match=r"\\yourOS\\Backend"):
+        el.validate_profile_labels(
+            profile="dev",
+            backend_task_name=el.BACKEND_TASK_NAME,
+            watchdog_task_name=el.DEV_WATCHDOG_TASK_NAME,
+            restart_task_name=el.DEV_RESTART_TASK_NAME,
+        )
+    with pytest.raises(ValueError, match=r"\\yourOS\\Watchdog"):
+        el.validate_profile_labels(
+            profile="dev",
+            backend_task_name=el.DEV_BACKEND_TASK_NAME,
+            watchdog_task_name=el.WATCHDOG_TASK_NAME,
+            restart_task_name=el.DEV_RESTART_TASK_NAME,
+        )
+    with pytest.raises(ValueError, match=r"\\yourOS\\Restart"):
+        el.validate_windows_task_names(
+            profile="dev",
+            backend_task_name=el.DEV_BACKEND_TASK_NAME,
+            watchdog_task_name=el.DEV_WATCHDOG_TASK_NAME,
+            restart_task_name=el.RESTART_TASK_NAME,
+        )
+
+
+# ---------------------------------------------------------------------------
+# 5. Linux systemd --user lifecycle tests
+# ---------------------------------------------------------------------------
+
+
+def test_linux_systemd_command_builders_use_expected_flags(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from services import engine_lifecycle as el
+
+    monkeypatch.setattr(el, "_is_windows", lambda: False)
+    monkeypatch.setattr(el, "_is_linux", lambda: True)
+
+    assert el.build_stop_engine_commands() == [
+        ["systemctl", "--user", "disable", "--now", "youros-engine.service"],
+    ]
+    assert el.build_start_engine_commands() == [
+        ["systemctl", "--user", "enable", "--now", "youros-engine.service"],
+    ]
+    assert el.build_restart_engine_commands() == [
+        ["systemctl", "--user", "restart", "--no-block", "youros-engine.service"],
+    ]
+
+    # Custom unit name flows through every builder.
+    custom = "youros-dev-engine.service"
+    assert el.build_stop_engine_commands(backend_unit=custom) == [
+        ["systemctl", "--user", "disable", "--now", custom],
+    ]
+    assert el.build_start_engine_commands(backend_unit=custom) == [
+        ["systemctl", "--user", "enable", "--now", custom],
+    ]
+    assert el.build_restart_engine_commands(backend_unit=custom) == [
+        ["systemctl", "--user", "restart", "--no-block", custom],
+    ]
+
+
+def test_linux_unmanaged_fallback_and_unit_file_persists_after_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from services import engine_lifecycle as el
+
+    monkeypatch.setattr(el, "_is_windows", lambda: False)
+    monkeypatch.setattr(el, "_is_linux", lambda: True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    called: list[list[str]] = []
+
+    def fake_runner(cmd: list[str]):
+        called.append(cmd)
+        return {"returncode": 0, "stdout": "", "stderr": ""}
+
+    # No unit file on disk -> terminal-started engine returns not_managed cleanly.
+    assert el._is_linux_unit_installed() is False
+    stop_unmanaged = el.execute_stop_engine(runner=fake_runner)
+    assert stop_unmanaged["status"] == "not_managed"
+    assert stop_unmanaged["ok"] is False
+    assert stop_unmanaged["executed"] is False
+    assert called == []
+
+    restart_unmanaged = el.execute_restart_engine(runner=fake_runner)
+    assert restart_unmanaged["status"] == "not_managed"
+    assert restart_unmanaged["ok"] is False
+    assert restart_unmanaged["executed"] is False
+    assert called == []
+
+    # Install the user unit file on disk -> stop runs disable --now and the unit
+    # file remains installed so a subsequent restart is still managed.
+    unit_dir = tmp_path / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    unit_file = unit_dir / el.LINUX_BACKEND_UNIT
+    unit_file.write_text("[Unit]\nDescription=yourOS Engine\n", encoding="utf-8")
+
+    assert el._is_linux_unit_installed() is True
+    stopped = el.execute_stop_engine(runner=fake_runner)
+    assert stopped["ok"] is True
+    assert stopped["status"] == "stopped"
+    assert called == [["systemctl", "--user", "disable", "--now", el.LINUX_BACKEND_UNIT]]
+
+    # Unit file still exists on disk after stop/disable, so restart still works.
+    assert el._is_linux_unit_installed() is True
+    called.clear()
+    restarted = el.execute_restart_engine(runner=fake_runner)
+    assert restarted["ok"] is True
+    assert restarted["status"] == "restarted"
+    assert called == [
+        ["systemctl", "--user", "restart", "--no-block", el.LINUX_BACKEND_UNIT]
+    ]
+
+
+def test_linux_systemd_not_loaded_exit_codes_and_messages_handled_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from services import engine_lifecycle as el
+
+    monkeypatch.setattr(el, "_is_windows", lambda: False)
+    monkeypatch.setattr(el, "_is_linux", lambda: True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    unit_dir = tmp_path / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    (unit_dir / el.LINUX_BACKEND_UNIT).write_text("[Unit]\n", encoding="utf-8")
+
+    for rc, stderr in (
+        (4, ""),
+        (5, ""),
+        (1, "Unit youros-engine.service not loaded."),
+        (1, "Unit youros-engine.service could not be found."),
+        (1, "Failed to disable unit: Unit file does not exist."),
+    ):
+        res = el.execute_stop_engine(
+            runner=lambda _cmd, _rc=rc, _err=stderr: {
+                "returncode": _rc,
+                "stdout": "",
+                "stderr": _err,
+            }
+        )
+        assert res["ok"] is True, f"Expected stop ok for rc={rc} stderr={stderr!r}"
+        assert res["status"] == "stopped"
+
+    # A genuine non-not-loaded failure still reports error.
+    hard_err = el.execute_stop_engine(
+        runner=lambda _cmd: {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "Failed to connect to bus: No medium found",
+        }
+    )
+    assert hard_err["ok"] is False
+    assert hard_err["status"] == "error"

@@ -613,5 +613,240 @@ def test_bundled_custom_verbs_provider_cwd_and_spec_audit_isolation(
         bundle_assets.chmod(0o755)
 
 
+# ---------------------------------------------------------------------------
+# 7. Bundle-mode environment protection & bundled ostk priority (Phase 2a Track B)
+# ---------------------------------------------------------------------------
+
+
+@posix_only
+def test_prepare_environment_bundle_mode_preserves_api_keys_and_protects_launcher_keys(
+    tmp_path, monkeypatch
+):
+    import run_server
+
+    data_dir = tmp_path / "youros_home"
+    data_dir.mkdir()
+    fake_home = tmp_path / "user_home"
+    local_bin = fake_home / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    bundled_bin = tmp_path / "yourOS.app" / "Contents" / "Resources" / "bin"
+    bundled_bin.mkdir(parents=True)
+
+    # Ensure every key touched by .env or prepare_environment is restored by monkeypatch.
+    for key in (
+        "PYTHONUTF8",
+        "MYOS_ENV",
+        "FRONTEND_URL",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "YOUROS_BUNDLE_MODE",
+        "YOUROS_INSTALL_METHOD",
+        "YOUROS_PORT",
+        "PORT",
+        "YOUROS_HOME",
+        "YOUROS_BIN_DIR",
+        "YOUROS_DIST_DIR",
+        "YOUROS_APP_ASSETS_DIR",
+        "YOUROS_MIGRATIONS_DIR",
+        "YOUROS_APP_INSTALL_DIR",
+        "YOUROS_OSTK_STATE_DIR",
+        "YOUROS_TRANSCRIPTS_DIR",
+        "YOUROS_PROTOCOL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "stale-system-key")
+    monkeypatch.setenv("YOUROS_BUNDLE_MODE", "1")
+    monkeypatch.setenv("YOUROS_INSTALL_METHOD", "dmg")
+    monkeypatch.setenv("YOUROS_HOME", str(data_dir))
+    monkeypatch.setenv("YOUROS_BIN_DIR", str(bundled_bin))
+    monkeypatch.setenv("YOUROS_DIST_DIR", str(tmp_path / "bundle_dist"))
+    monkeypatch.setenv("YOUROS_APP_ASSETS_DIR", str(tmp_path / "bundle_assets"))
+    monkeypatch.setenv("YOUROS_MIGRATIONS_DIR", str(tmp_path / "bundle_migrations"))
+    monkeypatch.setenv("YOUROS_OSTK_STATE_DIR", str(data_dir / "engine-state" / ".ostk"))
+    monkeypatch.setenv("YOUROS_TRANSCRIPTS_DIR", str(data_dir / "transcripts"))
+    # Intentionally leave YOUROS_APP_INSTALL_DIR unset so .env injection must be stripped.
+    monkeypatch.setenv("PATH", f"{local_bin}{os.pathsep}{bundled_bin}{os.pathsep}/usr/bin")
+
+    (data_dir / ".env").write_text(
+        "\n".join(
+            [
+                "ANTHROPIC_API_KEY=fresh-dotenv-key",
+                "OPENAI_API_KEY=sk-dotenv-openai",
+                "YOUROS_BUNDLE_MODE=0",
+                "YOUROS_INSTALL_METHOD=git",
+                "PORT=9999",
+                "YOUROS_PORT=9999",
+                "YOUROS_HOME=/wrong/home",
+                "YOUROS_BIN_DIR=/wrong/bin",
+                "YOUROS_DIST_DIR=/wrong/dist",
+                "YOUROS_APP_ASSETS_DIR=/wrong/assets",
+                "YOUROS_MIGRATIONS_DIR=/wrong/migrations",
+                "YOUROS_APP_INSTALL_DIR=/wrong/install",
+                "YOUROS_OSTK_STATE_DIR=/wrong/ostk",
+                "YOUROS_TRANSCRIPTS_DIR=/wrong/transcripts",
+                "YOUROS_PROTOCOL=https",
+                "FRONTEND_URL=https://localhost:9999",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    run_server.prepare_environment(data_dir, port=8765, reload=False)
+
+    # API keys from ~/.youros/.env beat stale system env vars
+    assert os.environ["ANTHROPIC_API_KEY"] == "fresh-dotenv-key"
+    assert os.environ["OPENAI_API_KEY"] == "sk-dotenv-openai"
+
+    # Protected launcher keys are restored (and unset ones deleted)
+    assert os.environ["YOUROS_BUNDLE_MODE"] == "1"
+    assert os.environ["YOUROS_INSTALL_METHOD"] == "dmg"
+    assert os.environ["YOUROS_HOME"] == str(data_dir)
+    assert os.environ["YOUROS_BIN_DIR"] == str(bundled_bin)
+    assert os.environ["YOUROS_DIST_DIR"] == str(tmp_path / "bundle_dist")
+    assert os.environ["YOUROS_APP_ASSETS_DIR"] == str(tmp_path / "bundle_assets")
+    assert os.environ["YOUROS_MIGRATIONS_DIR"] == str(tmp_path / "bundle_migrations")
+    assert os.environ["YOUROS_OSTK_STATE_DIR"] == str(data_dir / "engine-state" / ".ostk")
+    assert os.environ["YOUROS_TRANSCRIPTS_DIR"] == str(data_dir / "transcripts")
+    assert "YOUROS_APP_INSTALL_DIR" not in os.environ
+
+    # Authoritative port, protocol, and frontend URL
+    assert os.environ["YOUROS_PORT"] == "8765"
+    assert os.environ["PORT"] == "8765"
+    assert os.environ["YOUROS_PROTOCOL"] == "http"
+    assert os.environ["FRONTEND_URL"] == "http://localhost:8765"
+
+    # YOUROS_BIN_DIR is first in PATH, ahead of ~/.local/bin, with no duplicates
+    path_parts = os.environ["PATH"].split(os.pathsep)
+    assert path_parts[0] == str(bundled_bin)
+    assert path_parts.count(str(bundled_bin)) == 1
+    assert path_parts.index(str(bundled_bin)) < path_parts.index(str(local_bin))
+
+    # When an explicit TLS cert is active, protocol and FRONTEND_URL switch to https
+    run_server.prepare_environment(
+        data_dir, port=8765, reload=False, ssl_certfile=str(data_dir / "custom.crt")
+    )
+    assert os.environ["YOUROS_PROTOCOL"] == "https"
+    assert os.environ["FRONTEND_URL"] == "https://localhost:8765"
+
+
+@posix_only
+def test_prepare_environment_source_checkout_honors_dotenv_overrides(
+    tmp_path, monkeypatch
+):
+    import run_server
+
+    data_dir = tmp_path / "youros_home"
+    data_dir.mkdir()
+    fake_home = tmp_path / "user_home"
+    fake_home.mkdir()
+
+    for key in (
+        "PYTHONUTF8",
+        "MYOS_ENV",
+        "FRONTEND_URL",
+        "ANTHROPIC_API_KEY",
+        "YOUROS_BUNDLE_MODE",
+        "YOUROS_PORT",
+        "PORT",
+        "YOUROS_BIN_DIR",
+        "YOUROS_OSTK_STATE_DIR",
+        "YOUROS_PROTOCOL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    (data_dir / ".env").write_text(
+        "\n".join(
+            [
+                "ANTHROPIC_API_KEY=source-checkout-key",
+                "YOUROS_PORT=8123",
+                "FRONTEND_URL=http://localhost:4321",
+                "YOUROS_OSTK_STATE_DIR=/custom/ostk",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    run_server.prepare_environment(data_dir, port=8000, reload=False)
+
+    assert os.environ["ANTHROPIC_API_KEY"] == "source-checkout-key"
+    assert os.environ["YOUROS_PORT"] == "8123"
+    assert os.environ["FRONTEND_URL"] == "http://localhost:4321"
+    assert os.environ["YOUROS_OSTK_STATE_DIR"] == "/custom/ostk"
+    assert "YOUROS_PROTOCOL" not in os.environ
+
+
+@posix_only
+def test_bundle_mode_ostk_beats_local_bin_in_resolve_cli_binary_and_codex_env(
+    tmp_path, monkeypatch
+):
+    from services import codex_provider
+    from services.cli_paths import resolve_cli_binary
+
+    fake_home = tmp_path / "home"
+    local_bin = fake_home / ".local" / "bin"
+    bundled_bin = tmp_path / "yourOS.app" / "Contents" / "Resources" / "bin"
+
+    _make_exec(local_bin / "ostk", 0o755)
+    local_codex = _make_exec(local_bin / "codex", 0o755)
+    bundled_ostk = _make_exec(bundled_bin / "ostk", 0o755)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("YOUROS_HOME", str(fake_home / ".youros"))
+    monkeypatch.setenv("YOUROS_BUNDLE_MODE", "1")
+    monkeypatch.setenv("YOUROS_BIN_DIR", str(bundled_bin))
+    monkeypatch.setenv("PATH", f"{local_bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+    # Bundled ostk wins over ~/.local/bin/ostk even though ~/.local/bin is first in PATH
+    assert resolve_cli_binary("ostk") == str(bundled_ostk)
+    # Tools not in YOUROS_BIN_DIR still resolve normally
+    assert resolve_cli_binary("codex") == str(local_codex)
+    # Missing tools still return None
+    assert resolve_cli_binary("definitely_missing_cli_tool_xyz") is None
+
+    # codex_provider._env() puts YOUROS_BIN_DIR ahead of Path(program).parent (~/.local/bin)
+    codex_env = codex_provider._env(str(local_codex))
+    parts = codex_env["PATH"].split(os.pathsep)
+    assert parts[0] == str(bundled_bin)
+    assert parts.count(str(bundled_bin)) == 1
+    assert parts.index(str(bundled_bin)) < parts.index(str(local_bin))
+
+
+def test_windows_bundle_mode_resolve_and_augmented_env_dedup_path_keys(
+    tmp_path, monkeypatch
+):
+    from services import cli_paths
+
+    bundled_bin = tmp_path / "AppResources" / "bin"
+    bundled_bin.mkdir(parents=True)
+    bundled_ostk_exe = bundled_bin / "ostk.exe"
+    bundled_ostk_exe.write_bytes(b"MZ-fake-pe")
+
+    monkeypatch.setattr(cli_paths, "_is_windows", lambda: True)
+    monkeypatch.setenv("YOUROS_BUNDLE_MODE", "true")
+    monkeypatch.setenv("YOUROS_BIN_DIR", str(bundled_bin))
+
+    assert cli_paths.resolve_cli_binary("ostk") == str(bundled_ostk_exe)
+
+    # Mixed-case Path key + trailing slash duplicate of bundled_bin must be deduplicated
+    base = {
+        "Path": f"{tmp_path / 'Other'}{os.pathsep}{str(bundled_bin).upper()}/{os.pathsep}{tmp_path / 'Win'}",
+    }
+    merged = cli_paths.augmented_subprocess_env(base)
+    assert "Path" not in merged
+    assert "PATH" in merged
+    parts = merged["PATH"].split(os.pathsep)
+    assert parts[0] == str(bundled_bin)
+    norm_parts = [p.rstrip("\\/").lower() for p in parts]
+    assert norm_parts.count(str(bundled_bin).rstrip("\\/").lower()) == 1
+
+
+
 
 
