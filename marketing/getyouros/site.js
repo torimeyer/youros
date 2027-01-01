@@ -322,7 +322,14 @@
     function appendMessage(role, label, text) {
       if (!chatLog) return;
       var bubble = document.createElement("div");
-      bubble.className = "phone-bubble " + (role === "user" ? "phone-bubble-user" : "phone-bubble-ai");
+      var classes = ["phone-bubble", role === "user" ? "phone-bubble-user" : "phone-bubble-ai"];
+      if (role !== "user" && label) {
+        var providerKey = String(label).toLowerCase();
+        if (providerKey === "claude" || providerKey === "codex" || providerKey === "gemini") {
+          classes.push("phone-bubble-" + providerKey);
+        }
+      }
+      bubble.className = classes.join(" ");
       if (role !== "user" && label) {
         var meta = document.createElement("span");
         meta.className = "phone-bubble-meta";
@@ -363,11 +370,16 @@
             "2 Pine & Peak Cabins worktrees active: booking-calendar (Claude Code, 6/6 reservation tests pass) and booking-tests (Claude Code, checking overlap edge cases). " + reviewLine
           );
         } else if (promptKind === "codex") {
-          appendMessage("user", null, "Ask Codex for a second opinion");
+          appendMessage("user", null, "Have Codex & Gemini review together");
           appendMessage(
             "ai",
             "Codex",
-            "Second opinion: caught an overlapping-date double-booking bug on Cedar Ridge. The updated range check blocks partial and full overlaps cleanly. Inspect the diff in Agents, then finish review on your computer."
+            "Caught an overlapping-date double-booking bug on Cedar Ridge. Tightened the range check to block partial and full overlaps cleanly while keeping same-day turnover open."
+          );
+          appendMessage(
+            "ai",
+            "Gemini",
+            "Verified Codex's updated range check against the 390px mobile calendar and unavailable-dates alert. Inspect the diff in Agents, then finish review on your computer."
           );
         }
       });

@@ -131,7 +131,7 @@
     <div class="container">
       <div class="hero-badge">
         <span class="hero-badge-dot" aria-hidden="true"></span>
-        <span>Open source · macOS, Linux, and Windows</span>
+        <span>Open source · Mac, Linux, Windows, and iPhone</span>
       </div>
 
       <h1 class="hero-title">All your AIs, <span class="hero-title-gradient">working together</span>.</h1>
@@ -142,7 +142,7 @@
         yourOS is your personal AI workspace, whichever AI you use. Chat, plan, and review work with Claude, Gemini, and Codex in one place, and bring your recent messages along when you switch. Run agents in the background and connect your everyday tools, all on your own computer with the AI accounts you already have.
       </p>
 
-      <div class="hero-actions">
+      <div class="hero-actions hero-desktop-only">
         <a class="btn btn-primary btn-lg" href="https://github.com/torimeyer/youros/releases/download/v5.20.0/yourOS-v5.20.0-arm64.dmg">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -160,9 +160,9 @@
         </a>
       </div>
 
-      <p class="hero-meta">Apple Silicon Mac app (v5.20.0, signed and notarized), plus <a href="/install">Linux, Windows, and terminal install</a>.</p>
+      <p class="hero-meta hero-desktop-only">Apple Silicon Mac app (v5.20.0, signed and notarized), plus <a href="/install">Linux, Windows, and terminal install</a>.</p>
 
-      <div class="quick-install" data-os-switch>
+      <div class="quick-install hero-desktop-only" data-os-switch>
         <div class="quick-install-header">
           <span class="quick-install-label">Quick start (macOS, Linux, and Windows)</span>
           <div class="quick-install-controls">
@@ -195,7 +195,7 @@ cd ~/youros
         >
       </div>
       <p class="desktop-preview-caption">
-        Desktop workspace. <a href="/demo">Explore the interactive demo</a>
+        Desktop workspace with Claude, Gemini, and Codex in one thread, paired with the iPhone Companion. <a href="/demo">Explore the interactive demo</a>
       </p>
     </div>
   </section>
@@ -205,8 +205,8 @@ cd ~/youros
     <div class="container">
       <div class="section-header">
         <span class="section-eyebrow">iPhone &amp; iPad Companion (TestFlight)</span>
-        <h2 class="section-title" id="iphone-demo-title">Try the iPhone Companion right here</h2>
-        <p class="section-subtitle">Tap all five tabs: chat, approvals, diffs, tasks, and settings.</p>
+        <h2 class="section-title" id="iphone-demo-title">Talk to Claude, Codex, and Gemini in one chat</h2>
+        <p class="section-subtitle">Tap models, send a prompt, or switch tabs to see agents, tasks, and settings.</p>
       </div>
 
       <div class="phone-demo-stage">
@@ -247,11 +247,10 @@ cd ~/youros
                 </div>
 
                 <div class="phone-chat-log" data-phone-chat-log aria-live="polite">
-                  <div class="phone-bubble phone-bubble-user">Continue in Codex and check the Pine &amp; Peak booking calendar before we merge.</div>
-                  <div class="phone-bubble phone-bubble-ai">
-                    <span class="phone-bubble-meta">Claude</span>
-                    Codex caught an overlapping-date double-booking bug in Pine &amp; Peak Cabins. Fix added and 6/6 reservation tests pass in <code>booking-calendar</code>. Ready to commit when you approve.
-                  </div>
+                  <div class="phone-bubble phone-bubble-user">Check Pine &amp; Peak booking before we ship.</div>
+                  <div class="phone-bubble phone-bubble-ai phone-bubble-claude"><span class="phone-bubble-meta">Claude</span>Overlap fix is in and 6/6 tests pass. @Codex edge cases?</div>
+                  <div class="phone-bubble phone-bubble-ai phone-bubble-codex"><span class="phone-bubble-meta">Codex</span>Fixed same-day checkout and check-in boundary.</div>
+                  <div class="phone-bubble phone-bubble-ai phone-bubble-gemini"><span class="phone-bubble-meta">Gemini</span>390px iPhone layout looks clean. Ready to approve.</div>
                 </div>
 
                 <div class="phone-approval-card" data-phone-approval>
@@ -268,7 +267,7 @@ cd ~/youros
 
                 <div class="phone-prompt-chips">
                   <button type="button" class="phone-chip" data-phone-prompt="status">Check agent status</button>
-                  <button type="button" class="phone-chip" data-phone-prompt="codex">Ask Codex for a second opinion</button>
+                  <button type="button" class="phone-chip" data-phone-prompt="codex">Have Codex &amp; Gemini review together</button>
                 </div>
               </div>
 
@@ -462,8 +461,8 @@ cd ~/youros
       </div>
 
       <div class="hero-actions phone-demo-mobile-actions">
-        <a class="btn btn-primary" href="/features">Explore all features</a>
-        <a class="btn btn-secondary" href="/support#pairing">Pairing &amp; Demo Mode guide</a>
+        <a class="btn btn-primary" href="/install#iphone">Get the iPhone &amp; Mac apps</a>
+        <a class="btn btn-secondary" href="/features">Explore all features</a>
       </div>
     </div>
   </section>
@@ -472,29 +471,54 @@ cd ~/youros
     <div class="container">
       <div class="section-header">
         <span class="section-eyebrow">How it works</span>
-        <h2 class="section-title" id="why-title">Plan, build, review, stay in sync</h2>
+        <h2 class="section-title" id="why-title">One workspace for all your AIs</h2>
+        <p class="section-subtitle">See how yourOS connects Claude, Gemini, and Codex from first idea to phone approvals.</p>
       </div>
 
       <ol class="workflow-steps">
         <li class="workflow-step">
+          <div class="workflow-step-media">
+            <picture>
+              <source media="(max-width: 720px)" srcset="/assets/app/chat-workspace-mobile-v4.webp" width="1245" height="947">
+              <img src="/assets/app/chat-workspace-v4.webp" width="1920" height="1080" loading="eager" decoding="sync" alt="yourOS multi-AI chat workspace showing Claude, Gemini, and Codex working together in one conversation with live workspace context.">
+            </picture>
+          </div>
           <span class="workflow-step-num" aria-hidden="true">1</span>
-          <h3>Plan</h3>
-          <p>Turn on <code>/plan</code> to Approve, Revise, or Reject before bigger changes.</p>
+          <h3>Talk to multiple AIs in one chat</h3>
+          <p>Switch between Claude, Gemini, and Codex mid-conversation, or have them review each other's ideas without losing your place.</p>
         </li>
         <li class="workflow-step">
+          <div class="workflow-step-media">
+            <picture>
+              <source media="(max-width: 720px)" srcset="/assets/app/plans-mobile-v4.webp" width="1145" height="800">
+              <img src="/assets/app/plans-v4.webp" width="1920" height="1080" loading="eager" decoding="sync" alt="yourOS Plans screen showing clear step-by-step plans ready to approve, revise, or reject before any code changes.">
+            </picture>
+          </div>
           <span class="workflow-step-num" aria-hidden="true">2</span>
-          <h3>Build</h3>
-          <p>Run several Claude Code agents at once. Each works in its own copy of your project, with Codex handoff.</p>
+          <h3>Approve the plan before code changes</h3>
+          <p>Turn a rough idea into a clear step-by-step plan you can approve, revise, or reject before anything touches your files.</p>
         </li>
         <li class="workflow-step">
+          <div class="workflow-step-media">
+            <picture>
+              <source media="(max-width: 720px)" srcset="/assets/app/agents-mobile-v4.webp" width="1145" height="950">
+              <img src="/assets/app/agents-v4.webp" width="1920" height="1080" loading="eager" decoding="sync" alt="yourOS Agents screen showing parallel background agents running together with built-in second-AI review.">
+            </picture>
+          </div>
           <span class="workflow-step-num" aria-hidden="true">3</span>
-          <h3>Review</h3>
-          <p>Review Gate lets a second AI check work and request fixes (0 to 5 rounds, 2 default), then asks you.</p>
+          <h3>Run agents in parallel with built-in review</h3>
+          <p>Let multiple background agents build at the same time while a second AI checks the work before asking you.</p>
         </li>
         <li class="workflow-step">
+          <div class="workflow-step-media">
+            <picture>
+              <source media="(max-width: 720px)" srcset="/assets/app/tasks-mobile-v4.webp" width="1105" height="800">
+              <img src="/assets/app/tasks-v4.webp" width="1920" height="1080" loading="eager" decoding="sync" alt="yourOS shared task list and chat workspace synced with the iPhone and iPad Companion while staying private on your computer.">
+            </picture>
+          </div>
           <span class="workflow-step-num" aria-hidden="true">4</span>
-          <h3>Phone</h3>
-          <p>Chat and manage tasks over Tailscale; final reviews stay local.</p>
+          <h3>Stay in flow from your iPhone or iPad</h3>
+          <p>Chat, manage your shared task backlog, and approve actions on the go while everything stays private on your own computer.</p>
         </li>
       </ol>
 

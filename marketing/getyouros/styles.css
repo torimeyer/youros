@@ -1263,7 +1263,15 @@ tr:last-child td {
   }
 
   .hero {
-    padding: 44px 0 32px;
+    padding: 32px 0 12px;
+  }
+
+  .hero-lead {
+    margin-bottom: 12px;
+  }
+
+  .hero-desktop-only {
+    display: none !important;
   }
 
   .hero-badge {
@@ -1406,6 +1414,32 @@ tr:last-child td {
   font-size: 1rem;
 }
 .install-guide p, .requirements-list { margin: 0 0 12px; color: var(--text-secondary); }
+.install-iphone-section ol { margin: 0 0 14px; padding-left: 22px; color: var(--text-secondary); }
+.install-iphone-section li + li { margin-top: 6px; }
+.install-iphone-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 8px;
+}
+.install-iphone-actions .btn.copy-btn {
+  min-height: 44px;
+  padding: 10px 20px;
+  border-radius: 999px;
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+  font-size: 0.95rem;
+}
+.install-iphone-actions .btn.copy-btn:hover {
+  background: var(--surface-hover);
+  border-color: rgba(148, 163, 184, 0.38);
+}
+.install-iphone-actions .btn.copy-btn.is-copied {
+  border-color: var(--accent-emerald);
+  color: var(--accent-emerald);
+}
 .requirements-list { display: flex; gap: 6px 24px; flex-wrap: wrap; list-style: none; padding: 0; }
 .requirements-list li { font-weight: 500; }
 .install-guide details { border-top: 1px solid var(--border); scroll-margin-top: 90px; }
@@ -1775,9 +1809,12 @@ tr:last-child td {
 .phone-chat-log {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-height: 158px;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 185px;
+  max-height: 270px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   padding-right: 2px;
 }
 
@@ -1812,6 +1849,33 @@ tr:last-child td {
   letter-spacing: 0.06em;
   color: #fbbf24;
   margin-bottom: 2px;
+}
+
+.phone-bubble-claude {
+  background: rgba(139, 92, 246, 0.16);
+  border-color: rgba(167, 139, 250, 0.38);
+}
+
+.phone-bubble-claude .phone-bubble-meta {
+  color: #c4b5fd;
+}
+
+.phone-bubble-codex {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(251, 191, 36, 0.38);
+}
+
+.phone-bubble-codex .phone-bubble-meta {
+  color: #fcd34d;
+}
+
+.phone-bubble-gemini {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(52, 211, 153, 0.38);
+}
+
+.phone-bubble-gemini .phone-bubble-meta {
+  color: #6ee7b7;
 }
 
 .phone-approval-card,
@@ -2390,6 +2454,11 @@ tr:last-child td {
   display: none;
 }
 
+.demo-sections-stack {
+  display: flex;
+  flex-direction: column;
+}
+
 @media (max-width: 767px) {
   .desktop-preview-shot {
     display: none;
@@ -2397,6 +2466,11 @@ tr:last-child td {
 
   .preview-mobile-only {
     display: block;
+    padding-top: 12px;
+  }
+
+  .demo-sections-stack #iphone-demo {
+    order: -1;
   }
 }
 
@@ -2406,13 +2480,16 @@ tr:last-child td {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
 }
 
 .workflow-step {
   position: relative;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -2454,9 +2531,32 @@ tr:last-child td {
 
 .workflow-step p {
   margin: 0;
+  flex: 1 0 auto;
   color: var(--text-secondary);
   font-size: 0.92rem;
   line-height: 1.55;
+}
+
+.workflow-step-media {
+  margin-top: 0.85rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.workflow-step-media picture {
+  display: block;
+}
+
+.workflow-step-media img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  object-position: top center;
 }
 
 .pillars-strip {
@@ -2488,16 +2588,14 @@ tr:last-child td {
   line-height: 1.45;
 }
 
-@media (max-width: 960px) {
-  .workflow-steps {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @media (max-width: 767px) {
   .workflow-steps,
   .pillars-strip {
     grid-template-columns: 1fr;
+  }
+
+  .workflow-step-media img {
+    aspect-ratio: auto;
   }
 }
 
@@ -2671,6 +2769,22 @@ html[data-theme="light"] .copy-btn.is-copied {
   color: #047857;
 }
 
+html[data-theme="light"] .install-iphone-actions .btn.copy-btn {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.18);
+  color: #0f172a;
+}
+
+html[data-theme="light"] .install-iphone-actions .btn.copy-btn:hover {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.32);
+}
+
+html[data-theme="light"] .install-iphone-actions .btn.copy-btn.is-copied {
+  border-color: #059669;
+  color: #047857;
+}
+
 html[data-theme="light"] .os-switch {
   background: #e2e8f0;
   border-color: rgba(15, 23, 42, 0.14);
@@ -2707,7 +2821,8 @@ html[data-theme="light"] .tab-btn[aria-selected="true"] {
 }
 
 html[data-theme="light"] .showcase-frame,
-html[data-theme="light"] .desktop-preview-frame {
+html[data-theme="light"] .desktop-preview-frame,
+html[data-theme="light"] .workflow-step-media {
   background: #0f172a;
 }
 
@@ -2810,6 +2925,33 @@ html[data-theme="light"] .iphone-shell {
   box-shadow:
     0 24px 52px -18px rgba(15, 23, 42, 0.36),
     0 0 0 1px rgba(255, 255, 255, 0.12) inset;
+}
+
+html[data-theme="light"] .phone-bubble-claude {
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(167, 139, 250, 0.42);
+}
+
+html[data-theme="light"] .phone-bubble-claude .phone-bubble-meta {
+  color: #c4b5fd;
+}
+
+html[data-theme="light"] .phone-bubble-codex {
+  background: rgba(245, 158, 11, 0.17);
+  border-color: rgba(251, 191, 36, 0.42);
+}
+
+html[data-theme="light"] .phone-bubble-codex .phone-bubble-meta {
+  color: #fcd34d;
+}
+
+html[data-theme="light"] .phone-bubble-gemini {
+  background: rgba(16, 185, 129, 0.17);
+  border-color: rgba(52, 211, 153, 0.42);
+}
+
+html[data-theme="light"] .phone-bubble-gemini .phone-bubble-meta {
+  color: #6ee7b7;
 }
 
 /* Common questions: closed until opened */

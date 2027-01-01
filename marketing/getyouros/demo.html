@@ -134,6 +134,7 @@
     </div>
   </section>
 
+  <div class="demo-sections-stack">
   <section class="section" id="desktop-tour" aria-labelledby="tour-title">
     <div class="container">
       <div class="section-header">
@@ -313,11 +314,10 @@
                   </div>
 
                   <div class="phone-chat-log" data-phone-chat-log aria-live="polite">
-                    <div class="phone-bubble phone-bubble-user">Continue in Codex and check the Pine &amp; Peak booking calendar before we merge.</div>
-                    <div class="phone-bubble phone-bubble-ai">
-                      <span class="phone-bubble-meta">Claude</span>
-                      Codex caught an overlapping-date double-booking bug in Pine &amp; Peak Cabins. The fix is in and 6/6 reservation tests pass in <code>booking-calendar</code>. Ready to commit when you approve.
-                    </div>
+                    <div class="phone-bubble phone-bubble-user">Check Pine &amp; Peak booking before we ship.</div>
+                    <div class="phone-bubble phone-bubble-ai phone-bubble-claude"><span class="phone-bubble-meta">Claude</span>Overlap fix is in and 6/6 tests pass. @Codex edge cases?</div>
+                    <div class="phone-bubble phone-bubble-ai phone-bubble-codex"><span class="phone-bubble-meta">Codex</span>Fixed same-day checkout and check-in boundary.</div>
+                    <div class="phone-bubble phone-bubble-ai phone-bubble-gemini"><span class="phone-bubble-meta">Gemini</span>390px iPhone layout looks clean. Ready to approve.</div>
                   </div>
 
                   <div class="phone-approval-card" data-phone-approval>
@@ -334,7 +334,7 @@
 
                   <div class="phone-prompt-chips">
                     <button type="button" class="phone-chip" data-phone-prompt="status">Check agent status</button>
-                    <button type="button" class="phone-chip" data-phone-prompt="codex">Ask Codex for a second opinion</button>
+                    <button type="button" class="phone-chip" data-phone-prompt="codex">Have Codex &amp; Gemini review together</button>
                   </div>
                 </div>
 
@@ -529,6 +529,7 @@
       </div>
     </div>
   </section>
+  </div>
 </main>
 
 <footer class="site-footer">
