@@ -4555,6 +4555,8 @@ async def test_time_limit_during_review_or_repair_raise_and_resume_completes(
                 proc = MagicMock(pid=None, returncode=None)
 
                 async def _wait_killed():
+                    # Leave realistic partial uncommitted edits behind when cut off by the time limit.
+                    (wt_b / "src" / "app.py").write_text("VALUE = 999  # partial edit before time limit\n", encoding="utf-8")
                     repair_running_b.set()
                     await repair_killed_b.wait()
                     meta_b[repair_name]["status"] = "failed"
@@ -4635,6 +4637,7 @@ async def test_time_limit_during_review_or_repair_raise_and_resume_completes(
             lim_b = (await c.get(f"/api/workflows/runs/{run_id_b}")).json()["run"]
             assert lim_b["status"] == "limit_reached", lim_b
             assert next(s for s in lim_b["steps"] if s["id"] == "implement")["status"] == "waiting_for_review"
+            assert rg.worktree_has_uncommitted_changes(wt_b) is True
 
             raise_b = await c.post(
                 f"/api/workflows/runs/{run_id_b}/approve-limit-raise",

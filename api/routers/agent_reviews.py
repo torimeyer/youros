@@ -525,6 +525,7 @@ async def run_review_for_agent(
     rec["latest_agent"] = canonical
 
     if not reviewer_runtime:
+        _clear_run_limit_deferral(rec)
         rec["state"] = "needs_you"
         rec["reason"] = "No reviewer is chosen in Settings yet."
         save_record(rec)
@@ -535,13 +536,74 @@ async def run_review_for_agent(
         _git_stdout, repo_root, "rev-parse", "--verify", f"refs/heads/{branch_name}"
     )
     if not head_sha:
+        _clear_run_limit_deferral(rec)
         rec["state"] = "needs_you"
         rec["reason"] = f"Branch '{branch_name}' was not found."
         save_record(rec)
         await _publish_review_event(canonical, rec)
         return rec
 
+    key = review_key(repo_root, branch_name)
+    run_id = str(meta.get("workflow_run_id") or meta.get("run_id") or "")
+
+    # If only the repair handoff was deferred by a pause or run limit on this exact commit and
+    # requirements, resume the repair BEFORE checking for uncommitted edits. An interrupted repair
+    # often leaves partial edits behind in the worktree, and the repair handoff explicitly builds
+    # on them rather than requiring a clean worktree first.
+    if (
+        not force
+        and rec.get("paused_by_run_limit")
+        and rec.get("deferred_action") == "repair"
+    ):
+        rounds = rec.get("rounds") or []
+        if rounds:
+            last = rounds[-1]
+            deferred_reqs = extract_requirements_for_review(
+                spec_path=spec_path,
+                task_id=task_id,
+                task_title=task_title,
+                task_description=task_description,
+                repo_root=repo_root,
+            )
+            deferred_req_hash = compute_requirements_hash(deferred_reqs) if deferred_reqs else ""
+            if (
+                deferred_reqs
+                and last.get("head_sha") == head_sha
+                and last.get("requirements_hash") == deferred_req_hash
+                and last.get("outcome") == "changes_needed"
+            ):
+                deferred_merge_base = str(last.get("merge_base_sha") or "").strip()
+                if not deferred_merge_base:
+                    deferred_target = _determine_target_branch(repo_root, branch_name, meta.get("target_branch"))
+                    deferred_merge_base = (
+                        await asyncio.to_thread(_git_stdout, repo_root, "merge-base", deferred_target, head_sha)
+                        or str(meta.get("base_sha") or "")
+                    )
+                if deferred_merge_base:
+                    return await _start_review_repair_handoff(
+                        rec=rec,
+                        canonical=canonical,
+                        meta=meta,
+                        repo_root=repo_root,
+                        wt_path=wt_path,
+                        branch_name=branch_name,
+                        merge_base_sha=deferred_merge_base,
+                        head_sha=head_sha,
+                        req_hash=deferred_req_hash,
+                        key=key,
+                        run_id=run_id,
+                        builder_runtime=builder_runtime,
+                        task_id=task_id,
+                        spec_path=spec_path,
+                        task_title=task_title,
+                        task_description=task_description,
+                        requirements=list(last.get("requirements") or []),
+                        findings=list(last.get("findings") or []),
+                        effective_reason=last.get("reason"),
+                    )
+
     if await asyncio.to_thread(worktree_has_uncommitted_changes, wt_path):
+        _clear_run_limit_deferral(rec)
         rec["state"] = "needs_you"
         rec["reason"] = "Worktree has uncommitted changes. Commit or clean them before review."
         save_record(rec)
@@ -558,6 +620,7 @@ async def run_review_for_agent(
         task_id=task_id,
     )
     if not receipt.verified:
+        _clear_run_limit_deferral(rec)
         missing = "; ".join(receipt.missing_reasons) if receipt.missing_reasons else "Receipt is not verified."
         rec["state"] = "needs_you"
         rec["reason"] = f"Receipt is not verified: {missing}"
@@ -574,6 +637,7 @@ async def run_review_for_agent(
         repo_root=repo_root,
     )
     if not requirements:
+        _clear_run_limit_deferral(rec)
         rec["state"] = "needs_you"
         rec["reason"] = "No requirements were found on the linked spec or task."
         save_record(rec)
@@ -581,9 +645,7 @@ async def run_review_for_agent(
         return rec
 
     req_hash = compute_requirements_hash(requirements)
-    key = review_key(repo_root, branch_name)
     fingerprint = (head_sha, req_hash)
-    run_id = str(meta.get("workflow_run_id") or meta.get("run_id") or "")
 
     # Deduplicate: skip if we already reviewed this exact commit + requirements hash (unless force rerun).
     if not force:
@@ -612,43 +674,6 @@ async def run_review_for_agent(
         save_record(rec)
         await _publish_review_event(canonical, rec)
         return rec
-
-    # If only the repair handoff was deferred by a pause or run limit on this exact commit and
-    # requirements, resume the repair directly without spending another reviewer start.
-    if (
-        not force
-        and rec.get("paused_by_run_limit")
-        and rec.get("deferred_action") == "repair"
-    ):
-        rounds = rec.get("rounds") or []
-        if rounds:
-            last = rounds[-1]
-            if (
-                last.get("head_sha") == head_sha
-                and last.get("requirements_hash") == req_hash
-                and last.get("outcome") == "changes_needed"
-            ):
-                return await _start_review_repair_handoff(
-                    rec=rec,
-                    canonical=canonical,
-                    meta=meta,
-                    repo_root=repo_root,
-                    wt_path=wt_path,
-                    branch_name=branch_name,
-                    merge_base_sha=str(last.get("merge_base_sha") or merge_base_sha),
-                    head_sha=head_sha,
-                    req_hash=req_hash,
-                    key=key,
-                    run_id=run_id,
-                    builder_runtime=builder_runtime,
-                    task_id=task_id,
-                    spec_path=spec_path,
-                    task_title=task_title,
-                    task_description=task_description,
-                    requirements=list(last.get("requirements") or []),
-                    findings=list(last.get("findings") or []),
-                    effective_reason=last.get("reason"),
-                )
 
     prior_findings: Optional[list[dict]] = None
     if rec.get("rounds"):
