@@ -545,8 +545,9 @@ def _agent_process_is_live(name: str) -> bool:
     from routers import agents as agents_mod
     from services.process_control import find_pids_matching
 
-    if agents_mod._proc_handle_is_alive(name):
-        return True
+    proc = agents_mod.active_agents.get(name)
+    if proc is not None and getattr(proc, "returncode", "missing") != "missing":
+        return proc.returncode is None
     # No handle after a restart or a cancel, but the row keeps the number.
     row = agents_mod.agent_metadata.get(name) or {}
     try:
@@ -563,6 +564,26 @@ def _agent_process_is_live(name: str) -> bool:
     return agents_mod._is_pid_my_child(pid) or pid in find_pids_matching(worktree)
 
 
+def already_running_error(name: str) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "error": "agent_already_running",
+            "message": (
+                f"An agent named '{name}' is already running. Wait for it to "
+                "finish, stop it, or use a different name."
+            ),
+        },
+    )
+
+
+async def ensure_agent_not_live(name: str) -> None:
+    if await asyncio.to_thread(_agent_process_is_live, name):
+        if not await asyncio.to_thread(_agent_process_is_live, name):
+            release_spawn_locks(spawn_id=name)
+        raise already_running_error(name)
+
+
 def guard_agent_start(spawn):
     """Wrap a provider's ``spawn_subagent`` with the name and file checks.
 
@@ -576,29 +597,21 @@ def guard_agent_start(spawn):
         req = self._coerce_request(request, fields)
         extra = req.extra or {}
         name = req.name
-        already_running = HTTPException(
-            status_code=409,
-            detail={
-                "error": "agent_already_running",
-                "message": (
-                    f"An agent named '{name}' is already running. Wait for it to "
-                    "finish, stop it, or use a different name."
-                ),
-            },
-        )
         if name in _starting_agents:
-            raise already_running
+            raise already_running_error(name)
         # Claimed before the first await, so two starts at once cannot both pass.
         _starting_agents.add(name)
+        spawn_returned = False
         try:
+            # A handoff has its own name, so it is never held up by its builder.
+            await ensure_agent_not_live(name)
             try:
-                # A handoff has its own name, so it is never held up by its builder.
-                if await asyncio.to_thread(_agent_process_is_live, name):
-                    raise already_running
                 # An earlier run may have ended while we looked. Start clean.
                 release_spawn_locks(spawn_id=name)
                 await reserve_spawn_locks(spawn_id=name, locks=extra.get("locks"))
-                return await spawn(self, req)
+                result = await spawn(self, req)
+                spawn_returned = True
+                return result
             except BaseException:
                 from routers import agents as agents_mod
 
@@ -608,6 +621,11 @@ def guard_agent_start(spawn):
                 raise
         finally:
             _starting_agents.discard(name)
+            if spawn_returned:
+                from routers import agents as agents_mod
+
+                if name not in agents_mod.active_agents:
+                    release_spawn_locks(spawn_id=name)
 
     return guarded
 

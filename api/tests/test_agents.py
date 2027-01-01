@@ -9880,6 +9880,10 @@ async def test_respawn_purges_prior_chat_state(tmp_path, monkeypatch):
                 f"got {first_run!r}"
             )
 
+            # Mark Run 1 completed and drop its live handle before spawning Run 2.
+            agent_metadata[agent_name]["status"] = "completed"
+            active_agents.pop(agent_name, None)
+
             # Second spawn with the same name. Purge must fire.
             resp = await client.post(
                 "/api/agents/spawn",

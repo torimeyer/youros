@@ -1389,3 +1389,171 @@ async def test_an_old_run_ending_late_does_not_end_the_newer_runs_row(starts):
     agents_mod.agent_metadata["again"] = newer
     await starts.finish()
     assert newer["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_refusal_never_strips_live_ostk_run_agent_locks(starts):
+    import routers.agents as agents_mod
+    from services.spawn_isolation import acquire_spawn_locks
+
+    name = "live-ostk-runner"
+    agents_mod.active_agents.pop(name, None)
+    agents_mod.agent_metadata[name] = {
+        "status": "running",
+        "pid": os.getpid(),
+    }
+    ok, _, _ = acquire_spawn_locks(spawn_id=name, locks=["src/live.py"])
+    assert ok
+
+    detail = await starts.refused(name, locks=["src/other.py"])
+    assert detail["error"] == "agent_already_running"
+    assert _holders() == {"src/live.py": name}
+
+
+@pytest.mark.asyncio
+async def test_exited_in_memory_handle_does_not_fall_through_to_live_os_pid(starts):
+    import routers.agents as agents_mod
+
+    done_proc = FakeSubprocess(stdout_lines=[], pid=os.getpid())
+    done_proc.returncode = 0
+    agents_mod.active_agents["done-handle"] = done_proc
+    agents_mod.agent_metadata["done-handle"] = {
+        "status": "running",
+        "pid": os.getpid(),
+    }
+
+    await starts.start("done-handle", locks=["src/reused.py"])
+    assert len(starts.procs) == 1
+    assert _holders() == {"src/reused.py": "done-handle"}
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_spawn_announce_still_reaps_process_and_frees_locks(
+    starts, monkeypatch
+):
+    import routers.agents as agents_mod
+    from services.event_bus import AGENT_SPAWNED, bus as event_bus
+
+    real_publish = event_bus.publish
+
+    async def cancel_on_spawned(event_type: str, payload: dict) -> None:
+        if event_type == AGENT_SPAWNED and payload.get("name") == "cancel-announce":
+            raise asyncio.CancelledError("simulated disconnect during announce")
+        await real_publish(event_type, payload)
+
+    monkeypatch.setattr(event_bus, "publish", cancel_on_spawned)
+
+    with pytest.raises(asyncio.CancelledError):
+        await starts.provider().spawn_subagent(
+            SpawnRequest(
+                name="cancel-announce",
+                prompt="Fix src/cancel_race.py",
+                isolation="none",
+                repo_path=str(starts.repo),
+                extra={"locks": ["src/cancel_race.py"]},
+            )
+        )
+
+    assert len(starts.procs) == 1
+    assert "cancel-announce" in agents_mod.active_agents
+    assert _holders() == {"src/cancel_race.py": "cancel-announce"}
+
+    await starts.finish()
+    for _ in range(50):
+        if "cancel-announce" not in agents_mod.active_agents and not _holders():
+            break
+        await asyncio.sleep(0.01)
+
+    assert starts.procs[0].returncode == 0
+    assert "cancel-announce" not in agents_mod.active_agents
+    assert _holders() == {}
+    assert agents_mod.agent_metadata["cancel-announce"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_claude_handoff_guards_duplicate_start_and_cancel_during_announce(
+    tmp_path, _isolated_youros_home, monkeypatch
+):
+    import routers.agents as agents_mod
+    from fastapi import HTTPException
+    from services import spawn_isolation
+    from services.event_bus import AGENT_SPAWNED, bus as event_bus
+    from services.ostk_handoff import execute_runtime_handoff
+
+    ext_repo = tmp_path / "claude_ho_race_repo"
+    _init_git_repo(ext_repo)
+
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+    spawn_isolation._reset_spawn_lock_registry_for_tests()
+
+    real_run = subprocess.run
+
+    def stub_ostk_run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "ostk":
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr="")
+        return real_run(cmd, *args, **kwargs)
+
+    # 1. If the minted Claude handoff target name is already mid-start, guard_agent_start refuses with 409.
+    expected_name = "task-7711-claude"
+    spawn_isolation._starting_agents.add(expected_name)
+    try:
+        with (
+            patch("services.ostk_handoff.subprocess.run", side_effect=stub_ostk_run),
+            patch("services.ostk_handoff._find_claude_binary", return_value="/usr/local/bin/claude"),
+        ):
+            with pytest.raises(HTTPException) as dup_err:
+                await execute_runtime_handoff(
+                    target_runtime="claude",
+                    task_id="7711",
+                    repo_path=str(ext_repo),
+                )
+        assert dup_err.value.status_code == 409
+        assert dup_err.value.detail["error"] == "agent_already_running"
+    finally:
+        spawn_isolation._starting_agents.discard(expected_name)
+
+    # 2. If AGENT_SPAWNED raises CancelledError after proc starts, watcher still reaps and cleans up.
+    gate = asyncio.Event()
+    claude_proc = FakeSubprocess(
+        stdout_lines=[_jsonl({"type": "result", "result": "done"})],
+        return_code=0,
+        pid=71888,
+        finish_gate=gate,
+    )
+    real_publish = event_bus.publish
+
+    async def cancel_on_claude_spawned(event_type: str, payload: dict) -> None:
+        if event_type == AGENT_SPAWNED and payload.get("name") == expected_name:
+            raise asyncio.CancelledError("simulated cancel on claude handoff announce")
+        await real_publish(event_type, payload)
+
+    monkeypatch.setattr(event_bus, "publish", cancel_on_claude_spawned)
+
+    with (
+        patch("services.ostk_handoff.subprocess.run", side_effect=stub_ostk_run),
+        patch("services.ostk_handoff._find_claude_binary", return_value="/usr/local/bin/claude"),
+        patch(
+            "services.ostk_handoff.asyncio.create_subprocess_exec",
+            new=AsyncMock(return_value=claude_proc),
+        ),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await execute_runtime_handoff(
+                target_runtime="claude",
+                task_id="7711",
+                repo_path=str(ext_repo),
+            )
+
+    assert expected_name in agents_mod.active_agents
+    gate.set()
+    for _ in range(50):
+        if expected_name not in agents_mod.active_agents:
+            break
+        await asyncio.sleep(0.01)
+
+    assert claude_proc.returncode == 0
+    assert expected_name not in agents_mod.active_agents
+    assert agents_mod.agent_metadata[expected_name]["status"] == "completed"
+    spawn_isolation._reset_spawn_lock_registry_for_tests()

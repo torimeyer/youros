@@ -481,22 +481,15 @@ async def _spawn_claude_reusing_worktree(req: SpawnRequest) -> SpawnResult:
         meta_record["needle_id"] = extra["needle_id"]
     if extra.get("handed_off_from"):
         meta_record["handed_off_from"] = extra["handed_off_from"]
+    if extra.get("locks"):
+        meta_record["locks"] = list(extra["locks"])
+
+    from services.spawn_isolation import agent_process_ended
 
     agents_mod.agent_metadata[req.name] = meta_record
     agents_mod.active_agents[req.name] = proc
 
-    await _event_bus.publish(
-        AGENT_SPAWNED,
-        {
-            "name": req.name,
-            "runtime": "claude",
-            "model": resolved_model,
-            "status": "running",
-            "pid": pid,
-            "worktree_path": str(worktree_path),
-        },
-    )
-    await _event_bus.publish(AGENT_DELTA, {"name": req.name, "status": "running"})
+    announced = asyncio.Event()
 
     async def _watch_claude_handoff() -> None:
         try:
@@ -518,13 +511,14 @@ async def _spawn_claude_reusing_worktree(req: SpawnRequest) -> SpawnResult:
 
         done_iso = datetime.now(timezone.utc).isoformat()
         final_status = "completed" if rc == 0 else "failed"
-        agents_mod.active_agents.pop(req.name, None)
+        agent_process_ended(req.name, proc)
         live = agents_mod.agent_metadata.get(req.name)
-        if live is not None and live.get("status") == "running":
+        if (live or {}).get("pid") == pid and live.get("status") == "running":
             live["status"] = final_status
             live["completed_at"] = done_iso
             live["last_heartbeat_at"] = done_iso
             live["exit_code"] = rc
+        await announced.wait()
         await _event_bus.publish(AGENT_DELTA, {"name": req.name, "status": final_status, "terminal": True})
         await _event_bus.publish(
             AGENT_COMPLETED,
@@ -534,6 +528,22 @@ async def _spawn_claude_reusing_worktree(req: SpawnRequest) -> SpawnResult:
     watcher = asyncio.create_task(_watch_claude_handoff())
     _claude_handoff_tasks.add(watcher)
     watcher.add_done_callback(_claude_handoff_tasks.discard)
+
+    try:
+        await _event_bus.publish(
+            AGENT_SPAWNED,
+            {
+                "name": req.name,
+                "runtime": "claude",
+                "model": resolved_model,
+                "status": "running",
+                "pid": pid,
+                "worktree_path": str(worktree_path),
+            },
+        )
+        await _event_bus.publish(AGENT_DELTA, {"name": req.name, "status": "running"})
+    finally:
+        announced.set()
 
     return SpawnResult(
         name=req.name,
@@ -742,8 +752,16 @@ async def execute_runtime_handoff(
         spawn_res = await CodexRuntimeProvider().spawn_subagent(spawn_req)
     else:
         from services.claude_code_provider import ClaudeCodeRuntimeProvider
+        from services.spawn_isolation import guard_agent_start
 
-        provider = ClaudeCodeRuntimeProvider(spawn_fn=_spawn_claude_reusing_worktree)
+        class _ClaudeHandoffProvider(ClaudeCodeRuntimeProvider):
+            @guard_agent_start
+            async def spawn_subagent(
+                self, request: Optional[SpawnRequest] = None, /, **fields: Any
+            ) -> SpawnResult:
+                return await super().spawn_subagent(request, **fields)
+
+        provider = _ClaudeHandoffProvider(spawn_fn=_spawn_claude_reusing_worktree)
         spawn_res = await provider.spawn_subagent(spawn_req)
 
     handoff_ts = datetime.now(timezone.utc).isoformat()

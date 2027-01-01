@@ -614,3 +614,295 @@ async def test_recovering_an_agent_that_is_still_working_changes_nothing(client)
         after = agents_mod.agent_metadata["busy"]
         assert resp.status_code == 409 and "still running" in resp.text
         assert (after["status"], after["recovery_count"]) == ("cancelled", 1)
+
+
+@pytest.mark.asyncio
+async def test_claude_duplicate_live_agent_refused_409_and_keeps_ostk_run_locks(monkeypatch):
+    """Duplicate Claude spawns (bespoke and ostk-run) must return 409 and preserve live ostk-run locks."""
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from main import app
+    from routers import agents as agents_mod
+    from routers.agents import active_agents, agent_metadata
+    from services import spawn_isolation, spawn_throttle
+    from services.spawn_isolation import _spawn_lock_holders, acquire_spawn_locks
+
+    _install_spawn_doubles(monkeypatch)
+    _reset_registry()
+    monkeypatch.setenv("YOUROS_RUNTIME", "claude")
+    monkeypatch.setattr(spawn_throttle, "acquire_spawn_slot", AsyncMock(return_value=0))
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+
+    name = "claude-live-ostk-holder"
+    active_agents.pop(name, None)
+    agent_metadata[name] = {
+        "status": "running",
+        "pid": os.getpid(),
+    }
+    ok, _, _ = acquire_spawn_locks(spawn_id=name, locks=["src/live.py"])
+    assert ok
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Bespoke Claude spawn with duplicate live name -> 409 and src/live.py stays reserved
+            resp_bespoke = await client.post(
+                "/api/agents/spawn",
+                json={
+                    "name": name,
+                    "prompt": "fix another file while live agent runs",
+                    "model": "sonnet",
+                    "budget": 2.0,
+                    "locks": ["src/other.py"],
+                },
+            )
+            assert resp_bespoke.status_code == 409, resp_bespoke.text
+            detail_b = resp_bespoke.json().get("detail") or {}
+            assert detail_b.get("error") == "agent_already_running"
+            assert {k: v[0] for k, v in _spawn_lock_holders.items()} == {"src/live.py": name}
+
+            # 2. ostk-run spawn with duplicate live name -> 409 and src/live.py stays reserved
+            with (
+                patch(
+                    "services.agentfile_parser._find_any_agentfile",
+                    return_value=Path("agents/diagnose.agent"),
+                ),
+                patch(
+                    "services.agentfile_parser.get_agent_config_by_template",
+                    return_value=SimpleNamespace(isolation="none", alias=None),
+                ),
+                patch(
+                    "services.ostk.OstkService.run_agentfile",
+                    new=AsyncMock(return_value={"exit_code": 0, "pid": 99999, "stdout": "", "stderr": ""}),
+                ) as run_mock,
+            ):
+                resp_ostk = await client.post(
+                    "/api/agents/spawn",
+                    json={
+                        "name": name,
+                        "template": "diagnose",
+                        "use_ostk_run": True,
+                        "prompt": "diagnose another module",
+                        "model": "sonnet",
+                        "budget": 1.0,
+                        "isolation": "worktree",
+                        "locks": ["src/other.py"],
+                    },
+                )
+            assert resp_ostk.status_code == 409, resp_ostk.text
+            detail_o = resp_ostk.json().get("detail") or {}
+            assert detail_o.get("error") == "agent_already_running"
+            run_mock.assert_not_awaited()
+            assert {k: v[0] for k, v in _spawn_lock_holders.items()} == {"src/live.py": name}
+    finally:
+        agent_metadata.pop(name, None)
+        active_agents.pop(name, None)
+        _reset_registry()
+
+
+@pytest.mark.asyncio
+async def test_recover_agent_rejects_concurrent_recovering_and_guards_running_status(client):
+    """Concurrent /recover on a 'recovering' row returns 400; non-409 failure never clobbers 'running'."""
+    from unittest.mock import AsyncMock, patch
+
+    from routers import agents as agents_mod
+
+    in_flight = {"status": "recovering", "recovery_count": 1, "prompt": "continue task"}
+    spawn_mock = AsyncMock(return_value={"result": "ok"})
+    with patch.dict(agents_mod.agent_metadata, {"mid-recover": in_flight}), \
+         patch("routers.agents.spawn_agent", new=spawn_mock):
+        resp = await client.post("/api/agents/mid-recover/recover")
+        assert resp.status_code == 400, resp.text
+        spawn_mock.assert_not_awaited()
+        assert agents_mod.agent_metadata["mid-recover"]["status"] == "recovering"
+        assert agents_mod.agent_metadata["mid-recover"]["recovery_count"] == 1
+
+    # If spawn_agent raises after the row has already moved out of 'recovering' to 'running',
+    # the rollback must not overwrite 'running' with 'failed'.
+    crashed = {"status": "failed", "recovery_count": 0, "prompt": "continue task"}
+
+    async def _flip_running_then_raise(_body):
+        agents_mod.agent_metadata["race-recover"]["status"] = "running"
+        raise RuntimeError("late post-start failure")
+
+    with patch.dict(agents_mod.agent_metadata, {"race-recover": crashed}), \
+         patch("routers.agents.spawn_agent", new=AsyncMock(side_effect=_flip_running_then_raise)):
+        resp2 = await client.post("/api/agents/race-recover/recover")
+        assert resp2.status_code == 500
+        assert agents_mod.agent_metadata["race-recover"]["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_real_agent_startup_rules_worktree_subprocess_and_lock_lifecycle(
+    tmp_path, monkeypatch
+):
+    """Step 12: Real POST /api/agents/spawn integration test with a real git worktree and OS subprocess."""
+    import asyncio
+    import os
+    import subprocess
+    import sys
+    from unittest.mock import AsyncMock
+
+    import config as config_mod
+    from main import app
+    from routers import agents as agents_mod
+    from routers.agents import active_agents, agent_metadata
+    from services import chat_ack_bot, spawn_isolation, spawn_throttle
+    from services.spawn_isolation import _spawn_lock_holders
+
+    _reset_registry()
+
+    # 1. Initialize a real temporary git repo so worktree creation runs real git commands safely.
+    repo_dir = tmp_path / "real_startup_repo"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key, raising=False)
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True, capture_output=True)
+    src_file = repo_dir / "src" / "real_startup.py"
+    src_file.parent.mkdir(parents=True, exist_ok=True)
+    src_file.write_text("VALUE = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "initial commit"], cwd=repo_dir, check=True, capture_output=True)
+
+    # 2. Write a tiny local executable binary that holds alive until release_flag appears, then exits 0.
+    ready_file = tmp_path / "subproc_ready.pid"
+    release_file = tmp_path / "subproc_release.flag"
+    fake_cli = tmp_path / "fake-claude-cli"
+    fake_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys, time\n"
+        f"ready = pathlib.Path({str(ready_file)!r})\n"
+        f"release = pathlib.Path({str(release_file)!r})\n"
+        "ready.write_text(str(os.getpid()), encoding='utf-8')\n"
+        "deadline = time.monotonic() + 5.0\n"
+        "while time.monotonic() < deadline and not release.exists():\n"
+        "    time.sleep(0.01)\n"
+        "sys.stdout.write(json.dumps({'type': 'result', 'result': 'done'}) + '\\n')\n"
+        "sys.stdout.flush()\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    fake_cli.chmod(0o755)
+
+    # 3. Isolate state paths to tmp_path while keeping spawn_agent and create_subprocess_exec real.
+    yh = tmp_path / "youros_home"
+    yh.mkdir(parents=True, exist_ok=True)
+    ostk_tmp = repo_dir / ".ostk"
+    ostk_tmp.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setenv("YOUROS_HOME", str(yh))
+    monkeypatch.setenv("YOUROS_RUNTIME", "claude")
+    monkeypatch.setenv("YOUROS_SPAWN_ALLOW_REAL_IN_TESTS", "1")
+    monkeypatch.setattr(config_mod, "PROJECT_ROOT", repo_dir)
+    monkeypatch.setattr(agents_mod, "OSTK_DIR", ostk_tmp)
+    monkeypatch.setattr(agents_mod, "AGENT_STATE_PATH", ostk_tmp / "agent_state.json")
+    monkeypatch.setattr(agents_mod, "DELETED_AGENTS_PATH", ostk_tmp / "deleted_agents.json")
+    monkeypatch.setattr(agents_mod, "CLAUDE_BIN", str(fake_cli))
+    monkeypatch.setattr(spawn_throttle, "acquire_spawn_slot", AsyncMock(return_value=0))
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+
+    async def _noop_ostk_run(*_a, **_kw):
+        return ""
+
+    monkeypatch.setattr(agents_mod.ostk, "_run", _noop_ostk_run)
+
+    names = ("real-missing-locks", "real-holder", "real-contender")
+    for n in names:
+        agent_metadata.pop(n, None)
+        active_agents.pop(n, None)
+
+    spawned_pid: int | None = None
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # (a) Editing worktree spawn without locks is refused with HTTP 400.
+            r_400 = await client.post(
+                "/api/agents/spawn",
+                json={
+                    "name": "real-missing-locks",
+                    "prompt": "implement startup check",
+                    "isolation": "worktree",
+                    "model": "sonnet",
+                    "budget": 2.0,
+                },
+            )
+            assert r_400.status_code == 400, r_400.text
+            assert "locks" in r_400.text.lower()
+            assert not ready_file.exists()
+
+            # (b) Valid worktree spawn with locks launches a real OS subprocess.
+            r_ok = await client.post(
+                "/api/agents/spawn",
+                json={
+                    "name": "real-holder",
+                    "prompt": "implement startup check",
+                    "isolation": "worktree",
+                    "model": "sonnet",
+                    "budget": 2.0,
+                    "locks": ["src/real_startup.py"],
+                },
+            )
+            assert r_ok.status_code == 200, r_ok.text
+            spawned_pid = r_ok.json()["pid"]
+            assert isinstance(spawned_pid, int) and spawned_pid > 0 and spawned_pid != os.getpid()
+
+            for _ in range(100):
+                if ready_file.exists():
+                    break
+                await asyncio.sleep(0.02)
+            assert ready_file.exists(), "Real subprocess did not start within 2 seconds"
+            os.kill(spawned_pid, 0)
+            assert {k: v[0] for k, v in _spawn_lock_holders.items()} == {
+                "src/real_startup.py": "real-holder"
+            }
+
+            # Overlapping spawn on the reserved path is blocked with HTTP 409.
+            r_overlap = await client.post(
+                "/api/agents/spawn",
+                json={
+                    "name": "real-contender",
+                    "prompt": "edit overlapping path",
+                    "isolation": "worktree",
+                    "model": "sonnet",
+                    "budget": 2.0,
+                    "locks": ["src/real_startup.py"],
+                },
+            )
+            assert r_overlap.status_code == 409, r_overlap.text
+            assert "real-holder" in r_overlap.text
+
+            # Let the real subprocess exit cleanly and verify reservation + drain task finish cleanly.
+            holder_wt = (agent_metadata.get("real-holder") or {}).get("worktree_path")
+            release_file.write_text("done\n", encoding="utf-8")
+            for _ in range(150):
+                wt_gone = not holder_wt or not os.path.exists(holder_wt)
+                if not _spawn_lock_holders and "real-holder" not in active_agents and wt_gone:
+                    break
+                await asyncio.sleep(0.02)
+
+            assert _spawn_lock_holders == {}
+            assert "real-holder" not in active_agents
+    finally:
+        release_file.write_text("cleanup\n", encoding="utf-8")
+        if spawned_pid:
+            try:
+                os.kill(spawned_pid, 9)
+            except OSError:
+                pass
+        for t in list(agents_mod._startup_watchdog_tasks):
+            t.cancel()
+        for n in names:
+            chat_ack_bot.stop(n)
+            agent_metadata.pop(n, None)
+            active_agents.pop(n, None)
+        _reset_registry()

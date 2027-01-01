@@ -6470,247 +6470,259 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
         _ostk_agentfile_path = None
         _ostk_wt_path: Optional[str] = None
         _ostk_wt_branch: Optional[str] = None
+        from services.spawn_isolation import (
+            _starting_agents as _ostk_starting_agents,
+            already_running_error as _ostk_already_running_error,
+            decide_isolation as _ostk_decide_isolation,
+            ensure_agent_not_live as _ostk_ensure_not_live,
+            release_spawn_locks as _ostk_release_locks,
+            reserve_spawn_locks as _ostk_reserve_locks,
+            validate_locks_for_spawn as _ostk_validate_locks,
+        )
+        _ostk_claimed_name: Optional[str] = None
+        _ostk_locks_reserved = False
         try:
-            from services.agentfile_parser import (
-                _find_any_agentfile as _ostk_find_agentfile,
-                get_template_aliases as _ostk_get_aliases,
-            )
-            _ostk_stem = body.template or body.name
-            if body.template:
-                _ostk_aliases = _ostk_get_aliases()
-                _ostk_stem = _ostk_aliases.get(body.template, body.template)
-            _ostk_agentfile_path = _ostk_find_agentfile(_ostk_stem)
-            if _ostk_agentfile_path is None:
-                if _ostk_fallback_ok:
-                    # Under a non-Claude runtime the bespoke Claude-subprocess path
-                    # is unavailable, so falling through would produce a misleading
-                    # "not yet supported on Gemini" 501.  The real problem is the
-                    # missing agentfile, not a missing runtime capability — refuse
-                    # now with a 400 that names what is missing and how to fix it.
-                    _fb_runtime = os.environ.get("YOUROS_RUNTIME", "").strip().lower()
-                    if not _fb_runtime:
-                        try:
-                            from services.settings_store import settings_store as _ss_fb
-                            _fb_runtime = str(
-                                _ss_fb.get("default_provider", "claude") or "claude"
-                            ).strip().lower()
-                        except Exception:
-                            _fb_runtime = "claude"
-                    if _fb_runtime not in ("", "claude"):
-                        _adhoc_fallback = (
-                            _ostk_find_agentfile("adhoc-default")
-                            if not body.template
-                            else None
-                        )
-                        if _adhoc_fallback is None:
-                            raise HTTPException(
-                                status_code=400,
-                                detail=(
-                                    f"No agentfile found for '{_ostk_stem}' on the "
-                                    f"{_fb_runtime.capitalize()} runtime. "
-                                    f"The {_fb_runtime.capitalize()} runtime uses agentfiles "
-                                    f"to spawn agents. Check that agents/{_ostk_stem}.agent "
-                                    f"exists, or switch to the Claude runtime in Settings."
-                                ),
+            try:
+                from services.agentfile_parser import (
+                    _find_any_agentfile as _ostk_find_agentfile,
+                    get_template_aliases as _ostk_get_aliases,
+                )
+                _ostk_stem = body.template or body.name
+                if body.template:
+                    _ostk_aliases = _ostk_get_aliases()
+                    _ostk_stem = _ostk_aliases.get(body.template, body.template)
+                _ostk_agentfile_path = _ostk_find_agentfile(_ostk_stem)
+                if _ostk_agentfile_path is None:
+                    if _ostk_fallback_ok:
+                        # Under a non-Claude runtime the bespoke Claude-subprocess path
+                        # is unavailable, so falling through would produce a misleading
+                        # "not yet supported on Gemini" 501.  The real problem is the
+                        # missing agentfile, not a missing runtime capability — refuse
+                        # now with a 400 that names what is missing and how to fix it.
+                        _fb_runtime = os.environ.get("YOUROS_RUNTIME", "").strip().lower()
+                        if not _fb_runtime:
+                            try:
+                                from services.settings_store import settings_store as _ss_fb
+                                _fb_runtime = str(
+                                    _ss_fb.get("default_provider", "claude") or "claude"
+                                ).strip().lower()
+                            except Exception:
+                                _fb_runtime = "claude"
+                        if _fb_runtime not in ("", "claude"):
+                            _adhoc_fallback = (
+                                _ostk_find_agentfile("adhoc-default")
+                                if not body.template
+                                else None
                             )
+                            if _adhoc_fallback is None:
+                                raise HTTPException(
+                                    status_code=400,
+                                    detail=(
+                                        f"No agentfile found for '{_ostk_stem}' on the "
+                                        f"{_fb_runtime.capitalize()} runtime. "
+                                        f"The {_fb_runtime.capitalize()} runtime uses agentfiles "
+                                        f"to spawn agents. Check that agents/{_ostk_stem}.agent "
+                                        f"exists, or switch to the Claude runtime in Settings."
+                                    ),
+                                )
+                        logger.warning(
+                            "OSTK_RUN_FALLBACK name=%s reason=no_agentfile stem=%s",
+                            body.name, _ostk_stem,
+                        )
+                        _ostk_run_fallback_count["count"] += 1
+                    else:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                f"ostk run: no agentfile found for '{_ostk_stem}'. "
+                                f"Check that agents/{_ostk_stem}.agent exists."
+                            ),
+                        )
+                else:
+                    # →2944 (rows →1885/→1886/→1887): the ostk-run default path keeps
+                    # the same safety rails as the bespoke path. Resolve isolation the
+                    # same way (agentfile ISOLATION directive first, then the verb
+                    # heuristic), enforce the same locks contract, fork the same
+                    # worktree, and run ostk from the short worktree cwd with the
+                    # same env the bespoke subprocess would get.
+                    if not _ostk_dry_run:
+                        if body.name in _ostk_starting_agents:
+                            raise _ostk_already_running_error(body.name)
+                        _ostk_claimed_name = body.name
+                        _ostk_starting_agents.add(_ostk_claimed_name)
+                        await _ostk_ensure_not_live(_ostk_claimed_name)
+                    if not body.isolation:
+                        # Honour the agentfile's ISOLATION directive before verb
+                        # detection, mirroring the template pre-resolution in
+                        # _legacy_bespoke_spawn: "nono" is an explicit opt-out;
+                        # "none" (no directive) with no caller locks defaults to
+                        # the main checkout so lock-less template spawns keep
+                        # working exactly as they do on the bespoke path.
+                        try:
+                            from services.agentfile_parser import (
+                                get_agent_config_by_template as _ostk_get_cfg,
+                            )
+                            _ostk_cfg = _ostk_get_cfg(_ostk_stem)
+                            if _ostk_cfg is not None and _ostk_cfg.isolation == "nono":
+                                body.isolation = _ostk_cfg.isolation
+                            elif (
+                                _ostk_cfg is not None
+                                and _ostk_cfg.isolation == "none"
+                                and not body.locks
+                            ):
+                                body.isolation = "none"
+                        except Exception:
+                            pass
+                    if body.follow_on and not body.isolation:
+                        body.isolation = "none"
+                    body.isolation = _ostk_decide_isolation(
+                        description=body.description,
+                        prompt=body.prompt,
+                        explicit=body.isolation,
+                        agent_name=body.name,
+                        read_only=bool(body.read_only),
+                    )
+                    _ostk_locks_ok, _ostk_locks_err = _ostk_validate_locks(
+                        isolation=body.isolation or "none",
+                        locks=body.locks,
+                    )
+                    if not _ostk_locks_ok:
+                        raise HTTPException(status_code=400, detail=_ostk_locks_err)
+                    if not _ostk_dry_run:
+                        if (agent_metadata.get(body.name) or {}).get("status") != "queued":
+                            _ostk_release_locks(spawn_id=body.name)
+                        await _ostk_reserve_locks(
+                            spawn_id=body.name,
+                            locks=body.locks,
+                        )
+                        _ostk_locks_reserved = True
+                    # The installed app's own folder is never the person's project.
+                    from config import PROJECT_ROOT as _ostk_root, get_active_repo_path as _ostk_active_repo
+                    from services.app_paths import is_inside_app_bundle as _ostk_in_app
+                    _ostk_cwd: Optional[str] = str(_ostk_active_repo()) if _ostk_in_app(_ostk_root) else None
+                    # YOUROS_AGENT_NAME routes hook-fired heartbeats to this row.
+                    # It was already listed in env_passthrough here but nothing
+                    # ever set it, so the passthrough forwarded nothing.
+                    _ostk_env: dict = {"YOUROS_AGENT_NAME": body.name}
+                    if body.read_only:
+                        _ostk_env["YOUROS_READ_ONLY"] = "1"
+                    try:
+                        if body.isolation == "worktree" and not _ostk_dry_run:
+                            (
+                                _ostk_cwd,
+                                _ostk_wt_path,
+                                _ostk_wt_branch,
+                                _ostk_wt_env,
+                            ) = await _provision_worktree_isolation(body.name)
+                            _ostk_env.update(_ostk_wt_env)
+                        from services.chat_providers import _subscription_chosen as _ostk_on_plan
+                        _ostk_key = set() if _ostk_on_plan() else {"ANTHROPIC_API_KEY"}
+                        _ostk_result = await ostk.run_agentfile(
+                            str(_ostk_agentfile_path),
+                            env_passthrough=sorted({*_ostk_key, *_ostk_env.keys()}),
+                            dry_run=_ostk_dry_run,
+                            cwd=_ostk_cwd,
+                            env=_ostk_env,
+                        )
+                        if (_ostk_result or {}).get("exit_code") not in (0, None):
+                            # It never started, so it must not be shown as running.
+                            raise RuntimeError(
+                                (_ostk_result.get("stderr") or "it stopped right away")[-300:]
+                            )
+                        _ostk_ran = True
+                    except HTTPException:
+                        # Worktree provisioning failed. The bespoke path would
+                        # fail the same way, so a fallback would not help;
+                        # release the locks this branch acquired and surface it.
+                        if _ostk_locks_reserved:
+                            _ostk_release_locks(spawn_id=body.name)
+                            _ostk_locks_reserved = False
+                        raise
+            except HTTPException:
+                if _ostk_locks_reserved:
+                    _ostk_release_locks(spawn_id=body.name)
+                    _ostk_locks_reserved = False
+                raise
+            except Exception as _ostk_exc:
+                if _ostk_locks_reserved:
+                    try:
+                        _ostk_release_locks(spawn_id=body.name)
+                    except Exception:
+                        pass
+                    _ostk_locks_reserved = False
+                if _ostk_fallback_ok:
                     logger.warning(
-                        "OSTK_RUN_FALLBACK name=%s reason=no_agentfile stem=%s",
-                        body.name, _ostk_stem,
+                        "OSTK_RUN_FALLBACK name=%s reason=error error=%s",
+                        body.name, _ostk_exc,
                     )
                     _ostk_run_fallback_count["count"] += 1
                 else:
                     raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            f"ostk run: no agentfile found for '{_ostk_stem}'. "
-                            f"Check that agents/{_ostk_stem}.agent exists."
-                        ),
+                        status_code=500,
+                        detail=f"ostk run failed: {_ostk_exc}",
                     )
-            else:
-                # →2944 (rows →1885/→1886/→1887): the ostk-run default path keeps
-                # the same safety rails as the bespoke path. Resolve isolation the
-                # same way (agentfile ISOLATION directive first, then the verb
-                # heuristic), enforce the same locks contract, fork the same
-                # worktree, and run ostk from the short worktree cwd with the
-                # same env the bespoke subprocess would get.
-                from services.spawn_isolation import (
-                    acquire_spawn_locks as _ostk_acquire_locks,
-                    decide_isolation as _ostk_decide_isolation,
-                    release_spawn_locks as _ostk_release_locks,
-                    validate_locks_for_spawn as _ostk_validate_locks,
-                )
-                if not body.isolation:
-                    # Honour the agentfile's ISOLATION directive before verb
-                    # detection, mirroring the template pre-resolution in
-                    # _legacy_bespoke_spawn: "nono" is an explicit opt-out;
-                    # "none" (no directive) with no caller locks defaults to
-                    # the main checkout so lock-less template spawns keep
-                    # working exactly as they do on the bespoke path.
+            except BaseException:
+                if _ostk_locks_reserved and not _ostk_ran:
                     try:
-                        from services.agentfile_parser import (
-                            get_agent_config_by_template as _ostk_get_cfg,
-                        )
-                        _ostk_cfg = _ostk_get_cfg(_ostk_stem)
-                        if _ostk_cfg is not None and _ostk_cfg.isolation == "nono":
-                            body.isolation = _ostk_cfg.isolation
-                        elif (
-                            _ostk_cfg is not None
-                            and _ostk_cfg.isolation == "none"
-                            and not body.locks
-                        ):
-                            body.isolation = "none"
+                        _ostk_release_locks(spawn_id=body.name)
                     except Exception:
                         pass
-                if body.follow_on and not body.isolation:
-                    body.isolation = "none"
-                body.isolation = _ostk_decide_isolation(
-                    description=body.description,
-                    prompt=body.prompt,
-                    explicit=body.isolation,
-                    agent_name=body.name,
-                    read_only=bool(body.read_only),
+                raise
+            if _ostk_ran:
+                logger.info(
+                    "spawn.ostk_run name=%s agentfile=%s dry_run=%s exit_code=%s via_env=%s",
+                    body.name, _ostk_agentfile_path, _ostk_dry_run,
+                    _ostk_result.get("exit_code"), _env_use_ostk_run,
                 )
-                _ostk_locks_ok, _ostk_locks_err = _ostk_validate_locks(
-                    isolation=body.isolation or "none",
-                    locks=body.locks,
-                )
-                if not _ostk_locks_ok:
-                    raise HTTPException(status_code=400, detail=_ostk_locks_err)
                 if not _ostk_dry_run:
-                    _ostk_lock_ok, _ostk_lock_keys, _ostk_contenders = _ostk_acquire_locks(
-                        spawn_id=body.name,
-                        locks=body.locks,
+                    # →2944 (row →1886): record the same spawn metadata the
+                    # bespoke path writes so the scaffold-commit watcher,
+                    # /recover (max_recoveries), worktree unlock on terminal
+                    # status, and needle release all see ostk-run agents.
+                    _ostk_model = MODEL_MAP.get(body.model, body.model)
+                    from uuid import uuid4 as _ostk_uuid4
+                    spawn_meta = _compose_spawn_meta(
+                        body,
+                        model=_ostk_model,
+                        pid=(_ostk_result or {}).get("pid"),
+                        worktree_path=_ostk_wt_path,
+                        worktree_branch=_ostk_wt_branch,
                     )
-                    if not _ostk_lock_ok:
-                        raise HTTPException(
-                            status_code=409,
-                            detail={
-                                "error": "lock_conflict",
-                                "message": (
-                                    "Another spawn is already holding one of the paths "
-                                    "this spawn asked to edit. Wait for it to finish or "
-                                    "retry with a different path."
-                                ),
-                                "conflicts": [
-                                    {
-                                        "requested": requested,
-                                        "held_by_spawn": holder_id,
-                                        "held_path": holder_raw,
-                                    }
-                                    for (requested, holder_id, holder_raw) in _ostk_contenders
-                                ],
-                            },
+                    spawn_meta["plan_key"] = f"{body.name}:{_ostk_uuid4().hex}"
+                    agent_metadata[body.name] = spawn_meta
+                    if _ostk_claimed_name is not None:
+                        _ostk_starting_agents.discard(_ostk_claimed_name)
+                        _ostk_claimed_name = None
+                    await _save_agent_state_async()
+                    _set_agent_status(body.name, "running")
+                    _ostk_spawn_nid = spawn_meta.get("needle_id")
+                    if _ostk_spawn_nid:
+                        _fire_set_task_in_progress(_ostk_spawn_nid)
+                    try:
+                        await ostk._run(
+                            "os", "audit", "--event", "agent.spawned",
+                            "--data", json.dumps(
+                                {
+                                    "name": body.name,
+                                    "model": _ostk_model,
+                                    "budget": str(body.budget),
+                                }
+                            ),
                         )
-                # The installed app's own folder is never the person's project.
-                from config import PROJECT_ROOT as _ostk_root, get_active_repo_path as _ostk_active_repo
-                from services.app_paths import is_inside_app_bundle as _ostk_in_app
-                _ostk_cwd: Optional[str] = str(_ostk_active_repo()) if _ostk_in_app(_ostk_root) else None
-                # YOUROS_AGENT_NAME routes hook-fired heartbeats to this row.
-                # It was already listed in env_passthrough here but nothing
-                # ever set it, so the passthrough forwarded nothing.
-                _ostk_env: dict = {"YOUROS_AGENT_NAME": body.name}
-                if body.read_only:
-                    _ostk_env["YOUROS_READ_ONLY"] = "1"
-                try:
-                    if body.isolation == "worktree" and not _ostk_dry_run:
-                        (
-                            _ostk_cwd,
-                            _ostk_wt_path,
-                            _ostk_wt_branch,
-                            _ostk_wt_env,
-                        ) = await _provision_worktree_isolation(body.name)
-                        _ostk_env.update(_ostk_wt_env)
-                    from services.chat_providers import _subscription_chosen as _ostk_on_plan
-                    _ostk_key = set() if _ostk_on_plan() else {"ANTHROPIC_API_KEY"}
-                    _ostk_result = await ostk.run_agentfile(
-                        str(_ostk_agentfile_path),
-                        env_passthrough=sorted({*_ostk_key, *_ostk_env.keys()}),
-                        dry_run=_ostk_dry_run,
-                        cwd=_ostk_cwd,
-                        env=_ostk_env,
-                    )
-                    if (_ostk_result or {}).get("exit_code") not in (0, None):
-                        # It never started, so it must not be shown as running.
-                        raise RuntimeError(
-                            (_ostk_result.get("stderr") or "it stopped right away")[-300:]
-                        )
-                    _ostk_ran = True
-                except HTTPException:
-                    # Worktree provisioning failed. The bespoke path would
-                    # fail the same way, so a fallback would not help;
-                    # release the locks this branch acquired and surface it.
-                    _ostk_release_locks(spawn_id=body.name)
-                    raise
-        except HTTPException:
-            raise
-        except Exception as _ostk_exc:
-            if _ostk_fallback_ok:
-                logger.warning(
-                    "OSTK_RUN_FALLBACK name=%s reason=error error=%s",
-                    body.name, _ostk_exc,
-                )
-                _ostk_run_fallback_count["count"] += 1
-            else:
-                try:
-                    from services.spawn_isolation import (
-                        release_spawn_locks as _ostk_release_locks_err,
-                    )
-                    _ostk_release_locks_err(spawn_id=body.name)
-                except Exception:
-                    pass
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"ostk run failed: {_ostk_exc}",
-                )
-        if _ostk_ran:
-            logger.info(
-                "spawn.ostk_run name=%s agentfile=%s dry_run=%s exit_code=%s via_env=%s",
-                body.name, _ostk_agentfile_path, _ostk_dry_run,
-                _ostk_result.get("exit_code"), _env_use_ostk_run,
-            )
-            if not _ostk_dry_run:
-                # →2944 (row →1886): record the same spawn metadata the
-                # bespoke path writes so the scaffold-commit watcher,
-                # /recover (max_recoveries), worktree unlock on terminal
-                # status, and needle release all see ostk-run agents.
-                _ostk_model = MODEL_MAP.get(body.model, body.model)
-                from uuid import uuid4 as _ostk_uuid4
-                spawn_meta = _compose_spawn_meta(
-                    body,
-                    model=_ostk_model,
-                    pid=(_ostk_result or {}).get("pid"),
-                    worktree_path=_ostk_wt_path,
-                    worktree_branch=_ostk_wt_branch,
-                )
-                spawn_meta["plan_key"] = f"{body.name}:{_ostk_uuid4().hex}"
-                agent_metadata[body.name] = spawn_meta
-                await _save_agent_state_async()
-                _set_agent_status(body.name, "running")
-                _ostk_spawn_nid = spawn_meta.get("needle_id")
-                if _ostk_spawn_nid:
-                    _fire_set_task_in_progress(_ostk_spawn_nid)
-                try:
-                    await ostk._run(
-                        "os", "audit", "--event", "agent.spawned",
-                        "--data", json.dumps(
-                            {
-                                "name": body.name,
-                                "model": _ostk_model,
-                                "budget": str(body.budget),
-                            }
-                        ),
-                    )
-                except Exception:
-                    pass
-            return {
-                "result": f"Agent '{body.name}' spawned via ostk run",
-                "name": body.name,
-                "status": "dry_run" if _ostk_dry_run else "running",
-                "isolation": body.isolation,
-                "worktree_path": _ostk_wt_path,
-                "ostk_run": _ostk_result,
-                "brief_warning": _brief_warning.message if _brief_warning else None,
-            }
+                    except Exception:
+                        pass
+                return {
+                    "result": f"Agent '{body.name}' spawned via ostk run",
+                    "name": body.name,
+                    "status": "dry_run" if _ostk_dry_run else "running",
+                    "isolation": body.isolation,
+                    "worktree_path": _ostk_wt_path,
+                    "ostk_run": _ostk_result,
+                    "brief_warning": _brief_warning.message if _brief_warning else None,
+                }
+        finally:
+            if _ostk_claimed_name is not None:
+                _ostk_starting_agents.discard(_ostk_claimed_name)
         # _ostk_ran is False: no agentfile found or ostk errored with fallback allowed.
         # Fall through to the RuntimeProvider spawn path below.
 
@@ -7153,17 +7165,73 @@ def _compose_spawn_meta(
     return spawn_meta
 
 
+import contextvars as _bespoke_cv
+import functools as _bespoke_ft
+
+
+class _BespokeSpawnClaim:
+    __slots__ = ("name", "holding", "locks_reserved")
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.holding = True
+        self.locks_reserved = False
+
+
+_BESPOKE_CLAIM_CTX: _bespoke_cv.ContextVar[_BespokeSpawnClaim | None] = _bespoke_cv.ContextVar(
+    "_BESPOKE_CLAIM_CTX", default=None
+)
+
+
+def _guard_claude_bespoke_spawn(fn):
+    @_bespoke_ft.wraps(fn)
+    async def _wrapped(body: AgentSpawn, request: Request, response: Response, _brief_warning):
+        from services.spawn_isolation import (
+            _starting_agents,
+            already_running_error as _already_running_error,
+            release_spawn_locks as _release_spawn_locks,
+        )
+        if body.name in _starting_agents:
+            raise _already_running_error(body.name)
+        claim = _BespokeSpawnClaim(body.name)
+        _starting_agents.add(claim.name)
+        tok = _BESPOKE_CLAIM_CTX.set(claim)
+        try:
+            return await fn(body, request, response, _brief_warning)
+        except BaseException:
+            if claim.locks_reserved and not _proc_handle_is_alive(body.name):
+                try:
+                    _release_spawn_locks(spawn_id=body.name)
+                except Exception:
+                    pass
+            raise
+        finally:
+            _BESPOKE_CLAIM_CTX.reset(tok)
+            if claim.holding:
+                _starting_agents.discard(claim.name)
+
+    return _wrapped
+
+
+@_guard_claude_bespoke_spawn
 async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Response, _brief_warning):
     # Decide isolation BEFORE any I/O so a later worktree fork can honor
     # the result. decide_isolation respects an explicit caller value and
     # otherwise picks "worktree" for code-edit verbs, "none" for
     # research-only verbs. See services/spawn_isolation.py.
     from services.spawn_isolation import (
+        _starting_agents,
+        agent_process_ended as _agent_process_ended,
+        already_running_error as _already_running_error,
         decide_isolation as _decide_isolation,
+        ensure_agent_not_live as _ensure_agent_not_live,
         release_spawn_locks as _release_spawn_locks,
         reserve_spawn_locks as _reserve_spawn_locks,
         validate_locks_for_spawn as _validate_locks_for_spawn,
     )
+    _claim = _BESPOKE_CLAIM_CTX.get()
+    assert _claim is not None
+    await _ensure_agent_not_live(_claim.name)
     # If the caller named a template, honour the agentfile's ISOLATION
     # directive before verb detection runs. Without this, prompts containing
     # code-edit verbs ("build", "create", "add") make decide_isolation pick
@@ -7230,26 +7298,34 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     # safety guard) and the spawn fails with a 500 -- making the "comprehensive
     # build" button appear broken even though the previous run's work is intact.
     if body.isolation == "worktree":
+        _has_unmerged = False
+        _candidate_branch = f"worktree-agent-{body.name}"
         try:
             from config import PROJECT_ROOT as _PR_unmerged
             from services.spawn_isolation import (
                 branch_has_unmerged_commits as _branch_has_unmerged,
             )
-            _candidate_branch = f"worktree-agent-{body.name}"
-            if await _branch_has_unmerged(str(_PR_unmerged), _candidate_branch):
-                import random as _random
-                import string as _string_mod
-                _sfx = "".join(
-                    _random.choices(_string_mod.ascii_lowercase + _string_mod.digits, k=4)
-                )
-                _old_name = body.name
-                body.name = f"{body.name}-r{_sfx}"
-                logger.info(
-                    "spawn.auto_suffix.unmerged_branch old=%s new=%s branch=%s",
-                    _old_name, body.name, _candidate_branch,
-                )
+            _has_unmerged = await _branch_has_unmerged(str(_PR_unmerged), _candidate_branch)
         except Exception as _sfx_exc:
             logger.debug("spawn.auto_suffix.check_failed err=%s", _sfx_exc)
+        if _has_unmerged:
+            import random as _random
+            import string as _string_mod
+            _sfx = "".join(
+                _random.choices(_string_mod.ascii_lowercase + _string_mod.digits, k=4)
+            )
+            _old_name = body.name
+            new_name = f"{body.name}-r{_sfx}"
+            if new_name in _starting_agents:
+                raise _already_running_error(new_name)
+            _starting_agents.add(new_name)
+            _starting_agents.discard(_claim.name)
+            _claim.name = body.name = new_name
+            logger.info(
+                "spawn.auto_suffix.unmerged_branch old=%s new=%s branch=%s",
+                _old_name, body.name, _candidate_branch,
+            )
+            await _ensure_agent_not_live(_claim.name)
 
     # Mandatory lock-on-spawn: edit-capable spawns (isolation resolved
     # to "worktree") MUST declare which paths they will touch so
@@ -7262,7 +7338,10 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     )
     if not _locks_ok:
         raise HTTPException(status_code=400, detail=_locks_err)
+    if (agent_metadata.get(body.name) or {}).get("status") != "queued":
+        _release_spawn_locks(spawn_id=body.name)
     await _reserve_spawn_locks(spawn_id=body.name, locks=body.locks)
+    _claim.locks_reserved = True
 
     from config import PROJECT_ROOT
     from services.policy_enforcement import (
@@ -7283,6 +7362,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             _release_spawn_locks(spawn_id=body.name)
         except Exception:
             pass
+        _claim.locks_reserved = False
         raise HTTPException(status_code=403, detail=reason)
 
     if check_approval_required(body.budget):
@@ -7292,6 +7372,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             _release_spawn_locks(spawn_id=body.name)
         except Exception:
             pass
+        _claim.locks_reserved = False
         raise HTTPException(
             status_code=403,
             detail=(
@@ -7373,6 +7454,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                 }
                 await _save_agent_state_async()
                 logger.info("spawn.build_queue.queued name=%s", body.name)
+                _claim.locks_reserved = False
                 return {
                     "result": "queued",
                     "agent_name": body.name,
@@ -7507,6 +7589,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                 _release_spawn_locks(spawn_id=body.name)
             except Exception:
                 pass
+            _claim.locks_reserved = False
             raise HTTPException(
                 status_code=400,
                 detail=(
@@ -7841,7 +7924,11 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                     )
                 if rc not in (None, 0):
                     _fail_meta = agent_metadata.get(name)
-                    if _fail_meta and _fail_meta.get("status") == "running":
+                    if (
+                        _fail_meta
+                        and _fail_meta.get("pid") == p.pid
+                        and _fail_meta.get("status") == "running"
+                    ):
                         _set_agent_status(name, "failed", completed_at=datetime.now(timezone.utc).isoformat(), error=f"subprocess exited {rc}")
                         await _save_agent_state_async()
                         logger.info("spawn.marked_failed name=%s rc=%s", name, rc)
@@ -7856,7 +7943,11 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                             _save_agent_output_to_files(name, content)
                         _now_c = datetime.now(timezone.utc).isoformat()
                         _m = agent_metadata.get(name)
-                        if _m and _m.get("status") == "running":
+                        if (
+                            _m
+                            and _m.get("pid") == p.pid
+                            and _m.get("status") == "running"
+                        ):
                             _set_agent_status(name, "completed", completed_at=_now_c)
                             await _save_agent_state_async()
                     except Exception as _qc_exc:
@@ -7869,12 +7960,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             # registry is the source of truth; ostk lock release fires
             # as a best-effort side effect. See services/spawn_isolation.
             try:
-                _released = _release_spawn_locks(spawn_id=name)
-                if _released:
-                    logger.info(
-                        "spawn.locks.released name=%s keys=%s",
-                        name, _released,
-                    )
+                _agent_process_ended(name, p)
             except Exception as _rel_exc:
                 logger.warning(
                     "spawn.locks.release_failed name=%s err=%s",
@@ -7887,15 +7973,17 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             # falls back to the parent checkout where all agents race.
             try:
                 _meta_snap = agent_metadata.get(name) or {}
-                _cleanup_wt_path = _meta_snap.get("worktree_path")
-                _cleanup_wt_branch = _meta_snap.get("worktree_branch")
-                if _cleanup_wt_path and _cleanup_wt_branch:
-                    from services.spawn_isolation import remove_worktree as _remove_wt
-                    await _remove_wt(
-                        project_root=PROJECT_ROOT,
-                        wt_path=_cleanup_wt_path,
-                        branch=_cleanup_wt_branch,
-                    )
+                if _meta_snap.get("pid") in (None, p.pid):
+                    _cleanup_wt_path = _meta_snap.get("worktree_path")
+                    _cleanup_wt_branch = _meta_snap.get("worktree_branch")
+                    if _cleanup_wt_path and _cleanup_wt_branch:
+                        import config as _wt_cfg
+                        from services.spawn_isolation import remove_worktree as _remove_wt
+                        await _remove_wt(
+                            project_root=_meta_snap.get("repo_path") or _wt_cfg.PROJECT_ROOT,
+                            wt_path=_cleanup_wt_path,
+                            branch=_cleanup_wt_branch,
+                        )
             except Exception as _cleanup_exc:
                 logger.warning(
                     "spawn.worktree.cleanup_failed name=%s err=%s",
@@ -8226,6 +8314,8 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         spawn_meta["stdout_log_path"] = str(stdout_log_path)
         spawn_meta["stderr_log_path"] = str(stderr_log_path)
         agent_metadata[body.name] = spawn_meta
+        _starting_agents.discard(_claim.name)
+        _claim.holding = False
         await _save_agent_state_async()
         _set_agent_status(body.name, "running")
 
@@ -8272,18 +8362,22 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         # block (template lookup 400s, etc.). Without this the catch-all
         # below would clobber the real status code.
         try:
-            _release_spawn_locks(spawn_id=body.name)
+            if not _proc_handle_is_alive(body.name):
+                _release_spawn_locks(spawn_id=body.name)
         except Exception:
             pass
+        _claim.locks_reserved = False
         raise
     except FileNotFoundError as fnf:
         # Claude is not where it was, and looking again did not find it.
         logger.exception("spawn.enoent name=%s cmd0=%s", body.name, cmd[0] if cmd else None)
         missing = getattr(fnf, "filename", None) or (cmd[0] if cmd else "unknown")
         try:
-            _release_spawn_locks(spawn_id=body.name)
+            if not _proc_handle_is_alive(body.name):
+                _release_spawn_locks(spawn_id=body.name)
         except Exception:
             pass
+        _claim.locks_reserved = False
         raise HTTPException(
             status_code=500,
             detail=(
@@ -8300,9 +8394,11 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         # acquire. The drain-task release fires on a live subprocess;
         # if we never got that far the registry would leak without this.
         try:
-            _release_spawn_locks(spawn_id=body.name)
+            if not _proc_handle_is_alive(body.name):
+                _release_spawn_locks(spawn_id=body.name)
         except Exception:
             pass
+        _claim.locks_reserved = False
         raise HTTPException(
             status_code=400,
             detail=f"{type(e).__name__}: {e}" if str(e) else type(e).__name__,
@@ -10373,9 +10469,9 @@ async def recover_agent(name: str):
             ),
         )
 
-    # Only allow recovery of dead agents, not running ones
+    # Only allow recovery of dead agents, not running or already-recovering ones
     status = meta.get("status", "")
-    if status == "running":
+    if status in ("running", "recovering"):
         raise HTTPException(
             status_code=400,
             detail=f"Agent '{name}' is still running. Cancel it first if you want to restart.",
@@ -10465,8 +10561,9 @@ async def recover_agent(name: str):
                 await _save_agent_state_async()
             raise
         # Roll back to the terminal state if spawn fails
-        _set_agent_status(name, "failed", terminated_at=_now_iso(), terminated_reason=f"Recovery spawn failed: {e}")
-        await _save_agent_state_async()
+        if agent_metadata.get(name, {}).get("status") == "recovering":
+            _set_agent_status(name, "failed", terminated_at=_now_iso(), terminated_reason=f"Recovery spawn failed: {e}")
+            await _save_agent_state_async()
         raise HTTPException(status_code=500, detail=f"Recovery spawn failed: {e}")
 
 

@@ -1036,18 +1036,7 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
         except Exception as exc:
             logger.warning("codex.spawn.metadata_register_failed name=%s err=%s", req.name, exc)
 
-        await _event_bus.publish(
-            AGENT_SPAWNED,
-            {
-                "name": req.name,
-                "runtime": "codex",
-                "model": resolved_model,
-                "status": "running",
-                "pid": pid,
-                "worktree_path": str(worktree_path) if worktree_path is not None else None,
-            },
-        )
-        await _event_bus.publish(AGENT_DELTA, {"name": req.name, "status": "running"})
+        announced = asyncio.Event()
 
         async def _watch_codex_subagent() -> None:
             tokens_used = 0
@@ -1121,6 +1110,7 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
             except Exception as exc:
                 logger.warning("codex.spawn.complete_update_failed name=%s err=%s", req.name, exc)
 
+            await announced.wait()
             await _event_bus.publish(
                 AGENT_DELTA,
                 {"name": req.name, "status": final_status, "terminal": True},
@@ -1133,6 +1123,22 @@ class CodexRuntimeProvider(_BaseRuntimeProvider):
         watcher = asyncio.create_task(_watch_codex_subagent())
         _codex_spawn_tasks.add(watcher)
         watcher.add_done_callback(_codex_spawn_tasks.discard)
+
+        try:
+            await _event_bus.publish(
+                AGENT_SPAWNED,
+                {
+                    "name": req.name,
+                    "runtime": "codex",
+                    "model": resolved_model,
+                    "status": "running",
+                    "pid": pid,
+                    "worktree_path": str(worktree_path) if worktree_path is not None else None,
+                },
+            )
+            await _event_bus.publish(AGENT_DELTA, {"name": req.name, "status": "running"})
+        finally:
+            announced.set()
 
         wt_str = str(worktree_path) if worktree_path is not None else None
         return SpawnResult(
