@@ -184,12 +184,22 @@ cd ~/youros
     <div class="container">
       <div class="desktop-preview-frame">
         <img
-          src="/assets/app/chat-workspace-v4.webp"
+          class="shot-dark"
+          src="/assets/app/chat-workspace-v5.webp"
           alt="yourOS desktop workspace showing multi-AI chat, project context, and live controls"
-          width="1920"
-          height="1080"
+          width="1440"
+          height="810"
           loading="eager"
-          decoding="async"
+          decoding="sync"
+        >
+        <img
+          class="shot-light"
+          src="/assets/app/chat-workspace-v5-light.webp"
+          alt="yourOS desktop workspace in light mode showing multi-AI chat, project context, and live controls"
+          width="1440"
+          height="810"
+          loading="eager"
+          decoding="sync"
         >
       </div>
       <p class="desktop-preview-caption">
@@ -475,9 +485,13 @@ cd ~/youros
       <ul class="workflow-steps">
         <li class="workflow-step">
           <div class="workflow-step-media">
-            <picture>
-              <source media="(max-width: 720px)" srcset="/assets/app/chat-workspace-mobile-v4.webp" width="1245" height="947">
-              <img src="/assets/app/chat-workspace-v4.webp" width="1920" height="1080" loading="eager" decoding="sync" alt="yourOS multi-AI chat workspace showing Claude, Gemini, and Codex working together in one conversation with live workspace context.">
+            <picture class="shot-dark">
+              <source media="(max-width: 720px)" srcset="/assets/app/chat-phone-v5.webp" width="780" height="1688">
+              <img src="/assets/app/chat-workspace-v5.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS multi-AI chat showing Claude, Codex, and Gemini together in one conversation.">
+            </picture>
+            <picture class="shot-light">
+              <source media="(max-width: 720px)" srcset="/assets/app/chat-phone-v5-light.webp" width="780" height="1688">
+              <img src="/assets/app/chat-workspace-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS multi-AI chat in light mode showing Claude, Codex, and Gemini together in one conversation.">
             </picture>
           </div>
           <h3>Talk to multiple AIs in one chat</h3>
@@ -485,9 +499,13 @@ cd ~/youros
         </li>
         <li class="workflow-step">
           <div class="workflow-step-media">
-            <picture>
-              <source media="(max-width: 720px)" srcset="/assets/app/specs-phone-v3.webp" width="780" height="1040">
-              <img src="/assets/app/plans-v4.webp" width="1920" height="1080" loading="eager" decoding="sync" alt="yourOS Plans screen showing clear step-by-step plans ready to approve, revise, or reject before any code changes.">
+            <picture class="shot-dark">
+              <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v5.webp" width="780" height="1688">
+              <img src="/assets/app/plans-v5.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS Plans screen showing clear step-by-step plans ready to approve, revise, or reject before any code changes.">
+            </picture>
+            <picture class="shot-light">
+              <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v5-light.webp" width="780" height="1688">
+              <img src="/assets/app/plans-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS Plans screen in light mode showing clear step-by-step plans ready to approve, revise, or reject.">
             </picture>
           </div>
           <h3>Approve the plan before code changes</h3>
@@ -495,9 +513,13 @@ cd ~/youros
         </li>
         <li class="workflow-step">
           <div class="workflow-step-media">
-            <picture>
-              <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v4.webp" width="780" height="1688">
-              <img src="/assets/app/agents-v4.webp" width="1920" height="1080" loading="eager" decoding="sync" alt="yourOS Agents screen showing parallel background agents running together with built-in second-AI review.">
+            <picture class="shot-dark">
+              <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v5.webp" width="780" height="1688">
+              <img src="/assets/app/agents-v5.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS Agents screen showing parallel background agents running together with built-in second-AI review.">
+            </picture>
+            <picture class="shot-light">
+              <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v5-light.webp" width="780" height="1688">
+              <img src="/assets/app/agents-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS Agents screen in light mode showing parallel background agents running together.">
             </picture>
           </div>
           <h3>Run agents in parallel with built-in review</h3>
@@ -505,9 +527,13 @@ cd ~/youros
         </li>
         <li class="workflow-step">
           <div class="workflow-step-media">
-            <picture>
-              <source media="(max-width: 720px)" srcset="/assets/app/home-phone-v3.webp" width="780" height="1040">
-              <img src="/assets/app/tasks-v4.webp" width="1920" height="1080" loading="eager" decoding="sync" alt="yourOS mobile dashboard and shared task backlog synced with your iPhone and iPad while staying private on your computer.">
+            <picture class="shot-dark">
+              <source media="(max-width: 720px)" srcset="/assets/app/tasks-phone-v5.webp" width="780" height="1688">
+              <img src="/assets/app/tasks-v5.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS shared task backlog synced with your iPhone and iPad while staying private on your computer.">
+            </picture>
+            <picture class="shot-light">
+              <source media="(max-width: 720px)" srcset="/assets/app/tasks-phone-v5-light.webp" width="780" height="1688">
+              <img src="/assets/app/tasks-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS shared task backlog in light mode synced with your iPhone and iPad.">
             </picture>
           </div>
           <h3>Stay in flow from your iPhone or iPad</h3>

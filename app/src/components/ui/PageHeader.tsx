@@ -34,9 +34,9 @@ export default function PageHeader({
   className = '',
 }: PageHeaderProps) {
   return (
-    <div data-testid="page-header" className={['mb-6', className].filter(Boolean).join(' ')}>
+    <div data-testid="page-header" className={['mb-3 sm:mb-5', className].filter(Boolean).join(' ')}>
       {breadcrumb && breadcrumb.length > 0 && (
-        <nav className="flex items-center gap-1 mb-2 text-sm text-slate-500">
+        <nav className="flex items-center gap-1 mb-1.5 text-sm text-slate-500">
           {breadcrumb.map((item, idx) => (
             <React.Fragment key={idx}>
               {idx > 0 && <span>/</span>}
@@ -51,7 +51,7 @@ export default function PageHeader({
           ))}
         </nav>
       )}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
         <div className="flex flex-col gap-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
             {icon && (

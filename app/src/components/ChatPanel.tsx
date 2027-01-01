@@ -9549,7 +9549,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             className="relative rounded-3xl lg:rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus-within:ring-2 focus-within:ring-blue-500/50 transition-shadow"
           >
             {mobileChatLayout && <button type="button" aria-label="Chat tools" aria-expanded={mobileTools}
-              className="absolute left-1 top-1 z-10 h-11 w-11 rounded-full text-slate-700 dark:text-white"
+              className="absolute left-1.5 top-1.5 z-10 inline-flex h-11 w-11 items-center justify-center rounded-full text-slate-700 dark:text-white"
               onClick={() => setMobileTools(!mobileTools)}><Icon name={mobileTools ? 'close' : 'add'} /></button>}
             <div className="relative w-full">
               <TackAutocomplete inputValue={input} onSelect={(s) => setInput(s)} keyHandlerRef={tackKeyHandlerRef} />

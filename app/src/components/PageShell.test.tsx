@@ -65,9 +65,9 @@ describe('PageShell', () => {
   it('wraps content in the canonical centered, padded container', () => {
     renderShell()
     const content = screen.getByTestId('page-child').parentElement as HTMLElement
-    // Top breathing room below the header bar (the consistency fix).
-    expect(content.className).toContain('pt-6')
-    expect(content.className).toContain('sm:pt-8')
+    // Compact top breathing room below the header bar (tighter on phones, roomy on desktop).
+    expect(content.className).toContain('pt-3')
+    expect(content.className).toContain('sm:pt-6')
     // Standard side + bottom padding shared by every page.
     expect(content.className).toContain('px-4')
     expect(content.className).toContain('sm:px-8')

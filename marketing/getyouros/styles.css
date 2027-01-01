@@ -1802,7 +1802,7 @@ tr:last-child td {
 }
 
 .phone-model-pill.is-active {
-  background: var(--accent-pink-btn);
+  background: #2563eb;
   color: #ffffff;
 }
 
@@ -2390,7 +2390,67 @@ tr:last-child td {
 }
 
 .iphone-tab[aria-selected="true"] {
-  color: #f472b6;
+  color: #3b82f6;
+}
+
+html[data-theme="light"] .iphone-screen {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+html[data-theme="light"] .iphone-statusbar,
+html[data-theme="light"] .phone-screen-title {
+  color: #0f172a;
+}
+
+html[data-theme="light"] .phone-model-bar {
+  background: #f1f5f9;
+  border-color: #e2e8f0;
+}
+
+html[data-theme="light"] .phone-model-pill {
+  color: #475569;
+}
+
+html[data-theme="light"] .phone-model-pill.is-active {
+  color: #ffffff;
+}
+
+html[data-theme="light"] .phone-bubble-user {
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.25);
+  color: #0f172a;
+}
+
+html[data-theme="light"] .phone-approval-card {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #0f172a;
+}
+
+html[data-theme="light"] .phone-approval-desc,
+html[data-theme="light"] .phone-approval-tool {
+  color: #475569;
+}
+
+html[data-theme="light"] .phone-chip,
+html[data-theme="light"] .phone-mini-btn {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #1e293b;
+}
+
+html[data-theme="light"] .iphone-tabbar {
+  background: #f8fafc;
+  border-top-color: #e2e8f0;
+}
+
+html[data-theme="light"] .iphone-tab {
+  color: #64748b;
+}
+
+html[data-theme="light"] .iphone-tab[aria-selected="true"] {
+  color: #2563eb;
 }
 
 .iphone-homebar {
@@ -2537,8 +2597,21 @@ tr:last-child td {
   line-height: 1.55;
 }
 
+.shot-light {
+  display: none !important;
+}
+
+html[data-theme="light"] .shot-dark {
+  display: none !important;
+}
+
+html[data-theme="light"] .shot-light {
+  display: block !important;
+}
+
 .workflow-step-media {
-  margin-top: 0.85rem;
+  margin-top: 0;
+  margin-bottom: 16px;
   border-radius: 10px;
   border: 1px solid var(--border);
   overflow: hidden;

@@ -55,11 +55,11 @@ export default function PageExplainer({
 
   const variantClasses =
     variant === 'card'
-      ? 'p-4 sm:p-5 shadow-sm'
-      : 'px-4 py-3'
+      ? 'p-3 sm:p-4 shadow-sm'
+      : 'px-3 py-2 sm:px-4 sm:py-3'
 
   const containerClasses = [
-    'relative rounded-xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-sm text-slate-600 dark:text-slate-400',
+    'relative rounded-xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-600 dark:text-slate-400',
     variantClasses,
     className,
   ]

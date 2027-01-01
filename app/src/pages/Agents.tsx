@@ -4802,7 +4802,7 @@ export default function Agents() {
             testId="agents-page-subtitle"
             description="Give one a job and carry on. It goes and gets what it needs, works in the background, and shows you the result here."
             chatHint="Add them here or tell an AI to in chat."
-            className="mb-5"
+            className="mb-2.5 sm:mb-4"
           />
 
           <FilterTabs
@@ -4818,7 +4818,7 @@ export default function Agents() {
               label: tab,
               testId: `tab-${tab.toLowerCase()}`,
             }))}
-            className="mb-6"
+            className="mb-3 sm:mb-5"
           />
 
           {agentFilterParam && (activeTab === "Active" || activeTab === "Recent") && (

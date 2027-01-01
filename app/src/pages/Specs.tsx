@@ -2909,7 +2909,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
           learnMoreTo="/specs/faq"
           dismissKey={SPECS_ONBOARDING_KEY}
           variant="card"
-          className="mb-5"
+          className="mb-3 sm:mb-4"
         />
 
         {/* Plan-type filter tabs */}

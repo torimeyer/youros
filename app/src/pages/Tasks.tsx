@@ -2452,7 +2452,7 @@ export default function Tasks() {
         </div>
 
         {!demoMode && <NativeTasks key={activeRepoPath} onOpen={navigate} />}
-        <div data-testid="tasks-explainer" className="mb-3">
+        <div data-testid="tasks-explainer" className="mb-2 sm:mb-3">
           <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
             <span className="truncate">Shared backlog saved across sessions and background agents.</span>
             <button

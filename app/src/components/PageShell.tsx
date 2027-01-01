@@ -30,8 +30,8 @@ const BASE_FULL = `${BASE} flex flex-col`
 // flow-spacer still owns the header OFFSET (so content never slides under the
 // header); this top padding is content spacing on top of that, not offset
 // compensation. `max-w-[1440px] mx-auto` uses wide desktop space cleanly.
-const CONTENT = 'px-4 pt-6 pb-4 sm:px-8 sm:pt-8 sm:pb-8 max-w-[1440px] mx-auto'
-const CONTENT_FULL = 'px-4 pt-6 pb-4 sm:px-8 sm:pt-8 sm:pb-8 flex-1 flex flex-col min-h-0'
+const CONTENT = 'px-4 pt-3 pb-4 sm:px-8 sm:pt-6 sm:pb-8 max-w-[1440px] mx-auto'
+const CONTENT_FULL = 'px-4 pt-3 pb-4 sm:px-8 sm:pt-6 sm:pb-8 flex-1 flex flex-col min-h-0'
 
 export default function PageShell({ title: _title, children, fullHeight, className, ...rest }: PageShellProps) {
   const base = `${fullHeight ? BASE_FULL : BASE}${className ? ` ${className}` : ''}`
