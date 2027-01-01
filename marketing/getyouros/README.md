@@ -4,7 +4,8 @@ Static marketing site for `getyouros.com`, designed to (a) rank for "youros" on 
 
 ## Site structure
 
-- `index.html` (`/`): main landing page with the sunset wordmark, product overview, interactive showcase tabs, and quick install snippet.
+- `index.html` (`/`): main landing page with the Converging Threads mark, split desktop hero, interactive mobile iPhone preview, and Pine & Peak workflow walkthrough.
+- `DESIGN.md`: authoritative visual rules, pink/purple/blue color tokens, self-hosted typography, and anti-drift guardrails. Read before editing any page.
 - `install.html` (`/install`): platform-specific installation instructions for macOS and Linux.
 - `privacy.html` (`/privacy`): local-first architecture and privacy commitments.
 - `about.html`, `youros-vs-claude-code.html`, and three guide pages: answer the questions people type into search engines and AI assistants.

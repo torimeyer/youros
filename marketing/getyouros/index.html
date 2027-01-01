@@ -7,7 +7,7 @@
 <meta name="description" content="All your AIs, working together. A free, open source personal AI workspace for Claude, Gemini, and Codex on your own computer.">
 <link rel="canonical" href="https://getyouros.com/">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<meta name="theme-color" content="#020617">
+<meta name="theme-color" content="#0e1320">
 <meta property="og:title" content="yourOS: All your AIs, working together">
 <meta property="og:description" content="All your AIs, working together. A free, open source personal AI workspace for Claude, Gemini, and Codex on your own computer.">
 <meta property="og:url" content="https://getyouros.com/">
@@ -19,8 +19,8 @@
 <meta property="og:image:alt" content="yourOS: All your AIs, working together">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=12">
+<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
+<link rel="stylesheet" href="/styles.css?v=13">
 <script src="/site.js?v=10" defer></script>
 </head>
 <body>
@@ -30,28 +30,11 @@
 <header class="site-header">
   <div class="container header-inner">
     <a class="brand-link" href="/" aria-label="yourOS home">
-      <svg class="brand-icon" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <defs>
-          <linearGradient id="brand-sky" x1="50%" y1="0%" x2="50%" y2="100%">
-            <stop offset="0%" stop-color="#5b21b6"/>
-            <stop offset="38%" stop-color="#be185d"/>
-            <stop offset="70%" stop-color="#f97316"/>
-            <stop offset="100%" stop-color="#fed7aa"/>
-          </linearGradient>
-          <radialGradient id="brand-sun" cx="50%" cy="50%" r="60%">
-            <stop offset="0%" stop-color="#fff3c4"/>
-            <stop offset="55%" stop-color="#fbbf24"/>
-            <stop offset="100%" stop-color="#ef6b4f"/>
-          </radialGradient>
-          <clipPath id="brand-clip"><circle cx="50" cy="50" r="44"/></clipPath>
-        </defs>
-        <circle cx="50" cy="50" r="44" fill="url(#brand-sky)" stroke="#3b0764" stroke-width="4"/>
-        <g clip-path="url(#brand-clip)">
-          <line x1="6" y1="62" x2="94" y2="62" stroke="#3b0764" stroke-width="2"/>
-          <line x1="6" y1="63.5" x2="94" y2="63.5" stroke="#fed7aa" stroke-width="1"/>
-          <circle cx="50" cy="58" r="16" fill="url(#brand-sun)"/>
-          <ellipse cx="50" cy="62" rx="28" ry="3" fill="#fcd34d" opacity="0.6"/>
-        </g>
+      <svg class="brand-icon" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="6" y="6" width="88" height="88" rx="22" class="brand-icon-bg" stroke-width="3"/>
+        <path d="M22 30H42C51 30 55 44 65 44H78" stroke="#ec4899" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M22 50H78" stroke="#8b5cf6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M22 70H42C51 70 55 56 65 56H78" stroke="#3b82f6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
       <span class="brand-wordmark">your<span class="brand-wordmark-accent">OS</span></span>
     </a>
@@ -126,43 +109,68 @@
 
 <main id="main">
   <section class="hero">
+    <div class="container hero-split-grid">
+      <div class="hero-copy">
+        <h1 class="hero-title">All your AIs, working together.</h1>
+
+        <p class="hero-lead">
+          Your personal AI workspace, whichever AI you use. Chat, plan, and review with Claude, Gemini, and Codex with shared plans, tasks, and memory on your own computer.
+        </p>
+
+        <div class="hero-actions hero-desktop-only">
+          <a class="btn btn-primary btn-lg" href="https://github.com/torimeyer/youros/releases/download/v5.20.0/yourOS-v5.20.0-arm64.dmg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            Download for Mac
+          </a>
+          <a class="btn btn-secondary btn-lg" href="/demo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="7" y="2" width="10" height="20" rx="2"/>
+              <line x1="12" y1="18" x2="12.01" y2="18"/>
+            </svg>
+            Try the interactive demo
+          </a>
+        </div>
+
+        <p class="hero-meta hero-desktop-only">Open source · Apple Silicon Mac app (v5.20.0, signed and notarized), plus <a href="/install">Linux, Windows, and iPhone</a>.</p>
+      </div>
+
+      <div class="hero-visual desktop-preview-shot" aria-label="yourOS desktop workspace preview">
+        <div class="desktop-preview-frame">
+          <img
+            class="shot-dark"
+            src="/assets/app/chat-workspace-v5.webp"
+            alt="yourOS desktop workspace showing multi-AI chat, project context, and live controls"
+            width="1440"
+            height="810"
+            loading="eager"
+            decoding="sync"
+          >
+          <img
+            class="shot-light"
+            src="/assets/app/chat-workspace-v5-light.webp"
+            alt="yourOS desktop workspace in light mode showing multi-AI chat, project context, and live controls"
+            width="1440"
+            height="810"
+            loading="eager"
+            decoding="sync"
+          >
+        </div>
+        <p class="desktop-preview-caption">
+          Claude, Gemini, and Codex in one local thread, paired with the iPhone Companion. <a href="/demo">Explore the demo</a>
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section class="quick-install-section hero-desktop-only" aria-label="Quick start install commands">
     <div class="container">
-      <div class="hero-badge">
-        <span class="hero-badge-dot" aria-hidden="true"></span>
-        <span>Open source · Mac, Linux, Windows, and iPhone</span>
-      </div>
-
-      <h1 class="hero-title">All your AIs, <span class="hero-title-gradient">working together</span>.</h1>
-
-      <p class="hero-tagline">Close the terminal. Keep the plan.</p>
-
-      <p class="hero-lead">
-        Your personal AI workspace, whichever AI you use. Chat, plan, and review with Claude, Gemini, and Codex with shared plans, tasks, and memory on your own computer.
-      </p>
-
-      <div class="hero-actions hero-desktop-only">
-        <a class="btn btn-primary btn-lg" href="https://github.com/torimeyer/youros/releases/download/v5.20.0/yourOS-v5.20.0-arm64.dmg">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="7 10 12 15 17 10"/>
-            <line x1="12" y1="15" x2="12" y2="3"/>
-          </svg>
-          Download for Mac
-        </a>
-        <a class="btn btn-secondary btn-lg" href="/demo">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="7" y="2" width="10" height="20" rx="2"/>
-            <line x1="12" y1="18" x2="12.01" y2="18"/>
-          </svg>
-          Try the interactive demo
-        </a>
-      </div>
-
-      <p class="hero-meta hero-desktop-only">Apple Silicon Mac app (v5.20.0, signed and notarized), plus <a href="/install">Linux, Windows, and terminal install</a>.</p>
-
-      <div class="quick-install hero-desktop-only" data-os-switch>
+      <div class="quick-install" data-os-switch>
         <div class="quick-install-header">
-          <span class="quick-install-label">Quick start (macOS, Linux, and Windows)</span>
+          <span class="quick-install-label">Terminal quick start (macOS, Linux, and Windows)</span>
           <div class="quick-install-controls">
             <div class="os-switch" role="group" aria-label="Select operating system">
               <button type="button" class="os-switch-btn is-active" data-os-btn="unix" data-os-target="#hero-install-cmd" aria-pressed="true">macOS / Linux</button>
@@ -176,35 +184,6 @@ cd ~/youros
 ./install.sh</code></pre>
         <pre id="hero-install-win-cmd" data-os-panel="windows" hidden><code>irm https://getyouros.com/install.ps1 | iex</code></pre>
       </div>
-    </div>
-  </section>
-
-  <!-- Desktop still screenshot preview (>= 768px) -->
-  <section class="section desktop-preview-shot" aria-label="yourOS desktop workspace preview">
-    <div class="container">
-      <div class="desktop-preview-frame">
-        <img
-          class="shot-dark"
-          src="/assets/app/chat-workspace-v5.webp"
-          alt="yourOS desktop workspace showing multi-AI chat, project context, and live controls"
-          width="1440"
-          height="810"
-          loading="eager"
-          decoding="sync"
-        >
-        <img
-          class="shot-light"
-          src="/assets/app/chat-workspace-v5-light.webp"
-          alt="yourOS desktop workspace in light mode showing multi-AI chat, project context, and live controls"
-          width="1440"
-          height="810"
-          loading="eager"
-          decoding="sync"
-        >
-      </div>
-      <p class="desktop-preview-caption">
-        Desktop workspace with Claude, Gemini, and Codex in one thread, paired with the iPhone Companion. <a href="/demo">Explore the interactive demo</a>
-      </p>
     </div>
   </section>
 
@@ -476,27 +455,12 @@ cd ~/youros
 
   <section class="section" id="why" aria-labelledby="why-title">
     <div class="container">
-      <div class="section-header">
-        <span class="section-eyebrow">How it works</span>
-        <h2 class="section-title" id="why-title">One workspace for all your AIs</h2>
-        <p class="section-subtitle">See how yourOS connects Claude, Gemini, and Codex from first idea to phone approvals.</p>
+      <div class="walkthrough-header">
+        <h2 class="section-title" id="why-title">How a real project moves through yourOS</h2>
+        <p class="section-subtitle">In our Pine &amp; Peak Cabins sample workspace, Claude, Codex, and Gemini share one plan, run parallel fixes, and ask before committing.</p>
       </div>
 
       <ul class="workflow-steps">
-        <li class="workflow-step">
-          <div class="workflow-step-media">
-            <picture class="shot-dark">
-              <source media="(max-width: 720px)" srcset="/assets/app/chat-phone-v5.webp" width="780" height="1688">
-              <img src="/assets/app/chat-workspace-v5.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS multi-AI chat showing Claude, Codex, and Gemini together in one conversation.">
-            </picture>
-            <picture class="shot-light">
-              <source media="(max-width: 720px)" srcset="/assets/app/chat-phone-v5-light.webp" width="780" height="1688">
-              <img src="/assets/app/chat-workspace-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS multi-AI chat in light mode showing Claude, Codex, and Gemini together in one conversation.">
-            </picture>
-          </div>
-          <h3>Talk to multiple AIs in one chat</h3>
-          <p>Switch between Claude, Gemini, and Codex mid-chat, or have them review each other's ideas.</p>
-        </li>
         <li class="workflow-step">
           <div class="workflow-step-media">
             <picture class="shot-dark">
@@ -508,8 +472,11 @@ cd ~/youros
               <img src="/assets/app/plans-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS Plans screen in light mode showing clear step-by-step plans ready to approve, revise, or reject.">
             </picture>
           </div>
-          <h3>Approve the plan before code changes</h3>
-          <p>Turn a rough idea into a living plan. When you change direction, all three AIs work from the latest version.</p>
+          <div class="workflow-step-copy">
+            <span class="workflow-step-tag">01 / Shared plans</span>
+            <h3>Approve the plan before code changes</h3>
+            <p>Write down the rule once, like allowing same-day checkout while blocking overlapping stays. When you revise the plan, Claude, Gemini, and Codex all work from the latest version.</p>
+          </div>
         </li>
         <li class="workflow-step">
           <div class="workflow-step-media">
@@ -522,8 +489,11 @@ cd ~/youros
               <img src="/assets/app/agents-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS Agents screen in light mode showing parallel background agents running together.">
             </picture>
           </div>
-          <h3>Run agents in parallel with built-in review</h3>
-          <p>Run several Claude Code agents at once. Each works in its own copy of your project while a second AI checks the work.</p>
+          <div class="workflow-step-copy">
+            <span class="workflow-step-tag">02 / Parallel agents</span>
+            <h3>Run agents in parallel with built-in review</h3>
+            <p>Run several Claude Code agents at once. Each works in its own copy of your project so they never overwrite each other while a second AI checks the work.</p>
+          </div>
         </li>
         <li class="workflow-step">
           <div class="workflow-step-media">
@@ -536,23 +506,26 @@ cd ~/youros
               <img src="/assets/app/tasks-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS shared task backlog in light mode synced with your iPhone and iPad.">
             </picture>
           </div>
-          <h3>Stay in flow from your iPhone or iPad</h3>
-          <p>Chat, manage tasks, and approve actions on the go while everything stays on your computer.</p>
+          <div class="workflow-step-copy">
+            <span class="workflow-step-tag">03 / Tasks and phone approvals</span>
+            <h3>Check in and approve from your iPhone or iPad</h3>
+            <p>Chat, manage your shared task backlog, and approve commits while away from your desk. Everything stays on your computer.</p>
+          </div>
         </li>
       </ul>
 
       <div class="pillars-strip">
         <div class="pillar-item">
           <strong>Multi-AI workspace</strong>
-          <span>Chat, Review Gate, undo, and Continue here.</span>
+          <span>Switch models mid-chat, turn on Review Gate, undo edits, or hand off work.</span>
         </div>
         <div class="pillar-item">
-          <strong>Everyday work</strong>
-          <span>Morning Briefing, Plans, Tasks, Memory, optional Google.</span>
+          <strong>Everyday tools</strong>
+          <span>Morning Briefing, Plans, Tasks, Memory, and optional Google or Work mode.</span>
         </div>
         <div class="pillar-item">
-          <strong>Private by design</strong>
-          <span>Stored on your computer; iPhone Companion alerts are generic.</span>
+          <strong>Stays on your machine</strong>
+          <span>Stored locally on your computer; <a href="/privacy">see what gets shared</a>.</span>
         </div>
       </div>
     </div>

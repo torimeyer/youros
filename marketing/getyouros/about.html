@@ -15,9 +15,9 @@
 <meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
-<meta name="theme-color" content="#020617">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=12">
+<meta name="theme-color" content="#0e1320">
+<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
+<link rel="stylesheet" href="/styles.css?v=13">
 <script src="/site.js?v=10" defer></script>
 <script type="application/ld+json">
 {
@@ -102,28 +102,11 @@
 <header class="site-header">
   <div class="container header-inner">
     <a class="brand-link" href="/" aria-label="yourOS home">
-      <svg class="brand-icon" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <defs>
-          <linearGradient id="brand-sky" x1="50%" y1="0%" x2="50%" y2="100%">
-            <stop offset="0%" stop-color="#5b21b6"/>
-            <stop offset="38%" stop-color="#be185d"/>
-            <stop offset="70%" stop-color="#f97316"/>
-            <stop offset="100%" stop-color="#fed7aa"/>
-          </linearGradient>
-          <radialGradient id="brand-sun" cx="50%" cy="50%" r="60%">
-            <stop offset="0%" stop-color="#fff3c4"/>
-            <stop offset="55%" stop-color="#fbbf24"/>
-            <stop offset="100%" stop-color="#ef6b4f"/>
-          </radialGradient>
-          <clipPath id="brand-clip"><circle cx="50" cy="50" r="44"/></clipPath>
-        </defs>
-        <circle cx="50" cy="50" r="44" fill="url(#brand-sky)" stroke="#3b0764" stroke-width="4"/>
-        <g clip-path="url(#brand-clip)">
-          <line x1="6" y1="62" x2="94" y2="62" stroke="#3b0764" stroke-width="2"/>
-          <line x1="6" y1="63.5" x2="94" y2="63.5" stroke="#fed7aa" stroke-width="1"/>
-          <circle cx="50" cy="58" r="16" fill="url(#brand-sun)"/>
-          <ellipse cx="50" cy="62" rx="28" ry="3" fill="#fcd34d" opacity="0.6"/>
-        </g>
+      <svg class="brand-icon" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="6" y="6" width="88" height="88" rx="22" class="brand-icon-bg" stroke-width="3"/>
+        <path d="M22 30H42C51 30 55 44 65 44H78" stroke="#ec4899" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M22 50H78" stroke="#8b5cf6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M22 70H42C51 70 55 56 65 56H78" stroke="#3b82f6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
       <span class="brand-wordmark">your<span class="brand-wordmark-accent">OS</span></span>
     </a>
@@ -169,23 +152,27 @@
 <main id="main-content">
   <section class="page-hero">
     <div class="container container-narrow">
-      <h1>One workspace. All your AIs.</h1>
-      <p>yourOS is a personal AI workspace that brings Claude, Gemini, and Codex together. Manage conversations, plans, tasks, and projects, let agents work independently or collaborate, and connect your everyday tools. It runs on your own computer using the AI accounts you already have.</p>
+      <h1>What yourOS is, and who it is for</h1>
+      <p>A local AI workspace that brings Claude, Gemini, and Codex together on your own computer using the AI accounts you already have.</p>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Built for people who work with AI every day</h2>
-      <p>Whether you are a developer building software, a product manager planning features, a creator managing projects, or someone organizing everyday work, yourOS gives you one place to work with AI without being locked into a single provider.</p>
-      <p>If you only open an AI tool now and then for one quick job, you probably do not need it.</p>
+      <h2>Why I built it</h2>
+      <p>I use Claude, Gemini, and Codex every day. Once you run more than one AI agent, it gets hard to see who is doing what, and you end up copying the same plan across windows. yourOS keeps the plan, the tasks, and every agent in one local folder, and lets a second AI check the work before you keep it. See <a href="/features">everything it does</a> or browse <a href="https://github.com/torimeyer/youros/releases" target="_blank" rel="noopener noreferrer">recent GitHub releases</a>.</p>
+      <p>If you only open an AI tool now and then for one quick question, you probably do not need it.</p>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Why it exists</h2>
-      <p>Once you run more than one AI agent, it gets hard to see who is doing what, and you end up explaining the same plan again. yourOS keeps the plan, the tasks, and every agent in one place, and lets you check the work before you keep it. See <a href="/features">everything it does</a>.</p>
+      <h2>What it does not do yet</h2>
+      <ul>
+        <li>It runs on your own computer, not in the cloud. Your computer needs to be awake when you check in from your phone.</li>
+        <li>Parallel background agents currently run on Claude Code (with Gemini CLI handoff), not Codex yet.</li>
+        <li>The iPhone Companion is currently in TestFlight while the App Store release is in progress.</li>
+      </ul>
     </div>
   </section>
 

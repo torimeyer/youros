@@ -7,7 +7,7 @@
 <meta name="description" content="All your AIs, working together in one personal AI workspace. Switch between Claude, Gemini, and Codex, build plans, run parallel agents, and track local usage.">
 <link rel="canonical" href="https://getyouros.com/features">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<meta name="theme-color" content="#020617">
+<meta name="theme-color" content="#0e1320">
 <meta property="og:title" content="yourOS features: All your AIs, working together">
 <meta property="og:description" content="All your AIs, working together in one personal AI workspace. Switch between Claude, Gemini, and Codex, build plans, run parallel agents, and track local usage.">
 <meta property="og:url" content="https://getyouros.com/features">
@@ -19,8 +19,8 @@
 <meta property="og:image:alt" content="yourOS features: from first idea to final review">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#020617");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=12">
+<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
+<link rel="stylesheet" href="/styles.css?v=13">
 <script src="/site.js?v=10" defer></script>
 </head>
 <body>
@@ -30,28 +30,11 @@
 <header class="site-header">
   <div class="container header-inner">
     <a class="brand-link" href="/" aria-label="yourOS home">
-      <svg class="brand-icon" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <defs>
-          <linearGradient id="brand-sky" x1="50%" y1="0%" x2="50%" y2="100%">
-            <stop offset="0%" stop-color="#5b21b6"/>
-            <stop offset="38%" stop-color="#be185d"/>
-            <stop offset="70%" stop-color="#f97316"/>
-            <stop offset="100%" stop-color="#fed7aa"/>
-          </linearGradient>
-          <radialGradient id="brand-sun" cx="50%" cy="50%" r="60%">
-            <stop offset="0%" stop-color="#fff3c4"/>
-            <stop offset="55%" stop-color="#fbbf24"/>
-            <stop offset="100%" stop-color="#ef6b4f"/>
-          </radialGradient>
-          <clipPath id="brand-clip"><circle cx="50" cy="50" r="44"/></clipPath>
-        </defs>
-        <circle cx="50" cy="50" r="44" fill="url(#brand-sky)" stroke="#3b0764" stroke-width="4"/>
-        <g clip-path="url(#brand-clip)">
-          <line x1="6" y1="62" x2="94" y2="62" stroke="#3b0764" stroke-width="2"/>
-          <line x1="6" y1="63.5" x2="94" y2="63.5" stroke="#fed7aa" stroke-width="1"/>
-          <circle cx="50" cy="58" r="16" fill="url(#brand-sun)"/>
-          <ellipse cx="50" cy="62" rx="28" ry="3" fill="#fcd34d" opacity="0.6"/>
-        </g>
+      <svg class="brand-icon" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="6" y="6" width="88" height="88" rx="22" class="brand-icon-bg" stroke-width="3"/>
+        <path d="M22 30H42C51 30 55 44 65 44H78" stroke="#ec4899" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M22 50H78" stroke="#8b5cf6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M22 70H42C51 70 55 56 65 56H78" stroke="#3b82f6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
       <span class="brand-wordmark">your<span class="brand-wordmark-accent">OS</span></span>
     </a>
@@ -134,98 +117,39 @@
 
   <section class="section" id="workspace" aria-labelledby="workspace-title">
     <div class="container">
-      <div class="section-header">
-        <span class="section-eyebrow">Inside yourOS</span>
-        <h2 class="section-title" id="workspace-title">Everything stays connected</h2>
-        <p class="section-subtitle">Plans, approvals, and history in one place.</p>
+      <div class="walkthrough-header">
+        <h2 class="section-title" id="workspace-title">What comes in the workspace</h2>
+        <p class="section-subtitle">Chat, plans, parallel agents, review controls, and local history in one place.</p>
       </div>
 
-      <div class="grid-features">
-        <article class="feature-card feature-chat">
-          <div class="feature-art" aria-hidden="true">
-            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path class="bubble" d="M44 15h63a9 9 0 0 1 9 9v21a9 9 0 0 1-9 9H62L48 64V54h-4a9 9 0 0 1-9-9V24a9 9 0 0 1 9-9Z"/>
-              <path d="M51 29h45M51 38h23"/>
-              <path class="focus" d="M94 36h61a9 9 0 0 1 9 9v18a9 9 0 0 1-9 9h-4v10l-14-10H94a9 9 0 0 1-9-9V45a9 9 0 0 1 9-9Z"/>
-              <path class="dots" d="M110 54h.1m14 0h.1m14 0h.1"/>
-            </svg>
-          </div>
+      <div class="features-editorial-grid">
+        <article class="feature-item">
+          <span class="feature-item-num">01</span>
           <h3>One chat, three AIs</h3>
           <p>Switch between Claude, Gemini, and Codex mid-chat, compare answers side by side, attach multiple images, dictate by voice, edit queued messages, and follow each chat's live checklist.</p>
         </article>
-        <article class="feature-card feature-plan">
-          <div class="feature-art" aria-hidden="true">
-            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="41" y="17" width="47" height="60" rx="7"/>
-              <path d="M53 32h22M53 42h16M53 52h10M88 47h17m-5-5 5 5-5 5"/>
-              <rect class="focus" x="118" y="10" width="51" height="22" rx="6"/>
-              <path d="m125 21 3 3 6-7m6 4h20"/>
-              <rect x="118" y="37" width="51" height="22" rx="6"/>
-              <rect x="118" y="64" width="51" height="22" rx="6"/>
-              <path d="M128 48h3m9 0h20m-32 27h3m9 0h14"/>
-            </svg>
-          </div>
+        <article class="feature-item">
+          <span class="feature-item-num">02</span>
           <h3>Turn an idea into a plan</h3>
           <p>Capture an idea, pick from eight spec templates, or use <code>/plan</code> to Approve, Revise, or Reject bigger changes. Save approved plans from Claude Code, Codex, or Antigravity too.</p>
         </article>
-        <article class="feature-card feature-parallel">
-          <div class="feature-art" aria-hidden="true">
-            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M49 48h19q8 0 8-8V25q0-8 8-8h16M68 48h32M68 48q8 0 8 8v15q0 8 8 8h16"/>
-              <circle class="focus" cx="36" cy="48" r="14"/>
-              <path d="m31 43 5 5-5 5m8 0h4"/>
-              <rect x="100" y="7" width="77" height="20" rx="7"/>
-              <path d="M111 17h43" stroke-width="5"/>
-              <path d="M111 17h54" opacity=".2" stroke-width="5"/>
-              <rect x="100" y="38" width="77" height="20" rx="7"/>
-              <path d="M111 48h24" stroke-width="5"/>
-              <path d="M111 48h54" opacity=".2" stroke-width="5"/>
-              <rect x="100" y="69" width="77" height="20" rx="7"/>
-              <path d="M111 79h34" stroke-width="5"/>
-              <path d="M111 79h54" opacity=".2" stroke-width="5"/>
-            </svg>
-          </div>
+        <article class="feature-item">
+          <span class="feature-item-num">03</span>
           <h3>Run agents in parallel</h3>
           <p>Give each agent its own task and copy of your project so they never overwrite each other. Continue the job with Claude or Codex.</p>
         </article>
-        <article class="feature-card feature-control">
-          <div class="feature-art" aria-hidden="true">
-            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M24 48h152" stroke-dasharray="3 6"/>
-              <circle cx="32" cy="48" r="7"/>
-              <circle cx="168" cy="48" r="7"/>
-              <path class="focus" d="M100 10q14 11 32 12v22q0 26-32 40-32-14-32-40V22q18-1 32-12Z"/>
-              <path d="m86 46 10 10 19-21" stroke-width="4"/>
-            </svg>
-          </div>
+        <article class="feature-item">
+          <span class="feature-item-num">04</span>
           <h3>Choose what to approve</h3>
           <p>Control what runs without asking, with Touch ID for new tools and remote control. Inspect line-by-line diffs, check test results and preview screenshots, enable Review Gate for independent AI review with 0 to 5 fix rounds (2 default), and undo supported edits.</p>
         </article>
-        <article class="feature-card feature-recall">
-          <div class="feature-art" aria-hidden="true">
-            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="58" y="12" width="98" height="48" rx="8"/>
-              <rect x="48" y="22" width="98" height="48" rx="8"/>
-              <rect x="38" y="32" width="98" height="48" rx="8"/>
-              <path d="M52 47h42M52 56h30M52 65h38"/>
-              <circle class="focus" cx="130" cy="55" r="21"/>
-              <path d="m145 70 16 15" stroke-width="5"/>
-            </svg>
-          </div>
+        <article class="feature-item">
+          <span class="feature-item-num">05</span>
           <h3>Pick up where you left off</h3>
           <p>Continue recent chats from Claude Code, Codex, Antigravity, or Gemini CLI. Search older chats with Recall, track Plans, Tasks, and shared Memory, and check Morning Briefing.</p>
         </article>
-        <article class="feature-card feature-tools">
-          <div class="feature-art" aria-hidden="true">
-            <svg viewBox="0 0 200 96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M57 48h86" stroke-dasharray="3 5"/>
-              <rect x="16" y="30" width="38" height="36" rx="10"/>
-              <rect x="146" y="30" width="38" height="36" rx="10"/>
-              <path d="m31 42-6 6 6 6m8-12 6 6-6 6m118 1v-5m8 5V40m8 15V45"/>
-              <rect class="focus" x="75" y="23" width="50" height="50" rx="14"/>
-              <path d="M93 40v-7m14 7v-7m-19 8h24m-22 0v7a10 10 0 0 0 20 0v-7m-10 17v6"/>
-            </svg>
-          </div>
+        <article class="feature-item">
+          <span class="feature-item-num">06</span>
           <h3>Bring your own tools</h3>
           <p>Import your AI settings, write chat rules once, and connect Vercel and PostHog plus optional Gmail, Calendar, and Drive. Create tasks via webhooks, hide keys behind a secret proxy, and add Jira, Slack, and Confluence in Work mode.</p>
         </article>
@@ -235,8 +159,7 @@
 
   <section class="section" id="usage" aria-labelledby="usage-title">
     <div class="container">
-      <div class="section-header">
-        <span class="section-eyebrow">Usage &amp; Billing</span>
+      <div class="walkthrough-header">
         <h2 class="section-title" id="usage-title">See your usage and estimated costs</h2>
         <p class="section-subtitle">See what your plans cover and what an API key would be charged for. Dollar amounts are estimates, so your provider's bill always has the final number.</p>
       </div>
@@ -285,7 +208,6 @@
     <div class="container">
       <div class="banner companion-banner">
         <div class="banner-copy">
-          <span class="section-eyebrow">Phone Access &amp; iPhone Companion (TestFlight)</span>
           <h2 id="companion-title">Check in from your phone while your computer is awake</h2>
           <p>Use your mobile browser over Tailscale today, or pair the iPhone Companion in TestFlight with a QR code. New phones start with Interact access (chat and tasks); turn on Full control to approve tools. Final review decisions stay on your computer.</p>
           <div class="banner-actions">
@@ -300,8 +222,7 @@
 
   <section class="section" id="guides" aria-labelledby="guides-title">
     <div class="container">
-      <div class="section-header">
-        <span class="section-eyebrow">Guides &amp; Comparisons</span>
+      <div class="walkthrough-header">
         <h2 class="section-title" id="guides-title">Useful even if you never install it</h2>
       </div>
       <div class="grid-4">

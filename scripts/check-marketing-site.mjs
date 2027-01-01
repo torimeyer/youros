@@ -212,7 +212,7 @@ try {
       internalHrefs: Array.from(document.querySelectorAll('a[href^="/"]')).map((a) => a.getAttribute('href')),
     }));
 
-    if (!meta.title || meta.canonical !== `https://getyouros.com${route}` || meta.ogImage !== 'https://getyouros.com/assets/share-card.png' || !meta.desc) {
+    if (!meta.title || meta.canonical !== `https://getyouros.com${route}` || meta.ogImage !== 'https://getyouros.com/assets/share-card-v2.png' || !meta.desc) {
       fail(`Metadata incomplete on ${route}: ${JSON.stringify(meta)}`);
     } else {
       pass(`Metadata valid on ${route}`);
@@ -475,16 +475,33 @@ try {
   page.off('console', onDemoConsole);
   page.off('pageerror', onDemoPageError);
 
-  // macOS and Linux share an installer, with distro-specific package help.
-  // Every page title is centered, so the pages match each other
-  const notCentered = [];
+  // Verify product preview starts above the fold on laptop desktop (1366x768)
+  const prevVp = page.viewportSize();
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+  const heroShotBox = await page.locator('.desktop-preview-shot img.shot-dark, .desktop-preview-shot img.shot-light').evaluateAll((imgs) => {
+    const visible = imgs.find((i) => i.offsetParent !== null);
+    if (!visible) return null;
+    const r = visible.getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom, height: r.height };
+  });
+  if (heroShotBox && heroShotBox.top >= 0 && Math.min(heroShotBox.bottom, 768) - heroShotBox.top >= 250) {
+    pass(`Desktop 1366x768 shows product workspace above the fold (top=${Math.round(heroShotBox.top)}px)`);
+  } else {
+    fail(`Desktop 1366x768 product workspace not sufficiently above the fold: ${JSON.stringify(heroShotBox)}`);
+  }
+  if (prevVp) await page.setViewportSize(prevVp);
+
+  // Subpage titles stay centered; desktop homepage uses left-aligned split hero.
+  const badAlign = [];
   for (const route of ROUTES) {
     await page.goto(`${baseUrl}${route}`, { waitUntil: 'domcontentloaded' });
     const align = await page.locator('main h1').evaluate((el) => getComputedStyle(el).textAlign);
-    if (align !== 'center') notCentered.push(`${route} (${align})`);
+    const expected = route === '/' ? 'left' : 'center';
+    if (align !== expected) badAlign.push(`${route} (${align}, expected ${expected})`);
   }
-  if (notCentered.length === 0) pass('Page titles are centered on every page');
-  else fail(`Page titles not centered: ${notCentered.join(', ')}`);
+  if (badAlign.length === 0) pass('Page title alignment matches design rules on every page');
+  else fail(`Page title alignment mismatch: ${badAlign.join(', ')}`);
 
   // Common questions start closed, and one button opens and closes them all
   for (const route of ['/support', '/about']) {
