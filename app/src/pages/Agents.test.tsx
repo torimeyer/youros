@@ -8858,5 +8858,111 @@ describe('Section 3E - Active Workflow Runs supervision card across phone and Ma
       phoneRender.unmount()
     }
   })
+
+  it('shows a 44px Resume button on local Mac for a waiting_for_approval run waiting on a person, posts to /resume, and hides it for final approval, stage approval, and view/interact phones', async () => {
+    const personWaitRun = {
+      ...sampleRun,
+      run_id: 'run-person-wait',
+      status: 'waiting_for_approval' as const,
+      current_step_name: 'Implement',
+      pause_reason: 'Worktree has uncommitted changes. Commit or clean them before review.',
+      pending_final_approval: false,
+      pending_stage_approval: null,
+      steps: [{ id: 'implement', name: 'Implement', status: 'waiting_for_person' }],
+    }
+    const finalWaitRun = {
+      ...sampleRun,
+      run_id: 'run-final-only',
+      status: 'waiting_for_approval' as const,
+      current_step_name: 'Approve',
+      pause_reason: 'awaiting_final_approval',
+      pending_final_approval: true,
+      pending_stage_approval: null,
+      steps: [{ id: 'approve', name: 'Approve', status: 'waiting_for_approval', approval_kind: 'final_result' }],
+    }
+    const stageWaitRun = {
+      ...sampleRun,
+      run_id: 'run-stage-only',
+      status: 'waiting_for_approval' as const,
+      current_step_name: 'Plan',
+      pause_reason: 'awaiting_plan_approval',
+      pending_final_approval: false,
+      pending_stage_approval: {
+        stage_id: 'plan',
+        stage_name: 'Plan',
+        approval_kind: 'plan',
+      },
+      steps: [{ id: 'plan', name: 'Plan', status: 'waiting_for_approval', approval_kind: 'plan' }],
+    }
+    const repairsExhaustedRun = {
+      ...sampleRun,
+      run_id: 'run-repairs-wait',
+      status: 'waiting_for_approval' as const,
+      current_step_name: 'Implement',
+      pause_reason: 'repairs_exhausted',
+      pending_final_approval: false,
+      pending_stage_approval: null,
+      steps: [{ id: 'implement', name: 'Implement', status: 'waiting_for_person' }],
+    }
+
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/remote-access/session') {
+        return { is_remote: false, authenticated: true }
+      }
+      if (path === '/workflows/active-runs') {
+        return {
+          runs: [personWaitRun, finalWaitRun, stageWaitRun, repairsExhaustedRun],
+        }
+      }
+      return {}
+    })
+    mockedApiPost.mockResolvedValue({ run: { ...personWaitRun, status: 'running' } })
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const panel = await screen.findByTestId('active-workflow-runs-panel')
+    const resumePersonBtn = within(panel).getByTestId('resume-workflow-run-run-person-wait')
+    expect(resumePersonBtn).toHaveTextContent('Resume')
+    expect(resumePersonBtn.className).toContain('min-h-[44px]')
+    expect(within(panel).queryByTestId('approve-workflow-stage-run-person-wait')).not.toBeInTheDocument()
+
+    expect(within(panel).queryByTestId('resume-workflow-run-run-final-only')).not.toBeInTheDocument()
+    expect(within(panel).queryByTestId('resume-workflow-run-run-stage-only')).not.toBeInTheDocument()
+    expect(within(panel).queryByTestId('resume-workflow-run-run-repairs-wait')).not.toBeInTheDocument()
+
+    fireEvent.click(resumePersonBtn)
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/workflows/runs/run-person-wait/resume', {})
+    })
+
+    unmount()
+
+    for (const perm of ['view', 'interact'] as const) {
+      mockedApiGet.mockImplementation(async (path: string) => {
+        if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+        if (path === '/remote-access/session') {
+          return { is_remote: true, authenticated: true, permission: perm }
+        }
+        if (path === '/workflows/active-runs') {
+          return { runs: [{ ...personWaitRun, run_id: `run-person-${perm}` }] }
+        }
+        return {}
+      })
+
+      const phoneRender = render(
+        <MemoryRouter initialEntries={['/agents']}>
+          <Agents />
+        </MemoryRouter>,
+      )
+      const phonePanel = await screen.findByTestId('active-workflow-runs-panel')
+      expect(within(phonePanel).queryByTestId(`resume-workflow-run-run-person-${perm}`)).not.toBeInTheDocument()
+      phoneRender.unmount()
+    }
+  })
 })
 

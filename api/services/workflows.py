@@ -1426,6 +1426,25 @@ async def _evaluate_step_verification(
     return False, "Required verification proof is missing."
 
 
+def _is_cleaned_uncommitted_review_block(rev_rec: Any, worktree_path: Any) -> bool:
+    """Return True when review paused for uncommitted edits and the worktree is now clean."""
+    if not isinstance(rev_rec, dict):
+        return False
+    if rev_rec.get("state") != "needs_you":
+        return False
+    if "uncommitted changes" not in str(rev_rec.get("reason") or "").lower():
+        return False
+    wt_str = str(worktree_path or "").strip()
+    if not wt_str:
+        return False
+    wt_path = Path(wt_str)
+    if not wt_path.exists():
+        return False
+    from services import review_gate as _rg
+
+    return not _rg.worktree_has_uncommitted_changes(wt_path)
+
+
 async def _wait_for_step_review_and_repairs(
     workflow_id: str,
     wf: dict[str, Any],
@@ -1550,9 +1569,12 @@ async def _wait_for_step_review_and_repairs(
             existing = rg.load_record(repo_root, branch_name)
             check_existing_first = False
             if existing is not None:
-                # If a review or repair start was deferred by pause or a run limit, do not treat
-                # the old record as terminal: retry through run_review_for_agent now that we resumed.
-                if existing.get("paused_by_run_limit"):
+                # If a review or repair start was deferred by pause or a run limit, or an
+                # uncommitted-changes block has now been cleaned up, do not treat the old record
+                # as terminal: retry through run_review_for_agent now that we resumed.
+                if existing.get("paused_by_run_limit") or _is_cleaned_uncommitted_review_block(
+                    existing, meta.get("worktree_path") or run.get("worktree_path")
+                ):
                     rec = None
                 elif existing.get("state") in (
                     "approved",
@@ -2655,7 +2677,7 @@ async def execute_prepared_plan_run(
                     run["pause_reason"] = rev_reason or "repairs_exhausted"
                     if mode == "until_done" and run_limits.get_run(rid) is not None:
                         try:
-                            run_limits.pause_run(rid, "repairs_exhausted", waiting_for_approval=True)
+                            run_limits.pause_run(rid, run["pause_reason"], waiting_for_approval=True)
                         except Exception:
                             pass
                     push.record_decision_alert_once(f"review_needs_person:{rid}:{step['id']}")
@@ -3441,6 +3463,7 @@ def resume_workflow_run(
                 if repo_raw and branch_raw:
                     rev_rec = _rg.load_record(Path(str(repo_raw)), branch_raw)
                     if isinstance(rev_rec, dict):
+                        wt_raw = ameta.get("worktree_path") or run.get("worktree_path")
                         has_override = isinstance(rev_rec.get("override"), dict) and bool(
                             str(rev_rec["override"].get("reason") or "").strip()
                         )
@@ -3448,6 +3471,7 @@ def resume_workflow_run(
                             rev_rec.get("state") in ("approved", "revising")
                             or rev_rec.get("paused_by_run_limit") is True
                             or has_override
+                            or _is_cleaned_uncommitted_review_block(rev_rec, wt_raw)
                         ):
                             step["status"] = STEP_WAITING_FOR_REVIEW
                             step["reviewed"] = "pending"

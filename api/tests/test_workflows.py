@@ -4920,6 +4920,254 @@ async def test_approving_review_after_waiting_for_person_allows_resume_to_advanc
             assert spawned == ["implement", "verify"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_mode", ["commit", "discard"])
+async def test_interrupted_repair_commit_plus_uncommitted_edits_resume_after_cleanup(
+    client, tmp_workflows_file, tmp_path, monkeypatch, cleanup_mode
+):
+    """Repair commits a fix AND leaves extra unsaved edits before a time limit -> clean up -> Resume retries review."""
+    import asyncio
+    import subprocess
+    import time
+    import services.native_approval as na_mod
+    import services.review_gate as rg
+    import services.settings_store as ss_mod
+    from services.git_receipts import GitReceiptResult
+    from services.review_runner import ReviewRunResult
+    from services.workflows import check_and_enforce_run_clock
+
+    monkeypatch.setattr(na_mod, "platform", "darwin")
+    monkeypatch.setattr(na_mod, "_active_console", lambda: True)
+    monkeypatch.setattr(na_mod, "_authenticate", lambda reason: True)
+    monkeypatch.setattr(ss_mod, "SETTINGS_PATH", tmp_path / f"settings-{cleanup_mode}.json")
+    ss_mod.settings_store.update(
+        {
+            "review_gate_enabled": True,
+            "review_gate_reviewer": "claude",
+            "review_gate_max_revisions": 2,
+        }
+    )
+
+    repo, wt, branch, base_sha = _init_git_repo_with_worktree(tmp_path / f"repo-{cleanup_mode}")
+    reviews_dir = tmp_path / f"reviews-{cleanup_mode}"
+    spec_path = tmp_path / f"plan-{cleanup_mode}.md"
+    spec_path.write_text("# Plan\n\n- [ ] R1: Update VALUE to 2\n", encoding="utf-8")
+
+    repair_running = asyncio.Event()
+    repair_killed = asyncio.Event()
+    rev_calls: list[str] = []
+    spawned: list[str] = []
+    active: dict = {}
+    meta: dict = {}
+    handoff_count = 0
+
+    async def fake_spawn(body):
+        spawned.append(str(body.workflow_step_id))
+        if body.workflow_step_id == "implement":
+            _commit_worktree_file(wt, "src/app.py", "VALUE = 1_bad\n", "initial draft")
+        active[body.name] = MagicMock(pid=None, returncode=0, wait=AsyncMock(return_value=0))
+        meta[body.name] = {
+            "name": body.name,
+            "status": "completed",
+            "runtime": "claude",
+            "model": "sonnet",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "repo_path": str(repo),
+            "worktree_path": str(wt),
+            "branch_name": branch,
+            "worktree_branch": branch,
+            "base_sha": base_sha,
+            "spec_path": str(spec_path),
+            "task": "Update VALUE",
+            "workflow_run_id": body.workflow_run_id,
+            "locks": ["src/app.py"],
+        }
+        return {"result": "ok"}
+
+    def fake_receipt(**kwargs):
+        return GitReceiptResult(
+            verified=True,
+            commits=[{"sha": "abc", "subject": "change", "timestamp": "2026-12-31T00:00:00Z"}],
+            diff_stat="1 file changed",
+            changed_files=["src/app.py"],
+            trace_linked=True,
+            test_runs=[{"cmd": "pytest -q", "exit_code": 0}],
+            missing_reasons=[],
+            repo_root=str(repo),
+            worktree_path=str(wt),
+            branch_name=branch,
+            base_sha=base_sha,
+        )
+
+    def fake_review(**kwargs):
+        rev_calls.append(str(kwargs["head_sha"]))
+        if len(rev_calls) == 1:
+            return ReviewRunResult(
+                outcome="changes_needed",
+                reason="VALUE must be 2",
+                requirements=[{"id": "R1", "result": "not_met", "evidence": "src/app.py:1"}],
+                findings=[{"blocking": True, "file": "src/app.py", "line": 1, "message": "Set VALUE = 2"}],
+                merge_base_sha=kwargs["merge_base_sha"],
+                head_sha=kwargs["head_sha"],
+                diff_chars=25,
+                secret_files=[],
+            )
+        return ReviewRunResult(
+            outcome="approved",
+            reason=None,
+            requirements=[{"id": "R1", "result": "met", "evidence": "src/app.py:1"}],
+            findings=[],
+            merge_base_sha=kwargs["merge_base_sha"],
+            head_sha=kwargs["head_sha"],
+            diff_chars=25,
+            secret_files=[],
+        )
+
+    async def fake_terminate(proc):
+        proc.returncode = -15
+        repair_killed.set()
+
+    async def fake_handoff(**kwargs):
+        nonlocal handoff_count
+        handoff_count += 1
+        repair_name = f"{kwargs['agent_name']}-repair-{handoff_count}"
+        proc = MagicMock(pid=None, returncode=None)
+
+        async def _wait_killed():
+            # Repair commits a fix AND leaves extra unsaved edits before being cut off.
+            _commit_worktree_file(wt, "src/app.py", "VALUE = 2\n", "repair fix")
+            (wt / "src" / "app.py").write_text("VALUE = 2  # extra unsaved draft\n", encoding="utf-8")
+            repair_running.set()
+            await repair_killed.wait()
+            meta[repair_name]["status"] = "failed"
+            return -15
+
+        proc.wait = _wait_killed
+        active[repair_name] = proc
+        meta[repair_name] = {
+            "name": repair_name,
+            "status": "running",
+            "runtime": "claude",
+            "model": "sonnet",
+            "spawned_at": "2099-01-01T00:00:05+00:00",
+            "repo_path": str(repo),
+            "worktree_path": str(wt),
+            "branch_name": branch,
+            "worktree_branch": branch,
+            "base_sha": base_sha,
+            "spec_path": str(spec_path),
+            "task": "Update VALUE",
+            "workflow_run_id": kwargs.get("workflow_run_id"),
+            "locks": ["src/app.py"],
+        }
+        return {"ok": True, "to_agent": repair_name}
+
+    wf_payload = _two_stage_reviewed_workflow_payload(
+        f"Dirty Repair Cleanup {cleanup_mode}", f"drc-b-{cleanup_mode}", f"drc-v-{cleanup_mode}"
+    )
+
+    with patch.object(rg, "reviews_dir", lambda: reviews_dir), \
+         patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", meta), \
+         patch("routers.agents_stopping._terminate_with_sigkill_fallback", new=fake_terminate), \
+         patch("services.git_receipts.verify_task_receipt", side_effect=fake_receipt), \
+         patch("services.review_runner.run_independent_review", side_effect=fake_review), \
+         patch("services.ostk_handoff.execute_runtime_handoff", new=fake_handoff):
+        async with client as c:
+            wf = (await c.post("/api/workflows/plan", json=wf_payload)).json()["workflow"]
+            summary = (await c.get(f"/api/workflows/{wf['id']}/limits-summary?max_active_minutes=10")).json()["summary"]
+            start_r = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={
+                    "execution_mode": "until_done",
+                    "max_active_minutes": 10,
+                    "agreed_summary_digest": summary["summary_digest"],
+                    "repo_path": str(repo),
+                    "worktree_path": str(wt),
+                    "branch_name": branch,
+                    "base_sha": base_sha,
+                },
+            )
+            assert start_r.status_code == 200, start_r.text
+            run_id = start_r.json()["run"]["run_id"]
+
+            await asyncio.wait_for(repair_running.wait(), 5)
+
+            clock_res = await check_and_enforce_run_clock(run_id, now=time.time() + 700.0)
+            assert clock_res["hard_stop_due"] is True
+            await _finish_background_runs()
+
+            lim_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            assert lim_run["status"] == "limit_reached", lim_run
+            assert rg.worktree_has_uncommitted_changes(wt) is True
+
+            # Raise limit and press Resume -> pauses cleanly in waiting_for_person for uncommitted edits.
+            raise_r = await c.post(
+                f"/api/workflows/runs/{run_id}/approve-limit-raise",
+                json={"field": "max_active_minutes", "new_value": 25},
+            )
+            assert raise_r.status_code == 200, raise_r.text
+            res_first = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+            assert res_first.status_code == 200, res_first.text
+            assert res_first.json()["run"]["status"] == "running"
+            await _finish_background_runs()
+
+            waiting = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            assert waiting["status"] == "waiting_for_person", waiting
+            assert "uncommitted changes" in str(waiting.get("pause_reason") or "").lower(), waiting
+            assert next(s for s in waiting["steps"] if s["id"] == "implement")["status"] == "waiting_for_person"
+
+            # Verify active-runs supervision view preserves the real uncommitted changes reason.
+            active_runs = (await c.get("/api/workflows/active-runs")).json()["runs"]
+            active_view = next(r for r in active_runs if r["run_id"] == run_id)
+            assert active_view["status"] == "waiting_for_approval"
+            assert "uncommitted changes" in str(active_view.get("pause_reason") or "").lower(), active_view
+            assert active_view["pending_final_approval"] is False
+            assert active_view["pending_stage_approval"] is None
+
+            # Pressing Resume while STILL dirty must keep the run in waiting_for_person without looping.
+            res_still_dirty = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+            assert res_still_dirty.status_code == 200, res_still_dirty.text
+            assert res_still_dirty.json()["run"]["status"] == "waiting_for_approval"
+            assert "uncommitted changes" in str(res_still_dirty.json()["run"].get("pause_reason") or "").lower()
+            await _finish_background_runs()
+            still_waiting = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            assert still_waiting["status"] == "waiting_for_person"
+            assert len(rev_calls) == 1
+
+            # User cleans the worktree by either committing or discarding the leftover edits.
+            if cleanup_mode == "commit":
+                subprocess.run(["git", "add", "-A"], cwd=str(wt), check=True, capture_output=True)
+                subprocess.run(
+                    ["git", "commit", "-m", "commit leftover draft"],
+                    cwd=str(wt),
+                    check=True,
+                    capture_output=True,
+                )
+            else:
+                subprocess.run(["git", "checkout", "--", "."], cwd=str(wt), check=True, capture_output=True)
+                assert (wt / "src" / "app.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+            assert rg.worktree_has_uncommitted_changes(wt) is False
+
+            # Pressing Resume now retries review automatically and completes the workflow.
+            res_clean = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+            assert res_clean.status_code == 200, res_clean.text
+            assert res_clean.json()["run"]["status"] == "running"
+            await _finish_background_runs()
+
+            final_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            assert next(s for s in final_run["steps"] if s["id"] == "implement")["status"] == "done"
+            assert next(s for s in final_run["steps"] if s["id"] == "verify")["status"] == "done"
+            assert final_run["status"] in ("completed", "waiting_for_approval"), final_run
+            if final_run["status"] == "waiting_for_approval":
+                assert final_run.get("pending_final_approval") is True
+            assert len(rev_calls) == 2
+            assert rev_calls[1] != rev_calls[0]
+            assert handoff_count == 1
+            assert spawned == ["implement", "verify"]
+
+
 
 
 

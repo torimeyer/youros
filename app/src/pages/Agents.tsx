@@ -2373,8 +2373,6 @@ function ActiveWorkflowRunsStrip({
             run.status !== "stopping" &&
             run.status !== "stopped" &&
             run.status !== "done";
-          const canResume =
-            run.status === "paused" || run.status === "limit_reached";
           const canStop =
             run.status !== "stopping" &&
             run.status !== "stopped" &&
@@ -2431,6 +2429,13 @@ function ActiveWorkflowRunsStrip({
                       }
                     : null
               : null;
+          const canResume =
+            run.status === "paused" ||
+            run.status === "limit_reached" ||
+            (run.status === "waiting_for_approval" &&
+              !isFinalApprovalPending &&
+              !pendingStageInfo &&
+              !isNonApprovalPause);
 
           return (
             <div

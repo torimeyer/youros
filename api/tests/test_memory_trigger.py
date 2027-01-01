@@ -231,6 +231,19 @@ class TestNaturalMemoryCapture:
             ("Always write clean code for the frontend", "write clean code for the frontend", "Preferences"),
             ("I prefer wired over wifi", "wired over wifi", "Preferences"),
             ("I prefer a combination of short bullets and plain English", "combination of short bullets", "Preferences"),
+            # Harmless wifi quality/status and non-security combo notes
+            ("Remember my wifi is slow upstairs", "wifi is slow upstairs", "Facts"),
+            ("Keep in mind my wifi is flaky in the office", "wifi is flaky in the office", "Facts"),
+            ("Remember our wifi is weak in the basement", "wifi is weak in the basement", "Preferences"),
+            ("Remember my wifi is down right now", "wifi is down right now", "Facts"),
+            ("Remember my wifi is spotty", "wifi is spotty", "Facts"),
+            ("Remember my wifi is fast", "wifi is fast", "Facts"),
+            ("Remember my wifi is unreliable", "wifi is unreliable", "Facts"),
+            ("Remember my wifi is back up", "wifi is back up", "Facts"),
+            ("Remember my wifi is super slow", "wifi is super slow", "Facts"),
+            ("Remember my favorite combo is burger and fries", "favorite combo is burger and fries", "Facts"),
+            ("Keep in mind my favorite color combo is navy and cream", "favorite color combo is navy and cream", "Facts"),
+            ("I prefer the coffee and croissant combo", "coffee and croissant combo", "Preferences"),
         ],
     )
     def test_natural_durable_statements_match(self, message, expected_fragment, expected_section):
@@ -264,6 +277,28 @@ class TestNaturalMemoryCapture:
         extracted = trigger.match_trigger(message)
         assert extracted is not None, f"Expected mid-message trigger to match: {message!r}"
         assert expected_fragment.lower() in extracted.lower()
+
+    @pytest.mark.asyncio
+    async def test_harmless_wifi_status_and_combo_notes_save_to_memory(self, isolated_memory):
+        samples = [
+            "Remember my wifi is slow upstairs",
+            "Keep in mind my wifi is flaky in the office",
+            "Remember my favorite combo is burger and fries",
+            "Keep in mind my favorite color combo is navy and cream",
+            "I prefer the coffee and croissant combo",
+        ]
+        for msg in samples:
+            ws = AsyncMock()
+            fired = await trigger.handle(msg, ws)
+            assert fired is True, f"Expected memory to save for: {msg!r}"
+            sent_types = [c.args[0]["type"] for c in ws.send_json.call_args_list]
+            assert sent_types == ["memory_added"]
+        content = isolated_memory.read_text(encoding="utf-8")
+        assert "wifi is slow upstairs" in content
+        assert "wifi is flaky in the office" in content
+        assert "favorite combo is burger and fries" in content
+        assert "favorite color combo is navy and cream" in content
+        assert "coffee and croissant combo" in content
 
 
 # ---------------------------------------------------------------------------
@@ -411,6 +446,23 @@ class TestFalsePositiveGuards:
             "Keep in mind the locker combo is 12-4-9",
             "Remember my safe combination is 10-20-30",
             "Remember the combo to the locker is 12-4-9",
+            # Narrowed wifi/combo secret guards must stay 100% blocked
+            "Remember my wi-fi is CoffeeShop2026!",
+            "Remember my wifi is sunshine",
+            "Remember my wifi is guestpass",
+            "Remember my wifi is password123",
+            "Remember my wifi is secretpass",
+            "Remember my wifi: slow",
+            "Remember my wifi = slow",
+            "Remember my wifi is slow password123",
+            "Remember my wifi is slow!123",
+            "Remember my combo is 12-4-9",
+            "Remember my combo: 12-4-9",
+            "Remember my combo = 42-18-7",
+            "Remember my combo 12-4-9",
+            "Remember the combo to the shed is left right left",
+            "Remember my masterlock combo is 10-20-30",
+            "Remember the combo to the back unit is 1234",
         ],
     )
     def test_false_positives_are_rejected(self, message):
@@ -443,9 +495,15 @@ class TestFalsePositiveGuards:
             "Remember my pass is demo-pass-123",
             # R4 SHOULD 2 exact counterexamples
             "Remember my wifi is hunter22",
+            "Remember my wifi is secretpass",
+            "Remember my wifi is sunshine",
+            "Remember my wi-fi is CoffeeShop2026!",
             "Remember my netflix pass hunter22",
             "Remember the code to the garage is 4417",
             "Remember the locker combo is 12-4-9",
+            "Remember my combo is 12-4-9",
+            "Remember the combo to the locker is 12-4-9",
+            "Remember my safe combination is 10-20-30",
         ]
         for msg in samples:
             fired = await trigger.handle(msg, ws)
