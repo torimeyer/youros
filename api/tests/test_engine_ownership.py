@@ -153,7 +153,7 @@ class TestEngineOwnerRecordPersistence:
         monkeypatch.setenv("YOUROS_PORT", "8002")
         mac_id = build_current_identity()
         assert mac_id["install_method"] == "mac_app"
-        assert mac_id["bundle_path"] == "/Applications/yourOS.app"
+        assert Path(mac_id["bundle_path"]) == Path("/Applications/yourOS.app")
         assert mac_id["protocol"] == "http"
         assert mac_id["port"] == 8002
 
