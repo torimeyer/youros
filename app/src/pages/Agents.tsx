@@ -2286,6 +2286,7 @@ function ActiveWorkflowRunsStrip({
   onCancelRaiseSummary,
   onConfirmRaiseSummary,
   onPause,
+  onResume,
   onStop,
   onApproveLimitRaise,
   onApproveFinal,
@@ -2301,6 +2302,7 @@ function ActiveWorkflowRunsStrip({
   onCancelRaiseSummary: (runId: string) => void;
   onConfirmRaiseSummary: (run: ActiveWorkflowRun, draft: RaiseLimitDraft) => void;
   onPause: (runId: string) => void;
+  onResume: (runId: string) => void;
   onStop: (runId: string) => void;
   onApproveLimitRaise: (run: ActiveWorkflowRun) => void;
   onApproveFinal: (runId: string) => void;
@@ -2344,6 +2346,8 @@ function ActiveWorkflowRunsStrip({
             run.status !== "stopping" &&
             run.status !== "stopped" &&
             run.status !== "done";
+          const canResume =
+            run.status === "paused" || run.status === "limit_reached";
           const canStop =
             run.status !== "stopping" &&
             run.status !== "stopped" &&
@@ -2460,6 +2464,18 @@ function ActiveWorkflowRunsStrip({
                   >
                     {busyAction === "pause" ? "Pausing..." : "Pause"}
                   </button>
+
+                  {(isControlPhone || isLocalMac) && canResume && (
+                    <button
+                      type="button"
+                      data-testid={`resume-workflow-run-${run.run_id}`}
+                      disabled={isBusy}
+                      onClick={() => onResume(run.run_id)}
+                      className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {busyAction === "resume" ? "Resuming..." : "Resume"}
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -3016,6 +3032,40 @@ export default function Agents() {
           text: err instanceof ApiError ? err.message : "Could not pause this run. Please try again.",
         },
       }));
+    } finally {
+      setWorkflowRunBusy((prev) => {
+        const next = { ...prev };
+        delete next[runId];
+        return next;
+      });
+    }
+  };
+
+  const handleResumeWorkflowRun = async (runId: string) => {
+    if (workflowRunBusy[runId]) return;
+    setWorkflowRunBusy((prev) => ({ ...prev, [runId]: "resume" }));
+    try {
+      await api.post(`/workflows/runs/${encodeURIComponent(runId)}/resume`, {});
+      setWorkflowRuns((prev) =>
+        prev.map((r) => (r.run_id === runId ? { ...r, status: "running", pause_reason: null } : r)),
+      );
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [runId]: {
+          kind: "info",
+          text: "Run resumed.",
+        },
+      }));
+      await fetchWorkflowRuns({ force: true });
+    } catch (err) {
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [runId]: {
+          kind: "error",
+          text: err instanceof ApiError ? err.message : "Could not resume this run. Please try again.",
+        },
+      }));
+      await fetchWorkflowRuns({ force: true });
     } finally {
       setWorkflowRunBusy((prev) => {
         const next = { ...prev };
@@ -4722,6 +4772,7 @@ export default function Agents() {
           onCancelRaiseSummary={handleCancelRaiseSummary}
           onConfirmRaiseSummary={(run, draft) => void handleConfirmRaiseSummary(run, draft)}
           onPause={(runId) => void handlePauseWorkflowRun(runId)}
+          onResume={(runId) => void handleResumeWorkflowRun(runId)}
           onStop={(runId) => void handleStopWorkflowRun(runId)}
           onApproveLimitRaise={(run) => void handleApprovePendingLimitRaise(run)}
           onApproveFinal={(runId) => void handleApproveFinalResult(runId)}

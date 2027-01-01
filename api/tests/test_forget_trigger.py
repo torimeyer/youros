@@ -67,6 +67,56 @@ class TestMatchForgetTrigger:
     def test_forget_to_verb_is_excluded(self):
         assert match_forget_trigger("forget to send that email") is None
 
+    def test_mid_message_bare_forget_is_excluded(self):
+        assert (
+            match_forget_trigger(
+                "The layout is off. Forget the sidebar. Fix the header instead."
+            )
+            is None
+        )
+
+    def test_multi_sentence_leading_bare_forget_is_excluded(self):
+        assert (
+            match_forget_trigger("Forget the sidebar. Fix the header instead.")
+            is None
+        )
+
+    def test_multi_sentence_never_mind_is_excluded(self):
+        assert (
+            match_forget_trigger("Never mind the sidebar. Fix the header instead.")
+            is None
+        )
+
+    def test_mid_message_explicit_memory_phrases_still_match(self):
+        assert (
+            match_forget_trigger(
+                "The layout is off. Stop remembering my default browser. Fix the header instead."
+            )
+            == "my default browser"
+        )
+        assert (
+            match_forget_trigger("By the way, don't remember my timezone.")
+            == "my timezone"
+        )
+        assert (
+            match_forget_trigger("Fix the header. Also, remove em-dashes from memory.")
+            == "em-dashes"
+        )
+        assert (
+            match_forget_trigger("Quick note. Delete plain language from my memory.")
+            == "plain language"
+        )
+        explicit_forget = match_forget_trigger(
+            "By the way, forget that I hate em-dashes. Let's work on the header."
+        )
+        assert explicit_forget is not None
+        assert "em-dashes" in explicit_forget
+        explicit_pref = match_forget_trigger(
+            "Also, forget my preference about em-dashes. Now check the layout."
+        )
+        assert explicit_pref is not None
+        assert "em-dashes" in explicit_pref
+
 
 class TestRemoveBullet:
     """user_memory_store.remove_bullet(text) — single / ambiguous / no-match."""
@@ -176,3 +226,36 @@ class TestHandleForget:
         types = [c.args[0]["type"] for c in ws.send_json.call_args_list]
         assert "memory_removed" not in types
         assert "memory_added" in types
+
+    @pytest.mark.asyncio
+    async def test_ordinary_mid_message_forget_preserves_saved_sidebar_memory(
+        self, tmp_memory_path
+    ):
+        """Ordinary task messages containing 'Forget the sidebar.' must never delete memories."""
+        self._seed(
+            tmp_memory_path,
+            "# Preferences\n- Always keep the sidebar open on my Mac\n",
+        )
+        ws = AsyncMock()
+        result = await trigger_handle(
+            "The layout is off. Forget the sidebar. Fix the header instead.",
+            ws,
+        )
+        assert result is False
+        ws.send_json.assert_not_called()
+        content = tmp_memory_path.read_text(encoding="utf-8")
+        assert "Always keep the sidebar open on my Mac" in content
+
+    @pytest.mark.asyncio
+    async def test_dedicated_forget_unique_term_removes_fact(self, tmp_memory_path):
+        """Dedicated 'forget Arc' still removes 'My default browser is Arc'."""
+        self._seed(
+            tmp_memory_path,
+            "# Facts\n- My default browser is Arc\n",
+        )
+        ws = AsyncMock()
+        result = await trigger_handle("forget Arc", ws)
+        assert result is True
+        types = [c.args[0]["type"] for c in ws.send_json.call_args_list]
+        assert "memory_removed" in types
+        assert "Arc" not in tmp_memory_path.read_text(encoding="utf-8")

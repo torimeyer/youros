@@ -96,8 +96,24 @@ _CONVERSATIONAL_PREFIX: re.Pattern[str] = re.compile(
 
 # -- forget patterns ---------------------------------------------------------
 
+_MAX_DEDICATED_FORGET_LEN = 120
+_MAX_DEDICATED_FORGET_WORDS = 15
+
 _FORGET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # "forget X" (excludes "forget when...", "forget to <verb>...")
+    # Explicit memory-framed forget: "forget that I ...", "forget my preference ...", "forget X from memory"
+    (
+        re.compile(
+            r"^forget\s*[,:]?\s*("
+            r"(?:that\s+(?:i|we|my|our)\b.+)"
+            r"|(?:(?:about\s+)?(?:my|our|the)\s+(?:preference|preferences|memory|memories|rule|rules|fact|facts|setting|settings|default|defaults|note|notes|habit|habits)\b.+)"
+            r"|(?:(?:about\s+)?what\s+(?:i|we)\s+said\b.+)"
+            r"|(?:.+?\s+from\s+(?:my\s+|your\s+)?memory\b.*)"
+            r")",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        "forget_explicit",
+    ),
+    # Bare "forget X" (excludes "forget when...", "forget to <verb>...") - dedicated short message only
     (re.compile(r"^forget\s*[,:]?\s*(?!when\b)(?!to\s+\w)(.+)", re.IGNORECASE | re.DOTALL), "forget"),
     # "stop remembering X"
     (re.compile(r"^stop\s+remembering\s*[,:]?\s*(.+)", re.IGNORECASE | re.DOTALL), "stop_remembering"),
@@ -105,16 +121,28 @@ _FORGET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^(?:don'?t|do\s+not)\s+remember\s*[,:]?\s*(.+)", re.IGNORECASE | re.DOTALL), "dont_remember"),
     # "remove X from memory" / "delete X from memory"
     (re.compile(r"^(?:remove|delete|drop|clear)\s+(.+?)\s+from\s+(?:my\s+|your\s+)?memory\b.*", re.IGNORECASE | re.DOTALL), "remove_from_memory"),
-    # "never mind X" / "never mind about X" (anchored to full message only)
+    # "never mind X" / "never mind about X" (dedicated short message only)
     (re.compile(r"^never\s+mind\s+(?:about\s+)?(.+)", re.IGNORECASE | re.DOTALL), "never_mind"),
 ]
 
+# Only explicit memory-targeted forget phrases are scanned mid-message.
+# Bare "forget X" and "never mind X" require a short dedicated message.
 _MID_MESSAGE_FORGET_KINDS: frozenset[str] = frozenset({
-    "forget",
+    "forget_explicit",
     "stop_remembering",
     "dont_remember",
     "remove_from_memory",
 })
+
+_DEDICATED_ONLY_FORGET_KINDS: frozenset[str] = frozenset({
+    "forget",
+    "never_mind",
+})
+
+_TRAILING_FROM_MEMORY_RE: re.Pattern[str] = re.compile(
+    r"\s+from\s+(?:my\s+|your\s+)?memory\b.*$",
+    re.IGNORECASE,
+)
 
 _FORGET_EXCLUSION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"^forget\s+when\b", re.IGNORECASE),
@@ -209,10 +237,108 @@ _HATE_EPHEMERAL_OBJ_RE: re.Pattern[str] = re.compile(
 )
 
 _PREFER_EPHEMERAL_OBJ_RE: re.Pattern[str] = re.compile(
-    r"^(?:this|that|it)\b"
-    r"|\boption\s+[a-z0-9]\b"
-    r"|\bthe\s+(?:first|second|third|fourth|last|other|top|bottom|left|right)\s+one\b"
-    r"|\b(?:this|that)\s+(?:one|version|approach|option|variant|draft|design|layout|color)\b",
+    r"^(?:this|that|it|both|neither|either)\b"
+    r"|(?:(?:\b(?:option|approach|choice|version|variant|plan|path|idea|proposal|candidate|example|way|draft|design|solution|fix|method|number)\s+[a-z0-9])|#\d+)\b"
+    r"|\bthe\s+(?:first|second|third|fourth|fifth|next|previous|prev|last|other|latter|former|earlier|later|newer|older|top|bottom|left|right|middle|original|current|new|old|updated|revised|simpler|shorter|longer|cleaner|faster|safer)"
+    r"(?:\s+(?:one|approach|option|way|version|variant|choice|idea|plan|path|route|direction|solution|fix|draft|design|layout|style|color|format|name|title|copy|wording|phrasing|proposal|suggestion|alternative|candidate|patch|change|implementation|method|strategy|pattern|model|answer|reply|response|example|mock|mockup|screen|flow|tab|branch|commit|pr))?\b"
+    r"|\b(?:this|that)\s+(?:one|version|approach|option|variant|way|choice|idea|plan|path|solution|fix|draft|design|layout|color|style|format)\b",
+    re.IGNORECASE,
+)
+
+# UI and software-behavior instructions (e.g. "Stop showing the banner when the user is offline").
+_UI_OR_APP_INSTRUCTION_RE: re.Pattern[str] = re.compile(
+    r"^(?:the|a|an|this|that)\s+(?:[\w-]+\s+){0,2}"
+    r"(?:banner|modal|dialog|popup|popover|tooltip|toast|alert|notification|badge|spinner|loader|skeleton|overlay|drawer|sidebar|navbar|header|footer|menu|dropdown|button|card|panel|tab|page|screen|view|form|input|field|checkbox|toggle|switch|slider|icon|avatar|image|thumbnail|widget|toolbar|statusbar|breadcrumbs?|pagination|table|row|column|border|shadow|placeholder|counter|indicator|progress\s+bar|loading\s+state|empty\s+state|error\s+state|offline\s+state)\b"
+    r"|\bwhen\s+(?:the\s+user|a\s+user|users|someone|logged\s+(?:in|out)|signed\s+(?:in|out)|offline|online|loading|empty|idle|hovering|clicking|scrolling|submitting|disconnected|reconnecting)\b"
+    r"|\b(?:on\s+(?:click|hover|focus|blur|submit|load|page\s+load|mount|scroll|resize|mobile|desktop|ios|android|safari|chrome)|in\s+(?:the\s+app|the\s+ui|the\s+dom|the\s+browser|production|staging|dev\s+mode|dark\s+mode|light\s+mode))\b",
+    re.IGNORECASE,
+)
+
+_SHOWING_SPECIFIC_THING_RE: re.Pattern[str] = re.compile(
+    r"^(?:stop|quit|avoid)\s+showing\s+(?:the|a|an)\b",
+    re.IGNORECASE,
+)
+
+_CHAT_STYLE_SCOPE_RE: re.Pattern[str] = re.compile(
+    r"\bin\s+(?:your\s+)?(?:replies|responses|answers|chat)\b",
+    re.IGNORECASE,
+)
+
+# Secret / credential guard: NEVER store secrets, tokens, passwords, or private keys in MEMORY.md.
+_SECRET_KEYWORD_RE: re.Pattern[str] = re.compile(
+    r"(?:"
+    r"\bapi[\s_-]?key\b"
+    r"|\bsecret[\s_-]?key\b"
+    r"|\bclient[\s_-]?secret\b"
+    r"|\baccess[\s_-]?token\b"
+    r"|\bauth[\s_-]?token\b"
+    r"|\brefresh[\s_-]?token\b"
+    r"|\bapi[\s_-]?token\b"
+    r"|\bsession[\s_-]?token\b"
+    r"|\bsecret[\s_-]?token\b"
+    r"|\bpassword\b"
+    r"|\bpasscode\b"
+    r"|\bpassphrase\b"
+    r"|\bprivate[\s_-]?key\b"
+    r"|\bssh[\s_-]?key\b"
+    r"|\bbearer\s+\S"
+    r"|\b(?:ssn|social\s+security(?:\s+number)?)\b"
+    r"|\bcredit\s+card(?:\s+number)?\b"
+    r"|\bpin\s+(?:is|code)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_SECRET_TOKEN_SHAPE_RE: re.Pattern[str] = re.compile(
+    r"(?:"
+    r"\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{8,}"
+    r"|\bpk_(?:live|test)_[A-Za-z0-9]{8,}"
+    r"|\bAIza[0-9A-Za-z_-]{16,}"
+    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|\bgh[pousr]_[A-Za-z0-9]{16,}"
+    r"|\bgithub_pat_[A-Za-z0-9_]{16,}"
+    r"|\bxox[baprs]-[A-Za-z0-9-]{10,}"
+    r"|\bAQ\.Ab[0-9A-Za-z_-]{20,}"
+    r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r"|-----BEGIN\s+[A-Z0-9 ]*PRIVATE\s+KEY-----"
+    r"|\b\d{3}-\d{2}-\d{4}\b"
+    r")"
+)
+
+# Pasted email, forwarded message, and attributed quote guards.
+_EMAIL_HEADER_LINE_RE: re.Pattern[str] = re.compile(
+    r"^\s*(?:From|To|Cc|Bcc|Subject|Date|Sent|Reply-To)\s*:\s*\S",
+    re.IGNORECASE,
+)
+
+_EMAIL_FORWARD_MARKER_RE: re.Pattern[str] = re.compile(
+    r"^\s*(?:-{3,}\s*(?:Original\s+Message|Forwarded\s+message)\s*-{3,}|On\s+.+\bwrote\s*:)\s*$",
+    re.IGNORECASE,
+)
+
+_EMAIL_SALUTATION_RE: re.Pattern[str] = re.compile(
+    r"^\s*(?:Hi|Hey|Hello|Dear|Good\s+(?:morning|afternoon|evening))\s+[A-Za-z][A-Za-z'\- ]{0,30},\s*$",
+    re.IGNORECASE,
+)
+
+_EMAIL_SIGNOFF_RE: re.Pattern[str] = re.compile(
+    r"^\s*(?:Best|Best\s+regards|Warm\s+regards|Kind\s+regards|Regards|Sincerely|Cheers|Thanks|Thank\s+you|Sent\s+from\s+my\s+\w+)[\s,!.]*$",
+    re.IGNORECASE,
+)
+
+_PASTED_EMAIL_INTRO_RE: re.Pattern[str] = re.compile(
+    r"\b(?:summarize|reply\s+to|respond\s+to|draft\s+a\s+reply(?:\s+to)?|review|read|parse|check|answer|translate|rewrite)\s+(?:this|the|an?|my)\s+(?:email|message|note|letter|thread|dm)\b"
+    r"|\bhere(?:'s|\s+is)\s+(?:the|an?|this)\s+(?:email|message|forwarded\s+message)\b",
+    re.IGNORECASE,
+)
+
+_ATTRIBUTED_QUOTED_SPAN_RE: re.Pattern[str] = re.compile(
+    r"(\b(?:says?|said|wrote|written|reads?|prints?|logs?|returned?|shows?|contains?|email|message|text)\s*[:\-]?\s*)(?:\"[^\"\n]{1,400}\"|\u201c[^\u201d\n]{1,400}\u201d)",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_CALL_ME_PREFIX_RE: re.Pattern[str] = re.compile(
+    r"^(?:please\s+|you\s+can\s+|feel\s+free\s+to\s+)call\s+me\b",
     re.IGNORECASE,
 )
 
@@ -337,13 +463,46 @@ def _strip_fenced_code(text: str) -> str:
     return _FENCED_CODE_RE.sub("\n", text)
 
 
+def _contains_secret(text: str) -> bool:
+    """Return True if *text* contains secret keywords or credential token shapes."""
+    if not text:
+        return False
+    return bool(_SECRET_KEYWORD_RE.search(text) or _SECRET_TOKEN_SHAPE_RE.search(text))
+
+
+def _is_pasted_email_message(text: str) -> bool:
+    """Return True if *text* looks like a pasted email or forwarded third-party message."""
+    lines = text.splitlines()
+    if len(lines) < 2:
+        return False
+    has_salutation = False
+    has_signoff = False
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _EMAIL_HEADER_LINE_RE.match(line) or _EMAIL_FORWARD_MARKER_RE.match(line):
+            return True
+        if _EMAIL_SALUTATION_RE.match(line):
+            has_salutation = True
+        if _EMAIL_SIGNOFF_RE.match(line):
+            has_signoff = True
+    if has_salutation and has_signoff:
+        return True
+    first_non_empty = next((ln.strip() for ln in lines if ln.strip()), "")
+    if first_non_empty and _PASTED_EMAIL_INTRO_RE.search(first_non_empty):
+        return True
+    return False
+
+
 def _split_segments(text: str) -> list[str]:
     """Split prose into sentence-level segments while preserving trailing '?'."""
     cleaned = _strip_fenced_code(text)
+    cleaned = _ATTRIBUTED_QUOTED_SPAN_RE.sub(r"\1", cleaned)
     segments: list[str] = []
     for raw_line in cleaned.splitlines():
         line = raw_line.strip()
-        if not line:
+        if not line or line.startswith(">"):
             continue
         pos = 0
         for m in _SENTENCE_PUNCT_RE.finditer(line):
@@ -375,9 +534,11 @@ def _clean_extracted_bullet(text: str) -> str:
 
 
 def _is_rejected_segment(segment: str, *, explicit: bool = False) -> bool:
-    """Return True if *segment* is a question, code/log snippet, quote, or noise."""
+    """Return True if *segment* is a secret, question, code/log snippet, quote, or noise."""
     raw = segment.strip()
     if not raw or len(raw) < 3:
+        return True
+    if _contains_secret(raw):
         return True
     max_len = _MAX_EXPLICIT_LEN if explicit else _MAX_IMPLICIT_LEN
     if len(raw) > max_len:
@@ -385,6 +546,8 @@ def _is_rejected_segment(segment: str, *, explicit: bool = False) -> bool:
     if raw.endswith("?") or raw.rstrip("\"'").endswith("?"):
         return True
     if _QUOTED_ATTRIBUTION_RE.search(raw):
+        return True
+    if raw.endswith(("\"", "\u201d")) and raw.count("\"") % 2 == 1:
         return True
     if _CODE_OR_LOG_RE.search(raw):
         return True
@@ -411,7 +574,7 @@ def _starts_with_forget_phrase(segment: str) -> bool:
     return False
 
 
-def _match_single_segment(segment: str) -> Optional[str]:
+def _match_single_segment(segment: str, *, is_standalone: bool = False) -> Optional[str]:
     """Try matching one sentence or clause into a cleaned plain-English memory."""
     if _starts_with_forget_phrase(segment):
         return None
@@ -419,6 +582,7 @@ def _match_single_segment(segment: str) -> Optional[str]:
         return None
 
     body_no_punct = re.sub(r"[.!]+$", "", segment.strip()).strip()
+    explicit_call_me = bool(_EXPLICIT_CALL_ME_PREFIX_RE.match(body_no_punct))
     normalized = _strip_conversational_prefixes(body_no_punct)
     if not normalized:
         return None
@@ -434,6 +598,8 @@ def _match_single_segment(segment: str) -> Optional[str]:
             continue
         captured = _clean_extracted_bullet(m.group(1))
         if not captured or len(captured) < 3 or _PRONOUN_ONLY_RE.match(captured):
+            return None
+        if _contains_secret(captured):
             return None
         if kind == "always":
             if _ALWAYS_OBSERVATION_RE.match(captured) or _EPHEMERAL_RE.search(captured):
@@ -473,6 +639,8 @@ def _match_single_segment(segment: str) -> Optional[str]:
         captured = _clean_extracted_bullet(m.group(1))
         if not captured or len(captured) < 2 or _PRONOUN_ONLY_RE.match(captured):
             return None
+        if _contains_secret(captured):
+            return None
 
         if kind == "i_hate":
             # Allow "it when <durable complaint>" while blocking "I hate it" / "I hate this bug".
@@ -483,6 +651,10 @@ def _match_single_segment(segment: str) -> Optional[str]:
 
         if kind == "stop_using":
             if _HATE_EPHEMERAL_OBJ_RE.search(captured):
+                return None
+            if _UI_OR_APP_INSTRUCTION_RE.search(captured):
+                return None
+            if _SHOWING_SPECIFIC_THING_RE.match(normalized) and not _CHAT_STYLE_SCOPE_RE.search(normalized):
                 return None
             return _clean_extracted_bullet(normalized)
 
@@ -506,8 +678,10 @@ def _match_single_segment(segment: str) -> Optional[str]:
 
         if kind == "identity_fact":
             if normalized.lower().startswith("call me "):
-                first_word = captured.split()[0].lower()
-                if first_word in _CALL_ME_NON_NAMES:
+                if not (is_standalone or explicit_call_me):
+                    return None
+                words = [w.lower() for w in captured.split()]
+                if any(w in _CALL_ME_NON_NAMES for w in words):
                     return None
             return _clean_extracted_bullet(normalized)
 
@@ -517,12 +691,23 @@ def _match_single_segment(segment: str) -> Optional[str]:
 # -- public API --------------------------------------------------------------
 
 
+def _clean_forget_capture(raw_capture: str, kind: str) -> str:
+    """Clean captured forget target, stripping trailing 'from memory' clauses."""
+    text = raw_capture
+    if kind == "forget_explicit":
+        text = _TRAILING_FROM_MEMORY_RE.sub("", text)
+    return _clean_extracted_bullet(text)
+
+
 def match_forget_trigger(text: str) -> Optional[str]:
     """Return extracted forget text if *text* is a forget-trigger phrase.
 
     Returns None when the message is not a forget trigger.
-    Applies conversational-prefix normalization and scans multi-sentence
-    messages for explicit forget directives.
+    Bare "forget X" and "never mind X" only match short, single-sentence
+    dedicated messages. Multi-sentence mid-message scanning is restricted
+    strictly to explicit memory-targeted phrasing ("stop remembering ...",
+    "don't remember ...", "remove/delete ... from memory", or "forget that I
+    / my preference ...").
     """
     if not text or not text.strip():
         return None
@@ -531,21 +716,31 @@ def match_forget_trigger(text: str) -> Optional[str]:
     if not stripped or stripped.endswith("?"):
         return None
 
-    # 1. Check full normalized message first (preserves legacy exact behavior).
+    segments = _split_segments(text)
+    is_dedicated_short = (
+        "\n" not in stripped
+        and len(segments) == 1
+        and len(stripped) <= _MAX_DEDICATED_FORGET_LEN
+        and len(stripped.split()) <= _MAX_DEDICATED_FORGET_WORDS
+    )
+
+    # 1. Check full normalized message first.
     normalized = _strip_conversational_prefixes(stripped)
     for excl in _FORGET_EXCLUSION_PATTERNS:
         if excl.match(normalized):
             return None
 
-    for pattern, _kind in _FORGET_PATTERNS:
+    for pattern, kind in _FORGET_PATTERNS:
+        if kind in _DEDICATED_ONLY_FORGET_KINDS and not is_dedicated_short:
+            continue
         m = pattern.match(normalized)
         if m:
-            extracted = _clean_extracted_bullet(m.group(1))
+            extracted = _clean_forget_capture(m.group(1), kind)
             if extracted:
                 return extracted
 
-    # 2. Scan individual sentences for explicit mid-message forget commands.
-    for segment in _split_segments(text):
+    # 2. Scan individual sentences ONLY for explicit memory-targeted forget phrases.
+    for segment in segments:
         if segment.endswith("?"):
             continue
         seg_clean = re.sub(r"[.!]+$", "", segment.strip()).strip()
@@ -557,7 +752,7 @@ def match_forget_trigger(text: str) -> Optional[str]:
                 continue
             m = pattern.match(seg_norm)
             if m:
-                extracted = _clean_extracted_bullet(m.group(1))
+                extracted = _clean_forget_capture(m.group(1), kind)
                 if extracted:
                     return extracted
 
@@ -568,21 +763,28 @@ def extract_memories(text: str) -> list[tuple[str, str]]:
     """Extract up to 3 durable (section, bullet_text) pairs from *text*.
 
     Scans every sentence (and coordinated clauses after ", and / , also / , btw")
-    while ignoring fenced code blocks, questions, stack traces, file paths, and
-    ephemeral debugging instructions.
+    while ignoring fenced code blocks, pasted emails, blockquotes, questions,
+    stack traces, file paths, secrets/credentials, and ephemeral instructions.
     """
     if not text or not text.strip():
         return []
 
+    stripped = _strip_fenced_code(text).strip()
+    if not stripped or _is_pasted_email_message(stripped):
+        return []
+
+    segments = _split_segments(text)
+    is_standalone_message = "\n" not in stripped and len(segments) == 1
+
     results: list[tuple[str, str]] = []
-    for segment in _split_segments(text):
-        candidate = _match_single_segment(segment)
+    for segment in segments:
+        candidate = _match_single_segment(segment, is_standalone=is_standalone_message)
         if candidate is None:
             # Check trailing clauses like "Fix the button padding, and make sure you always..."
             clauses = _CLAUSE_SPLIT_RE.split(segment)
             if len(clauses) > 1:
                 for clause in clauses[1:]:
-                    candidate = _match_single_segment(clause)
+                    candidate = _match_single_segment(clause, is_standalone=False)
                     if candidate is not None:
                         break
 

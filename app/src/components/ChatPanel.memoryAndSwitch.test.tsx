@@ -83,6 +83,12 @@ const CHAT_OPTIONS_WITH_GOOGLE_PLAN = {
         accounts: ['google_plan'],
       },
       {
+        id: 'claude-sonnet-4-6-low',
+        label: 'Sonnet 4.6 (Low)',
+        tier: 'sonnet',
+        accounts: ['google_plan'],
+      },
+      {
         id: 'claude-opus-4-6-thinking-high',
         label: 'Opus 4.6 (High)',
         tier: 'opus',
@@ -234,6 +240,49 @@ describe('ChatPanel Claude limit Google plan switch and subtle memory note', () 
     fireEvent.click(screen.getByTestId('new-tab-button'))
     expect(screen.getByTestId('chat-model-picker-trigger')).toHaveTextContent('Auto')
     expect(screen.getByTestId('chat-model-picker-trigger')).not.toHaveTextContent('Google plan')
+  })
+
+  it('keeps model and effort changes inside a Google-plan overridden tab scoped to that tab without leaking globally', async () => {
+    setupApiMock([
+      { id: 'u1', role: 'user', content: 'Draft the weekly status update' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        model: 'claude',
+        model_id: 'claude-sonnet-5-6',
+        content: '',
+        isError: true,
+        usageLimitNotice: "You've hit your 5-hour limit · resets 4:10pm",
+      },
+    ])
+
+    render(<ChatPanel />)
+
+    // Switch only this chat to Google plan on the limit prompt.
+    const switchBtn = await screen.findByTestId('claude-limit-switch-to-google')
+    fireEvent.click(switchBtn)
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-model-picker-trigger')).toHaveTextContent('Google plan')
+    })
+
+    // Open the model picker in this Google-plan tab and change effort to Low.
+    fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+    const lowEffortChip = await screen.findByTestId('chat-model-option-claude-sonnet-4-6-low')
+    fireEvent.click(lowEffortChip)
+
+    // Active tab updates to Low effort on Google plan, while global settings and localStorage stay clean.
+    expect(screen.getByTestId('chat-model-picker-trigger')).toHaveTextContent('Low')
+    expect(screen.getByTestId('chat-model-picker-trigger')).toHaveTextContent('Google plan')
+    expect(localStorage.getItem(getModelStorageKey('claude'))).toBeNull()
+    expect(localStorage.getItem(CLAUDE_PATHWAY_STORAGE_KEY)).toBeNull()
+    expect(api.patch).not.toHaveBeenCalled()
+
+    // Opening a brand-new tab keeps global Sonnet 5.6 + Auto (zero leak of claude-sonnet-4-6-low).
+    fireEvent.click(screen.getByTestId('new-tab-button'))
+    const trigger = screen.getByTestId('chat-model-picker-trigger')
+    expect(trigger).toHaveTextContent('Sonnet 5.6')
+    expect(trigger).toHaveTextContent('Auto')
+    expect(trigger).not.toHaveTextContent('Google plan')
   })
 
   it('dismisses the Claude limit switch prompt without switching or resending when Wait for Claude is clicked', async () => {

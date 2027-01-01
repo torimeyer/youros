@@ -7,7 +7,7 @@ starts ``agy`` and talks to it. It never reads its credentials.
 
 Interactive chat runs in the active workspace folder with permissions matching
 yourOS's isolation level (full workspace tool access in ``open`` mode,
-``accept-edits`` in ``supervised`` / ``governed`` mode, and sandboxed
+strict asking settings in ``supervised`` / ``governed`` mode, and sandboxed
 ``plan`` read-only mode when ``plan_mode`` / ``read_only`` / ``sealed`` is
 requested). Plain-text / broadcast / remote-view turns (``use_tools=False``)
 run locked down in an empty folder with every tool denied.
@@ -71,6 +71,16 @@ DENY_NON_IMAGE_TOOLS = {
     }
 }
 DENY_MUTATING_TOOLS = DENY_NON_IMAGE_TOOLS
+
+# Used when "Ask before running commands or editing files" (supervised or
+# governed isolation) is active. Omitting --mode leaves Antigravity in its
+# default "auto" mode and --mode accept-edits auto-approves workspace edits;
+# clearing agentMode and setting toolPermission to "strict" requires approval
+# before both edits and commands.
+SUPERVISED_SETTINGS = {
+    "agentMode": "",
+    "toolPermission": "strict",
+}
 
 _NESTED_ANTIGRAVITY_ENV_PREFIXES = ("ANTIGRAVITY_", "AGY_")
 _PRESERVED_ANTIGRAVITY_ENV_KEYS = frozenset({"ANTIGRAVITY_CLI_PATH"})
@@ -447,12 +457,24 @@ def _unpack_setup(setup: str) -> tuple[str, str, str, bool]:
     return model, "locked_down", "", vision
 
 
+def _is_claude_model(model: Optional[str]) -> bool:
+    if not isinstance(model, str):
+        return False
+    from services.gemini_models import is_antigravity_claude_model
+
+    cleaned = model.strip().lower()
+    return is_antigravity_claude_model(cleaned) or cleaned.startswith("claude-")
+
+
 async def _start(setup: str) -> Worker:
-    program = find_program()
-    if not program:
-        raise AntigravityError("Antigravity is not installed. Install it to use Gemini with your Google plan.")
     raw_model, mode, workspace_cwd, vision = _unpack_setup(setup)
     resolved_model = _resolve_model(raw_model)
+    is_claude = _is_claude_model(resolved_model)
+    program = find_program()
+    if not program:
+        if is_claude:
+            raise AntigravityError("Antigravity is not installed. Install it to use Claude with your Google plan.")
+        raise AntigravityError("Antigravity is not installed. Install it to use Gemini with your Google plan.")
     args = [
         program,
         "--input-format",
@@ -473,7 +495,7 @@ async def _start(setup: str) -> Worker:
         if mode == "readonly_plan":
             args.extend(["--mode", "plan", "--sandbox", "--settings", json.dumps(DENY_MUTATING_TOOLS)])
         elif mode == "supervised":
-            args.extend(["--mode", "accept-edits"])
+            args.extend(["--settings", json.dumps(SUPERVISED_SETTINGS)])
         else:
             args.extend(["--mode", "auto", "--dangerously-skip-permissions"])
         if vision:
@@ -484,12 +506,19 @@ async def _start(setup: str) -> Worker:
         raise AntigravityError("Antigravity could not start. Try running it once in a terminal.") from exc
 
 
-def _explain(raw: str) -> str:
+def _explain(raw: str, model: Optional[str] = None) -> str:
+    is_claude = _is_claude_model(model)
     low = raw.lower()
     if "sign in" in low or "authentication" in low or "unauthenticated" in low:
+        if is_claude:
+            return "Claude on your Google plan needs you to sign in to Antigravity again. Open a terminal, run agy, and sign in."
         return "Gemini needs you to sign in to Antigravity again. Open a terminal, run agy, and sign in."
     if "quota" in low or "usage limit" in low or "resource_exhausted" in low or "rate limit" in low:
+        if is_claude:
+            return "Your Google plan has reached its Claude usage limit for now. Try again later, or switch to your Claude plan."
         return "Your Google plan has reached its Gemini limit for now. Try again later, or switch to Claude."
+    if is_claude:
+        return "Claude could not answer through Antigravity." + (f" It said: {raw[:200]}" if raw else "")
     return "Gemini could not answer through Antigravity." + (f" It said: {raw[:200]}" if raw else "")
 
 
@@ -502,12 +531,15 @@ async def _ask(
     """Send one message and stream the reply. Raises AntigravityError on failure."""
     turn_dir: Optional[Path] = None
     prompt_text = question.text
+    worker_model, worker_mode, _, _ = _unpack_setup(worker.setup)
+    resolved_model = _resolve_model(worker_model)
+    is_claude = _is_claude_model(resolved_model)
+    provider_label = "Claude" if is_claude else "Gemini"
     if isinstance(turn_ctx, dict):
         decoded_pictures = turn_ctx.get("decoded_pictures")
         locked_down = bool(turn_ctx.get("locked_down", False))
     else:
         decoded_pictures = turn_ctx
-        _, worker_mode, _, _ = _unpack_setup(worker.setup)
         locked_down = worker_mode == "locked_down"
     if decoded_pictures is None and question.pictures:
         decoded_pictures = _decode_pictures(question.pictures)
@@ -526,7 +558,7 @@ async def _ask(
             worker.proc.stdin.write(line.encode())
             await worker.proc.stdin.drain()
         except (OSError, ConnectionError) as exc:
-            raise AntigravityError(_explain(worker.last_errors())) from exc
+            raise AntigravityError(_explain(worker.last_errors(), model=resolved_model)) from exc
 
         reply = ""
         wait = FIRST_REPLY_TIMEOUT_S
@@ -535,9 +567,11 @@ async def _ask(
                 async with asyncio.timeout(wait):
                     raw = await worker.proc.stdout.readline()
             except TimeoutError as exc:
-                raise AntigravityError("Gemini went quiet, so yourOS stopped waiting. Please try again.") from exc
+                raise AntigravityError(
+                    f"{provider_label} went quiet, so yourOS stopped waiting. Please try again."
+                ) from exc
             if not raw:
-                raise AntigravityError(_explain(worker.last_errors()))
+                raise AntigravityError(_explain(worker.last_errors(), model=resolved_model))
             try:
                 event = json.loads(raw)
             except ValueError:
@@ -553,13 +587,13 @@ async def _ask(
             if event.get("event") == "result":
                 result = event.get("result") or {}
                 if result.get("status") != "SUCCESS":
-                    raise AntigravityError(_explain(str(result.get("error") or "")))
+                    raise AntigravityError(_explain(str(result.get("error") or ""), model=resolved_model))
                 if not reply and result.get("response"):
                     reply = result["response"]
                     await websocket.send_json({"type": "token", "data": reply})
                 if not reply.strip():
                     # Seen when it wanted a tool it may not use: SUCCESS, no text.
-                    raise AntigravityError("Gemini finished without an answer. Try asking it another way.")
+                    raise AntigravityError(f"{provider_label} finished without an answer. Try asking it another way.")
                 return reply, result.get("usage") or {}
     finally:
         if turn_dir is not None:

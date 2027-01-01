@@ -474,6 +474,12 @@ _QUERY_STOPWORDS: frozenset[str] = frozenset({
     "anymore", "old", "dont", "not",
 })
 
+_SHORT_STOPWORDS: frozenset[str] = frozenset({
+    "a", "an", "am", "as", "at", "be", "by", "do", "he", "if",
+    "in", "is", "it", "me", "my", "no", "of", "on", "or", "so",
+    "to", "up", "us", "we", "i",
+})
+
 
 def _strip_bullet_body(bullet: str) -> str:
     """Strip provenance comments and leading '- ' from a bullet string."""
@@ -539,50 +545,111 @@ def _is_duplicate_bullet(candidate: str, existing: str) -> bool:
     return False
 
 
+def _meaningful_tokens(norm_text: str) -> list[str]:
+    """Return stemmed non-stopword tokens for removal precision checks."""
+    return [
+        _stem_token(w)
+        for w in norm_text.split()
+        if len(w) >= 2 and w not in _QUERY_STOPWORDS and w not in _SHORT_STOPWORDS
+    ]
+
+
+def _contains_whole_phrase(phrase: str, haystack: str) -> bool:
+    """Return True if *phrase* appears as whole words inside *haystack*."""
+    return re.search(rf"\b{re.escape(phrase)}\b", haystack) is not None
+
+
+def _is_specific_value_match(keyword: str, raw_bullet_body: str) -> bool:
+    """Return True when *keyword* matches a proper noun or fact value in *raw_bullet_body*."""
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'\-]*", raw_bullet_body)
+    for idx, word in enumerate(words):
+        if idx > 0 and word[0].isupper():
+            for part in re.findall(r"[a-z0-9]+", word.lower()):
+                if _stem_token(part) == keyword:
+                    return True
+    m = re.search(
+        r"\b(?:is|are)\s+([A-Za-z0-9][A-Za-z0-9'\-]*)\s*[.!?]?$",
+        raw_bullet_body,
+        re.IGNORECASE,
+    )
+    if m:
+        val = _stem_token(re.sub(r"[^a-z0-9]+", "", m.group(1).lower()))
+        if val == keyword:
+            return True
+    return False
+
+
 def _match_bullets_for_removal(query: str, bullets: list[str]) -> list[str]:
-    """Select matching bullets for remove_bullet with stopword-aware precision."""
+    """Select matching bullets for remove_bullet with stopword-aware precision.
+
+    Requires strong token overlap so a single generic shared word (such as
+    "sidebar" against "Always keep the sidebar open on my Mac") never deletes
+    an unrelated saved memory, while preserving short explicit lookups like
+    "Arc" against "My default browser is Arc" or "plain" against short bullets.
+    """
     q_norm = _normalize_exact_key(query)
     if not q_norm:
         return []
 
-    bodies = [(b, _normalize_exact_key(_strip_bullet_body(b))) for b in bullets]
+    entries = [
+        (b, _strip_bullet_body(b), _normalize_exact_key(_strip_bullet_body(b)))
+        for b in bullets
+    ]
 
     # 1. Exact normalized match.
-    exact = [b for b, norm in bodies if norm == q_norm]
+    exact = [b for b, _raw, norm in entries if norm == q_norm]
     if exact:
         return exact
 
-    # 2. Substring match on normalized text (excluding timestamp comments).
-    substring = [b for b, norm in bodies if q_norm in norm]
-    if substring:
-        return substring
-
-    # 3. Semantic duplicate match (e.g. "I hate em-dashes" matches "Never use em-dashes").
-    semantic = [b for b, _ in bodies if _is_duplicate_bullet(query, _strip_bullet_body(b))]
+    # 2. Semantic duplicate match (e.g. "I hate em-dashes" matches "Never use em-dashes").
+    semantic = [b for b, raw, _norm in entries if _is_duplicate_bullet(query, raw)]
     if semantic:
         return semantic
 
-    # 4. Meaningful keyword overlap (ignoring common stopwords like "that", "use", "prefer").
-    raw_words = q_norm.split()
-    keywords = [_stem_token(w) for w in raw_words if len(w) >= 3 and w not in _QUERY_STOPWORDS]
-    if not keywords:
-        keywords = [w for w in raw_words if len(w) >= 3]
-    if not keywords:
+    q_tokens = _meaningful_tokens(q_norm)
+    q_set = set(q_tokens)
+    if not q_set:
         return []
 
-    def _bullet_stems(norm_body: str) -> set[str]:
-        return {_stem_token(w) for w in norm_body.split()}
+    # 3. Multi-keyword whole-phrase match on normalized text.
+    if len(q_set) >= 2:
+        phrase_matches = [
+            b for b, _raw, norm in entries
+            if _contains_whole_phrase(q_norm, norm)
+        ]
+        if phrase_matches:
+            return phrase_matches
 
+    # 4. Meaningful keyword overlap using exact stemmed token sets (never raw substrings).
+    scored: list[tuple[str, str, set[str], set[str]]] = []
+    for b, raw, norm in entries:
+        b_set = set(_meaningful_tokens(norm))
+        shared = q_set & b_set
+        if shared:
+            scored.append((b, raw, b_set, shared))
+
+    if not scored:
+        return []
+
+    if len(q_set) == 1:
+        kw = next(iter(q_set))
+        return [
+            b for b, raw, b_set, _shared in scored
+            if len(b_set) <= 2 or _is_specific_value_match(kw, raw)
+        ]
+
+    # Multi-keyword query: prefer bullets containing every meaningful query keyword.
     all_kw_matches = [
-        b for b, norm in bodies
-        if all(kw in norm or kw in _bullet_stems(norm) for kw in keywords)
+        b for b, _raw, _b_set, shared in scored
+        if len(shared) == len(q_set)
     ]
     if all_kw_matches:
         return all_kw_matches
 
+    # Partial overlap requires at least 2 meaningful shared tokens and >= 50% of query tokens.
     return [
-        b for b, norm in bodies
-        if any(kw in norm or kw in _bullet_stems(norm) for kw in keywords)
+        b for b, _raw, _b_set, shared in scored
+        if len(shared) >= 2 and (len(shared) / len(q_set)) >= 0.5
     ]
 
 

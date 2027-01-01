@@ -201,9 +201,37 @@ interface ComposerDraftEntry {
 const COMPOSER_DRAFT_EPOCH_KEY = 'myos-chat-draft-epoch'
 const COMPOSER_DRAFT_SS_PREFIX = 'myos-chat-drafts:'
 const MAX_STORED_DRAFT_TABS = 40
+const COMPOSER_DRAFT_MIRROR_DEBOUNCE_MS = 400
 let composerDraftEpoch: string | null = null
 const composerDraftsByOrigin = new Map<string, Record<string, ComposerDraftEntry>>()
 const demoComposerDrafts: Record<string, ComposerDraftEntry> = {}
+let pendingDraftMirrorTimer: ReturnType<typeof setTimeout> | null = null
+let pendingDraftMirrorArgs: { origin: string; bucket: Record<string, ComposerDraftEntry> } | null = null
+
+function cancelPendingDraftMirror(): void {
+  if (pendingDraftMirrorTimer !== null) {
+    clearTimeout(pendingDraftMirrorTimer)
+    pendingDraftMirrorTimer = null
+  }
+  pendingDraftMirrorArgs = null
+}
+
+function areDraftImagesEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function areDraftAttachmentsEqual(
+  a: AttachmentFile | null,
+  b: AttachmentFile | null,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.id === b.id && a.name === b.name && a.source === b.source
+}
 
 function isValidAttachmentFile(value: unknown): value is AttachmentFile {
   if (!value || typeof value !== 'object') return false
@@ -225,11 +253,13 @@ function getComposerDraftBucket(): { origin: string | null; bucket: Record<strin
   }
   const storedEpoch = safeChatLsGet(COMPOSER_DRAFT_EPOCH_KEY)
   if (!storedEpoch) {
+    cancelPendingDraftMirror()
     composerDraftsByOrigin.clear()
     composerDraftEpoch = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     safeChatLsSet(COMPOSER_DRAFT_EPOCH_KEY, composerDraftEpoch)
     safeChatSsRemove(`${COMPOSER_DRAFT_SS_PREFIX}${origin}`)
   } else if (composerDraftEpoch !== storedEpoch) {
+    cancelPendingDraftMirror()
     composerDraftEpoch = storedEpoch
     composerDraftsByOrigin.clear()
     const raw = safeChatSsGet(`${COMPOSER_DRAFT_SS_PREFIX}${origin}`)
@@ -278,6 +308,28 @@ function mirrorComposerDraftsToSessionStorage(
   safeChatSsSet(`${COMPOSER_DRAFT_SS_PREFIX}${origin}`, JSON.stringify(bucket))
 }
 
+function flushComposerDraftsToSessionStorage(): void {
+  const pending = pendingDraftMirrorArgs
+  cancelPendingDraftMirror()
+  if (pending) {
+    mirrorComposerDraftsToSessionStorage(pending.origin, pending.bucket)
+  }
+}
+
+function scheduleComposerDraftsMirror(
+  origin: string | null,
+  bucket: Record<string, ComposerDraftEntry>,
+): void {
+  if (!origin || isDemoMode()) return
+  pendingDraftMirrorArgs = { origin, bucket }
+  if (pendingDraftMirrorTimer !== null) {
+    clearTimeout(pendingDraftMirrorTimer)
+  }
+  pendingDraftMirrorTimer = setTimeout(() => {
+    flushComposerDraftsToSessionStorage()
+  }, COMPOSER_DRAFT_MIRROR_DEBOUNCE_MS)
+}
+
 function readAllComposerDrafts(): Record<string, ComposerDraftEntry> {
   const { bucket } = getComposerDraftBucket()
   const copy: Record<string, ComposerDraftEntry> = {}
@@ -295,19 +347,30 @@ function readComposerDraft(tabId: string): ComposerDraftEntry | null {
   return { text: entry.text, images: [...entry.images], attachment: entry.attachment }
 }
 
-function writeComposerDraft(tabId: string, entry: ComposerDraftEntry): void {
+function writeComposerDraft(
+  tabId: string,
+  entry: ComposerDraftEntry,
+  options?: { immediate?: boolean },
+): void {
   if (!tabId) return
   const { origin, bucket } = getComposerDraftBucket()
   if (!entry.text && entry.images.length === 0 && !entry.attachment) {
     if (tabId in bucket) {
       delete bucket[tabId]
+      cancelPendingDraftMirror()
       mirrorComposerDraftsToSessionStorage(origin, bucket)
     }
     return
   }
+  const prev = bucket[tabId]
+  const nextImages = entry.images.slice(0, MAX_PENDING_IMAGES)
+  const mediaChanged =
+    !prev ||
+    !areDraftImagesEqual(prev.images, nextImages) ||
+    !areDraftAttachmentsEqual(prev.attachment, entry.attachment)
   bucket[tabId] = {
     text: entry.text,
-    images: entry.images.slice(0, MAX_PENDING_IMAGES),
+    images: nextImages,
     attachment: entry.attachment,
   }
   const keys = Object.keys(bucket)
@@ -316,7 +379,12 @@ function writeComposerDraft(tabId: string, entry: ComposerDraftEntry): void {
       if (staleKey !== tabId) delete bucket[staleKey]
     }
   }
-  mirrorComposerDraftsToSessionStorage(origin, bucket)
+  if (options?.immediate || mediaChanged) {
+    cancelPendingDraftMirror()
+    mirrorComposerDraftsToSessionStorage(origin, bucket)
+  } else {
+    scheduleComposerDraftsMirror(origin, bucket)
+  }
 }
 
 function deleteComposerDraft(tabId: string): void {
@@ -324,6 +392,7 @@ function deleteComposerDraft(tabId: string): void {
   const { origin, bucket } = getComposerDraftBucket()
   if (tabId in bucket) {
     delete bucket[tabId]
+    cancelPendingDraftMirror()
     mirrorComposerDraftsToSessionStorage(origin, bucket)
   }
 }
@@ -334,10 +403,12 @@ function moveComposerDraftKey(oldId: string, newId: string): void {
   if (!(oldId in bucket)) return
   bucket[newId] = bucket[oldId]
   delete bucket[oldId]
+  cancelPendingDraftMirror()
   mirrorComposerDraftsToSessionStorage(origin, bucket)
 }
 
 function clearAllComposerDrafts(): void {
+  cancelPendingDraftMirror()
   if (isDemoMode()) {
     for (const key of Object.keys(demoComposerDrafts)) delete demoComposerDrafts[key]
     return
@@ -2260,6 +2331,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const handleSelectModel = (modelId: string, tier?: string) => {
     const provider = defaultChatModel
+    if (provider === 'claude' && activeTabId in tabClaudePathwayOverrideRef.current) {
+      setTabClaudeModelOverride((prev) => ({ ...prev, [activeTabId]: modelId }))
+      return
+    }
     selectedModelsUserEditedRef.current.add(provider)
     setSelectedModels((prev) => ({ ...prev, [provider]: modelId }))
     if (provider === 'claude') {
@@ -2286,6 +2361,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const [tabClaudePathwayOverride, setTabClaudePathwayOverride] = useState<
     Record<string, ClaudePathway>
   >({})
+  const tabClaudePathwayOverrideRef = useRef<Record<string, ClaudePathway>>({})
+  tabClaudePathwayOverrideRef.current = tabClaudePathwayOverride
   const [tabClaudeModelOverride, setTabClaudeModelOverride] = useState<
     Record<string, string>
   >({})
@@ -2302,7 +2379,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const handleSetClaudePathway = (p: ClaudePathway) => {
     claudePathwayUserEditedRef.current = true
     setClaudePathway(p)
+    if (activeTabId in tabClaudePathwayOverrideRef.current) {
+      const nextRef = { ...tabClaudePathwayOverrideRef.current }
+      delete nextRef[activeTabId]
+      tabClaudePathwayOverrideRef.current = nextRef
+    }
     setTabClaudePathwayOverride((prev) => {
+      if (!(activeTabId in prev)) return prev
+      const next = { ...prev }
+      delete next[activeTabId]
+      return next
+    })
+    setTabClaudeModelOverride((prev) => {
       if (!(activeTabId in prev)) return prev
       const next = { ...prev }
       delete next[activeTabId]
@@ -2558,16 +2646,30 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   )
 
   // Flush the active tab's unsent draft when ChatPanel unmounts (for example,
-  // navigating away to Plans or Tasks) so nothing typed or attached is lost.
+  // navigating away to Plans or Tasks) or when the browser tab unloads so
+  // nothing typed or attached is lost while typing remains debounced.
   useEffect(() => {
+    const flushOnHide = () => {
+      flushComposerDraftsToSessionStorage()
+    }
+    window.addEventListener('pagehide', flushOnHide)
+    window.addEventListener('beforeunload', flushOnHide)
     return () => {
+      window.removeEventListener('pagehide', flushOnHide)
+      window.removeEventListener('beforeunload', flushOnHide)
       const tabId = activeTabIdRef.current
-      if (!tabId) return
-      writeComposerDraft(tabId, {
-        text: inputValueRef.current,
-        images: pendingImagesRef.current,
-        attachment: pendingAttachmentRef.current,
-      })
+      if (tabId) {
+        writeComposerDraft(
+          tabId,
+          {
+            text: inputValueRef.current,
+            images: pendingImagesRef.current,
+            attachment: pendingAttachmentRef.current,
+          },
+          { immediate: true },
+        )
+      }
+      flushComposerDraftsToSessionStorage()
     }
   }, [])
 
@@ -5425,6 +5527,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setQueuedByTab({})
     setAwaitingServerByTab({})
     setDraftByTab({})
+    tabClaudePathwayOverrideRef.current = {}
     setTabClaudePathwayOverride({})
     setTabClaudeModelOverride({})
     setMemoryNoteByTab({})
@@ -6497,6 +6600,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   ) => {
     const currentTabId = activeTabId
     const resolvedTier = claudeTierFromModelId(modelId, tier)
+    tabClaudePathwayOverrideRef.current = {
+      ...tabClaudePathwayOverrideRef.current,
+      [currentTabId]: 'google_plan',
+    }
     setTabClaudePathwayOverride((prev) => ({ ...prev, [currentTabId]: 'google_plan' }))
     setTabClaudeModelOverride((prev) => ({ ...prev, [currentTabId]: modelId }))
     delete queuePausedByTabRef.current[currentTabId]
@@ -9516,6 +9623,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   geminiPathway={geminiPathway}
                   onSelectGeminiPathway={handleSetGeminiPathway}
                   align="right"
+                  persistChoice={!(defaultChatModel === 'claude' && activeTabId in tabClaudePathwayOverride)}
                 />
               </div>
               </>}

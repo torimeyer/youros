@@ -988,5 +988,129 @@ describe('ChatModelPicker', () => {
       expect(screen.getByTestId('chat-model-option-gemini-4-neon-high').className).toContain('min-h-[44px]')
       expect(screen.getByTestId('connect-another-account-link').className).toContain('min-h-[44px]')
     })
+
+    it('never persists model changes to localStorage or /settings when persistChoice is false', async () => {
+      mockFetchOk({
+        ...MOCK_CHAT_OPTIONS,
+        claude: {
+          default: 'claude-sonnet-5-6',
+          models: [
+            { id: 'claude-opus-5-5-low', label: 'Opus 5.5 (Low)', tier: 'opus', accounts: ['google_plan'] },
+            { id: 'claude-opus-5-5-high', label: 'Opus 5.5 (High)', tier: 'opus', accounts: ['google_plan'] },
+          ],
+          pathways: [
+            { id: 'auto', label: 'Auto', connected: true },
+            { id: 'claude_plan', label: 'Claude plan', connected: true },
+            { id: 'google_plan', label: 'Google plan', connected: true },
+            { id: 'api_key', label: 'API key', connected: false },
+          ],
+        },
+      })
+      const onSelectModel = vi.fn()
+
+      render(
+        <ChatModelPicker
+          provider="claude"
+          selectedModelId="claude-opus-5-5-high"
+          onSelectModel={onSelectModel}
+          claudePathway="google_plan"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+          persistChoice={false}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      const lowBtn = await screen.findByTestId('chat-model-option-claude-opus-5-5-low')
+      fireEvent.click(lowBtn)
+
+      expect(onSelectModel).toHaveBeenCalledWith('claude-opus-5-5-low', 'opus')
+      expect(localStorage.getItem('youros_claude_model')).toBeNull()
+      expect(api.patch).not.toHaveBeenCalled()
+    })
+
+    it('keeps Claude Auto aligned with server order (never shows Google plan models under Auto and explains accurately when Claude plan is disconnected)', async () => {
+      // Case 1: Claude plan disconnected, Google plan connected, API key connected -> Auto uses API key, NOT Google plan.
+      mockFetchOk({
+        ...MOCK_CHAT_OPTIONS,
+        claude: {
+          default: 'claude-sonnet-5-6',
+          models: [
+            { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', tier: 'sonnet', accounts: ['claude_plan', 'api_key'] },
+            { id: 'claude-opus-5-6', label: 'Opus 5.6', tier: 'opus', accounts: ['claude_plan', 'api_key'] },
+            { id: 'claude-opus-5-5-high', label: 'Opus 5.5 (High)', tier: 'opus', accounts: ['google_plan'] },
+            { id: 'claude-sonnet-5-5-high', label: 'Sonnet 5.5 (High)', tier: 'sonnet', accounts: ['google_plan'] },
+          ],
+          pathways: [
+            { id: 'auto', label: 'Auto', connected: true },
+            { id: 'claude_plan', label: 'Claude plan', connected: false },
+            { id: 'google_plan', label: 'Google plan', connected: true },
+            { id: 'api_key', label: 'API key', connected: true },
+          ],
+        },
+      })
+
+      const { unmount } = render(
+        <ChatModelPicker
+          provider="claude"
+          selectedModelId=""
+          onSelectModel={vi.fn()}
+          claudePathway="auto"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      await screen.findByTestId('chat-model-option-claude-sonnet-5-6')
+      expect(screen.queryByTestId('chat-model-option-claude-opus-5-5-high')).toBeNull()
+      expect(screen.queryByTestId('chat-model-group-claude-opus-5-5')).toBeNull()
+      const explanation1 = screen.getByTestId('chat-account-explanation').textContent ?? ''
+      expect(explanation1).toContain('Anthropic API key')
+      expect(explanation1).not.toContain('Uses your Claude plan')
+      expect(explanation1).not.toContain('\u2014')
+      unmount()
+
+      // Case 2: Only Google plan is connected (Claude plan + API key disconnected) -> Auto STILL never shows Google plan models.
+      resetChatOptionsCacheForTests()
+      mockFetchOk({
+        ...MOCK_CHAT_OPTIONS,
+        claude: {
+          default: 'claude-sonnet-5-6',
+          models: [
+            { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', tier: 'sonnet', accounts: ['claude_plan', 'api_key'] },
+            { id: 'claude-opus-5-5-high', label: 'Opus 5.5 (High)', tier: 'opus', accounts: ['google_plan'] },
+          ],
+          pathways: [
+            { id: 'auto', label: 'Auto', connected: true },
+            { id: 'claude_plan', label: 'Claude plan', connected: false },
+            { id: 'google_plan', label: 'Google plan', connected: true },
+            { id: 'api_key', label: 'API key', connected: false },
+          ],
+        },
+      })
+
+      render(
+        <ChatModelPicker
+          provider="claude"
+          selectedModelId=""
+          onSelectModel={vi.fn()}
+          claudePathway="auto"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      await screen.findByTestId('chat-model-option-claude-sonnet-5-6')
+      expect(screen.queryByTestId('chat-model-option-claude-opus-5-5-high')).toBeNull()
+      const explanation2 = screen.getByTestId('chat-account-explanation').textContent ?? ''
+      expect(explanation2).not.toContain('Uses your Claude plan')
+      expect(explanation2).toContain('Google plan')
+      expect(explanation2).not.toContain('\u2014')
+    })
   })
 })

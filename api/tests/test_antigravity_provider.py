@@ -180,7 +180,7 @@ async def test_interactive_chat_runs_in_active_workspace_with_full_tool_permissi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("isolation", ["supervised", "governed"])
-async def test_interactive_chat_uses_accept_edits_for_supervised_or_governed(
+async def test_interactive_chat_asks_before_edits_and_commands_for_supervised_or_governed(
     agy, tmp_path, monkeypatch, isolation
 ):
     workspace = tmp_path / "active-workspace"
@@ -192,11 +192,13 @@ async def test_interactive_chat_uses_accept_edits_for_supervised_or_governed(
     start = agy.starts()[0]
     args = start["start"]
     assert Path(start["cwd"]).resolve() == workspace.resolve()
-    assert "--mode" in args
-    assert args[args.index("--mode") + 1] == "accept-edits"
+    assert "--mode" not in args
+    assert "accept-edits" not in args
     assert "--dangerously-skip-permissions" not in args
     assert "--sandbox" not in args
-    assert "--settings" not in args
+    assert "--settings" in args
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings == {"agentMode": "", "toolPermission": "strict"}
 
 
 @pytest.mark.asyncio
@@ -316,6 +318,28 @@ async def test_failures_say_what_happened_and_clean_up(agy, mode, words):
     assert not ag.programs.workers and gone(agy.starts()[0]["pid"])
     agy.mode("ok")
     assert (await say([user("hi")]))[0] == "Hello"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_id", ["claude-opus-5-5-high", "claude-sonnet-5-5-medium"])
+async def test_claude_on_google_plan_errors_name_claude_not_gemini(agy, model_id):
+    agy.mode("limit")
+    with pytest.raises(ag.AntigravityError) as exc_info:
+        await say([user("hi")], model=model_id)
+    msg = str(exc_info.value)
+    assert "reached its Claude usage limit" in msg
+    assert "switch to your Claude plan" in msg
+    assert "Gemini limit" not in msg
+    assert "switch to Claude" not in msg
+    assert "\u2014" not in msg
+
+    sign_in_msg = ag._explain("please sign in first", model=model_id)
+    assert "Claude" in sign_in_msg
+    assert "Gemini" not in sign_in_msg
+
+    generic_msg = ag._explain("something broke", model=model_id)
+    assert "Claude could not answer through Antigravity" in generic_msg
+    assert "Gemini" not in generic_msg
 
 
 @pytest.mark.asyncio

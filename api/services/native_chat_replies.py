@@ -126,10 +126,15 @@ def _command(chat: dict, message: str) -> tuple[list[str], dict[str, str], str]:
         args = [program, "exec", *codex_provider._codex_exec_policy_flags(),
                 "resume", "--json", "--all", chat["id"], "-"]
     else:
+        from services.antigravity_provider import SUPERVISED_SETTINGS
+
         args = [program, "--input-format", "stream-json", "--output-format", "stream-json",
                 "--sandbox", "--disable-slash-commands"]
-        if get_isolation_level() in ("sealed", "locked"):
+        isolation = get_isolation_level()
+        if isolation in ("sealed", "locked"):
             args += ["--mode", "plan"]
+        elif isolation in ("supervised", "governed"):
+            args += ["--settings", json.dumps(SUPERVISED_SETTINGS)]
         if _desktop(chat):
             recent = "\n".join(f"{m['role']}: {m['text']}" for m in chat["messages"] if m["text"])
             message = (

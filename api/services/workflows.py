@@ -1614,19 +1614,52 @@ async def _persist_plan_run(
     wf: dict[str, Any],
     run: dict[str, Any],
 ) -> None:
-    run["revision"] = int(run.get("revision") or 1) + 1
     with _changing() as data:
         stored_wf = data.get(workflow_id)
         if stored_wf is None:
             return
+        rid = run["run_id"]
+        stored_run = (stored_wf.get("plan_runs") or {}).get(rid)
+        if (
+            stored_run is None
+            and isinstance(stored_wf.get("active_run"), dict)
+            and stored_wf["active_run"].get("run_id") == rid
+        ):
+            stored_run = stored_wf["active_run"]
+
+        base_rev = int(run.get("revision") or 1)
+        if isinstance(stored_run, dict):
+            base_rev = max(base_rev, int(stored_run.get("revision") or 1))
+            # Never let a background task unwinding overwrite a stopping or stopped run.
+            if stored_run.get("stop_requested") or stored_run.get("status") in (WF_STOPPING, WF_STOPPED):
+                run["stop_requested"] = True
+                run["keep_changes"] = stored_run.get("keep_changes", True)
+                run["unconfirmed_agents"] = copy.deepcopy(stored_run.get("unconfirmed_agents") or [])
+                if stored_run.get("status") == WF_STOPPED or run.get("status") != WF_STOPPED:
+                    run["status"] = stored_run["status"]
+                if stored_run.get("completed_at"):
+                    run["completed_at"] = stored_run["completed_at"]
+            elif stored_run.get("status") in (WF_PAUSED, WF_LIMIT_REACHED) and run.get("status") == WF_RUNNING:
+                run["status"] = stored_run["status"]
+                run["pause_reason"] = stored_run.get("pause_reason")
+
+            if stored_run.get("final_approval") and not run.get("final_approval"):
+                run["final_approval"] = copy.deepcopy(stored_run["final_approval"])
+                run["pending_final_approval"] = bool(stored_run.get("pending_final_approval", False))
+            if isinstance(stored_run.get("stage_approvals"), dict) and stored_run["stage_approvals"]:
+                merged_approvals = copy.deepcopy(stored_run["stage_approvals"])
+                merged_approvals.update(run.get("stage_approvals") or {})
+                run["stage_approvals"] = merged_approvals
+
+        run["revision"] = base_rev + 1
         stored_wf["revision"] = int(stored_wf.get("revision") or 1) + 1
-        stored_wf["current_run_id"] = run["run_id"]
+        stored_wf["current_run_id"] = rid
         stored_wf["status"] = run["status"]
         # Only update top-level display steps if workflow version was not bumped after run start.
         if int(stored_wf.get("version") or 1) == int(run.get("workflow_version") or 1):
             stored_wf["steps"] = copy.deepcopy(run["steps"])
         stored_wf["active_run"] = copy.deepcopy(run)
-        stored_wf.setdefault("plan_runs", {})[run["run_id"]] = copy.deepcopy(run)
+        stored_wf.setdefault("plan_runs", {})[rid] = copy.deepcopy(run)
         wf.update(copy.deepcopy(stored_wf))
     asyncio.create_task(_wf_bus.publish("delta", {"id": workflow_id}))
 
@@ -1819,9 +1852,16 @@ def prepare_plan_workflow_run(
             run["current_approved_stage_id"] = stage_id
             run["status"] = WF_RUNNING
             run["pause_reason"] = None
-        else:
-            # until_done mode requires pre-run agreed limits in run_limits.json!
-            if existing_run is None:
+
+        # Claim start_records BEFORE persisting run_limits so a refused start never
+        # leaves a ghost "running" entry in run_limits blocking "Start again".
+        claim = claim_run(workflow_id, request_id=request_id, start_again=start_again, run_id=rid)
+        assert claim.start is not None
+
+        created_limit_run = False
+        try:
+            if eff_mode != "one_stage_at_a_time" and existing_run is None:
+                # until_done mode requires pre-run agreed limits in run_limits.json!
                 providers = step_providers
                 if providers is None:
                     providers = [
@@ -1850,18 +1890,25 @@ def prepare_plan_workflow_run(
                     request_id=request_id,
                     dedupe_key=f"workflow:{workflow_id}",
                 )
+                created_limit_run = True
 
-        claim = claim_run(workflow_id, request_id=request_id, start_again=start_again, run_id=rid)
-        assert claim.start is not None
-
-        wf["current_run_id"] = rid
-        wf["status"] = WF_RUNNING
-        wf["active_run"] = copy.deepcopy(run)
-        wf.setdefault("plan_runs", {})[rid] = copy.deepcopy(run)
-        if int(wf.get("version") or 1) == int(run.get("workflow_version") or 1):
-            wf["steps"] = copy.deepcopy(run["steps"])
-        wf["revision"] = int(wf.get("revision") or 1) + 1
-        return copy.deepcopy(wf), copy.deepcopy(run), claim.start
+            wf["current_run_id"] = rid
+            wf["status"] = WF_RUNNING
+            wf["active_run"] = copy.deepcopy(run)
+            wf.setdefault("plan_runs", {})[rid] = copy.deepcopy(run)
+            if int(wf.get("version") or 1) == int(run.get("workflow_version") or 1):
+                wf["steps"] = copy.deepcopy(run["steps"])
+            wf["revision"] = int(wf.get("revision") or 1) + 1
+            return copy.deepcopy(wf), copy.deepcopy(run), claim.start
+        except BaseException:
+            if created_limit_run:
+                try:
+                    with run_limits._store() as rl_data:
+                        rl_data["runs"].pop(rid, None)
+                except Exception:
+                    pass
+            claim.start.finish()
+            raise
 
 
 async def execute_prepared_plan_run(
@@ -2023,7 +2070,11 @@ async def execute_prepared_plan_run(
                     except Exception:
                         pass
                 step["status"] = STEP_PENDING
-                run["status"] = WF_STOPPING if halt_status_now == "stopping" else WF_PAUSED
+                if halt_status_now in (WF_STOPPING, WF_STOPPED):
+                    run["stop_requested"] = True
+                    run["status"] = halt_status_now
+                else:
+                    run["status"] = WF_PAUSED
                 await _persist_plan_run(workflow_id, wf, run)
                 return
 
@@ -2213,6 +2264,9 @@ async def execute_prepared_plan_run(
                 step["approved"] = "pending"
                 step["status"] = STEP_WAITING_FOR_APPROVAL
                 step["finished_at"] = _now_iso()
+                if step.get("attempts"):
+                    step["attempts"][-1]["status"] = STEP_WAITING_FOR_APPROVAL
+                    step["attempts"][-1]["finished_at"] = step["finished_at"]
                 if step.get("approval_kind") == "final_result":
                     run["pending_final_approval"] = True
                 run["status"] = WF_WAITING_FOR_APPROVAL
@@ -2236,6 +2290,13 @@ async def execute_prepared_plan_run(
             target_id = run["current_approved_stage_id"]
             target_step = by_id[target_id]
             await _run_one_stage(target_step, parallel_count=1)
+
+            halted_after, halt_status_after = _run_is_stopped_or_paused(rid)
+            if halted_after and halt_status_after in (WF_STOPPING, WF_STOPPED):
+                run["stop_requested"] = True
+                run["status"] = halt_status_after
+                await _persist_plan_run(workflow_id, wf, run)
+                return copy.deepcopy(run)
 
             if _is_step_truly_done(target_step):
                 if all(_is_step_truly_done(s) for s in run["steps"]):
@@ -2270,8 +2331,10 @@ async def execute_prepared_plan_run(
             _mark_failed_dependents_skipped(run["steps"])
             halted, halt_status = _run_is_stopped_or_paused(rid)
             if halted and not in_flight:
-                if halt_status in ("stopping", "stopped"):
+                if halt_status in (WF_STOPPING, WF_STOPPED, WF_PAUSED, WF_LIMIT_REACHED):
                     run["status"] = halt_status
+                if halt_status in (WF_STOPPING, WF_STOPPED):
+                    run["stop_requested"] = True
                 break
 
             if not halted:
@@ -2321,7 +2384,11 @@ async def execute_prepared_plan_run(
             ) and not in_flight:
                 break
 
-        if all(_is_step_truly_done(s) for s in run["steps"]):
+        if (
+            not run.get("stop_requested")
+            and run.get("status") not in (WF_STOPPING, WF_STOPPED)
+            and all(_is_step_truly_done(s) for s in run["steps"])
+        ):
             if run.get("requires_final_approval") and not (run.get("final_approval") or {}).get("approved"):
                 run["pending_final_approval"] = True
                 run["status"] = WF_WAITING_FOR_APPROVAL
@@ -3029,6 +3096,140 @@ def record_run_final_approval(
     return {"run_id": rid, "final_approval": approval_record, "status": WF_DONE}
 
 
+def approve_workflow_run_stage(
+    run_id: str,
+    *,
+    stage_id: Optional[str] = None,
+    approved_by: str = "local_mac",
+) -> dict[str, Any]:
+    """Approve a waiting non-final human-approval stage (such as Plan in Feature development).
+
+    Final result approvals (approval_kind == 'final_result') are strictly refused here
+    and must go through Mac-only record_run_final_approval.
+    """
+    from services import run_limits
+
+    rid = str(run_id or "").strip()
+    if not rid:
+        raise ValueError("run_id is required to approve a stage.")
+    target_sid = str(stage_id or "").strip()
+
+    with _changing() as data:
+        wf, run = _find_run_in_data(data, rid)
+        if wf is None or run is None:
+            raise LookupError(f"Run '{rid}' was not found.")
+        if run.get("stop_requested") or run.get("status") in (WF_STOPPING, WF_STOPPED):
+            raise run_limits.RunStateError(
+                f"Run '{rid}' is stopping or stopped and cannot approve stages."
+            )
+
+        steps = run.get("steps") or []
+        by_id = {s["id"]: s for s in steps}
+
+        if target_sid:
+            if target_sid not in by_id:
+                raise WorkflowPlanError(f"Stage '{target_sid}' is not in this workflow.")
+            target = by_id[target_sid]
+        else:
+            waiting_non_final = [
+                s
+                for s in steps
+                if s.get("requires_human_approval")
+                and s.get("status") == STEP_WAITING_FOR_APPROVAL
+                and s.get("approval_kind") != "final_result"
+            ]
+            if not waiting_non_final:
+                waiting_final = [
+                    s
+                    for s in steps
+                    if s.get("requires_human_approval")
+                    and s.get("status") == STEP_WAITING_FOR_APPROVAL
+                    and s.get("approval_kind") == "final_result"
+                ]
+                if waiting_final or run.get("pending_final_approval"):
+                    raise PermissionError(
+                        "Final result approval requires your Mac via /approve-final."
+                    )
+                raise WorkflowPlanError("No stage is currently waiting for approval.")
+            if len(waiting_non_final) > 1:
+                raise WorkflowPlanError(
+                    "More than one stage is waiting for approval. Provide stage_id."
+                )
+            target = waiting_non_final[0]
+
+        if target.get("approval_kind") == "final_result":
+            raise PermissionError(
+                "Final result approval requires your Mac via /approve-final."
+            )
+        if not target.get("requires_human_approval"):
+            raise WorkflowPlanError(
+                f"Stage '{target['id']}' does not require human approval."
+            )
+        if target.get("approved") == "accepted" and _is_step_truly_done(target):
+            raise WorkflowBusyError(
+                f"Stage '{target['id']}' has already been approved."
+            )
+        if target.get("status") != STEP_WAITING_FOR_APPROVAL or target.get("finished") is not True:
+            raise WorkflowPlanError(
+                f"Stage '{target['id']}' must finish before it can be approved."
+            )
+
+        now_iso = _now_iso()
+        target["approved"] = "accepted"
+        target["approved_by"] = approved_by
+        target["approved_at"] = now_iso
+        target["status"] = STEP_DONE
+        if target.get("attempts"):
+            target["attempts"][-1]["status"] = STEP_DONE
+            target["attempts"][-1]["finished_at"] = target["attempts"][-1].get("finished_at") or now_iso
+
+        run.setdefault("stage_approvals", {})[target["id"]] = {
+            "stage_id": target["id"],
+            "approval_kind": target.get("approval_kind") or "stage",
+            "approved": True,
+            "approved_by": approved_by,
+            "approved_at": now_iso,
+        }
+
+        still_waiting = next(
+            (s for s in steps if s.get("status") == STEP_WAITING_FOR_APPROVAL),
+            None,
+        )
+        if still_waiting is not None:
+            run["status"] = WF_WAITING_FOR_APPROVAL
+            run["pause_reason"] = f"awaiting_{still_waiting.get('approval_kind') or 'human'}_approval"
+        elif all(_is_step_truly_done(s) for s in steps):
+            if run.get("requires_final_approval") and not (run.get("final_approval") or {}).get("approved"):
+                run["pending_final_approval"] = True
+                run["status"] = WF_WAITING_FOR_APPROVAL
+                run["pause_reason"] = "awaiting_final_approval"
+            else:
+                run["status"] = WF_DONE
+                run["pause_reason"] = None
+                run["completed_at"] = run.get("completed_at") or now_iso
+        elif run.get("execution_mode") == "one_stage_at_a_time":
+            run["status"] = WF_WAITING_FOR_STAGE_APPROVAL
+            run["pause_reason"] = None
+            run["next_ready_stage_ids"] = [
+                s["id"]
+                for s in steps
+                if s["status"] == STEP_PENDING
+                and all(_is_step_truly_done(by_id[d]) for d in (s.get("depends_on") or []))
+            ]
+        else:
+            run["status"] = WF_PAUSED
+            run["pause_reason"] = None
+
+        run["revision"] = int(run.get("revision") or 1) + 1
+        wf["active_run"] = copy.deepcopy(run)
+        wf.setdefault("plan_runs", {})[rid] = copy.deepcopy(run)
+        if int(wf.get("version") or 1) == int(run.get("workflow_version") or 1):
+            wf["steps"] = copy.deepcopy(steps)
+        wf["status"] = run["status"]
+        wf["revision"] = int(wf.get("revision") or 1) + 1
+        return copy.deepcopy(run)
+
+
 def check_agent_run_final_approval(
     agent_meta: Optional[dict[str, Any]],
     head_sha: Optional[str],
@@ -3144,6 +3345,13 @@ def _format_active_run_view(
     if (wf_run or {}).get("status") in (WF_WAITING_FOR_APPROVAL, WF_WAITING_FOR_FILE_APPROVAL, WF_WAITING_FOR_PERSON):
         ui_status = "waiting_for_approval"
     elif raw_status == "paused_after_restart_working":
+        ui_status = "paused"
+    elif (
+        raw_status == "limit_reached"
+        and lim_run is not None
+        and not lim_run.get("limit_reached")
+        and not (lim_run.get("reached_limit_fields") or [])
+    ):
         ui_status = "paused"
     elif raw_status in ("waiting_for_stage_approval", "waiting_for_file_approval", "waiting_for_person"):
         ui_status = "waiting_for_approval"

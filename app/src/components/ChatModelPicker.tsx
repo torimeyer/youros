@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { api } from '../lib/api'
 import { announceClaudeChoice } from '../lib/claudeChoice'
 import { apiFetch } from '../lib/remoteCsrf'
@@ -213,7 +214,7 @@ const GEMINI_PATHWAYS: Array<{
   },
 ]
 
-const CLAUDE_AUTO_ORDER: readonly string[] = ['claude_plan', 'google_plan', 'api_key']
+const CLAUDE_AUTO_ORDER: readonly string[] = ['claude_plan', 'api_key']
 const GEMINI_AUTO_ORDER: readonly string[] = ['antigravity', 'gemini_cli', 'api_key']
 
 export function claudeTierFromModelId(
@@ -756,7 +757,19 @@ function getAutoExplanation(
   pathways: PathwayOption[] | undefined,
 ): string | null {
   if (provider === 'claude') {
-    return 'Uses your Claude plan. Asks before switching if it runs out.'
+    const claudePlanOk = isPathwayConnected(pathways, 'claude_plan')
+    const apiKeyOk = isPathwayConnected(pathways, 'api_key')
+    const googlePlanOk = isPathwayConnected(pathways, 'google_plan')
+    if (claudePlanOk) {
+      return 'Uses your Claude plan. Asks before switching if it runs out.'
+    }
+    if (apiKeyOk) {
+      return 'Uses your Anthropic API key because your Claude plan is not connected.'
+    }
+    if (googlePlanOk) {
+      return 'Your Claude plan is not connected. Pick Google plan above, or connect Claude in Settings.'
+    }
+    return 'Connect your Claude plan or Anthropic API key in Settings.'
   }
   if (provider === 'gemini') {
     const agOk = isPathwayConnected(pathways, 'antigravity')
@@ -787,6 +800,7 @@ interface ChatModelPickerProps {
   geminiPathway: GeminiPathway
   onSelectGeminiPathway: (pathway: GeminiPathway) => void
   align?: 'left' | 'right'
+  persistChoice?: boolean
 }
 
 const TRIGGER_ACCENT: Record<PickerProvider, string> = {
@@ -826,6 +840,7 @@ export function ChatModelPicker({
   geminiPathway,
   onSelectGeminiPathway,
   align = 'left',
+  persistChoice = true,
 }: ChatModelPickerProps) {
   const [open, setOpen] = useState(false)
   const [isMobile, setIsMobile] = useState<boolean>(checkIsMobileViewport)
@@ -845,6 +860,7 @@ export function ChatModelPicker({
     return null
   })
   const containerRef = useRef<HTMLDivElement>(null)
+  const mobileSheetRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const handleResize = () => setIsMobile(checkIsMobileViewport())
@@ -901,9 +917,11 @@ export function ChatModelPicker({
       }
     }
     const handleMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node
       if (
         containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
+        !containerRef.current.contains(target) &&
+        !(mobileSheetRef.current && mobileSheetRef.current.contains(target))
       ) {
         setOpen(false)
       }
@@ -1008,23 +1026,26 @@ export function ChatModelPicker({
     })
   }
 
-  const handleModelClick = (option: ChatModelOption) => {
+  const handleModelClick = (option: ChatModelOption, persistOverride?: boolean) => {
+    const shouldPersist = persistOverride ?? persistChoice
     recordEffortForOption(option)
-    if (!isDemoMode()) {
-      try {
-        localStorage.setItem(getModelStorageKey(pickerProvider), option.id)
-      } catch {
-        /* ignore */
+    if (shouldPersist) {
+      if (!isDemoMode()) {
+        try {
+          localStorage.setItem(getModelStorageKey(pickerProvider), option.id)
+        } catch {
+          /* ignore */
+        }
       }
+      const settingsField = `${pickerProvider}_model`
+      Promise.resolve(api.patch('/settings', { [settingsField]: option.id })).catch(
+        () => {},
+      )
     }
-    const settingsField = `${pickerProvider}_model`
-    Promise.resolve(api.patch('/settings', { [settingsField]: option.id })).catch(
-      () => {},
-    )
     onSelectModel(option.id, option.tier)
   }
 
-  const maybeSyncModelForAccount = (newPathway: string) => {
+  const maybeSyncModelForAccount = (newPathway: string, forcePersist = false) => {
     const nextAccount = resolveEffectiveAccount(
       pickerProvider,
       newPathway,
@@ -1039,7 +1060,7 @@ export function ChatModelPicker({
       effortByFamily,
     )
     if (nextOption && nextOption.id !== effectiveModelId) {
-      handleModelClick(nextOption)
+      handleModelClick(nextOption, forcePersist ? true : undefined)
     }
   }
 
@@ -1056,7 +1077,7 @@ export function ChatModelPicker({
     )
     onSelectClaudePathway(pathway)
     announceClaudeChoice({ pathway })
-    maybeSyncModelForAccount(pathway)
+    maybeSyncModelForAccount(pathway, true)
   }
 
   const handleGeminiPathwayClick = (pathway: GeminiPathway) => {
@@ -1097,7 +1118,7 @@ export function ChatModelPicker({
           <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-600" aria-hidden="true" />
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Model &amp; account
+              Model and account
             </span>
             <button
               type="button"
@@ -1366,25 +1387,33 @@ export function ChatModelPicker({
         </svg>
       </button>
 
-      {open && isMobile && (
-        <>
-          <div
-            data-testid="chat-model-picker-backdrop"
-            className="fixed inset-0 z-40 bg-slate-950/40"
-            onClick={() => setOpen(false)}
-          />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Model and account options"
-            data-testid="chat-model-picker-popover"
-            data-layout="bottom-sheet"
-            className="fixed inset-x-0 bottom-0 z-50 w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-3 pb-[max(1rem,env(safe-area-inset-bottom))] text-xs text-slate-700 dark:text-slate-200"
-          >
-            {renderPickerContent()}
-          </div>
-        </>
-      )}
+      {open &&
+        isMobile &&
+        (() => {
+          const mobileSheet = (
+            <>
+              <div
+                data-testid="chat-model-picker-backdrop"
+                className="fixed inset-0 z-50 bg-slate-950/40"
+                onClick={() => setOpen(false)}
+              />
+              <div
+                ref={mobileSheetRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label="Model and account options"
+                data-testid="chat-model-picker-popover"
+                data-layout="bottom-sheet"
+                className="fixed inset-x-0 bottom-0 z-[60] w-full max-h-[82dvh] overflow-y-auto rounded-t-2xl border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-xs text-slate-700 dark:text-slate-200"
+              >
+                {renderPickerContent()}
+              </div>
+            </>
+          )
+          return typeof document !== 'undefined'
+            ? createPortal(mobileSheet, document.body)
+            : mobileSheet
+        })()}
 
       {open && !isMobile && (
         <div

@@ -260,3 +260,62 @@ def test_review_runner_stays_strictly_readonly_sandboxed_for_all_providers(
     )
     assert cl_args[cl_args.index("--tools") + 1] == "Read,Grep,Glob"
     assert "--dangerously-skip-permissions" not in cl_args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("isolation", ["supervised", "governed"])
+async def test_supervised_and_governed_isolation_uses_asking_mode_on_claude_and_antigravity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolation: str
+) -> None:
+    workspace = tmp_path / "active-repo"
+    workspace.mkdir()
+    monkeypatch.setenv("OSTK_PROJECT_ROOT", str(workspace))
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(chat_programs, "STOP_TIMEOUT_S", 2.0)
+    monkeypatch.setattr("services.policy_enforcement.get_isolation_level", lambda: isolation)
+    monkeypatch.setattr("services.remote_access.remote_tools_allowed", lambda: True)
+
+    chat_history: list[dict] = [{"role": "user", "content": "Edit app.py"}]
+
+    # Claude CLI asks before edits and commands via --permission-mode default.
+    claude_lines = [
+        (json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Asking"}]}}) + "\n").encode(),
+        (json.dumps({"type": "result", "usage": {"input_tokens": 5, "output_tokens": 2}}) + "\n").encode(),
+    ]
+    claude_proc = _FakeProc(claude_lines)
+    with (
+        patch.object(cc, "_find_claude_binary", return_value="/usr/local/bin/claude"),
+        patch.object(cc, "_get_or_start_warm_proc", new=AsyncMock(side_effect=RuntimeError("use cold"))),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=claude_proc)) as mock_claude_exec,
+    ):
+        await cc.stream_chat(chat_history, _Socket(), tab_id=f"tab-ask-{isolation}")
+    claude_args, _ = mock_claude_exec.call_args
+    assert "--dangerously-skip-permissions" not in claude_args
+    assert claude_args[claude_args.index("--permission-mode") + 1] == "default"
+
+    # Antigravity (both Gemini and Opus on Google plan) must use strict asking settings, never accept-edits.
+    fake_agy = write_fake_cli(tmp_path, "agy", Path(__file__).with_name("fake_agy.py"))
+    agy_log = tmp_path / f"agy-{isolation}.jsonl"
+    agy_log.touch()
+    monkeypatch.setenv("ANTIGRAVITY_CLI_PATH", str(fake_agy))
+    monkeypatch.setenv("FAKE_AGY_LOG", str(agy_log))
+    ag.forget_status()
+    try:
+        chat_revision.current_chat.set(chat_history)
+        await ag.stream_chat(chat_history, _Socket(), tab_id=f"tab-ag-gem-{isolation}", model="gemini-4-neon-high")
+        await ag.stream_chat(chat_history, _Socket(), tab_id=f"tab-ag-opus-{isolation}", model="claude-opus-5-5-high")
+        starts = [json.loads(line) for line in agy_log.read_text().splitlines() if '"start"' in line]
+        assert len(starts) == 2
+        for row in starts:
+            args = row["start"]
+            assert "--mode" not in args
+            assert "accept-edits" not in args
+            assert "--dangerously-skip-permissions" not in args
+            assert json.loads(args[args.index("--settings") + 1]) == {
+                "agentMode": "",
+                "toolPermission": "strict",
+            }
+    finally:
+        await ag.close_all()
+        ag.programs.locks.clear()
+        ag.forget_status()

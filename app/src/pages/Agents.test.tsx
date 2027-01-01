@@ -8661,5 +8661,67 @@ describe('Section 3E - Active Workflow Runs supervision card across phone and Ma
       )
     })
   })
+
+  it('shows a 44px Resume button on local Mac and control phone for paused and limit-reached runs and posts to /resume', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/remote-access/session') {
+        return { is_remote: false, authenticated: true }
+      }
+      if (path === '/workflows/active-runs') {
+        return {
+          runs: [
+            { ...sampleRun, run_id: 'run-paused', status: 'paused', pending_final_approval: false },
+            { ...sampleRun, run_id: 'run-limit', status: 'limit_reached', pending_final_approval: false },
+          ],
+        }
+      }
+      return {}
+    })
+    mockedApiPost.mockResolvedValue({ run: { ...sampleRun, run_id: 'run-paused', status: 'running' } })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const panel = await screen.findByTestId('active-workflow-runs-panel')
+    const resumePausedBtn = within(panel).getByTestId('resume-workflow-run-run-paused')
+    const resumeLimitBtn = within(panel).getByTestId('resume-workflow-run-run-limit')
+    expect(resumePausedBtn).toHaveTextContent('Resume')
+    expect(resumePausedBtn.className).toContain('min-h-[44px]')
+    expect(resumeLimitBtn).toHaveTextContent('Resume')
+    expect(resumeLimitBtn.className).toContain('min-h-[44px]')
+
+    fireEvent.click(resumePausedBtn)
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/workflows/runs/run-paused/resume', {})
+    })
+  })
+
+  it('hides the Resume button on view and interact phones', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/remote-access/session') {
+        return { is_remote: true, authenticated: true, permission: 'interact' }
+      }
+      if (path === '/workflows/active-runs') {
+        return {
+          runs: [{ ...sampleRun, run_id: 'run-paused', status: 'paused', pending_final_approval: false }],
+        }
+      }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const panel = await screen.findByTestId('active-workflow-runs-panel')
+    expect(within(panel).queryByTestId('resume-workflow-run-run-paused')).not.toBeInTheDocument()
+  })
 })
 

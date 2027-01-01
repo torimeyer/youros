@@ -506,4 +506,37 @@ describe('Chat history saving and error recovery', () => {
       { timeout: 3000 },
     )
   })
+
+  it('debounces sessionStorage draft mirroring while typing with attached pictures so base64 data is not re-serialized on every keystroke', async () => {
+    const view = await mountPanel(false)
+    await attachImage('large-draft.png', 'x'.repeat(2048))
+
+    const ssSetSpy = vi.spyOn(Object.getPrototypeOf(window.sessionStorage), 'setItem')
+    ssSetSpy.mockClear()
+
+    const input = screen.getByTestId('chat-input')
+    for (const partial of ['H', 'He', 'Hel', 'Hell', 'Hello', 'Hello world']) {
+      fireEvent.change(input, { target: { value: partial } })
+    }
+
+    const draftWritesDuringTyping = ssSetSpy.mock.calls.filter(([k]) =>
+      String(k).startsWith('myos-chat-drafts:'),
+    )
+    expect(draftWritesDuringTyping).toHaveLength(0)
+
+    // In-memory draft is still instant when switching tabs immediately.
+    openChatInPanel('two')
+    expect(screen.getByTestId('chat-input')).toHaveValue('')
+    openChatInPanel('one')
+    expect(screen.getByTestId('chat-input')).toHaveValue('Hello world')
+    expect(screen.getByTestId('pending-images-preview')).toBeInTheDocument()
+
+    // Unmounting flushes the latest draft to sessionStorage once.
+    view.unmount()
+    const draftWritesAfterUnmount = ssSetSpy.mock.calls.filter(([k]) =>
+      String(k).startsWith('myos-chat-drafts:'),
+    )
+    expect(draftWritesAfterUnmount.length).toBeGreaterThanOrEqual(1)
+    expect(String(draftWritesAfterUnmount.at(-1)?.[1] ?? '')).toContain('Hello world')
+  })
 })

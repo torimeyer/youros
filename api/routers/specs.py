@@ -23,6 +23,7 @@ from services import ostk_handoff, run_limits, workflows as workflows_service
 from services.atomic_io import atomic_write_text
 from services.ostk import ostk, OstkError, OstkService, SpecIdConflictError
 from services.plan_workflow_templates import (
+    ALLOWED_STEP_FIELDS,
     PlanWorkflowValidationError,
     get_plan_workflow_template,
     suggest_workflow_for_spec,
@@ -5999,6 +6000,64 @@ def _plan_key(spec_path: str) -> str:
     return f"plan:{(_effective_repo_root() / os.path.expanduser(spec_path)).resolve()}"
 
 
+_AGENT_HEADER_NAMES: tuple[str, ...] = (
+    "x-youros-agent",
+    "x-agent-name",
+    "x-ostk-agent",
+    "x-claude-session",
+    "x-claude-session-id",
+)
+_FORBIDDEN_ACTORS = frozenset({"agent", "ai", "workflow", "script"})
+
+
+def _reject_ai_or_agent_caller(
+    request: Optional[Request],
+    explicit_actor: Optional[str] = None,
+) -> None:
+    """Refuse plan build starts initiated by an AI agent, workflow, or script."""
+    if request is not None:
+        for hname in _AGENT_HEADER_NAMES:
+            val = (request.headers.get(hname) or "").strip()
+            if val:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only a person can start a plan build; AI agents are not allowed.",
+                )
+        actor_hdr = (request.headers.get("x-youros-actor") or "").strip().lower()
+        if actor_hdr in _FORBIDDEN_ACTORS:
+            raise HTTPException(
+                status_code=403,
+                detail="Only a person can start a plan build.",
+            )
+        auth_hdr = (request.headers.get("authorization") or "").strip()
+        if auth_hdr.lower().startswith("bearer yh_"):
+            raise HTTPException(
+                status_code=403,
+                detail="Agent handoff tokens cannot start plan builds or approve paid runs.",
+            )
+    if explicit_actor and explicit_actor.strip().lower() in _FORBIDDEN_ACTORS:
+        raise HTTPException(
+            status_code=403,
+            detail="Only a person on the Mac or a paired full-control phone can perform this action.",
+        )
+
+
+def _resolve_plan_build_human_controller(
+    request: Optional[Request],
+    explicit_actor: Optional[str] = None,
+) -> str:
+    """Verify a human caller on the local Mac or a paired full-control phone."""
+    _reject_ai_or_agent_caller(request, explicit_actor=explicit_actor)
+    if is_remote_request():
+        if remote_permission() != "control":
+            raise HTTPException(
+                status_code=403,
+                detail="This action requires a paired phone with full control permission or the local Mac.",
+            )
+        return "paired_phone_control"
+    return "local_mac"
+
+
 class SpecBuildRequest(BaseModel):
     model: Optional[str] = None
     expected_revision: Optional[int] = None
@@ -6159,6 +6218,120 @@ def _build_workflow_stage_preview_response(
     }
 
 
+_PLAN_CONTEXT_MARKER = "\n\nPlan context:\n"
+_CLEAN_PLAN_STEP_FIELDS: frozenset[str] = ALLOWED_STEP_FIELDS - {"status"}
+_OPTIONAL_PLAN_WORKFLOW_FIELDS: tuple[str, ...] = (
+    "icon",
+    "outcome_summary",
+    "release_phase",
+    "max_rounds",
+    "on_max_rounds_reached",
+    "blind_parallel_reviews",
+    "custom_instructions",
+)
+
+
+def _format_plan_context(
+    *,
+    spec_path: str,
+    spec_id: Optional[str],
+    spec_title: str,
+    spec_repo_path: Optional[str],
+) -> str:
+    return (
+        f"{_PLAN_CONTEXT_MARKER}"
+        f"- Plan file: {spec_path}\n"
+        f"- Plan title: {spec_title}\n"
+        + (f"- Plan ID: {spec_id}\n" if spec_id else "")
+        + (f"- Repository: {spec_repo_path}\n" if spec_repo_path else "")
+    )
+
+
+def _strip_plan_context(prompt: str) -> str:
+    text = str(prompt or "")
+    if _PLAN_CONTEXT_MARKER in text:
+        return text.split(_PLAN_CONTEXT_MARKER, 1)[0].rstrip()
+    if text.startswith("Plan context:\n"):
+        return ""
+    return text.strip()
+
+
+def _build_clean_plan_steps(
+    source_steps: list[dict[str, Any]],
+    *,
+    plan_context: str,
+    allowed_files: list[str],
+    fallback_files_by_step: Optional[dict[str, list[str]]] = None,
+) -> list[dict[str, Any]]:
+    """Strip runtime or progress fields and bind current plan context and allowed files."""
+    cleaned_steps: list[dict[str, Any]] = []
+    fallback_map = fallback_files_by_step or {}
+    for raw_step in source_steps:
+        step = {
+            k: copy.deepcopy(v)
+            for k, v in raw_step.items()
+            if k in _CLEAN_PLAN_STEP_FIELDS and v is not None
+        }
+        base_prompt = _strip_plan_context(str(step.get("prompt") or ""))
+        step["prompt"] = f"{base_prompt}{plan_context}".strip()
+        if step.get("edits_files"):
+            if allowed_files:
+                step["files"] = list(allowed_files)
+            else:
+                sid = str(step.get("id") or "")
+                fallback = list(fallback_map.get(sid) or [])
+                if fallback:
+                    step["files"] = fallback
+                else:
+                    step.pop("files", None)
+        cleaned_steps.append(step)
+    return cleaned_steps
+
+
+def _build_clean_plan_workflow_payload(
+    *,
+    plan_wf_id: str,
+    source_wf: dict[str, Any],
+    steps: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build a schema-clean plan workflow definition payload with zero runtime fields."""
+    requires_approval = bool(
+        source_wf.get("requires_human_approval", False)
+        or any(bool(s.get("requires_human_approval")) for s in steps)
+    )
+    payload: dict[str, Any] = {
+        "id": plan_wf_id,
+        "name": str(source_wf.get("name") or plan_wf_id),
+        "description": str(source_wf.get("description") or ""),
+        "version": int(source_wf.get("version") or 1),
+        "execution_mode": "one_stage_at_a_time",
+        "requires_human_approval": requires_approval,
+        "deploys": False,
+        "steps": steps,
+    }
+    candidate_base = source_wf.get("base_template_id") or source_wf.get("id")
+    if isinstance(candidate_base, str) and get_plan_workflow_template(candidate_base) is not None:
+        payload["base_template_id"] = candidate_base
+    for opt_key in _OPTIONAL_PLAN_WORKFLOW_FIELDS:
+        if opt_key in source_wf and source_wf[opt_key] is not None:
+            payload[opt_key] = copy.deepcopy(source_wf[opt_key])
+    return payload
+
+
+def _plan_steps_need_refresh(
+    existing_steps: list[dict[str, Any]],
+    refreshed_steps: list[dict[str, Any]],
+) -> bool:
+    if len(existing_steps) != len(refreshed_steps):
+        return True
+    for cur, nxt in zip(existing_steps, refreshed_steps):
+        if str(cur.get("prompt") or "") != str(nxt.get("prompt") or ""):
+            return True
+        if list(cur.get("files") or []) != list(nxt.get("files") or []):
+            return True
+    return False
+
+
 def _materialize_plan_workflow(
     *,
     plan_wf_id: str,
@@ -6169,44 +6342,58 @@ def _materialize_plan_workflow(
     spec_repo_path: Optional[str],
     allowed_files: list[str],
 ) -> dict[str, Any]:
-    """Ensure a persisted plan workflow definition exists in workflows.json for this plan."""
+    """Ensure a persisted plan workflow definition exists and reflects current plan details."""
+    plan_context = _format_plan_context(
+        spec_path=spec_path,
+        spec_id=spec_id,
+        spec_title=spec_title,
+        spec_repo_path=spec_repo_path,
+    )
+    fallback_files = (
+        {
+            str(s.get("id") or ""): list(s.get("files") or [])
+            for s in (wf_def.get("steps") or [])
+            if s.get("files")
+        }
+        if str(wf_def.get("id") or "") != plan_wf_id
+        else {}
+    )
+
     existing = workflows_service.get_workflow(plan_wf_id)
     if existing is not None:
-        return existing
+        existing_steps = list(existing.get("steps") or [])
+        refreshed_steps = _build_clean_plan_steps(
+            existing_steps,
+            plan_context=plan_context,
+            allowed_files=allowed_files,
+            fallback_files_by_step=fallback_files,
+        )
+        if not _plan_steps_need_refresh(existing_steps, refreshed_steps):
+            return existing
+        update_payload = _build_clean_plan_workflow_payload(
+            plan_wf_id=plan_wf_id,
+            source_wf=existing,
+            steps=refreshed_steps,
+        )
+        updated = workflows_service.update_definition(
+            plan_wf_id,
+            update_payload["name"],
+            refreshed_steps,
+            payload_extra=update_payload,
+        )
+        return updated if updated is not None else existing
 
-    plan_context = (
-        f"\n\nPlan context:\n"
-        f"- Plan file: {spec_path}\n"
-        f"- Plan title: {spec_title}\n"
-        + (f"- Plan ID: {spec_id}\n" if spec_id else "")
-        + (f"- Repository: {spec_repo_path}\n" if spec_repo_path else "")
+    cleaned_steps = _build_clean_plan_steps(
+        list(wf_def.get("steps") or []),
+        plan_context=plan_context,
+        allowed_files=allowed_files,
+        fallback_files_by_step=fallback_files,
     )
-    cloned_steps: list[dict[str, Any]] = []
-    for raw_step in wf_def.get("steps") or []:
-        step = dict(raw_step)
-        base_prompt = str(step.get("prompt") or "").strip()
-        if spec_path not in base_prompt:
-            step["prompt"] = f"{base_prompt}{plan_context}".strip()
-        if step.get("edits_files") and allowed_files and not step.get("files"):
-            step["files"] = list(allowed_files)
-        cloned_steps.append(step)
-
-    payload: dict[str, Any] = {
-        "id": plan_wf_id,
-        "name": str(wf_def.get("name") or plan_wf_id),
-        "description": str(wf_def.get("description") or ""),
-        "version": int(wf_def.get("version") or 1),
-        "execution_mode": "one_stage_at_a_time",
-        "requires_human_approval": bool(wf_def.get("requires_human_approval", False)),
-        "deploys": False,
-        "steps": cloned_steps,
-    }
-    if wf_def.get("id") and get_plan_workflow_template(str(wf_def["id"])) is not None:
-        payload["base_template_id"] = str(wf_def["id"])
-    for opt_key in ("icon", "outcome_summary", "release_phase", "max_rounds", "on_max_rounds_reached", "blind_parallel_reviews"):
-        if opt_key in wf_def and wf_def[opt_key] is not None:
-            payload[opt_key] = wf_def[opt_key]
-
+    payload = _build_clean_plan_workflow_payload(
+        plan_wf_id=plan_wf_id,
+        source_wf=wf_def,
+        steps=cleaned_steps,
+    )
     return workflows_service.create_plan_workflow(payload)
 
 
@@ -6223,8 +6410,13 @@ async def _dispatch_plan_workflow_build(
     run_id: Optional[str],
     request_id: Optional[str],
     start_again: bool,
+    request: Optional[Request] = None,
 ) -> Any:
     """Preview or dispatch a plan build through services.workflows + services.run_limits."""
+    agreed_by = "local_mac"
+    if not preview:
+        agreed_by = _resolve_plan_build_human_controller(request)
+
     spec_rev = read_spec_revision(spec_text)
     spec_id = read_frontmatter_value(spec_text, "spec_id").strip().upper() or None
     spec_repo_path = read_frontmatter_value(spec_text, "repo_path").strip() or None
@@ -6236,10 +6428,51 @@ async def _dispatch_plan_workflow_build(
         workflow_id, spec_path, spec_text
     )
 
+    plan_context = _format_plan_context(
+        spec_path=spec_path,
+        spec_id=spec_id,
+        spec_title=spec_title,
+        spec_repo_path=spec_repo_path,
+    )
+    fallback_files = (
+        {
+            str(s.get("id") or ""): list(s.get("files") or [])
+            for s in (wf_def.get("steps") or [])
+            if s.get("files")
+        }
+        if str(wf_def.get("id") or "") != plan_wf_id
+        else {}
+    )
+    existing_plan_wf = workflows_service.get_workflow(plan_wf_id)
+    if existing_plan_wf is not None:
+        existing_steps = list(existing_plan_wf.get("steps") or [])
+        preview_steps = _build_clean_plan_steps(
+            existing_steps,
+            plan_context=plan_context,
+            allowed_files=allowed_files,
+            fallback_files_by_step=fallback_files,
+        )
+        preview_wf_version = int(existing_plan_wf.get("version") or 1) + (
+            1 if _plan_steps_need_refresh(existing_steps, preview_steps) else 0
+        )
+        preview_wf_def = {
+            **existing_plan_wf,
+            "steps": preview_steps,
+            "version": preview_wf_version,
+        }
+    else:
+        preview_steps = _build_clean_plan_steps(
+            list(wf_def.get("steps") or []),
+            plan_context=plan_context,
+            allowed_files=allowed_files,
+            fallback_files_by_step=fallback_files,
+        )
+        preview_wf_def = {**wf_def, "steps": preview_steps}
+
     preview_payload = _build_workflow_stage_preview_response(
         workflow_id=workflow_id,
         plan_wf_id=plan_wf_id,
-        wf_def=wf_def,
+        wf_def=preview_wf_def,
         run_mode=run_mode,
         spec_rev=spec_rev,
         allowed_files=allowed_files,
@@ -6249,7 +6482,7 @@ async def _dispatch_plan_workflow_build(
     if preview:
         return preview_payload
 
-    wf_steps = list(wf_def.get("steps") or [])
+    wf_steps = list(preview_wf_def.get("steps") or [])
     step_ids = {s["id"] for s in wf_steps}
     if run_mode == "until_done":
         expected_digest = preview_payload["limits_summary"]["summary_digest"]
@@ -6307,22 +6540,22 @@ async def _dispatch_plan_workflow_build(
         }
 
     try:
-        persisted_wf = _materialize_plan_workflow(
-            plan_wf_id=plan_wf_id,
-            wf_def=wf_def,
-            spec_path=spec_path,
-            spec_id=spec_id,
-            spec_title=spec_title,
-            spec_repo_path=spec_repo_path,
-            allowed_files=allowed_files,
-        )
-        step_providers = _build_plan_step_providers(persisted_wf.get("steps") or wf_steps)
-        files_by_step = {
-            s["id"]: list(s.get("files") or allowed_files)
-            for s in (persisted_wf.get("steps") or wf_steps)
-            if s.get("edits_files") and (s.get("files") or allowed_files)
-        }
         try:
+            persisted_wf = _materialize_plan_workflow(
+                plan_wf_id=plan_wf_id,
+                wf_def=wf_def,
+                spec_path=spec_path,
+                spec_id=spec_id,
+                spec_title=spec_title,
+                spec_repo_path=spec_repo_path,
+                allowed_files=allowed_files,
+            )
+            step_providers = _build_plan_step_providers(persisted_wf.get("steps") or wf_steps)
+            files_by_step = {
+                s["id"]: list(s.get("files") or allowed_files)
+                for s in (persisted_wf.get("steps") or wf_steps)
+                if s.get("edits_files") and (s.get("files") or allowed_files)
+            }
             _wf_snap, run_snap, wf_start = workflows_service.prepare_plan_workflow_run(
                 plan_wf_id,
                 run_id=run_id,
@@ -6341,6 +6574,7 @@ async def _dispatch_plan_workflow_build(
                 billing_mode=limits_cfg["billing_mode"],
                 allow_paid_key=limits_cfg["allow_paid_key"],
                 max_spend_usd=limits_cfg["max_spend_usd"],
+                agreed_by=agreed_by,
                 request_id=request_id,
                 start_again=start_again,
             )
@@ -6354,6 +6588,7 @@ async def _dispatch_plan_workflow_build(
                 },
             )
         except (
+            PlanWorkflowValidationError,
             run_limits.UnboundedPaidRunError,
             run_limits.RunLimitsError,
             workflows_service.WorkflowPlanError,
@@ -6431,6 +6666,7 @@ async def build_spec(
     request_id: Optional[str] = None,
     start_again: bool = False,
     body: Optional[SpecBuildRequest] = None,
+    request: Request = None,
 ):
     """Build a plan, once.
 
@@ -6451,6 +6687,9 @@ async def build_spec(
         start_again or (req_body.start_again if req_body and req_body.start_again is not None else False)
     )
     expected_revision = req_body.expected_revision if req_body is not None else None
+
+    if not effective_preview:
+        _reject_ai_or_agent_caller(request)
 
     if not effective_preview and effective_request_id:
         replayed = _lookup_remembered_start_answer(_plan_key(spec_path), effective_request_id)
@@ -6498,6 +6737,7 @@ async def build_spec(
             run_id=req_body.run_id if req_body else None,
             request_id=effective_request_id,
             start_again=effective_start_again,
+            request=request,
         )
 
     if effective_preview:

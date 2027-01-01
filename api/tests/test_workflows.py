@@ -2383,3 +2383,586 @@ def test_wave3a_owned_files_have_zero_em_dashes():
         text = (api_dir / rel).read_text(encoding="utf-8")
         assert "\u2014" not in text, f"Found forbidden em-dash in {rel}"
 
+
+@pytest.mark.asyncio
+async def test_feature_development_plan_stage_approval_one_stage_and_until_done(
+    client, tmp_workflows_file, tmp_path, monkeypatch
+):
+    """BLOCKER 2: Non-final Plan stage approval unblocks Implement in one-stage and until-done modes, while final_result stays Mac-only."""
+    import services.native_approval as na_mod
+    from services.plan_workflow_templates import get_plan_workflow_template
+
+    monkeypatch.setattr(na_mod, "platform", "darwin")
+    monkeypatch.setattr(na_mod, "_active_console", lambda: True)
+    monkeypatch.setattr(na_mod, "_authenticate", lambda reason: True)
+
+    feat_tpl = get_plan_workflow_template("feature_development")
+    assert feat_tpl is not None
+    feat_tpl["steps"][2]["files"] = ["src/app.py"]
+
+    spawned: list[str] = []
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        spawned.append(str(body.workflow_step_id))
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "verification_passed": True,
+        }
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        async with client as c:
+            # --- Mode A: one_stage_at_a_time ---
+            wf = (await c.post("/api/workflows/plan", json=feat_tpl)).json()["workflow"]
+
+            r_res = await c.post(f"/api/workflows/{wf['id']}/run", json={"approved_stage_id": "research"})
+            assert r_res.status_code == 200
+            run_id = r_res.json()["run"]["run_id"]
+            await _finish_background_runs()
+
+            r_plan = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={"run_id": run_id, "approved_stage_id": "plan"},
+            )
+            assert r_plan.status_code == 200
+            await _finish_background_runs()
+
+            run_waiting = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            plan_step = next(s for s in run_waiting["steps"] if s["id"] == "plan")
+            assert plan_step["status"] == "waiting_for_approval"
+            assert plan_step["approved"] == "pending"
+
+            # Implement cannot start before Plan is approved.
+            blocked_impl = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={"run_id": run_id, "approved_stage_id": "implement"},
+            )
+            assert blocked_impl.status_code == 422
+
+            # AI agent callers cannot approve the Plan stage.
+            ai_approve = await c.post(
+                f"/api/workflows/runs/{run_id}/approve-stage",
+                headers={"X-YourOS-Agent": "sneaky-bot"},
+                json={"stage_id": "plan"},
+            )
+            assert ai_approve.status_code == 403
+
+            # Human approves the Plan stage cleanly via /approve-stage.
+            app_res = await c.post(
+                f"/api/workflows/runs/{run_id}/approve-stage",
+                json={"stage_id": "plan"},
+            )
+            assert app_res.status_code == 200, app_res.text
+            run_after_approve = app_res.json()["run"]
+            plan_after = next(s for s in run_after_approve["steps"] if s["id"] == "plan")
+            assert plan_after["approved"] == "accepted"
+            assert plan_after["status"] == "done"
+            assert run_after_approve["status"] == "waiting_for_stage_approval"
+            assert "implement" in (run_after_approve.get("next_ready_stage_ids") or [])
+
+            # Implement now proceeds cleanly.
+            r_impl = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={"run_id": run_id, "approved_stage_id": "implement"},
+            )
+            assert r_impl.status_code == 200, r_impl.text
+            await _finish_background_runs()
+            assert spawned == ["research", "plan", "implement"]
+
+            # Also test approving waiting Plan stage via /run with approved_stage_id="plan"
+            # (instead of returning 409).
+            spawned.clear()
+            wf_reapprove = (await c.post("/api/workflows/plan", json=feat_tpl)).json()["workflow"]
+            r1 = await c.post(f"/api/workflows/{wf_reapprove['id']}/run", json={"approved_stage_id": "research"})
+            assert r1.status_code == 200
+            rid2 = r1.json()["run"]["run_id"]
+            await _finish_background_runs()
+            r2 = await c.post(
+                f"/api/workflows/{wf_reapprove['id']}/run",
+                json={"run_id": rid2, "approved_stage_id": "plan"},
+            )
+            assert r2.status_code == 200
+            await _finish_background_runs()
+            r2_approve = await c.post(
+                f"/api/workflows/{wf_reapprove['id']}/run",
+                json={"run_id": rid2, "approved_stage_id": "plan"},
+            )
+            assert r2_approve.status_code == 200, r2_approve.text
+            assert spawned == ["research", "plan"]
+            r3 = await c.post(
+                f"/api/workflows/{wf_reapprove['id']}/run",
+                json={"run_id": rid2, "approved_stage_id": "implement"},
+            )
+            assert r3.status_code == 200, r3.text
+            await _finish_background_runs()
+            assert spawned == ["research", "plan", "implement"]
+
+            # --- Mode B: until_done ---
+            spawned.clear()
+            wf_ud = (await c.post("/api/workflows/plan", json=feat_tpl)).json()["workflow"]
+            summary = (await c.get(f"/api/workflows/{wf_ud['id']}/limits-summary")).json()["summary"]
+            ud_start = await c.post(
+                f"/api/workflows/{wf_ud['id']}/run",
+                json={
+                    "execution_mode": "until_done",
+                    "agreed_summary_digest": summary["summary_digest"],
+                },
+            )
+            assert ud_start.status_code == 200
+            ud_run_id = ud_start.json()["run"]["run_id"]
+            await _finish_background_runs()
+
+            # Stops at Plan for approval; Implement has not run yet.
+            assert spawned == ["research", "plan"]
+            ud_waiting = (await c.get(f"/api/workflows/runs/{ud_run_id}")).json()["run"]
+            assert ud_waiting["status"] == "waiting_for_approval"
+
+            # Approving Plan in until_done mode continues straight through Implement, Verify, Review.
+            ud_approve = await c.post(
+                f"/api/workflows/runs/{ud_run_id}/approve-stage",
+                json={"stage_id": "plan"},
+            )
+            assert ud_approve.status_code == 200, ud_approve.text
+            await _finish_background_runs()
+            assert spawned == ["research", "plan", "implement", "verify", "review"]
+
+            ud_final_wait = (await c.get(f"/api/workflows/runs/{ud_run_id}")).json()["run"]
+            assert ud_final_wait["pending_final_approval"] is True
+            assert ud_final_wait["status"] == "waiting_for_approval"
+
+            # --- Mode C: final_result approval CANNOT be approved via /approve-stage ---
+            rel_tpl = get_plan_workflow_template("release_readiness")
+            assert rel_tpl is not None
+            wf_rel = (await c.post("/api/workflows/plan", json=rel_tpl)).json()["workflow"]
+            rel_summary = (await c.get(f"/api/workflows/{wf_rel['id']}/limits-summary")).json()["summary"]
+            rel_start = await c.post(
+                f"/api/workflows/{wf_rel['id']}/run",
+                json={
+                    "execution_mode": "until_done",
+                    "agreed_summary_digest": rel_summary["summary_digest"],
+                },
+            )
+            assert rel_start.status_code == 200
+            rel_run_id = rel_start.json()["run"]["run_id"]
+            await _finish_background_runs()
+            bad_final_stage = await c.post(
+                f"/api/workflows/runs/{rel_run_id}/approve-stage",
+                json={"stage_id": "approve"},
+            )
+            assert bad_final_stage.status_code in (403, 409)
+
+
+@pytest.mark.asyncio
+async def test_resume_actually_restarts_paused_and_limit_raised_workflow_runs(
+    client, tmp_workflows_file, monkeypatch
+):
+    """BLOCKER 4: Resume actually launches remaining stages after pause or limit raise, without double-starting."""
+    import asyncio
+    import services.native_approval as na_mod
+
+    monkeypatch.setattr(na_mod, "platform", "darwin")
+    monkeypatch.setattr(na_mod, "_active_console", lambda: True)
+    monkeypatch.setattr(na_mod, "_authenticate", lambda reason: True)
+
+    two_step_payload = {
+        "name": "Two Stage Resume Test",
+        "execution_mode": "one_stage_at_a_time",
+        "steps": [
+            {
+                "id": "step_one",
+                "name": "Step One",
+                "agent_name": "resume-step-one",
+                "prompt": "first stage",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+            {
+                "id": "step_two",
+                "name": "Step Two",
+                "agent_name": "resume-step-two",
+                "prompt": "second stage",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": ["step_one"],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+        ],
+    }
+
+    step1_started = asyncio.Event()
+    release_step1 = asyncio.Event()
+    step2_started = asyncio.Event()
+    release_step2 = asyncio.Event()
+    spawn_counts: dict[str, int] = {}
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        sid = str(body.workflow_step_id)
+        spawn_counts[sid] = spawn_counts.get(sid, 0) + 1
+        if sid == "step_one":
+            step1_started.set()
+            async def _w1():
+                await release_step1.wait()
+                return 0
+            active[body.name] = MagicMock(pid=None, returncode=0, wait=_w1)
+            metadata[body.name] = {"status": "completed", "spawned_at": "2099-01-01T00:00:00+00:00"}
+        else:
+            step2_started.set()
+            async def _w2():
+                await release_step2.wait()
+                return 0
+            active[body.name] = MagicMock(pid=None, returncode=0, wait=_w2)
+            metadata[body.name] = {"status": "completed", "spawned_at": "2099-01-01T00:00:00+00:00"}
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        async with client as c:
+            # --- Scenario A: Pause during step 1, step 1 finishes & task exits, then Resume starts step 2 ---
+            wf = (await c.post("/api/workflows/plan", json=two_step_payload)).json()["workflow"]
+            summary = (await c.get(f"/api/workflows/{wf['id']}/limits-summary")).json()["summary"]
+            r_start = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={
+                    "execution_mode": "until_done",
+                    "agreed_summary_digest": summary["summary_digest"],
+                },
+            )
+            assert r_start.status_code == 200
+            run_id = r_start.json()["run"]["run_id"]
+            await asyncio.wait_for(step1_started.wait(), 5)
+
+            pause_r = await c.post(f"/api/workflows/runs/{run_id}/pause", json={})
+            assert pause_r.status_code == 200
+            release_step1.set()
+            await _finish_background_runs()
+
+            paused_view = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            assert paused_view["status"] == "paused"
+            assert spawn_counts.get("step_one") == 1
+            assert spawn_counts.get("step_two", 0) == 0
+
+            # Resume twice rapidly: step_two must start and only start ONCE.
+            res1, res2 = await asyncio.gather(
+                c.post(f"/api/workflows/runs/{run_id}/resume", json={}),
+                c.post(f"/api/workflows/runs/{run_id}/resume", json={}),
+            )
+            assert res1.status_code == 200
+            assert res2.status_code == 200
+            await asyncio.wait_for(step2_started.wait(), 5)
+            release_step2.set()
+            await _finish_background_runs()
+
+            assert spawn_counts.get("step_two") == 1
+            after_resume = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            s2 = next(s for s in after_resume["steps"] if s["id"] == "step_two")
+            assert s2["status"] == "done"
+
+            # --- Scenario B: Hit max_starts=1, raise limit on Mac, Resume launches step 2 ---
+            spawn_counts.clear()
+            step1_started.clear()
+            step2_started.clear()
+            release_step1.set()
+            release_step2.set()
+
+            wf2 = (await c.post("/api/workflows/plan", json=two_step_payload)).json()["workflow"]
+            sum2 = (
+                await c.get(f"/api/workflows/{wf2['id']}/limits-summary?max_starts=1")
+            ).json()["summary"]
+            r_start2 = await c.post(
+                f"/api/workflows/{wf2['id']}/run",
+                json={
+                    "execution_mode": "until_done",
+                    "max_starts": 1,
+                    "agreed_summary_digest": sum2["summary_digest"],
+                },
+            )
+            assert r_start2.status_code == 200
+            run_id2 = r_start2.json()["run"]["run_id"]
+            await _finish_background_runs()
+
+            assert spawn_counts.get("step_one") == 1
+            assert spawn_counts.get("step_two", 0) == 0
+
+            raise_r = await c.post(
+                f"/api/workflows/runs/{run_id2}/approve-limit-raise",
+                json={"field": "max_starts", "new_value": 3},
+            )
+            assert raise_r.status_code == 200
+
+            res_after_raise = await c.post(f"/api/workflows/runs/{run_id2}/resume", json={})
+            assert res_after_raise.status_code == 200
+            await asyncio.wait_for(step2_started.wait(), 5)
+            await _finish_background_runs()
+            assert spawn_counts.get("step_two") == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_not_overwritten_in_one_stage_mode(client, tmp_workflows_file):
+    """BLOCKER 5: Stopping a default one-stage run must stay stopped after background task unwinds."""
+    import asyncio
+    import routers.agents as agents_mod
+
+    one_stage_payload = {
+        "name": "One Stage Stop Safety",
+        "execution_mode": "one_stage_at_a_time",
+        "steps": [
+            {
+                "id": "research",
+                "name": "Research",
+                "agent_name": "stop-one-stage-agent",
+                "prompt": "inspect code",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            }
+        ],
+    }
+
+    agent_started = asyncio.Event()
+    agent_terminated = asyncio.Event()
+    active: dict = {}
+
+    async def fake_spawn(body):
+        async def _wait_killed():
+            await agent_terminated.wait()
+            return -15
+
+        proc = MagicMock(pid=626262, returncode=None, wait=_wait_killed)
+        active[body.name] = proc
+        agents_mod.agent_metadata[body.name] = {
+            "name": body.name,
+            "status": "running",
+            "pid": 626262,
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "workflow_run_id": body.workflow_run_id,
+        }
+        agent_started.set()
+        return {"result": "ok", "pid": 626262}
+
+    async def fake_terminate(proc):
+        proc.returncode = -15
+        agent_terminated.set()
+        return True
+
+    try:
+        with patch("routers.agents.spawn_agent", new=fake_spawn), \
+             patch("routers.agents.active_agents", active), \
+             patch("routers.agents_stopping._terminate_with_sigkill_fallback", new=fake_terminate), \
+             patch("routers.agents._is_pid_alive", return_value=False):
+            async with client as c:
+                wf = (await c.post("/api/workflows/plan", json=one_stage_payload)).json()["workflow"]
+                r_start = await c.post(
+                    f"/api/workflows/{wf['id']}/run",
+                    json={"approved_stage_id": "research"},
+                )
+                assert r_start.status_code == 200
+                run_id = r_start.json()["run"]["run_id"]
+                await asyncio.wait_for(agent_started.wait(), 5)
+
+                stop_r = await c.post(
+                    f"/api/workflows/runs/{run_id}/stop?poll_timeout_seconds=0.1",
+                    json={},
+                )
+                assert stop_r.status_code == 200
+                assert stop_r.json()["run"]["status"] == "stopped"
+
+                # Wait for the background task to unwind completely.
+                await _finish_background_runs()
+
+                persisted_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+                assert persisted_run["status"] == "stopped"
+                assert persisted_run["stop_requested"] is True
+
+                persisted_wf = (await c.get(f"/api/workflows/{wf['id']}")).json()["workflow"]
+                assert persisted_wf["status"] == "stopped"
+                assert persisted_wf["active_run"]["status"] == "stopped"
+                assert persisted_wf["active_run"]["stop_requested"] is True
+    finally:
+        agents_mod.agent_metadata.pop("stop-one-stage-agent", None)
+
+
+@pytest.mark.asyncio
+async def test_remote_phone_workflows_list_and_detail_scrub_private_paths(client, tmp_workflows_file):
+    """SHOULD 2: GET /api/workflows and GET /api/workflows/{id} scrub private Mac folder paths for view and interact phones."""
+    from services.remote_access import REMOTE_REQUEST_CTX
+    from services.workflows import _changing
+
+    plan_payload = {
+        "name": "Private Path Workflow",
+        "execution_mode": "one_stage_at_a_time",
+        "custom_instructions": "Check /Users/alice/secret-project/notes.md before editing.",
+        "project_inputs": {
+            "app_folder": "/Users/alice/secret-project/api",
+        },
+        "steps": [
+            {
+                "id": "research",
+                "name": "Research",
+                "agent_name": "path-research",
+                "prompt": "Read /Users/alice/secret-project/README.md",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": [],
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            }
+        ],
+    }
+
+    async with client as c:
+        wf = (await c.post("/api/workflows/plan", json=plan_payload)).json()["workflow"]
+        with _changing() as data:
+            data[wf["id"]]["active_run"] = {
+                "run_id": "run-secret-1",
+                "workflow_id": wf["id"],
+                "status": "paused",
+                "repo_path": "/Users/alice/secret-project",
+                "worktree_path": "/Users/alice/.youros/worktrees/run-secret-1",
+                "steps": data[wf["id"]]["steps"],
+            }
+
+        # Local Mac still receives full paths.
+        local_list = await c.get("/api/workflows")
+        assert "/Users/alice/secret-project" in json.dumps(local_list.json())
+        local_one = await c.get(f"/api/workflows/{wf['id']}")
+        assert "/Users/alice/secret-project" in json.dumps(local_one.json())
+
+        # Remote view and interact phones NEVER see /Users/alice.
+        for perm in ("view", "interact"):
+            tok = REMOTE_REQUEST_CTX.set(
+                {
+                    "is_remote": True,
+                    "device_id": f"dev-{perm}",
+                    "device_label": "Tori iPhone",
+                    "permission": perm,
+                }
+            )
+            try:
+                list_r = await c.get("/api/workflows")
+                assert list_r.status_code == 200
+                assert "/Users/alice" not in json.dumps(list_r.json())
+
+                detail_r = await c.get(f"/api/workflows/{wf['id']}")
+                assert detail_r.status_code == 200
+                assert "/Users/alice" not in json.dumps(detail_r.json())
+            finally:
+                REMOTE_REQUEST_CTX.reset(tok)
+
+
+@pytest.mark.asyncio
+async def test_refused_until_done_start_leaves_no_ghost_run_in_run_limits(client, tmp_workflows_file):
+    """SHOULD 6: A refused start must never leave a ghost running record in run_limits blocking Start again."""
+    from services import run_limits, start_records as sr
+
+    payload = {
+        "name": "Ghost Limit Check",
+        "execution_mode": "one_stage_at_a_time",
+        "steps": [
+            {
+                "id": "research",
+                "name": "Research",
+                "agent_name": "ghost-check-agent",
+                "prompt": "inspect",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            }
+        ],
+    }
+
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {"status": "completed", "spawned_at": "2099-01-01T00:00:00+00:00"}
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        async with client as c:
+            wf = (await c.post("/api/workflows/plan", json=payload)).json()["workflow"]
+            summary = (await c.get(f"/api/workflows/{wf['id']}/limits-summary")).json()["summary"]
+
+            # Seed an unclear start_records entry so the first start without start_again is refused.
+            with sr._records() as data:
+                data["active"][f"workflow:{wf['id']}"] = {
+                    "id": "stale-start-id",
+                    "started_at": sr._now().isoformat(),
+                    "owner": "previous-process",
+                    "owner_pid": 99999999,
+                    "owner_began": "",
+                    "phase": "started",
+                    "agents": {
+                        "launch-1": {
+                            "name": "ghost-check-agent",
+                            "state": "launching",
+                            "at": sr._now().isoformat(),
+                        }
+                    },
+                }
+
+            refused = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={
+                    "execution_mode": "until_done",
+                    "agreed_summary_digest": summary["summary_digest"],
+                },
+            )
+            assert refused.status_code == 409
+
+            # run_limits must NOT contain any ghost running record for this workflow!
+            ghost_runs = [
+                r for r in run_limits.list_runs() if r.get("workflow_id") == wf["id"]
+            ]
+            assert ghost_runs == []
+
+            # Clicking "Start again" (start_again=true) must now succeed cleanly!
+            retry_ok = await c.post(
+                f"/api/workflows/{wf['id']}/run?start_again=true",
+                json={
+                    "execution_mode": "until_done",
+                    "agreed_summary_digest": summary["summary_digest"],
+                },
+            )
+            assert retry_ok.status_code == 200, retry_ok.text
+            await _finish_background_runs()
+
+

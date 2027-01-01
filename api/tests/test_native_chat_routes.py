@@ -239,3 +239,28 @@ async def test_native_messages_cannot_read_hidden_task_metadata(client, project)
     data = (await client.get(f"/api/sessions/chats/antigravity/{AG_ID}")).json()
     assert not data["task_plan"]
     assert not data["artifacts"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("isolation", ["supervised", "governed"])
+async def test_inline_reply_antigravity_asks_before_edits_under_supervised_or_governed(
+    client, programs, monkeypatch, isolation
+):
+    from services import native_chat_replies
+
+    monkeypatch.setattr(native_chat_replies, "get_isolation_level", lambda: isolation)
+    _antigravity(
+        programs.parent,
+        [{"status": "CASCADE_RUN_STATUS_IDLE", "uris": json.dumps([programs.as_uri()])}],
+        app="antigravity-cli",
+    )
+    url = f"/api/sessions/chats/antigravity/{AG_ID}"
+    assert (await client.post(url + "/reply", json={"message": "check file"})).status_code == 200
+    assert not (await wait_for_reply(client, url))["reply_error"]
+    args, _body, _ = json.loads((programs / "request").read_text())
+    assert "--mode" not in args
+    assert "accept-edits" not in args
+    assert "--dangerously-skip-permissions" not in args
+    assert "--settings" in args
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings == {"agentMode": "", "toolPermission": "strict"}

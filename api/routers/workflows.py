@@ -30,9 +30,16 @@ from services.workflow_portability import (
 )
 from services.workflows import (
     ActiveRunVersionChangeConfirmationError,
+    STEP_PENDING,
+    STEP_WAITING_FOR_APPROVAL,
     StaleWorkflowRevisionError,
+    WF_PAUSED,
+    WF_RUNNING,
+    WF_WAITING_FOR_APPROVAL,
     WorkflowBusyError,
     WorkflowPlanError,
+    _is_step_truly_done,
+    approve_workflow_run_stage,
     archive_workflow,
     build_workflow_limits_summary,
     check_steps,
@@ -65,6 +72,7 @@ router = APIRouter(tags=["workflows"])
 # Keep strong references to running workflow tasks until they finish so the
 # garbage collector cannot destroy an in-flight task mid-run.
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+_ACTIVE_RUN_TASKS: dict[str, asyncio.Task[Any]] = {}
 
 _AGENT_HEADER_NAMES: tuple[str, ...] = (
     "x-youros-agent",
@@ -75,11 +83,61 @@ _AGENT_HEADER_NAMES: tuple[str, ...] = (
 _FORBIDDEN_ACTORS = frozenset({"agent", "ai", "workflow", "script"})
 
 
-def _track_bg_task(coro: Any) -> asyncio.Task[Any]:
+def _track_bg_task(coro: Any, *, run_id: Optional[str] = None) -> asyncio.Task[Any]:
     task = asyncio.create_task(coro)
     _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    if run_id:
+        _ACTIVE_RUN_TASKS[run_id] = task
+
+    def _cleanup(done_task: asyncio.Task[Any]) -> None:
+        _BACKGROUND_TASKS.discard(done_task)
+        if run_id and _ACTIVE_RUN_TASKS.get(run_id) is done_task:
+            _ACTIVE_RUN_TASKS.pop(run_id, None)
+
+    task.add_done_callback(_cleanup)
     return task
+
+
+def _schedule_plan_run_continuation(run_id: str) -> bool:
+    """Launch execute_prepared_plan_run for a resumed run if no runner task is active for it."""
+    rid = str(run_id or "").strip()
+    if not rid:
+        return False
+    existing_task = _ACTIVE_RUN_TASKS.get(rid)
+    if existing_task is not None and not existing_task.done():
+        return False
+
+    wf_run = get_workflow_run(rid)
+    if wf_run is None or wf_run.get("stop_requested") or wf_run.get("status") != WF_RUNNING:
+        return False
+
+    wf_id = str(wf_run.get("workflow_id") or "").strip()
+    if not wf_id:
+        return False
+
+    steps = wf_run.get("steps") or []
+    mode = wf_run.get("execution_mode")
+    if mode == "until_done":
+        has_work = any(s.get("status") == STEP_PENDING for s in steps) or (
+            bool(steps) and all(_is_step_truly_done(s) for s in steps) and not wf_run.get("completed_at")
+        )
+    else:
+        target_id = wf_run.get("current_approved_stage_id")
+        target_step = next((s for s in steps if s.get("id") == target_id), None)
+        has_work = target_step is not None and target_step.get("status") == STEP_PENDING
+
+    if not has_work:
+        return False
+
+    try:
+        claim = claim_run(wf_id, run_id=rid)
+    except WorkflowBusyError:
+        return False
+    if claim.start is None:
+        return False
+
+    _track_bg_task(execute_prepared_plan_run(wf_id, wf_run, claim.start), run_id=rid)
+    return True
 
 
 def _reject_ai_or_agent_caller(request: Request, explicit_actor: Optional[str] = None) -> None:
@@ -220,6 +278,11 @@ class ApproveFinalRunBody(BaseModel):
     receipt_id: Optional[str] = None
 
 
+class ApproveStageBody(BaseModel):
+    stage_id: Optional[str] = None
+    resume: bool = True
+
+
 # ---------------------------------------------------------------------------
 # Fixed-prefix endpoints (registered BEFORE /workflows/{workflow_id})
 # ---------------------------------------------------------------------------
@@ -228,7 +291,9 @@ class ApproveFinalRunBody(BaseModel):
 @router.get("/workflows")
 async def list_all_workflows(include_archived: bool = False) -> dict[str, Any]:
     """Return saved workflows, newest first."""
-    return {"workflows": list_workflows(include_archived=include_archived)}
+    return redact_plan_payload_for_remote(
+        {"workflows": list_workflows(include_archived=include_archived)}
+    )
 
 
 @router.get("/workflows/templates")
@@ -251,10 +316,12 @@ async def get_plan_workflow_templates(
         w for w in list_workflows()
         if w.get("is_plan_workflow") and w.get("required_project_inputs") and not w.get("project_inputs")
     ]
-    return {
-        "templates": items,
-        "workflows": [plan_template_view(w) for w in [*items, *reusable]],
-    }
+    return redact_plan_payload_for_remote(
+        {
+            "templates": items,
+            "workflows": [plan_template_view(w) for w in [*items, *reusable]],
+        }
+    )
 
 
 @router.post("/workflows/plan-templates")
@@ -413,7 +480,7 @@ async def resume_workflow_run_endpoint(
     run_id: str,
     request: Request,
 ) -> dict[str, Any]:
-    """Resume a paused run after checking limits and agent state."""
+    """Resume a paused run after checking limits and agent state, and restart remaining stages."""
     actor = _resolve_human_controller(request)
     try:
         resumed = resume_workflow_run(run_id, resumed_by=actor)
@@ -423,7 +490,50 @@ async def resume_workflow_run_endpoint(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except run_limits.RunStateError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if resumed.get("status") == WF_RUNNING:
+        _schedule_plan_run_continuation(run_id)
     return {"run": resumed}
+
+
+@router.post("/workflows/runs/{run_id}/approve-stage")
+async def approve_workflow_stage_endpoint(
+    run_id: str,
+    request: Request,
+    body: Optional[ApproveStageBody] = Body(default=None),
+) -> dict[str, Any]:
+    """Approve a waiting non-final stage (such as Plan in Feature development)."""
+    actor = _resolve_human_controller(request)
+    stage_id = body.stage_id if body is not None else None
+    should_resume = True if body is None else bool(body.resume)
+    try:
+        updated = approve_workflow_run_stage(
+            run_id,
+            stage_id=stage_id,
+            approved_by=actor,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (WorkflowBusyError, run_limits.RunStateError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (WorkflowPlanError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if (
+        should_resume
+        and updated.get("execution_mode") == "until_done"
+        and updated.get("status") == WF_PAUSED
+    ):
+        try:
+            resumed_view = resume_workflow_run(run_id, resumed_by=actor)
+        except run_limits.RunStateError:
+            resumed_view = None
+        if resumed_view is not None and resumed_view.get("status") == WF_RUNNING:
+            _schedule_plan_run_continuation(run_id)
+            updated = get_workflow_run(run_id) or updated
+
+    return {"run": updated}
 
 
 @router.post("/workflows/runs/{run_id}/stop")
@@ -686,7 +796,7 @@ async def get_one_workflow_endpoint(workflow_id: str) -> dict[str, Any]:
     wf = get_workflow(workflow_id)
     if wf is None or wf.get("id") != workflow_id:
         raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
-    return {"workflow": wf}
+    return redact_plan_payload_for_remote({"workflow": wf})
 
 
 @router.get("/workflows/{workflow_id}/limits-summary")
@@ -775,6 +885,57 @@ async def start_workflow(
     if is_plan_execution and full_wf is not None:
         actor = _resolve_human_controller(request)
         b = body or WorkflowRunStartBody()
+
+        # If one-stage mode targets a non-final stage that already finished and is
+        # waiting for human approval (such as Plan in Feature development), record
+        # that stage approval instead of rejecting as a duplicate run.
+        if b.approved_stage_id:
+            cand_run = None
+            if b.run_id:
+                cand_run = (full_wf.get("plan_runs") or {}).get(b.run_id)
+                if (
+                    cand_run is None
+                    and isinstance(full_wf.get("active_run"), dict)
+                    and full_wf["active_run"].get("run_id") == b.run_id
+                ):
+                    cand_run = full_wf["active_run"]
+            elif isinstance(full_wf.get("active_run"), dict) and full_wf["active_run"].get("status") == WF_WAITING_FOR_APPROVAL:
+                cand_run = full_wf["active_run"]
+            if (
+                isinstance(cand_run, dict)
+                and cand_run.get("execution_mode") == "one_stage_at_a_time"
+            ):
+                waiting_step = next(
+                    (
+                        s
+                        for s in (cand_run.get("steps") or [])
+                        if s.get("id") == b.approved_stage_id
+                        and s.get("status") == STEP_WAITING_FOR_APPROVAL
+                        and s.get("finished") is True
+                        and s.get("requires_human_approval")
+                        and s.get("approval_kind") != "final_result"
+                    ),
+                    None,
+                )
+                if waiting_step is not None:
+                    try:
+                        approved_run = approve_workflow_run_stage(
+                            cand_run["run_id"],
+                            stage_id=b.approved_stage_id,
+                            approved_by=actor,
+                        )
+                    except PermissionError as exc:
+                        raise HTTPException(status_code=403, detail=str(exc)) from exc
+                    except (WorkflowBusyError, run_limits.RunStateError) as exc:
+                        raise HTTPException(status_code=409, detail=str(exc)) from exc
+                    except (WorkflowPlanError, ValueError) as exc:
+                        raise HTTPException(status_code=422, detail=str(exc)) from exc
+                    return {
+                        "result": f"Stage '{b.approved_stage_id}' approved",
+                        "workflow": get_workflow(workflow_id) or full_wf,
+                        "run": approved_run,
+                    }
+
         try:
             wf_snap, run_snap, start = prepare_plan_workflow_run(
                 workflow_id,
@@ -829,7 +990,10 @@ async def start_workflow(
             "run": run_snap,
         }
         start.remember(answer)
-        _track_bg_task(execute_prepared_plan_run(workflow_id, run_snap, start))
+        _track_bg_task(
+            execute_prepared_plan_run(workflow_id, run_snap, start),
+            run_id=run_snap["run_id"],
+        )
         return answer
 
     # Legacy automation / built-in template flow
@@ -894,7 +1058,7 @@ async def workflow_status(workflow_id: str) -> dict[str, Any]:
     status = get_workflow_status(workflow_id)
     if status is None:
         raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
-    return {"workflow": status}
+    return redact_plan_payload_for_remote({"workflow": status})
 
 
 @router.get("/workflows/{workflow_id}/runs")
@@ -903,7 +1067,7 @@ async def workflow_runs(workflow_id: str) -> dict[str, Any]:
     runs = get_workflow_runs(workflow_id)
     if runs is None:
         raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
-    return {"runs": runs}
+    return redact_plan_payload_for_remote({"runs": runs})
 
 
 @router.put("/workflows/{workflow_id}")

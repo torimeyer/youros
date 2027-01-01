@@ -240,6 +240,96 @@ async def test_stream_and_agent_anthropic_google_plan_routes_through_antigravity
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_model,expected_model",
+    [
+        ("claude-opus-5-5-high", "claude-opus-5-5"),
+        ("claude-sonnet-5-5-medium", "claude-sonnet-5-5"),
+        ("claude-opus-5-5-xhigh", "claude-opus-5-5"),
+        ("claude-opus-4-6-thinking-high", "claude-opus-4-6"),
+        ("claude-sonnet-5-6", "claude-sonnet-5-6"),
+    ],
+)
+async def test_non_google_claude_pathways_strip_antigravity_effort_suffixes(
+    raw_model: str, expected_model: str
+):
+    # Claude plan (stream_anthropic & agent_anthropic) must normalize effort-suffixed IDs.
+    reply_plan = AsyncMock(return_value="ok-plan")
+    with (
+        _settings(claude_pathway="auto", chat_backend_preference="auto"),
+        patch.object(cc, "is_claude_code_available", new=AsyncMock(return_value=True)),
+        patch.object(cp, "_reply_on_claude_plan", new=reply_plan),
+        patch.object(cp, "_maybe_match_template", new=AsyncMock(return_value=None)),
+    ):
+        await cp.chat_service.stream_anthropic(
+            [{"role": "user", "content": "hi"}],
+            _ws(),
+            tab_id="tab-norm-1",
+            model_id=raw_model,
+            claude_pathway="claude_plan",
+        )
+        await cp.chat_service.agent_anthropic(
+            [{"role": "user", "content": "hi"}],
+            _ws(),
+            tab_id="tab-norm-2",
+            model_id=raw_model,
+            claude_pathway="auto",
+        )
+    assert reply_plan.await_args_list[0].kwargs.get("model") == expected_model
+    assert reply_plan.await_args_list[1].kwargs.get("model") == expected_model
+
+    # Direct Anthropic API pathway must also receive the normalized model ID.
+    captured_models: list[str] = []
+
+    class _FakeStreamCtx:
+        def __init__(self, model_name: str):
+            captured_models.append(model_name)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def __aiter__(self):
+            async def _gen():
+                if False:
+                    yield None
+            return _gen()
+
+        async def get_final_message(self):
+            msg = MagicMock()
+            msg.id = "msg-norm-test"
+            msg.usage = MagicMock(
+                input_tokens=1,
+                output_tokens=1,
+                cache_creation_input_tokens=0,
+                cache_read_input_tokens=0,
+            )
+            msg.content = []
+            msg.stop_reason = "end_turn"
+            return msg
+
+    fake_client = MagicMock()
+    fake_client.messages.stream.side_effect = lambda **kw: _FakeStreamCtx(kw["model"])
+
+    with (
+        _settings(claude_pathway="api_key", chat_backend_preference="anthropic_api"),
+        patch.object(cp, "_resolve_api_key", new=AsyncMock(return_value="sk-ant-test")),
+        patch.object(cp, "_get_anthropic_client", return_value=fake_client),
+        patch.object(cp, "_maybe_match_template", new=AsyncMock(return_value=None)),
+    ):
+        await cp.chat_service.stream_anthropic(
+            [{"role": "user", "content": "hi"}],
+            _ws(),
+            tab_id="tab-norm-api",
+            model_id=raw_model,
+            claude_pathway="api_key",
+        )
+    assert captured_models == [expected_model]
+
+
+@pytest.mark.asyncio
 async def test_settings_accepts_claude_pathway_google_plan():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:

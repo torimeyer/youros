@@ -167,3 +167,230 @@ async def test_workflow_dispatch_matches_preview_and_limits(client, plan, mode, 
     assert str(path) in runs[0]["steps"][0]["prompt"]
     if mode == "until_done":
         assert run_limits.get_run(runs[0]["run_id"])["limits"]["max_starts"] == 10
+
+
+async def test_saved_reusable_workflow_preview_and_build_succeeds(client, plan, monkeypatch):
+    path, repo = plan
+    saved_resp = await client.post(
+        "/api/workflows/plan-templates",
+        json={
+            "name": "Reusable Quick Flow",
+            "base_template_id": "quick_change",
+            "custom_instructions": "Keep changes small and run focused checks.",
+            "stages": [
+                {"id": "implement", "provider": "claude"},
+                {"id": "test", "provider": "claude"},
+                {"id": "review", "provider": "gemini"},
+            ],
+        },
+    )
+    assert saved_resp.status_code == 200, saved_resp.text
+    saved_wf_id = saved_resp.json()["id"]
+
+    # Confirm the persisted reusable workflow has runtime step fields that previously triggered 500.
+    stored_reusable = workflows.get_workflow(saved_wf_id)
+    assert stored_reusable is not None
+    assert "finished" in stored_reusable["steps"][0]
+
+    selection = {"workflow_id": saved_wf_id, "run_mode": "one_stage_at_a_time"}
+    patched = await client.patch(BASE + "/workflow", json=selection)
+    assert patched.status_code == 200, patched.text
+
+    url = f"/api/specs/{path}/build"
+    base_payload = {
+        **selection,
+        "expected_revision": patched.json()["spec_revision"],
+        "request_id": "reusable-build-1",
+    }
+    preview = await client.post(url + "?preview=true", json=base_payload)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["stage"]["id"] == "implement"
+
+    runs = []
+
+    async def execute(workflow_id, run, start, **kwargs):
+        runs.append(run)
+        if run_limits.get_run(run["run_id"]) is not None:
+            run_limits.begin_stop_run(run["run_id"])
+            run_limits.finalize_stop_run(run["run_id"], confirmed_dead=[], unconfirmed_agents=[])
+        start.finish()
+
+    monkeypatch.setattr(workflows, "execute_prepared_plan_run", execute)
+    started = await client.post(url, json={**base_payload, "stage_id": "implement"})
+    assert started.status_code == 200, started.text
+    await asyncio.sleep(0)
+
+    assert len(runs) == 1
+    assert runs[0]["repo_path"] == str(repo)
+    plan_wf_id = started.json()["workflow_id"]
+    materialized = workflows.get_workflow(plan_wf_id)
+    assert materialized is not None
+    assert materialized.get("custom_instructions") == "Keep changes small and run focused checks."
+    assert not materialized.get("required_project_inputs")
+
+    templates_resp = await client.get("/api/workflows/plan-templates")
+    assert templates_resp.status_code == 200, templates_resp.text
+    reusable_ids = [w["id"] for w in templates_resp.json()["workflows"]]
+    assert saved_wf_id in reusable_ids
+    assert plan_wf_id not in reusable_ids
+
+
+async def test_ai_or_agent_caller_refused_on_plan_workflow_build(client, plan, monkeypatch):
+    path, _ = plan
+    selection = {"workflow_id": "quick_change", "run_mode": "until_done"}
+    saved = await client.patch(BASE + "/workflow", json=selection)
+    assert saved.status_code == 200, saved.text
+
+    url = f"/api/specs/{path}/build"
+    preview_payload = {**selection, "expected_revision": saved.json()["spec_revision"]}
+    preview = await client.post(url + "?preview=true", json=preview_payload)
+    assert preview.status_code == 200, preview.text
+    digest = preview.json()["limits_summary"]["summary_digest"]
+
+    paid_limits = {"billing_mode": "paid_key", "allow_paid_key": True, "max_spend_usd": 5.0}
+    paid_preview = await client.post(
+        url + "?preview=true",
+        json={**preview_payload, "limits": paid_limits},
+    )
+    assert paid_preview.status_code == 200, paid_preview.text
+    paid_digest = paid_preview.json()["limits_summary"]["summary_digest"]
+
+    runs = []
+
+    async def execute(workflow_id, run, start, **kwargs):
+        runs.append(run)
+        if run_limits.get_run(run["run_id"]) is not None:
+            run_limits.begin_stop_run(run["run_id"])
+            run_limits.finalize_stop_run(run["run_id"], confirmed_dead=[], unconfirmed_agents=[])
+        start.finish()
+
+    monkeypatch.setattr(workflows, "execute_prepared_plan_run", execute)
+
+    agent_cases = [
+        ({"X-YourOS-Agent": "builder-bot"}, {**preview_payload, "agreed_summary_digest": digest, "request_id": "ai-1"}),
+        ({"X-Agent-Name": "sneaky-agent"}, {**preview_payload, "agreed_summary_digest": digest, "request_id": "ai-2"}),
+        ({"X-OSTK-Agent": "ostk-runner"}, {**preview_payload, "agreed_summary_digest": digest, "request_id": "ai-3"}),
+        ({"X-Claude-Session": "sess-123"}, {**preview_payload, "agreed_summary_digest": digest, "request_id": "ai-4"}),
+        ({"X-YourOS-Actor": "agent"}, {**preview_payload, "agreed_summary_digest": digest, "request_id": "ai-5"}),
+        ({"Authorization": "Bearer yh_handoff_token_example"}, {**preview_payload, "agreed_summary_digest": digest, "request_id": "ai-6"}),
+        (
+            {"X-YourOS-Agent": "paid-sneak"},
+            {**preview_payload, "limits": paid_limits, "agreed_summary_digest": paid_digest, "request_id": "ai-7"},
+        ),
+    ]
+    for headers, body in agent_cases:
+        resp = await client.post(url, headers=headers, json=body)
+        assert resp.status_code == 403, f"Expected 403 for {headers}, got {resp.status_code}: {resp.text}"
+
+    assert runs == []
+
+    # A human caller on the local Mac still succeeds.
+    human = await client.post(
+        url,
+        json={**preview_payload, "agreed_summary_digest": digest, "request_id": "human-1"},
+    )
+    assert human.status_code == 200, human.text
+    await asyncio.sleep(0)
+    assert len(runs) == 1
+    lim_record = run_limits.get_run(runs[0]["run_id"])
+    assert lim_record is not None
+    assert lim_record["agreed_by"] == "local_mac"
+
+
+@pytest.mark.parametrize("mode", ["one_stage_at_a_time", "until_done"])
+async def test_rebuild_refreshes_allowed_files_and_plan_context_on_materialized_workflow(
+    client, plan, mode, monkeypatch
+):
+    path, repo = plan
+    selection = {"workflow_id": "quick_change", "run_mode": mode}
+    saved = await client.patch(BASE + "/workflow", json=selection)
+    assert saved.status_code == 200, saved.text
+    url = f"/api/specs/{path}/build"
+
+    runs = []
+
+    async def execute(workflow_id, run, start, **kwargs):
+        runs.append(run)
+        if run_limits.get_run(run["run_id"]) is not None:
+            run_limits.begin_stop_run(run["run_id"])
+            run_limits.finalize_stop_run(run["run_id"], confirmed_dead=[], unconfirmed_agents=[])
+        start.finish()
+
+    monkeypatch.setattr(workflows, "execute_prepared_plan_run", execute)
+
+    first_payload = {
+        **selection,
+        "expected_revision": saved.json()["spec_revision"],
+        "request_id": f"build-1-{mode}",
+    }
+    preview1 = await client.post(url + "?preview=true", json=first_payload)
+    assert preview1.status_code == 200, preview1.text
+    assert preview1.json()["stage"]["files"] == ["README.md"]
+    if mode == "until_done":
+        first_payload["agreed_summary_digest"] = preview1.json()["limits_summary"]["summary_digest"]
+    else:
+        first_payload["stage_id"] = "implement"
+
+    started1 = await client.post(url, json=first_payload)
+    assert started1.status_code == 200, started1.text
+    await asyncio.sleep(0)
+    assert len(runs) == 1
+    plan_wf_id = started1.json()["workflow_id"]
+    assert runs[0]["steps"][0]["files"] == ["README.md"]
+
+    # Update the plan's allowed_files and title before rebuilding.
+    updated_text = path.read_text(encoding="utf-8")
+    updated_text = updated_text.replace("allowed_files: README.md", "allowed_files: src/alpha.py, tests/test_alpha.py")
+    updated_text = updated_text.replace("Cross Session Spec", "Updated Focus Title")
+    path.write_text(updated_text, encoding="utf-8")
+
+    second_payload = {
+        **selection,
+        "request_id": f"build-2-{mode}",
+        "start_again": True,
+    }
+    preview2 = await client.post(url + "?preview=true", json=second_payload)
+    assert preview2.status_code == 200, preview2.text
+    assert preview2.json()["stage"]["files"] == ["src/alpha.py", "tests/test_alpha.py"]
+    if mode == "until_done":
+        second_payload["agreed_summary_digest"] = preview2.json()["limits_summary"]["summary_digest"]
+    else:
+        second_payload["stage_id"] = "implement"
+
+    started2 = await client.post(url, json=second_payload)
+    assert started2.status_code == 200, started2.text
+    await asyncio.sleep(0)
+    assert len(runs) == 2
+
+    second_implement = next(s for s in runs[1]["steps"] if s["id"] == "implement")
+    assert second_implement["files"] == ["src/alpha.py", "tests/test_alpha.py"]
+    assert second_implement["prompt"].count("Plan context:") == 1
+    assert "Updated Focus Title" in second_implement["prompt"]
+    assert str(path) in second_implement["prompt"]
+
+    persisted_wf = workflows.get_workflow(plan_wf_id)
+    assert persisted_wf is not None
+    persisted_implement = next(s for s in persisted_wf["steps"] if s["id"] == "implement")
+    assert persisted_implement["files"] == ["src/alpha.py", "tests/test_alpha.py"]
+    assert persisted_implement["prompt"].count("Plan context:") == 1
+    assert "Updated Focus Title" in persisted_implement["prompt"]
+    version_after_refresh = persisted_wf["version"]
+
+    # Rebuilding again with no plan changes does not bump version unnecessarily and still succeeds.
+    third_payload = {
+        **selection,
+        "request_id": f"build-3-{mode}",
+        "start_again": True,
+    }
+    preview3 = await client.post(url + "?preview=true", json=third_payload)
+    assert preview3.status_code == 200, preview3.text
+    if mode == "until_done":
+        third_payload["agreed_summary_digest"] = preview3.json()["limits_summary"]["summary_digest"]
+    else:
+        third_payload["stage_id"] = "implement"
+    started3 = await client.post(url, json=third_payload)
+    assert started3.status_code == 200, started3.text
+    await asyncio.sleep(0)
+    assert len(runs) == 3
+    assert workflows.get_workflow(plan_wf_id)["version"] == version_after_refresh
+

@@ -434,3 +434,31 @@ class TestRemoveBulletPrecision:
         assert "plain language" in remaining
         assert "em-dashes" in remaining
 
+    def test_single_generic_word_does_not_delete_long_memory(self, tmp_memory_path):
+        store.append_bullet("Preferences", "Always keep the sidebar open on my Mac")
+        assert store.remove_bullet("the sidebar") is None
+        assert store.remove_bullet("sidebar") is None
+        assert store.remove_bullet("sidebar layout") is None
+        remaining = tmp_memory_path.read_text(encoding="utf-8")
+        assert "Always keep the sidebar open on my Mac" in remaining
+
+    def test_partial_substring_inside_other_word_does_not_match(self, tmp_memory_path):
+        store.append_bullet("Preferences", "Never change the architecture of the sidebar")
+        assert store.remove_bullet("arc") is None
+        remaining = tmp_memory_path.read_text(encoding="utf-8")
+        assert "Never change the architecture of the sidebar" in remaining
+
+    def test_specific_unique_value_still_matches_fact(self, tmp_memory_path):
+        store.append_bullet("Facts", "My default browser is Arc")
+        result = store.remove_bullet("Arc")
+        assert isinstance(result, str)
+        assert "Arc" in result
+        assert "Arc" not in tmp_memory_path.read_text(encoding="utf-8")
+
+    def test_multi_token_overlap_removes_long_memory(self, tmp_memory_path):
+        store.append_bullet("Preferences", "Always keep the sidebar open on my Mac")
+        result = store.remove_bullet("sidebar open")
+        assert isinstance(result, str)
+        assert "sidebar open" in result.lower()
+        assert "sidebar open" not in tmp_memory_path.read_text(encoding="utf-8").lower()
+

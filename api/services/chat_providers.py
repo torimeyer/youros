@@ -800,6 +800,10 @@ async def _reply_claude_via_antigravity(
         return ""
 
 _SAFE_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_ANTIGRAVITY_CLAUDE_EFFORT_RE = re.compile(
+    r"(?:-thinking)?-(?:xhigh|high|medium|low)$",
+    re.IGNORECASE,
+)
 
 
 def _sanitize_model_id(raw: Any) -> Optional[str]:
@@ -810,6 +814,21 @@ def _sanitize_model_id(raw: Any) -> Optional[str]:
     if not cleaned or not _SAFE_MODEL_ID_RE.match(cleaned):
         return None
     return cleaned
+
+
+def _normalize_non_antigravity_claude_model(model_id: Optional[str]) -> Optional[str]:
+    """Strip Antigravity-only effort suffixes before routing to Claude plan or API key.
+
+    Defense in depth so a Google-plan model ID (for example ``claude-opus-5-5-high``
+    or ``claude-opus-4-6-thinking-high``) can never break Claude Code or the
+    Anthropic Messages API.
+    """
+    if not model_id:
+        return model_id
+    if not model_id.lower().startswith("claude-"):
+        return model_id
+    stripped = _ANTIGRAVITY_CLAUDE_EFFORT_RE.sub("", model_id)
+    return stripped or model_id
 
 
 def _resolve_claude_pathway(claude_pathway: Optional[str]) -> str:
@@ -3187,6 +3206,8 @@ class ChatService:
             )
             return _strip_fake_tool_xml(ag_result) if disable_tools else ag_result
 
+        explicit_model = _normalize_non_antigravity_claude_model(explicit_model)
+
         if pathway == "claude_plan":
             if not await claude_code_provider.is_claude_code_available():
                 await websocket.send_json({
@@ -3825,6 +3846,8 @@ class ChatService:
                 use_tools=True,
                 plan_mode=bool(plan_mode),
             )
+
+        explicit_model = _normalize_non_antigravity_claude_model(explicit_model)
 
         if pathway == "claude_plan":
             if not await claude_code_provider.is_claude_code_available():

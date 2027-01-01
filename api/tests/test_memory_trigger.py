@@ -220,6 +220,8 @@ class TestNaturalMemoryCapture:
             ("I use pnpm instead of npm", "pnpm instead of npm", "Facts"),
             ("I'm working on Treehouse Hideaway", "Treehouse Hideaway", "Facts"),
             ("Call me Tori", "Tori", "Facts"),
+            ("Please call me Tori", "Tori", "Facts"),
+            ("My name is Tori", "Tori", "Facts"),
             ("My timezone is Central", "timezone is Central", "Facts"),
         ],
     )
@@ -302,10 +304,67 @@ class TestFalsePositiveGuards:
             "I hate to bother you. Please fix the sidebar.",
             "I prefer option B",
             "I prefer the second one",
+            # One-off UI/code task instructions (SHOULD 3)
+            "Stop showing the banner when the user is offline",
+            "Stop showing the modal on page load",
+            "Stop adding a border to the card when loading",
+            "Avoid putting the button in the header on mobile",
+            # One-off contextual choice replies (SHOULD 3)
+            "I prefer the second approach",
+            "I prefer the first option",
+            "I prefer the other way",
+            "I prefer approach 2",
+            "I'd rather go with the second approach",
+            "I prefer the latter",
+            # Pasted emails, quoted blocks, and ambiguous "Call me ..." (SHOULD 3)
+            "From: Dave <dave@example.com>\nSubject: Quick sync\n\nHi Tori,\nThanks for sending the deck. Call me Dave.\nBest,\nDave",
+            "From: Dave <dave@example.com>\nSubject: Intro\n\nHi Tori,\nPlease call me Dave.\nBest,\nDave",
+            "Hi Tori,\nThanks for the update.\nCall me Dave.\nBest,\nDave",
+            "Can you reply to this email?\n\nHi, I'm the new rep. Call me Dave.",
+            "> Thanks for reaching out!\n> Call me Dave.",
+            "Thanks for sending the doc. Call me Dave.",
+            "Call me Dave at 5pm",
+            "Call me Dave tomorrow",
+            'He wrote: "Hi Tori. Call me Dave."',
+            # Secrets, API keys, tokens, passwords, SSNs, private keys (SHOULD 3)
+            "Remember my API key is " + "sk-" + "1234567890abcdef1234567890abcdef",
+            "Remember my API key is " + "sk-" + "ant-api03-1234567890abcdef123456",
+            "Remember my apikey is secret123456",
+            "Remember my password is correct-horse-battery-staple",
+            "Remember my passcode is 4829",
+            "Keep in mind my secret key is topsecret123",
+            "Remember my access token is tok_live_987654",
+            "Remember my auth token is abcdef123456",
+            "Remember my private key is in my home folder",
+            "Remember Bearer abc123def456ghi789",
+            "Remember my SSN is 123-45-6789",
+            "Remember " + "AIza" + "SyB1234567890abcdef1234567890abcde",
+            "Remember " + "ghp_" + "1234567890abcdef1234567890abcdef",
+            "Remember " + "xoxb-" + "1234567890-abcdef123456",
+            "Remember " + "eyJ" + "hbGciOiJIUzI1NiJ9." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0.sig1234567890",
+            "Remember " + "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA",
         ],
     )
     def test_false_positives_are_rejected(self, message):
         assert trigger.match_trigger(message) is None, f"False positive on: {message!r}"
+
+    @pytest.mark.asyncio
+    async def test_secrets_and_one_off_instructions_never_write_to_memory_file(
+        self, isolated_memory
+    ):
+        ws = AsyncMock()
+        samples = [
+            "Stop showing the banner when the user is offline",
+            "I prefer the second approach",
+            "From: Dave <dave@example.com>\nSubject: Hello\n\nHi Tori,\nCall me Dave.\nBest,\nDave",
+            "Remember my API key is " + "sk-" + "ant-api03-1234567890abcdef123456",
+            "Remember my password is hunter2",
+        ]
+        for msg in samples:
+            fired = await trigger.handle(msg, ws)
+            assert fired is False, f"Unexpectedly saved memory for: {msg!r}"
+        ws.send_json.assert_not_called()
+        assert not isolated_memory.exists()
 
 
 # ---------------------------------------------------------------------------
