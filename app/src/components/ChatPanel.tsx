@@ -2253,13 +2253,36 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return { ...prev, [tabId]: value }
     })
   }, [])
-  // In-chat Memory drawer state + per-tab subtle note shown only on turns where memory was saved.
+  // In-chat Memory drawer state + per-tab subtle notes shown only on turns where memory or a decision was updated.
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false)
   const [memoryDrawerInitialTab, setMemoryDrawerInitialTab] = useState<'memory' | 'decisions'>('memory')
   const [memoryDrawerPrefill, setMemoryDrawerPrefill] = useState<DecisionPrefill | null>(null)
   const [memoryNoteByTab, setMemoryNoteByTab] = useState<Record<string, string>>({})
+  const [decisionNoteByTab, setDecisionNoteByTab] = useState<
+    Record<
+      string,
+      {
+        kind: 'saved' | 'retired' | 'ambiguous'
+        action?: 'save' | 'retire'
+        label: string
+        key?: string
+        currentId?: string
+        previousEntry?: Record<string, unknown> | null
+        repoRoot?: string
+        candidate?: { key: string; value: string; reason?: string }
+        matches?: Array<{ id: string; key: string; normalized_key: string; value: string }>
+        matchCount?: number
+        exactKeyMatch?: boolean
+        error?: string | null
+        busy?: boolean
+      }
+    >
+  >({})
   const activeMemoryNote = Object.prototype.hasOwnProperty.call(memoryNoteByTab, activeTabId)
     ? memoryNoteByTab[activeTabId]
+    : null
+  const activeDecisionNote = Object.prototype.hasOwnProperty.call(decisionNoteByTab, activeTabId)
+    ? decisionNoteByTab[activeTabId]
     : null
   // Copy button feedback state ("Copied" for 2 seconds).
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
@@ -3808,6 +3831,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         useMemoryToastStore.getState().triggerForgotAmbiguous(lastMessage.data as unknown as string[])
       } else if (lastMessage.type === 'memory_remove_failed') {
         useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
+      } else if (
+        lastMessage.type === 'decision_saved' ||
+        lastMessage.type === 'decision_retired' ||
+        lastMessage.type === 'decision_ambiguous'
+      ) {
+        // Ignore stale or stopped reply decision frames so they never resurrect a dismissed bar.
+        return
       } else if (lastMessage.type === 'done' && cancelled && stillRunning && !waitingFor && !stoppedRepliesRef.current.has(stillRunning)) {
         // What was stopped had already ended, and another reply is running
         // here. Show that one, so it can be stopped too.
@@ -3937,6 +3967,109 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
     if (lastMessage.type === 'memory_remove_failed') {
       useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
+      return
+    }
+    if (lastMessage.type === 'decision_saved') {
+      const payload = (
+        lastMessage.data && typeof lastMessage.data === 'object' ? lastMessage.data : lastMessage
+      ) as {
+        decision?: { id?: string; key?: string; value?: string }
+        superseded_previous?: boolean
+        previous_entry?: Record<string, unknown> | null
+        repo_root?: string
+      }
+      const key = payload.decision?.key?.trim() || ''
+      const noteTabId = targetTabId || activeTabIdRef.current
+      if (noteTabId && key) {
+        const label = payload.superseded_previous
+          ? `Updated decision: ${key}`
+          : `Saved decision: ${key}`
+        setDecisionNoteByTab((prev) => ({
+          ...prev,
+          [noteTabId]: {
+            kind: 'saved',
+            label,
+            key,
+            currentId: payload.decision?.id,
+            previousEntry: payload.previous_entry ?? null,
+            repoRoot: payload.repo_root,
+            error: null,
+            busy: false,
+          },
+        }))
+      }
+      return
+    }
+    if (lastMessage.type === 'decision_retired') {
+      const payload = (
+        lastMessage.data && typeof lastMessage.data === 'object' ? lastMessage.data : lastMessage
+      ) as {
+        key?: string
+        retired_id?: string
+        previous_entry?: Record<string, unknown> | null
+        repo_root?: string
+      }
+      const key = payload.key?.trim() || ''
+      const noteTabId = targetTabId || activeTabIdRef.current
+      if (noteTabId && key) {
+        setDecisionNoteByTab((prev) => ({
+          ...prev,
+          [noteTabId]: {
+            kind: 'retired',
+            label: `Retired decision: ${key}`,
+            key,
+            currentId: payload.retired_id,
+            previousEntry: payload.previous_entry ?? null,
+            repoRoot: payload.repo_root,
+            error: null,
+            busy: false,
+          },
+        }))
+      }
+      return
+    }
+    if (lastMessage.type === 'decision_ambiguous') {
+      const payload = (
+        lastMessage.data && typeof lastMessage.data === 'object' ? lastMessage.data : lastMessage
+      ) as {
+        action?: 'save' | 'retire'
+        candidate?: { key: string; value: string; reason?: string }
+        matches?: Array<{ id: string; key: string; normalized_key: string; value: string }>
+        match_count?: number
+        exact_key_match?: boolean
+        repo_root?: string
+      }
+      const action = payload.action === 'retire' ? 'retire' : 'save'
+      const matches = Array.isArray(payload.matches) ? payload.matches : []
+      const matchCount = typeof payload.match_count === 'number' ? payload.match_count : matches.length
+      const exactKeyMatch = payload.exact_key_match === true
+      const noteTabId = targetTabId || activeTabIdRef.current
+      if (noteTabId && matchCount > 0) {
+        const candidateValue = payload.candidate?.value?.trim()
+        const label =
+          matchCount === 1 && matches[0]
+            ? action === 'retire'
+              ? `Retire "${matches[0].key}"?`
+              : candidateValue
+                ? `Replace "${matches[0].key}" with "${candidateValue}"?`
+                : `Replace "${matches[0].key}"?`
+            : `Matches ${matchCount} decisions`
+        setDecisionNoteByTab((prev) => ({
+          ...prev,
+          [noteTabId]: {
+            kind: 'ambiguous',
+            action,
+            label,
+            candidate: payload.candidate,
+            matches,
+            matchCount,
+            exactKeyMatch,
+            repoRoot: payload.repo_root,
+            error: null,
+            busy: false,
+          },
+        }))
+      }
       return
     }
 
@@ -5572,6 +5705,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setTabClaudePathwayOverride({})
     setTabClaudeModelOverride({})
     setMemoryNoteByTab({})
+    setDecisionNoteByTab({})
     attachmentDraftByTabRef.current = {}
     clearAllComposerDrafts()
     inputValueRef.current = ''
@@ -6346,8 +6480,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setActiveTemplate(null)
     // Clear the previous-turn cache ratio so a new turn starts fresh.
     setLastCacheRatio(null)
-    // Clear any previous turn's inline memory note so normal turns stay quiet.
+    // Clear any previous turn's inline memory and decision notes so normal turns stay quiet.
     setMemoryNoteByTab((prev) => {
+      if (!(activeTabId in prev)) return prev
+      const next = { ...prev }
+      delete next[activeTabId]
+      return next
+    })
+    setDecisionNoteByTab((prev) => {
       if (!(activeTabId in prev)) return prev
       const next = { ...prev }
       delete next[activeTabId]
@@ -6695,6 +6835,217 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       await api.post('/memory/user/remove-bullet', { bullet_text: savedText })
     } catch {
       // Ignore undo network errors so dismissing stays responsive.
+    }
+  }
+
+  const clearDecisionNoteForTab = (tabId: string) => {
+    setDecisionNoteByTab((prev) => {
+      if (!(tabId in prev)) return prev
+      const next = { ...prev }
+      delete next[tabId]
+      return next
+    })
+  }
+
+  const isDecisionConflictError = (err: unknown): boolean => {
+    if (!err) return false
+    const rec = err as { status?: number; message?: string }
+    if (rec.status === 409) return true
+    const msg = typeof rec.message === 'string' ? rec.message : String(err)
+    return /409|conflict|changed|already exists/i.test(msg)
+  }
+
+  const handleUndoDecisionNote = async () => {
+    const note = activeDecisionNote
+    const currentTabId = activeTabId
+    if (!note || note.busy || !note.key) return
+    setDecisionNoteByTab((prev) =>
+      prev[currentTabId] ? { ...prev, [currentTabId]: { ...prev[currentTabId], busy: true, error: null } } : prev,
+    )
+    try {
+      await api.post('/decisions/undo', {
+        key: note.key,
+        expected_current_id: note.currentId,
+        previous_entry: note.previousEntry ?? null,
+        expected_repo_root: note.repoRoot,
+      })
+      clearDecisionNoteForTab(currentTabId)
+    } catch (err) {
+      const errorMsg = isDecisionConflictError(err)
+        ? 'Could not undo: decision changed'
+        : 'Could not undo decision'
+      setDecisionNoteByTab((prev) =>
+        prev[currentTabId]
+          ? {
+              ...prev,
+              [currentTabId]: {
+                ...prev[currentTabId],
+                busy: false,
+                error: errorMsg,
+              },
+            }
+          : prev,
+      )
+    }
+  }
+
+  const handleReplaceDecisionNote = async () => {
+    const note = activeDecisionNote
+    const currentTabId = activeTabId
+    const match = note?.matches?.[0]
+    const candidate = note?.candidate
+    if (!note || note.busy || !match || !candidate) return
+    setDecisionNoteByTab((prev) =>
+      prev[currentTabId] ? { ...prev, [currentTabId]: { ...prev[currentTabId], busy: true, error: null } } : prev,
+    )
+    try {
+      const payload: Record<string, unknown> = {
+        key: match.key,
+        value: candidate.value,
+        expected_current_id: match.id,
+        expected_repo_root: note.repoRoot,
+      }
+      if (candidate.reason) {
+        payload.reason = candidate.reason
+      }
+      const res = await api.post<{
+        decision?: { id?: string; key?: string }
+        previous_entry?: Record<string, unknown> | null
+      }>('/decisions', payload)
+      setDecisionNoteByTab((prev) => ({
+        ...prev,
+        [currentTabId]: {
+          kind: 'saved',
+          label: `Updated decision: ${match.key}`,
+          key: match.key,
+          currentId: res?.decision?.id,
+          previousEntry: res?.previous_entry ?? null,
+          repoRoot: note.repoRoot,
+          error: null,
+          busy: false,
+        },
+      }))
+    } catch (err) {
+      const errorMsg = isDecisionConflictError(err)
+        ? 'Could not update: decision changed'
+        : 'Could not update decision'
+      setDecisionNoteByTab((prev) =>
+        prev[currentTabId]
+          ? {
+              ...prev,
+              [currentTabId]: {
+                ...prev[currentTabId],
+                busy: false,
+                error: errorMsg,
+              },
+            }
+          : prev,
+      )
+    }
+  }
+
+  const handleKeepBothDecisionNote = async () => {
+    const note = activeDecisionNote
+    const currentTabId = activeTabId
+    const candidate = note?.candidate
+    const trimmedKey = candidate?.key?.trim() || ''
+    if (!note || note.busy || !candidate || !trimmedKey) return
+    setDecisionNoteByTab((prev) =>
+      prev[currentTabId] ? { ...prev, [currentTabId]: { ...prev[currentTabId], busy: true, error: null } } : prev,
+    )
+    try {
+      const payload: Record<string, unknown> = {
+        key: trimmedKey,
+        value: candidate.value,
+        visibility: 'private',
+        expect_absent: true,
+        expected_repo_root: note.repoRoot,
+      }
+      if (candidate.reason) {
+        payload.reason = candidate.reason
+      }
+      const res = await api.post<{
+        decision?: { id?: string; key?: string }
+        previous_entry?: Record<string, unknown> | null
+      }>('/decisions', payload)
+      setDecisionNoteByTab((prev) => ({
+        ...prev,
+        [currentTabId]: {
+          kind: 'saved',
+          label: `Saved decision: ${trimmedKey}`,
+          key: trimmedKey,
+          currentId: res?.decision?.id,
+          previousEntry: res?.previous_entry ?? null,
+          repoRoot: note.repoRoot,
+          error: null,
+          busy: false,
+        },
+      }))
+    } catch (err) {
+      const errorMsg = isDecisionConflictError(err)
+        ? 'Could not save: decision changed'
+        : 'Could not save decision'
+      setDecisionNoteByTab((prev) =>
+        prev[currentTabId]
+          ? {
+              ...prev,
+              [currentTabId]: {
+                ...prev[currentTabId],
+                busy: false,
+                error: errorMsg,
+              },
+            }
+          : prev,
+      )
+    }
+  }
+
+  const handleRetireAmbiguousDecisionNote = async () => {
+    const note = activeDecisionNote
+    const currentTabId = activeTabId
+    const match = note?.matches?.[0]
+    if (!note || note.busy || !match) return
+    setDecisionNoteByTab((prev) =>
+      prev[currentTabId] ? { ...prev, [currentTabId]: { ...prev[currentTabId], busy: true, error: null } } : prev,
+    )
+    try {
+      const res = await api.post<{
+        retired_id?: string
+        previous_entry?: Record<string, unknown> | null
+      }>('/decisions/retire', {
+        key: match.key,
+        expected_current_id: match.id,
+        expected_repo_root: note.repoRoot,
+      })
+      setDecisionNoteByTab((prev) => ({
+        ...prev,
+        [currentTabId]: {
+          kind: 'retired',
+          label: `Retired decision: ${match.key}`,
+          key: match.key,
+          currentId: res?.retired_id,
+          previousEntry: res?.previous_entry ?? null,
+          repoRoot: note.repoRoot,
+          error: null,
+          busy: false,
+        },
+      }))
+    } catch (err) {
+      const errorMsg = isDecisionConflictError(err)
+        ? 'Could not retire: decision changed'
+        : 'Could not retire decision'
+      setDecisionNoteByTab((prev) =>
+        prev[currentTabId]
+          ? {
+              ...prev,
+              [currentTabId]: {
+                ...prev[currentTabId],
+                busy: false,
+                error: errorMsg,
+              },
+            }
+          : prev,
+      )
     }
   }
 
@@ -9444,6 +9795,129 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               >
                 <Icon name="close" className="text-xs" />
               </button>
+            </div>
+          )}
+          {activeDecisionNote !== null && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="chat-decision-updated-note"
+              className="mb-1.5 px-2.5 py-1 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="truncate min-w-0 flex-1" title={activeDecisionNote.label}>
+                  {activeDecisionNote.label}
+                </span>
+                {(activeDecisionNote.kind === 'saved' || activeDecisionNote.kind === 'retired') && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={activeDecisionNote.busy}
+                      data-testid="chat-decision-undo-btn"
+                      onClick={() => void handleUndoDecisionNote()}
+                      className="shrink-0 font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="chat-decision-manage-btn"
+                      onClick={() => {
+                        setMemoryDrawerInitialTab('decisions')
+                        setMemoryDrawerPrefill(null)
+                        setMemoryDrawerOpen(true)
+                      }}
+                      className="shrink-0 font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      Manage
+                    </button>
+                  </>
+                )}
+                {activeDecisionNote.kind === 'ambiguous' && activeDecisionNote.action === 'save' && (
+                  <>
+                    {activeDecisionNote.matchCount === 1 ? (
+                      <button
+                        type="button"
+                        disabled={activeDecisionNote.busy}
+                        data-testid="chat-decision-replace-btn"
+                        onClick={() => void handleReplaceDecisionNote()}
+                        className="shrink-0 font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        Replace
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="chat-decision-manage-btn"
+                        onClick={() => {
+                          setMemoryDrawerInitialTab('decisions')
+                          setMemoryDrawerPrefill(null)
+                          setMemoryDrawerOpen(true)
+                        }}
+                        className="shrink-0 font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        Manage
+                      </button>
+                    )}
+                    {!activeDecisionNote.exactKeyMatch && Boolean(activeDecisionNote.candidate?.key?.trim()) && (
+                      <button
+                        type="button"
+                        disabled={activeDecisionNote.busy}
+                        data-testid="chat-decision-keep-both-btn"
+                        onClick={() => void handleKeepBothDecisionNote()}
+                        className="shrink-0 font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        Keep both
+                      </button>
+                    )}
+                  </>
+                )}
+                {activeDecisionNote.kind === 'ambiguous' && activeDecisionNote.action === 'retire' && (
+                  <>
+                    {activeDecisionNote.matchCount === 1 ? (
+                      <button
+                        type="button"
+                        disabled={activeDecisionNote.busy}
+                        data-testid="chat-decision-retire-btn"
+                        onClick={() => void handleRetireAmbiguousDecisionNote()}
+                        className="shrink-0 font-medium text-amber-700 dark:text-amber-300 hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        Retire
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="chat-decision-manage-btn"
+                        onClick={() => {
+                          setMemoryDrawerInitialTab('decisions')
+                          setMemoryDrawerPrefill(null)
+                          setMemoryDrawerOpen(true)
+                        }}
+                        className="shrink-0 font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        Manage
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  data-testid="chat-decision-dismiss-btn"
+                  aria-label="Dismiss decision note"
+                  onClick={() => clearDecisionNoteForTab(activeTabId)}
+                  className="shrink-0 p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <Icon name="close" className="text-xs" />
+                </button>
+              </div>
+              {activeDecisionNote.error && (
+                <p
+                  data-testid="chat-decision-error"
+                  className="mt-0.5 text-[10px] text-red-600 dark:text-red-400 truncate"
+                >
+                  {activeDecisionNote.error}
+                </p>
+              )}
             </div>
           )}
           {/* UAT item 11: messages typed while a turn is streaming queue up and

@@ -28,6 +28,9 @@ class DecisionCreate(BaseModel):
     pinned: Optional[bool] = None
     source_provider: Optional[str] = None
     session_id: Optional[str] = None
+    expected_current_id: Optional[str] = None
+    expected_repo_root: Optional[str] = None
+    expect_absent: bool = False
 
 
 class DecisionRetire(BaseModel):
@@ -35,11 +38,31 @@ class DecisionRetire(BaseModel):
     visibility: Optional[str] = None
     source_provider: Optional[str] = None
     session_id: Optional[str] = None
+    expected_current_id: Optional[str] = None
+    expected_repo_root: Optional[str] = None
+
+
+class DecisionUndo(BaseModel):
+    key: str
+    expected_current_id: str
+    previous_entry: Optional[dict] = None
+    expected_repo_root: Optional[str] = None
 
 
 class DecisionPin(BaseModel):
     key: str
     pinned: bool
+
+
+def _check_expected_repo_root(expected_repo_root: Optional[str], actual_repo_root: Path) -> None:
+    if not expected_repo_root:
+        return
+    try:
+        expected_resolved = str(Path(expected_repo_root).expanduser().resolve())
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail="Active project changed") from exc
+    if str(actual_repo_root.resolve()) != expected_resolved:
+        raise HTTPException(status_code=409, detail="Active project changed")
 
 
 def _maybe_trigger_team_sync(
@@ -107,6 +130,7 @@ async def create_decision(body: DecisionCreate):
             detail="Decision value is required.",
         )
     repo_root = decisions_store.resolve_repo_root()
+    _check_expected_repo_root(body.expected_repo_root, repo_root)
     try:
         saved = await asyncio.to_thread(
             decisions_store.record_decision,
@@ -118,7 +142,11 @@ async def create_decision(body: DecisionCreate):
             source_provider=body.source_provider,
             session_id=body.session_id,
             repo_root=repo_root,
+            expected_current_id=body.expected_current_id,
+            expect_absent=body.expect_absent,
         )
+    except decisions_store.DecisionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -136,6 +164,7 @@ async def create_decision(body: DecisionCreate):
         "decision": record,
         "superseded_previous": saved["superseded_previous"],
         "previous_value": saved["previous_value"],
+        "previous_entry": saved.get("previous_entry"),
     }
 
 
@@ -148,6 +177,7 @@ async def retire_decision(body: DecisionRetire):
             detail="Decision key must contain at least one letter or number.",
         )
     repo_root = decisions_store.resolve_repo_root()
+    _check_expected_repo_root(body.expected_repo_root, repo_root)
     try:
         res = await asyncio.to_thread(
             decisions_store.retire_decision,
@@ -156,7 +186,10 @@ async def retire_decision(body: DecisionRetire):
             source_provider=body.source_provider,
             session_id=body.session_id,
             repo_root=repo_root,
+            expected_current_id=body.expected_current_id,
         )
+    except decisions_store.DecisionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -169,6 +202,46 @@ async def retire_decision(body: DecisionRetire):
     return {
         "ok": True,
         "retired_key": res["retired_key"],
+        "retired_id": res.get("retired_id"),
+        "previous_entry": res.get("previous_entry"),
+        "active_count": res["active_count"],
+        "history_count": res["history_count"],
+    }
+
+
+@router.post("/decisions/undo")
+async def undo_decision_endpoint(body: DecisionUndo):
+    """Undo the most recent decision save, supersede, or retirement."""
+    if not decisions_store.normalize_key(body.key):
+        raise HTTPException(
+            status_code=422,
+            detail="Decision key must contain at least one letter or number.",
+        )
+    repo_root = decisions_store.resolve_repo_root()
+    _check_expected_repo_root(body.expected_repo_root, repo_root)
+    try:
+        res = await asyncio.to_thread(
+            decisions_store.undo_decision,
+            body.key,
+            expected_current_id=body.expected_current_id,
+            previous_entry=body.previous_entry,
+            repo_root=repo_root,
+        )
+    except decisions_store.DecisionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    _maybe_trigger_team_sync(
+        res.get("visibility"),
+        had_previous=True,
+        previous_visibility=res.get("previous_visibility"),
+        repo_root=repo_root,
+    )
+    return {
+        "ok": True,
+        "undone_key": res["undone_key"],
+        "restored": res["restored"],
         "active_count": res["active_count"],
         "history_count": res["history_count"],
     }

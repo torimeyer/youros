@@ -906,6 +906,27 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(retireRes.active_count).toBe(2)
     expect(retireRes.history_count).toBe(3)
 
+    // 5b. Undo the retirement restores the previous decision in Demo Mode.
+    const undoRes = await (
+      await handleDemoApiFetch('/api/decisions/undo', {
+        method: 'POST',
+        body: JSON.stringify({
+          key: 'Email provider',
+          expected_current_id: retireRes.retired_id,
+          previous_entry: {
+            id: superseded.decision.id,
+            key: 'Email provider',
+            value: 'Use Resend for guest confirmations',
+            pinned: true,
+            status: 'active',
+          },
+        }),
+      })
+    ).json()
+    expect(undoRes.ok).toBe(true)
+    const afterUndo = await (await handleDemoApiFetch('/api/decisions/ledger')).json()
+    expect(afterUndo.active_count).toBe(3)
+
     // 6. resetDemoFixtures restores initial seeded state.
     resetDemoState()
     const reset = await (await handleDemoApiFetch('/api/decisions/ledger')).json()

@@ -170,3 +170,67 @@ def test_shared_to_private_update_and_pin_trigger_outbound_sync(tmp_path, monkey
     # Retiring a reserved internal prefix returns 422
     bad_retire = client.post("/api/decisions/retire", json={"key": "pattern:tier:1"})
     assert bad_retire.status_code == 422
+
+
+def test_undo_and_conflict_409_guards(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "youros"))
+    repo_a = tmp_path / "repo_a"
+    repo_b = tmp_path / "repo_b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    monkeypatch.setattr("services.decisions_store.resolve_repo_root", lambda repo_root=None: repo_a.resolve())
+    monkeypatch.setattr("routers.decisions.team_sync.load_config", lambda: None)
+
+    r1 = client.post("/api/decisions", json={"key": "DB", "value": "Postgres", "reason": "v1"})
+    assert r1.status_code == 200
+    d1 = r1.json()["decision"]
+
+    # Wrong expected_repo_root -> HTTP 409
+    r_wrong_repo = client.post(
+        "/api/decisions",
+        json={"key": "DB", "value": "SQLite", "expected_repo_root": str(repo_b.resolve())},
+    )
+    assert r_wrong_repo.status_code == 409
+
+    # Wrong expected_current_id -> HTTP 409
+    r_wrong_id = client.post(
+        "/api/decisions",
+        json={"key": "DB", "value": "SQLite", "expected_current_id": "stale-id"},
+    )
+    assert r_wrong_id.status_code == 409
+
+    # Valid supersede with expected_current_id + expected_repo_root
+    r2 = client.post(
+        "/api/decisions",
+        json={
+            "key": "DB",
+            "value": "SQLite",
+            "expected_current_id": d1["id"],
+            "expected_repo_root": str(repo_a.resolve()),
+        },
+    )
+    assert r2.status_code == 200
+    b2 = r2.json()
+    d2 = b2["decision"]
+    assert b2["previous_entry"]["value"] == "Postgres"
+
+    # Undo with stale id -> 409
+    u_stale = client.post(
+        "/api/decisions/undo",
+        json={"key": "DB", "expected_current_id": d1["id"], "previous_entry": b2["previous_entry"]},
+    )
+    assert u_stale.status_code == 409
+
+    # Valid undo -> restores Postgres
+    u_ok = client.post(
+        "/api/decisions/undo",
+        json={
+            "key": "DB",
+            "expected_current_id": d2["id"],
+            "previous_entry": b2["previous_entry"],
+            "expected_repo_root": str(repo_a.resolve()),
+        },
+    )
+    assert u_ok.status_code == 200
+    assert u_ok.json()["restored"] is True
+    assert client.get("/api/decisions").json()["decisions"][0]["value"] == "Postgres"

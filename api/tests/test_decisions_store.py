@@ -378,6 +378,53 @@ def test_legacy_visibility_normalization_fails_closed_and_unignored_git_repo_use
     assert by_key["trimmed-shared"]["visibility"] == "shared"
 
 
+def test_undo_optimistic_concurrency_and_if_missing_noop(tmp_path, monkeypatch):
+    youros_dir = tmp_path / "youros_home"
+    monkeypatch.setenv("YOUROS_HOME", str(youros_dir))
+    repo = _init_git_repo(tmp_path / "undo_proj", gitignore_ostk=True)
+    (repo / ".ostk").mkdir()
+
+    # if_missing_noop=True does nothing when key is absent
+    noop = decisions_store.retire_decision("Nonexistent", if_missing_noop=True, repo_root=repo)
+    assert noop == {"ok": False, "noop": True, "retired_key": "nonexistent"}
+
+    # Brand-new decision -> undo retires it
+    r1 = decisions_store.record_decision("Queue", "Redis", "Fast", visibility="private", repo_root=repo)
+    d1 = r1["decision"]
+    u1 = decisions_store.undo_decision("Queue", expected_current_id=d1["id"], previous_entry=None, repo_root=repo)
+    assert u1["ok"] is True
+    assert u1["restored"] is False
+    assert decisions_store.resolve_decisions(repo)["active_count"] == 0
+
+    # Supersede -> undo restores exact previous entry (including pinned & visibility)
+    r2 = decisions_store.record_decision("DB", "Postgres", "ACID", visibility="shared", pinned=True, repo_root=repo)
+    d2 = r2["decision"]
+    r3 = decisions_store.record_decision(
+        "DB", "SQLite", "Local", expected_current_id=d2["id"], repo_root=repo
+    )
+    d3 = r3["decision"]
+    assert r3["previous_entry"]["value"] == "Postgres"
+    assert r3["previous_entry"]["pinned"] is True
+    assert r3["previous_entry"]["visibility"] == "shared"
+
+    # Stale expected_current_id raises DecisionConflictError
+    with pytest.raises(decisions_store.DecisionConflictError):
+        decisions_store.undo_decision("DB", expected_current_id=d2["id"], previous_entry=r3["previous_entry"], repo_root=repo)
+
+    # expect_absent=True raises DecisionConflictError when an active decision already exists
+    with pytest.raises(decisions_store.DecisionConflictError):
+        decisions_store.record_decision("DB", "MySQL", expect_absent=True, repo_root=repo)
+
+    # Valid undo restores Postgres with pinned=True and visibility="shared"
+    u2 = decisions_store.undo_decision("DB", expected_current_id=d3["id"], previous_entry=r3["previous_entry"], repo_root=repo)
+    assert u2["ok"] is True
+    assert u2["restored"] is True
+    after_undo = decisions_store.resolve_decisions(repo)["active"][0]
+    assert after_undo["value"] == "Postgres"
+    assert after_undo["pinned"] is True
+    assert after_undo["visibility"] == "shared"
+
+
 def test_ostk_handoff_collect_pinned_decisions_reads_canonical_store(tmp_path, monkeypatch):
     youros_dir = tmp_path / "youros_home"
     monkeypatch.setenv("YOUROS_HOME", str(youros_dir))

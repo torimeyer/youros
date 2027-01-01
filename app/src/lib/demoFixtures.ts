@@ -2064,8 +2064,10 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
     const idx = state.decisions.active.findIndex((d) => d.normalized_key === normalizedKey)
     if (idx === -1) return jsonResponse({ detail: 'Active decision not found' }, 404)
     const [existing] = state.decisions.active.splice(idx, 1)
+    const retiredId = `demo-dec-${state.nextDecisionSeq++}`
     state.decisions.retired.unshift({
       ...existing,
+      id: retiredId,
       status: 'retired',
       pinned: false,
       revision: (existing.revision ?? 1) + 1,
@@ -2074,6 +2076,65 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
     return jsonResponse({
       ok: true,
       retired_key: normalizedKey,
+      retired_id: retiredId,
+      previous_entry: existing,
+      active_count: state.decisions.active.length,
+      history_count: state.decisions.superseded.length + state.decisions.retired.length,
+    })
+  }
+  if (pathname === '/decisions/undo' && method === 'POST') {
+    const key = typeof body.key === 'string' ? body.key.trim() : ''
+    const normalizedKey = normalizeDemoDecisionKey(key)
+    if (!normalizedKey) return jsonResponse({ detail: 'Decision key is required' }, 422)
+    const expectedCurrentId =
+      typeof body.expected_current_id === 'string' ? body.expected_current_id.trim() : ''
+    const activeIdx = state.decisions.active.findIndex((d) => d.normalized_key === normalizedKey)
+    const retiredIdx = state.decisions.retired.findIndex((d) => d.normalized_key === normalizedKey)
+    const currentHead =
+      activeIdx >= 0
+        ? state.decisions.active[activeIdx]
+        : retiredIdx >= 0
+          ? state.decisions.retired[retiredIdx]
+          : null
+    if (expectedCurrentId && currentHead && currentHead.id !== expectedCurrentId) {
+      return jsonResponse({ detail: 'Decision changed since this turn' }, 409)
+    }
+    const prev =
+      body.previous_entry && typeof body.previous_entry === 'object'
+        ? (body.previous_entry as Record<string, unknown>)
+        : null
+    if (activeIdx >= 0) {
+      state.decisions.active.splice(activeIdx, 1)
+    }
+    if (retiredIdx >= 0) {
+      state.decisions.retired.splice(retiredIdx, 1)
+    }
+    if (prev && prev.status !== 'retired' && typeof prev.value === 'string' && prev.value.trim()) {
+      const restored: DemoDecisionRecord = {
+        id: `demo-dec-${state.nextDecisionSeq++}`,
+        key: typeof prev.key === 'string' && prev.key.trim() ? prev.key.trim() : key,
+        normalized_key: normalizedKey,
+        value: prev.value.trim(),
+        reason: typeof prev.reason === 'string' && prev.reason.trim() ? prev.reason.trim() : undefined,
+        status: 'active',
+        pinned: Boolean(prev.pinned),
+        revision: (currentHead?.revision ?? 1) + 1,
+        source_provider: typeof prev.source_provider === 'string' ? prev.source_provider : 'manual',
+        timestamp: new Date().toISOString(),
+      }
+      state.decisions.active = sortActiveDecisions([restored, ...state.decisions.active])
+    } else if (currentHead) {
+      state.decisions.retired.unshift({
+        ...currentHead,
+        id: `demo-dec-${state.nextDecisionSeq++}`,
+        status: 'retired',
+        pinned: false,
+        revision: (currentHead.revision ?? 1) + 1,
+        timestamp: new Date().toISOString(),
+      })
+    }
+    return jsonResponse({
+      ok: true,
       active_count: state.decisions.active.length,
       history_count: state.decisions.superseded.length + state.decisions.retired.length,
     })

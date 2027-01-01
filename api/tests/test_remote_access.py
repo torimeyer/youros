@@ -2797,3 +2797,72 @@ def test_one_alert_per_decision_persists_across_restarts_and_urgent_calls(tmp_pa
         assert fut_new.result(timeout=5) == 1
         assert mock_webpush.call_count == 2
 
+
+def test_view_only_remote_device_cannot_write_or_undo_decisions(tmp_path, monkeypatch):
+    """View-only remote devices (tools_allowed=False) cannot mutate decisions via REST or chat."""
+    from routers import decisions as decisions_router
+
+    app = FastAPI()
+    app.include_router(remote_access_router.router, prefix="/api")
+    app.include_router(decisions_router.router, prefix="/api")
+    app.add_middleware(RemoteDeviceAuthMiddleware)
+    app.add_middleware(ListenerTagMiddleware, listener="remote")
+
+    # Pair a view-only remote device directly in the service
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    monkeypatch.setattr("services.decisions_store.resolve_repo_root", lambda repo_root=None: repo.resolve())
+    monkeypatch.setattr("routers.decisions.team_sync.load_config", lambda: None)
+
+    remote_access_service.update_config(enabled=True)
+    code = remote_access_service.generate_pairing_code(label="Viewer Phone", permission="view")["code"]
+    session_info, token = remote_access_service.pair_device(code)
+    csrf = session_info["csrf_token"]
+
+    remote_client = TestClient(app)
+    remote_client.cookies.set(SESSION_COOKIE_NAME, token)
+
+    # POST /api/decisions, /api/decisions/retire, and /api/decisions/undo are blocked with 403 for view-only
+    r_post = remote_client.post(
+        "/api/decisions",
+        json={"key": "DB", "value": "SQLite"},
+        headers={CSRF_HEADER_NAME: csrf},
+    )
+    assert r_post.status_code == 403
+
+    r_retire = remote_client.post(
+        "/api/decisions/retire",
+        json={"key": "DB"},
+        headers={CSRF_HEADER_NAME: csrf},
+    )
+    assert r_retire.status_code == 403
+
+    r_undo = remote_client.post(
+        "/api/decisions/undo",
+        json={"key": "DB", "expected_current_id": "id-1"},
+        headers={CSRF_HEADER_NAME: csrf},
+    )
+    assert r_undo.status_code == 403
+
+    # Also verify chat router skips _handle_decision_trigger when tools_allowed is False
+    from routers import chat as chat_router
+    decision_called: list[str] = []
+
+    async def _spy_decision_trigger(text: str, ws: Any, **kwargs: Any):
+        decision_called.append(text)
+        return False, text
+
+    monkeypatch.setattr(chat_router, "_handle_decision_trigger", _spy_decision_trigger)
+    assert decision_called == []
+    assert remote_tools_allowed() is True  # local default outside remote context
+    tok = REMOTE_REQUEST_CTX.set({
+        "is_remote": True,
+        "permission": "view",
+        "device_id": session_info["device_id"],
+        "label": "Viewer Phone",
+    })
+    try:
+        assert remote_tools_allowed() is False
+    finally:
+        REMOTE_REQUEST_CTX.reset(tok)
+

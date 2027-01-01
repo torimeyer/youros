@@ -32,6 +32,26 @@ VALID_VISIBILITIES: frozenset[str] = frozenset({"private", "shared"})
 DUAL_WRITE_DEDUP_WINDOW_SECONDS: float = 5.0
 
 
+class DecisionConflictError(RuntimeError):
+    """Raised when an optimistic concurrency check fails on a decision topic."""
+
+
+def _snapshot_entry(entry: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    if not entry:
+        return None
+    snap: dict[str, Any] = {
+        "id": entry.get("id", ""),
+        "key": entry.get("key", ""),
+        "value": entry.get("value", ""),
+        "reason": entry.get("reason", ""),
+        "pinned": bool(entry.get("pinned", False)),
+        "status": entry.get("status", "active"),
+    }
+    if entry.get("visibility") in VALID_VISIBILITIES:
+        snap["visibility"] = entry["visibility"]
+    return snap
+
+
 def resolve_repo_root(repo_root: Optional[Path | str] = None) -> Path:
     """Resolve the canonical project root directory.
 
@@ -693,6 +713,9 @@ def record_decision(
     source_provider: Optional[str] = None,
     session_id: Optional[str] = None,
     repo_root: Optional[Path | str] = None,
+    expected_current_id: Optional[str] = None,
+    expect_absent: bool = False,
+    lock_timeout: Optional[float] = None,
 ) -> dict[str, Any]:
     """Record a new or updated project decision with cross-platform file locking."""
     cleaned_key = clean_key(key)
@@ -712,10 +735,18 @@ def record_decision(
     target_path = primary_decisions_path(resolved_repo)
     lock_path = target_path.with_suffix(".jsonl.lock")
 
-    with exclusive_file_lock(lock_path):
+    with exclusive_file_lock(lock_path, timeout_seconds=lock_timeout):
         current = resolve_decisions(resolved_repo, refresh_mirror=False)
         prev_active, last_entry = _latest_entry_for_key(current, norm_key)
 
+        if expect_absent and prev_active is not None:
+            raise DecisionConflictError("Decision already exists")
+
+        if expected_current_id is not None:
+            if last_entry is None or last_entry.get("id") != expected_current_id:
+                raise DecisionConflictError("Decision was modified by another action")
+
+        previous_entry = _snapshot_entry(prev_active)
         revision = int(last_entry.get("revision") or 0) + 1 if last_entry else 1
         effective_pinned = (
             bool(pinned)
@@ -758,6 +789,7 @@ def record_decision(
         "superseded_previous": prev_active is not None,
         "previous_value": prev_active["value"] if prev_active else None,
         "previous_visibility": prev_active.get("visibility") if prev_active else None,
+        "previous_entry": previous_entry,
         "decisions_path": str(target_path),
     }
 
@@ -769,6 +801,9 @@ def retire_decision(
     source_provider: Optional[str] = None,
     session_id: Optional[str] = None,
     repo_root: Optional[Path | str] = None,
+    expected_current_id: Optional[str] = None,
+    if_missing_noop: bool = False,
+    lock_timeout: Optional[float] = None,
 ) -> dict[str, Any]:
     """Append a retired tombstone for *key*, inheriting visibility from prior entries."""
     cleaned_key = clean_key(key)
@@ -783,10 +818,18 @@ def retire_decision(
     target_path = primary_decisions_path(resolved_repo)
     lock_path = target_path.with_suffix(".jsonl.lock")
 
-    with exclusive_file_lock(lock_path):
+    with exclusive_file_lock(lock_path, timeout_seconds=lock_timeout):
         current = resolve_decisions(resolved_repo, refresh_mirror=False)
         prev_active, last_entry = _latest_entry_for_key(current, norm_key)
 
+        if if_missing_noop and prev_active is None:
+            return {"ok": False, "noop": True, "retired_key": norm_key}
+
+        if expected_current_id is not None:
+            if last_entry is None or last_entry.get("id") != expected_current_id:
+                raise DecisionConflictError("Decision was modified by another action")
+
+        previous_entry = _snapshot_entry(prev_active)
         revision = int(last_entry.get("revision") or 0) + 1 if last_entry else 1
         display_key = last_entry["key"] if last_entry else cleaned_key
         effective_visibility: Optional[str]
@@ -822,9 +865,100 @@ def retire_decision(
 
     return {
         "ok": True,
+        "key": display_key,
         "retired_key": norm_key,
+        "retired_id": record["id"],
         "visibility": effective_visibility,
         "previous_visibility": prev_active.get("visibility") if prev_active else None,
+        "had_previous_active": prev_active is not None,
+        "previous_entry": previous_entry,
+        "active_count": updated["active_count"],
+        "history_count": updated["history_count"],
+    }
+
+
+def undo_decision(
+    key: str,
+    *,
+    expected_current_id: str,
+    previous_entry: Optional[dict[str, Any]] = None,
+    repo_root: Optional[Path | str] = None,
+    lock_timeout: Optional[float] = None,
+) -> dict[str, Any]:
+    """Undo the most recent action on *key* with optimistic concurrency protection."""
+    cleaned_key = clean_key(key)
+    norm_key = normalize_key(cleaned_key)
+    if not norm_key:
+        raise ValueError("Decision key must contain at least one letter or number")
+    if not is_project_decision({"key": cleaned_key}):
+        raise ValueError("Decision key uses a reserved internal prefix")
+    if not expected_current_id or not isinstance(expected_current_id, str):
+        raise ValueError("expected_current_id is required to undo a decision")
+
+    resolved_repo = resolve_repo_root(repo_root)
+    target_path = primary_decisions_path(resolved_repo)
+    lock_path = target_path.with_suffix(".jsonl.lock")
+
+    with exclusive_file_lock(lock_path, timeout_seconds=lock_timeout):
+        current = resolve_decisions(resolved_repo, refresh_mirror=False)
+        prev_active, last_entry = _latest_entry_for_key(current, norm_key)
+
+        if last_entry is None or last_entry.get("id") != expected_current_id:
+            raise DecisionConflictError("Decision was modified by another action")
+
+        previous_visibility = last_entry.get("visibility")
+        revision = int(last_entry.get("revision") or 0) + 1
+
+        if previous_entry is not None and str(previous_entry.get("status") or "active").strip().lower() != "retired":
+            restored_key = clean_key(str(previous_entry.get("key") or last_entry["key"]))
+            restored_val = str(previous_entry.get("value") or "").strip()
+            if not restored_val:
+                raise ValueError("previous_entry value is required to restore a decision")
+            restored_reason = str(previous_entry.get("reason") or "").strip()
+            restored_pinned = bool(previous_entry.get("pinned", False))
+            restored_vis = normalize_visibility(previous_entry.get("visibility"))
+            record: dict[str, Any] = {
+                "id": str(uuid.uuid4()),
+                "key": restored_key,
+                "normalized_key": norm_key,
+                "value": restored_val,
+                "reason": restored_reason,
+                "status": "active",
+                "pinned": restored_pinned,
+                "revision": revision,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "repo_root": str(resolved_repo),
+            }
+            if restored_vis is not None:
+                record["visibility"] = restored_vis
+            restored = True
+        else:
+            record = {
+                "id": str(uuid.uuid4()),
+                "key": last_entry["key"],
+                "normalized_key": norm_key,
+                "value": "",
+                "reason": "",
+                "status": "retired",
+                "pinned": False,
+                "revision": revision,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "repo_root": str(resolved_repo),
+            }
+            if previous_visibility in VALID_VISIBILITIES:
+                record["visibility"] = previous_visibility
+            restored = False
+
+        _append_jsonl_locked(target_path, record)
+        updated = resolve_decisions(resolved_repo, refresh_mirror=False)
+        sync_decisions_mirror(resolved_repo, resolved=updated)
+
+    return {
+        "ok": True,
+        "undone_key": norm_key,
+        "restored": restored,
+        "visibility": record.get("visibility"),
+        "previous_visibility": previous_visibility,
         "had_previous_active": prev_active is not None,
         "active_count": updated["active_count"],
         "history_count": updated["history_count"],

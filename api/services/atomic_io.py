@@ -174,20 +174,35 @@ def atomic_write_json(
 
 @contextlib.contextmanager
 def exclusive_file_lock(
-    lock_path: Union[str, Path], *, timeout_seconds: float = 10.0
+    lock_path: Union[str, Path], *, timeout_seconds: Optional[float] = None
 ) -> Iterator[None]:
     """Acquire a cross-process exclusive lock on a dedicated sidecar ``.lock`` file.
 
     Uses ``fcntl.flock`` on POSIX and ``msvcrt.locking`` byte-range locking on
     Windows. Always pass a dedicated ``.lock`` path rather than the data file
     itself so Windows mandatory byte locks never block concurrent readers.
+
+    When *timeout_seconds* is ``None``, blocks until acquired (POSIX) or up to
+    10 seconds (Windows). When *timeout_seconds* is provided, polls with
+    non-blocking locks and raises ``TimeoutError`` if the deadline expires.
     """
     lp = Path(lock_path)
     lp.parent.mkdir(parents=True, exist_ok=True)
 
     if _fcntl is not None and not _is_windows():
         with open(lp, "a+", encoding="utf-8") as fh:
-            _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
+            if timeout_seconds is None:
+                _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
+            else:
+                deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+                while True:
+                    try:
+                        _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError as exc:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(f"Timed out acquiring lock {lp}") from exc
+                        time.sleep(0.02)
             try:
                 yield
             finally:
@@ -203,16 +218,17 @@ def exclusive_file_lock(
             if fh.tell() == 0:
                 fh.write(b"0")
                 fh.flush()
-            deadline = time.monotonic() + max(0.1, timeout_seconds)
+            effective_timeout = 10.0 if timeout_seconds is None else max(0.0, float(timeout_seconds))
+            deadline = time.monotonic() + effective_timeout
             while True:
                 try:
                     fh.seek(0)
                     _msvcrt.locking(fh.fileno(), _msvcrt.LK_NBLCK, 1)
                     break
-                except OSError:
+                except OSError as exc:
                     if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.015)
+                        raise TimeoutError(f"Timed out acquiring lock {lp}") from exc
+                    time.sleep(0.02)
             try:
                 yield
             finally:

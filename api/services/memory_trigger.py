@@ -914,11 +914,11 @@ def classify_section(text: str) -> str:
     return "Preferences"
 
 
-async def handle(text: str, websocket) -> bool:  # type: ignore[type-arg]
+async def handle(text: str, websocket, *, allow_forget: bool = True) -> bool:  # type: ignore[type-arg]
     """Attempt a memory forget or automatic memory write for *text*.
 
-    Forget path: checked first. If *text* is a forget phrase, calls
-    ``store.remove_bullet`` and emits one of:
+    Forget path: checked first (unless ``allow_forget=False``). If *text* is a
+    forget phrase, calls ``store.remove_bullet`` and emits one of:
       - ``memory_removed``          : single match removed
       - ``memory_remove_ambiguous`` : multiple matches; user must pick
       - ``memory_remove_failed``    : no match found
@@ -933,7 +933,7 @@ async def handle(text: str, websocket) -> bool:  # type: ignore[type-arg]
     False otherwise.
     """
     # -- forget path ---------------------------------------------------------
-    forget_text = match_forget_trigger(text)
+    forget_text = match_forget_trigger(text) if allow_forget else None
     if forget_text is not None:
         try:
             result = store.remove_bullet(forget_text)

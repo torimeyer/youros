@@ -31,6 +31,7 @@ from services.chat_providers import (
     stream_multi_ai_conversation,
 )
 from services.live_task_plan import Kind, TaskStream, plan_path, read_plan
+from services.decision_trigger import handle as _handle_decision_trigger
 from services.memory_trigger import handle as _handle_memory_trigger
 from config import PROJECT_ROOT
 from services.chat_context_provider import context_provider
@@ -3016,12 +3017,34 @@ async def chat_websocket(websocket: WebSocket):
                     _finish_seen_reply()
                     continue
 
-            # --- Memory trigger: detect "remember X", "from now on X", etc. ---
-            # Fires before model routing so the bullet lands in the file
-            # before the model assembles its system prompt for this turn.
+            # --- Decision & Memory triggers: detect explicit project decisions
+            # and "remember X" / "from now on X" before model routing so updates
+            # land before the model assembles its system prompt for this turn.
             # The message is still forwarded to the model unchanged.
             if tools_allowed and isinstance(last_text, str):
-                await _handle_memory_trigger(last_text.strip(), _asked_in)
+                _last_msg_role = messages[-1].get("role") if messages and isinstance(messages[-1], dict) else None
+                _decision_handled = False
+                _remaining_for_memory = last_text.strip()
+                if _last_msg_role == "user" and not data.get("follow_up_of"):
+                    try:
+                        _decision_source = str(data.get("model") or "").strip().lower() or None
+                        _decision_handled, _remaining_for_memory = await _handle_decision_trigger(
+                            last_text.strip(),
+                            _asked_in,
+                            source_provider=_decision_source,
+                        )
+                    except Exception:
+                        _decision_handled = False
+                        _remaining_for_memory = last_text.strip()
+                if _remaining_for_memory.strip():
+                    if _decision_handled:
+                        await _handle_memory_trigger(
+                            _remaining_for_memory,
+                            _asked_in,
+                            allow_forget=False,
+                        )
+                    else:
+                        await _handle_memory_trigger(_remaining_for_memory, _asked_in)
 
             # Extract tab_id early so streaming keepalives and backend_active
             # events are tagged with the correct tab.
