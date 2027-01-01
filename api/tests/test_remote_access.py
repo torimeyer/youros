@@ -2567,8 +2567,8 @@ def test_phone_access_matrix_release_1e_and_3e():
 def test_redact_plan_payload_for_remote_strips_tokens_and_private_paths():
     sample = {
         "spec_id": "spec-42",
-        "repo_path": "/Users/torimeyer/claude/torios",
-        "worktree_path": "/Users/torimeyer/claude/torios/.worktrees/agent-7",
+        "repo_path": "/Users/alex/workspace/app",
+        "worktree_path": "/Users/alex/workspace/app/.worktrees/agent-7",
         "token": "raw-handoff-secret-1",
         "handoff_token": "yh_secret_token_2",
         "bearer": "Bearer secret-bearer-3",
@@ -2578,13 +2578,13 @@ def test_redact_plan_payload_for_remote_strips_tokens_and_private_paths():
         "receipts": [
             {
                 "receipt_id": "rcpt-1",
-                "repo_path": "/Users/torimeyer/claude/torios",
-                "summary": "Tested /Users/torimeyer/claude/torios/api/routers/specs.py with Bearer secret-inline-4",
+                "repo_path": "/Users/alex/workspace/app",
+                "summary": "Tested /Users/alex/workspace/app/api/routers/specs.py with Bearer secret-inline-4",
                 "token": "nested-token-5",
                 "criteria_reported": [
                     {
                         "text": "Check output",
-                        "evidence": "Log saved at /Users/torimeyer/private-logs/run.log",
+                        "evidence": "Log saved at /Users/alex/private-logs/run.log",
                     }
                 ],
             }
@@ -2609,20 +2609,20 @@ def test_redact_plan_payload_for_remote_strips_tokens_and_private_paths():
         ):
             assert secret not in serialized
         assert "/Users/" not in serialized
-        assert redacted["repo_path"] == "torios"
+        assert redacted["repo_path"] == "app"
         assert redacted["worktree_path"] == "agent-7"
-        assert redacted["receipts"][0]["repo_path"] == "torios"
+        assert redacted["receipts"][0]["repo_path"] == "app"
         assert "api/routers/specs.py" in redacted["receipts"][0]["summary"]
 
     # Caller's original dict was not mutated
-    assert sample["repo_path"] == "/Users/torimeyer/claude/torios"
+    assert sample["repo_path"] == "/Users/alex/workspace/app"
     assert "active_tokens" in sample
 
     # Local Mac (permission=None, not remote) and control keep repo_path
     local_copy = ra_svc.redact_plan_payload_for_remote(sample, None)
-    assert local_copy["repo_path"] == "/Users/torimeyer/claude/torios"
+    assert local_copy["repo_path"] == "/Users/alex/workspace/app"
     ctrl_copy = ra_svc.redact_plan_payload_for_remote(sample, "control")
-    assert ctrl_copy["repo_path"] == "/Users/torimeyer/claude/torios"
+    assert ctrl_copy["repo_path"] == "/Users/alex/workspace/app"
 
     # When called with permission=None inside an active view/interact remote request, it redacts
     ctx_tok = REMOTE_REQUEST_CTX.set(
@@ -2630,7 +2630,7 @@ def test_redact_plan_payload_for_remote_strips_tokens_and_private_paths():
     )
     try:
         auto_redacted = ra_svc.redact_plan_payload_for_remote(sample, None)
-        assert auto_redacted["repo_path"] == "torios"
+        assert auto_redacted["repo_path"] == "app"
         assert "active_tokens" not in auto_redacted
     finally:
         REMOTE_REQUEST_CTX.reset(ctx_tok)

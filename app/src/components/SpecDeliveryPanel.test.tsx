@@ -744,7 +744,7 @@ describe('SpecDeliveryPanel', () => {
           delivery_state: 'ready_for_review',
           spec_revision: 3,
           active_tokens: [{ token_id: 'tok_secret', role: 'implement' }],
-          repo_path: '/Users/torimeyer/private-repo/storefront',
+          repo_path: '/Users/alex/private-repo/storefront',
           receipts: [],
           next_step: {
             row: 10,
@@ -756,7 +756,7 @@ describe('SpecDeliveryPanel', () => {
           delivery_report: {
             title: 'Cross-session spec sync',
             spec_id: 'S042',
-            goal: 'Sync progress in /Users/torimeyer/private-repo/storefront with Bearer yos_secret_handoff_999',
+            goal: 'Sync progress in /Users/alex/private-repo/storefront with Bearer yos_secret_handoff_999',
             status_label: 'Ready to accept',
             generated_at: '2026-12-31T12:00:00Z',
             checks: [
@@ -764,7 +764,7 @@ describe('SpecDeliveryPanel', () => {
                 id: 'ac_1',
                 text: 'Repo selector works',
                 status: 'verified',
-                evidence: `Ran vitest in /Users/torimeyer/private-repo/storefront with key ${'sk-' + 'ant-secret12345'}`,
+                evidence: `Ran vitest in /Users/alex/private-repo/storefront with key ${'sk-' + 'ant-secret12345'}`,
               },
               {
                 id: 'ac_2',
@@ -813,7 +813,7 @@ describe('SpecDeliveryPanel', () => {
       expect(drawer).toHaveTextContent('Resolved null check')
       expect(drawer).toHaveTextContent('Added guard')
       expect(drawer).toHaveTextContent('Final human sign-off')
-      expect(drawer.textContent).not.toContain('/Users/torimeyer')
+      expect(drawer.textContent).not.toContain('/Users/alex')
       expect(drawer.textContent).not.toContain('yos_secret_handoff_999')
       expect(drawer.textContent).not.toContain('sk-' + 'ant-secret12345')
 
@@ -821,7 +821,7 @@ describe('SpecDeliveryPanel', () => {
 
       expect(capturedBlobText).toContain('Cross-session spec sync')
       expect(capturedBlobText).toContain('Unverified')
-      expect(capturedBlobText).not.toContain('/Users/torimeyer')
+      expect(capturedBlobText).not.toContain('/Users/alex')
       expect(capturedBlobText).not.toContain('yos_secret_handoff_999')
       expect(capturedBlobText).not.toContain('yos_should_never_be_copied')
       expect(capturedBlobText).not.toContain('sk-' + 'ant-secret12345')
