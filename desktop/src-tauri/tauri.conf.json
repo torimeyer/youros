@@ -35,7 +35,7 @@
     ],
     "resources": {
       "resources/README.txt": "README.txt",
-      "resources/bundle/**/*": "bundle/"
+      "resources/bundle": "bundle"
     },
     "windows": {
       "nsis": {

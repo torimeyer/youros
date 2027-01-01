@@ -659,6 +659,15 @@ jobs:
           set -euo pipefail
           CONFIG_PATH="${RUNNER_TEMP}/tauri-version-override.json"
           python -c 'import json, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_text(json.dumps({"version": os.environ["APP_VERSION"]}), encoding="utf-8")' "${CONFIG_PATH}"
+          BUNDLE_DIR="${PWD}/src-tauri/resources/bundle"
+          EXTRA_LIB_DIRS=("${BUNDLE_DIR}/runtime/python/lib")
+          for libdir in "${BUNDLE_DIR}/runtime/site-packages/"*.libs; do
+            if [ -d "${libdir}" ]; then
+              EXTRA_LIB_DIRS+=("${libdir}")
+            fi
+          done
+          JOINED_LIBS="$(IFS=:; echo "${EXTRA_LIB_DIRS[*]}")"
+          export LD_LIBRARY_PATH="${JOINED_LIBS}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
           npx --yes @tauri-apps/cli@2 build --verbose --bundles deb,appimage --config "${CONFIG_PATH}"
 
       - name: Upload Linux .deb and .AppImage artifacts
