@@ -530,6 +530,142 @@ jobs:
           fi
           echo "Verified .deb Polkit policy (root/root, auth_self, no inactive/any), executable prerm, and executable postinst."
 
+      - name: Install .deb on Ubuntu, launch virtual desktop GUI, and verify engine and Polkit
+        run: |
+          set -euo pipefail
+          DEB_FILE="$(find desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' | head -n 1)"
+          DEB_ABS="$(realpath "${DEB_FILE}")"
+          PKG_NAME="$(dpkg-deb -f "${DEB_ABS}" Package)"
+          echo "Installing real Debian package '${PKG_NAME}' from ${DEB_ABS}"
+
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox x11-utils imagemagick dbus-x11
+          sudo apt-get install -y "${DEB_ABS}"
+
+          if [ ! -x /usr/bin/youros-desktop ]; then
+            echo "Expected installed desktop binary at /usr/bin/youros-desktop" >&2
+            exit 1
+          fi
+
+          PKACTION_OUT="$(pkaction --action-id com.youros.desktop.owner-approval --verbose)"
+          echo "${PKACTION_OUT}"
+          printf '%s\n' "${PKACTION_OUT}" | grep -E 'implicit active:[[:space:]]+auth_self$' >/dev/null
+          printf '%s\n' "${PKACTION_OUT}" | grep -E 'implicit inactive:[[:space:]]+no$' >/dev/null
+          printf '%s\n' "${PKACTION_OUT}" | grep -E 'implicit any:[[:space:]]+no$' >/dev/null
+          echo "Verified Polkit registered com.youros.desktop.owner-approval with auth_self / no / no."
+
+          SMOKE_OUT="${RUNNER_TEMP}/ubuntu-gui-smoke"
+          SMOKE_HOME="${RUNNER_TEMP}/ubuntu-gui-home"
+          rm -rf "${SMOKE_OUT}" "${SMOKE_HOME}"
+          mkdir -p "${SMOKE_OUT}" "${SMOKE_HOME}/.config" "${SMOKE_HOME}/.local/share" "${SMOKE_HOME}/.cache"
+
+          SCREENSHOT_PATH="${SMOKE_OUT}/linux-ubuntu-launch.png"
+          APP_LOG="${SMOKE_OUT}/youros-desktop.log"
+
+          xvfb-run -a -s "-screen 0 1280x820x24" dbus-run-session -- bash -euo pipefail -c '
+            export HOME="$1"
+            export XDG_CONFIG_HOME="$1/.config"
+            export XDG_DATA_HOME="$1/.local/share"
+            export XDG_CACHE_HOME="$1/.cache"
+            export LIBGL_ALWAYS_SOFTWARE=1
+            export WEBKIT_DISABLE_COMPOSITING_MODE=1
+            export WEBKIT_DISABLE_DMABUF_RENDERER=1
+            export GDK_BACKEND=x11
+
+            openbox >/dev/null 2>&1 &
+            WM_PID=$!
+            sleep 1
+
+            /usr/bin/youros-desktop >"$2" 2>&1 &
+            APP_PID=$!
+
+            cleanup() {
+              kill "${APP_PID}" 2>/dev/null || true
+              sleep 1
+              kill -9 "${APP_PID}" 2>/dev/null || true
+              kill "${WM_PID}" 2>/dev/null || true
+              pkill -f "run_server.py" 2>/dev/null || true
+            }
+            trap cleanup EXIT
+
+            python3 - "$1" <<'"'"'PY'"'"'
+          import hashlib
+          import hmac
+          import json
+          import pathlib
+          import secrets
+          import sys
+          import time
+          import urllib.request
+
+          home = pathlib.Path(sys.argv[1])
+          owner_file = home / ".youros" / "engine_owner.json"
+          base_url = "http://127.0.0.1:8000"
+          deadline = time.time() + 60.0
+          healthy = False
+          last_err = None
+          while time.time() < deadline:
+              try:
+                  with urllib.request.urlopen(f"{base_url}/api/health", timeout=2) as resp:
+                      if resp.status == 200:
+                          healthy = True
+                          break
+              except Exception as exc:
+                  last_err = exc
+              time.sleep(0.5)
+          if not healthy:
+              raise SystemExit(f"Installed desktop app did not bring up engine at {base_url}/api/health: {last_err}")
+
+          if not owner_file.is_file():
+              raise SystemExit(f"Missing engine_owner.json at {owner_file}")
+          owner = json.loads(owner_file.read_text(encoding="utf-8"))
+          secret = owner.get("ownership_secret") or ""
+          if len(secret) < 16:
+              raise SystemExit("Invalid ownership_secret in engine_owner.json")
+          nonce = secrets.token_hex(16)
+          with urllib.request.urlopen(f"{base_url}/api/auth/engine-challenge?nonce={nonce}", timeout=5) as resp:
+              chal = json.loads(resp.read().decode("utf-8"))
+          expected_sig = hmac.new(secret.encode("utf-8"), nonce.encode("utf-8"), hashlib.sha256).hexdigest()
+          if not hmac.compare_digest(chal.get("signature", ""), expected_sig):
+              raise SystemExit("Engine ownership HMAC challenge failed on installed Ubuntu .deb app")
+          print("Installed Ubuntu .deb desktop app booted bundled engine and passed HMAC challenge.")
+          PY
+
+            # Give WebKitGTK time to finish rendering the loaded app window.
+            sleep 6
+
+            echo "Mapped X11 windows:"
+            xwininfo -root -tree | tee "$3.windows.txt"
+            if ! grep -i "youros" "$3.windows.txt" >/dev/null; then
+              echo "Expected a mapped yourOS X11 window after launch." >&2
+              exit 1
+            fi
+
+            import -window root "$3"
+            if [ ! -s "$3" ]; then
+              echo "Screenshot file $3 was not created or is empty." >&2
+              exit 1
+            fi
+            PNG_SIZE="$(stat -c%s "$3")"
+            echo "Captured Ubuntu desktop screenshot: $3 (${PNG_SIZE} bytes)"
+            if [ "${PNG_SIZE}" -lt 5000 ]; then
+              echo "Screenshot looks blank (${PNG_SIZE} bytes)." >&2
+              exit 1
+            fi
+          ' _ "${SMOKE_HOME}" "${APP_LOG}" "${SCREENSHOT_PATH}"
+
+          # Verify clean uninstall executes prerm without error.
+          sudo apt-get remove -y "${PKG_NAME}"
+          echo "Verified real Ubuntu .deb install, desktop launch, Polkit registration, screenshot capture, and clean uninstall."
+
+      - name: Upload Ubuntu desktop GUI smoke screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: youros-linux-ubuntu-gui-smoke-${{ steps.meta.outputs.release_tag }}
+          path: ${{ runner.temp }}/ubuntu-gui-smoke/*
+          if-no-files-found: ignore
+
       - name: Generate Linux checksums, Ed25519 signature, and license summary
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}

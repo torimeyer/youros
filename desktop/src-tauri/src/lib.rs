@@ -3542,11 +3542,11 @@ mod tests {
         use crate::updater::{ReleaseChannel, ReleaseSigningKey, SigningKeyStatus};
         use ed25519_dalek::{Signer, SigningKey};
 
-        // Empty embedded production registry fails closed with explicit reason.
-        let prod_registry = ReleaseKeyRegistry::embedded_production();
+        // Empty registry fails closed with explicit reason.
+        let empty_registry = ReleaseKeyRegistry::new(vec![]);
         let fail_closed = evaluate_desktop_update_verification(
             "1.2.0",
-            &prod_registry,
+            &empty_registry,
             None,
             DesktopPlatform::Linux,
         );
@@ -3555,6 +3555,17 @@ mod tests {
             fail_closed["reason"],
             json!("production_release_keys_not_embedded")
         );
+
+        // Embedded production registry has active key and rejects missing candidate safely.
+        let prod_registry = ReleaseKeyRegistry::embedded_production();
+        assert!(!prod_registry.is_empty());
+        let no_candidate = evaluate_desktop_update_verification(
+            "1.2.0",
+            &prod_registry,
+            None,
+            DesktopPlatform::Linux,
+        );
+        assert_eq!(no_candidate["signatureVerified"], json!(false));
 
         // Populated registry verifies a valid signed manifest + newer version.
         let sk = SigningKey::from_bytes(&[0x99u8; 32]);

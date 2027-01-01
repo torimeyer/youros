@@ -350,11 +350,13 @@ pub type KeyStatus = SigningKeyStatus;
 /// Compile-time embedded production Ed25519 release signing keys:
 /// `(key_id, public_key_hex, status)`.
 ///
-/// Intentionally empty until real production Ed25519 public keys are provisioned
-/// at release time. Because [`ReleaseKeyRegistry::embedded_production`] loads from
-/// this slice, update verification fails closed (`UnknownSigningKey`) until at
-/// least one active production public key is embedded here.
-pub const PRODUCTION_RELEASE_KEYS: &[(&str, &str, KeyStatus)] = &[];
+/// Active keys verify signed `SHA256SUMS-<platform>.txt` manifests published by
+/// `.github/workflows/desktop-release.yml`. Unknown or revoked keys fail closed.
+pub const PRODUCTION_RELEASE_KEYS: &[(&str, &str, KeyStatus)] = &[(
+    "youros-release-2027",
+    "9112f13127417611b6910adba054f636fb2af062b66e5688a00b32d642cdaca1",
+    KeyStatus::Active,
+)];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseSigningKey {
@@ -990,12 +992,18 @@ mod tests {
     }
 
     #[test]
-    fn embedded_production_registry_fails_closed_when_empty() {
+    fn embedded_production_registry_loads_active_key_and_rejects_untrusted_signatures() {
         use ed25519_dalek::{Signer, SigningKey};
 
         let registry = ReleaseKeyRegistry::embedded_production();
-        assert!(PRODUCTION_RELEASE_KEYS.is_empty());
-        assert!(registry.is_empty());
+        assert!(!PRODUCTION_RELEASE_KEYS.is_empty());
+        assert!(!registry.is_empty());
+        let active_key = registry
+            .lookup_trusted_key("youros-release-2027")
+            .expect("embedded production key must be active");
+        let raw_pub = hex::decode(&active_key.public_key_hex).expect("valid hex public key");
+        let pub_arr: [u8; 32] = raw_pub.try_into().expect("32-byte Ed25519 public key");
+        assert!(VerifyingKey::from_bytes(&pub_arr).is_ok());
 
         let sk = SigningKey::from_bytes(&[0x77u8; 32]);
         let manifest = concat!(
@@ -1005,16 +1013,32 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  youros-desktop_1.3.0_amd64.deb\n"
         )
         .as_bytes();
-        let env = ReleaseSignatureEnvelope {
-            key_id: "youros-release-2026".to_string(),
+        // Forged signature claiming the real production key_id must fail closed.
+        let forged_env = ReleaseSignatureEnvelope {
+            key_id: "youros-release-2027".to_string(),
             signature_hex: hex::encode(sk.sign(manifest).to_bytes()),
             expected_tag: "v1.3.0".to_string(),
             actual_tag: "v1.3.0".to_string(),
             allowed_channel: ReleaseChannel::Stable,
         };
         assert!(matches!(
-            verify_signed_checksums_manifest(manifest, &env, &registry, "linux"),
-            Err(UpdateIntegrityError::UnknownSigningKey(id)) if id == "youros-release-2026"
+            verify_signed_checksums_manifest(manifest, &forged_env, &registry, "linux"),
+            Err(UpdateIntegrityError::InvalidSignatureEnvelope(_))
+        ));
+
+        // Unknown key_id and empty registry must both fail closed.
+        let unknown_env = ReleaseSignatureEnvelope {
+            key_id: "unknown-key-id".to_string(),
+            ..forged_env
+        };
+        assert!(matches!(
+            verify_signed_checksums_manifest(manifest, &unknown_env, &registry, "linux"),
+            Err(UpdateIntegrityError::UnknownSigningKey(id)) if id == "unknown-key-id"
+        ));
+        let empty_registry = ReleaseKeyRegistry::new(vec![]);
+        assert!(matches!(
+            verify_signed_checksums_manifest(manifest, &unknown_env, &empty_registry, "linux"),
+            Err(UpdateIntegrityError::UnknownSigningKey(id)) if id == "unknown-key-id"
         ));
     }
 
