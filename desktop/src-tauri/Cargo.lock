@@ -3995,6 +3995,7 @@ dependencies = [
  "tauri-build",
  "url",
  "windows",
+ "windows-future",
 ]
 
 [[package]]

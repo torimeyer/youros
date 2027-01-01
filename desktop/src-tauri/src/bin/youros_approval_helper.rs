@@ -555,13 +555,13 @@ mod platform {
     use std::ptr;
     use std::sync::atomic::{compiler_fence, Ordering};
     use std::time::{Duration, Instant};
-    use windows::core::{factory, w, HSTRING, PCWSTR, PWSTR};
-    use windows::Foundation::{AsyncStatus, IAsyncOperation};
+    use windows::core::{factory, w, BOOL, HSTRING, PCWSTR, PWSTR};
+    use windows_future::{AsyncStatus, IAsyncOperation};
     use windows::Security::Credentials::UI::{
         UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     };
     use windows::Win32::Foundation::{
-        CloseHandle, BOOL, ERROR_CANCELLED, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE,
+        CloseHandle, ERROR_CANCELLED, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE,
         HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
     };
     use windows::Win32::Security::Credentials::{
@@ -834,7 +834,7 @@ mod platform {
                 let logon_buf = token_user_buffer(logon_token)?;
                 let proc_user = &*(proc_buf.as_ptr() as *const TOKEN_USER);
                 let logon_user = &*(logon_buf.as_ptr() as *const TOKEN_USER);
-                Some(EqualSid(proc_user.User.Sid, logon_user.User.Sid).as_bool())
+                Some(EqualSid(proc_user.User.Sid, logon_user.User.Sid).is_ok())
             })()
             .unwrap_or(false);
 
