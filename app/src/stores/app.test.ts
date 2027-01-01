@@ -1296,6 +1296,14 @@ describe('feature toggle defaults cover the whole sidebar (→2885)', () => {
     expect(features.some((f) => f.label === 'Recall')).toBe(false)
   })
 
+  it('defaults mobile nav pins to Chat, Plans, Agents, Tasks, and More while respecting custom saved pins', () => {
+    localStorage.removeItem('myos-mobile-nav-pins')
+    expect(readInitialMobileNavPins()).toEqual(['chat', 'specs', 'agents', 'tasks', 'more'])
+
+    localStorage.setItem('myos-mobile-nav-pins', JSON.stringify(['chat', 'projects', 'settings']))
+    expect(readInitialMobileNavPins()).toEqual(['chat', 'projects', 'settings'])
+  })
+
   it('migrates persisted recall mobile nav pin to chat and deduplicates cleanly', () => {
     localStorage.setItem('myos-mobile-nav-pins', JSON.stringify(['recall', 'agents', 'tasks', 'settings', 'more']))
     expect(readInitialMobileNavPins()).toEqual(['chat', 'agents', 'tasks', 'settings', 'more'])

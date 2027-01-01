@@ -6,6 +6,7 @@ import { useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 import { setRemoteSessionActive } from '../lib/remoteCsrf'
 import { clearMacWakeInfo, getMacWakeInfo } from '../lib/serverOrigin'
+import { PAGE_REFRESH_EVENT } from '../hooks/usePullToRefresh'
 
 const mockNavigate = vi.fn()
 
@@ -370,6 +371,112 @@ describe('Layout', () => {
       expect(main?.className).toContain('pl-[env(safe-area-inset-left,0px)]')
       expect(main?.className).toContain('pr-[env(safe-area-inset-right,0px)]')
     })
+
+    it('clears the fixed TopBar on non-chat pages when layout-banners is non-empty without double-spacing when empty', () => {
+      useAppStore.setState({ chatOpen: false })
+      renderLayout('/tasks')
+      const banners = document.querySelector('[data-testid="layout-banners"]')
+      expect(banners?.className).toContain('empty:hidden')
+      expect(banners?.className).toContain('pt-[calc(4.25rem+env(safe-area-inset-top,0px))]')
+      expect(banners?.className).toContain('sm:pt-[calc(4.75rem+env(safe-area-inset-top,0px))]')
+    })
+  })
+
+  describe('phone shell: project pill, pull to refresh, and back swipe', () => {
+    const width = window.innerWidth
+    const setPhoneWidth = () => {
+      Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+      ;(window.matchMedia as unknown as ReturnType<typeof vi.fn>).mockImplementation((query: string) => ({
+        matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+      }))
+    }
+    afterEach(() => {
+      Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
+    })
+
+    it('shows the project pill above project pages on a phone so it clears the top bar', () => {
+      setPhoneWidth()
+      useAppStore.setState({ chatOpen: false })
+      renderLayout('/tasks')
+      const banners = document.querySelector('[data-testid="layout-banners"]') as HTMLElement
+      const pill = document.querySelector('[data-testid="mobile-project-pill"]') as HTMLElement
+      expect(pill).not.toBeNull()
+      expect(banners.contains(pill)).toBe(true)
+      expect(banners.className).toContain('pt-[calc(4.25rem+env(safe-area-inset-top,0px))]')
+      expect(pill.className).toContain('min-h-[44px]')
+    })
+
+    it('leaves the pill off pages that do not depend on the project, and off desktop widths', () => {
+      setPhoneWidth()
+      useAppStore.setState({ chatOpen: false })
+      const { unmount } = renderLayout('/settings')
+      expect(document.querySelector('[data-testid="mobile-project-pill"]')).toBeNull()
+      unmount()
+
+      // Desktop: width 1024 with a matching media query keeps the old layout.
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true })
+      renderLayout('/tasks')
+      expect(document.querySelector('[data-testid="mobile-project-pill"]')).toBeNull()
+    })
+
+    it('pulling down from the top of a phone page asks the page to reload', async () => {
+      setPhoneWidth()
+      useAppStore.setState({ chatOpen: false })
+      const reloads: Event[] = []
+      const onReload = (e: Event) => reloads.push(e)
+      window.addEventListener(PAGE_REFRESH_EVENT, onReload)
+      try {
+        renderLayout('/tasks')
+        const main = document.querySelector('main') as HTMLElement
+        fireEvent.touchStart(main, { touches: [{ clientX: 180, clientY: 100 }] })
+        fireEvent.touchMove(main, { touches: [{ clientX: 180, clientY: 180 }] })
+        expect(document.querySelector('[data-testid="pull-to-refresh-indicator"]')).toHaveTextContent(
+          'Let go to refresh',
+        )
+        await act(async () => {
+          fireEvent.touchEnd(main, { changedTouches: [{ clientX: 180, clientY: 180 }] })
+        })
+        expect(reloads).toHaveLength(1)
+      } finally {
+        window.removeEventListener(PAGE_REFRESH_EVENT, onReload)
+      }
+    })
+
+    it('a left-edge swipe to the right goes back one screen on a phone', () => {
+      setPhoneWidth()
+      useAppStore.setState({ chatOpen: false })
+      const originalState = window.history.state
+      window.history.replaceState({ idx: 1 }, '')
+      try {
+        renderLayout('/tasks')
+        const main = document.querySelector('main') as HTMLElement
+        fireEvent.touchStart(main, { touches: [{ clientX: 10, clientY: 300 }] })
+        fireEvent.touchMove(main, { touches: [{ clientX: 90, clientY: 305 }] })
+        fireEvent.touchEnd(main, { changedTouches: [{ clientX: 90, clientY: 305 }] })
+        expect(mockNavigate).toHaveBeenCalledWith(-1)
+      } finally {
+        window.history.replaceState(originalState, '')
+      }
+    })
+
+    it('turns the phone gestures off while the chat covers the page', () => {
+      setPhoneWidth()
+      useAppStore.setState({ chatOpen: true })
+      const reloads: Event[] = []
+      const onReload = (e: Event) => reloads.push(e)
+      window.addEventListener(PAGE_REFRESH_EVENT, onReload)
+      try {
+        renderLayout('/tasks')
+        expect(document.querySelector('[data-testid="mobile-project-pill"]')).toBeNull()
+        const main = document.querySelector('main') as HTMLElement
+        fireEvent.touchStart(main, { touches: [{ clientX: 180, clientY: 100 }] })
+        fireEvent.touchMove(main, { touches: [{ clientX: 180, clientY: 200 }] })
+        fireEvent.touchEnd(main, { changedTouches: [{ clientX: 180, clientY: 200 }] })
+        expect(reloads).toHaveLength(0)
+      } finally {
+        window.removeEventListener(PAGE_REFRESH_EVENT, onReload)
+      }
+    })
   })
 
   describe('unified /chat route and transient Steps width override', () => {
@@ -576,6 +683,84 @@ describe('Layout', () => {
         await Promise.resolve()
       })
       expect(queryByTestId('mac-availability-banner')).toBeNull()
+    })
+
+    it('gives iPhone lock-screen wakeup a 1500ms grace period before flashing Reconnecting, while surfacing confirmed offline after grace or on manual retry', async () => {
+      let mode: 'fast_ok' | 'slow_hang' | 'offline' = 'fast_ok'
+      let resolveSlow: ((value: Response) => void) | null = null
+
+      const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes('/api/remote-access/session')) {
+          if (mode === 'fast_ok') {
+            return new Promise<Response>((resolve) => {
+              setTimeout(() => {
+                resolve(
+                  new Response(JSON.stringify({ authenticated: true, is_remote: true }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                  }),
+                )
+              }, 200)
+            })
+          }
+          if (mode === 'slow_hang') {
+            return new Promise<Response>((resolve) => {
+              resolveSlow = resolve
+            })
+          }
+          return Promise.reject(new Error('unreachable'))
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }))
+      })
+      globalThis.fetch = fetchMock as unknown as typeof fetch
+
+      const { queryByTestId, getByRole } = renderLayout('/')
+
+      // 1. Fast 200ms wakeup check: never flashes any banner.
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        vi.advanceTimersByTime(200)
+        await Promise.resolve()
+      })
+      expect(queryByTestId('mac-availability-banner')).toBeNull()
+
+      // 2. Slow wakeup check (> 1500ms): stays quiet at 1400ms, shows reconnecting at 1500ms, then mac_asleep when unreachable.
+      mode = 'slow_hang'
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        vi.advanceTimersByTime(1400)
+        await Promise.resolve()
+      })
+      expect(queryByTestId('mac-availability-banner')).toBeNull()
+
+      await act(async () => {
+        vi.advanceTimersByTime(100)
+        await Promise.resolve()
+      })
+      expect(queryByTestId('mac-availability-banner')?.getAttribute('data-status')).toBe(
+        'reconnecting',
+      )
+
+      await act(async () => {
+        resolveSlow?.(new Response('', { status: 500 }))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(queryByTestId('mac-availability-banner')?.getAttribute('data-status')).toBe(
+        'mac_asleep',
+      )
+
+      // 3. Explicit manual retry on Check again shows reconnecting immediately with zero grace delay.
+      mode = 'slow_hang'
+      await act(async () => {
+        fireEvent.click(getByRole('button', { name: 'Check again' }))
+        await Promise.resolve()
+      })
+      expect(queryByTestId('mac-availability-banner')?.getAttribute('data-status')).toBe(
+        'reconnecting',
+      )
     })
   })
 })

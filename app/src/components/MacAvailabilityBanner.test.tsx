@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, fireEvent, act } from '@testing-library/react'
-import { MacAvailabilityBanner } from './MacAvailabilityBanner'
+import { MacAvailabilityBanner, WAKEUP_RECONNECT_GRACE_MS } from './MacAvailabilityBanner'
 import {
   clearMacWakeInfo,
   getMacWakeInfo,
@@ -115,6 +115,55 @@ describe('MacAvailabilityBanner', () => {
       vi.advanceTimersByTime(6000)
     })
     expect(onRetry).not.toHaveBeenCalled()
+  })
+
+  it('waits 1500ms before showing transient reconnecting banner when reconnectGraceMs is set, and never flashes if online within grace window', () => {
+    expect(WAKEUP_RECONNECT_GRACE_MS).toBe(1500)
+    const { queryByTestId, rerender } = render(
+      <MacAvailabilityBanner status="reconnecting" reconnectGraceMs={WAKEUP_RECONNECT_GRACE_MS} />,
+    )
+
+    expect(queryByTestId('mac-availability-banner')).toBeNull()
+
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(queryByTestId('mac-availability-banner')).toBeNull()
+
+    // Quick 200ms wakeup check succeeds: banner never appears.
+    rerender(<MacAvailabilityBanner status="online" reconnectGraceMs={WAKEUP_RECONNECT_GRACE_MS} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    expect(queryByTestId('mac-availability-banner')).toBeNull()
+
+    // Slow wakeup check exceeding 1500ms reveals reconnecting banner after grace period.
+    rerender(
+      <MacAvailabilityBanner status="reconnecting" reconnectGraceMs={WAKEUP_RECONNECT_GRACE_MS} />,
+    )
+    expect(queryByTestId('mac-availability-banner')).toBeNull()
+    act(() => {
+      vi.advanceTimersByTime(1499)
+    })
+    expect(queryByTestId('mac-availability-banner')).toBeNull()
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(queryByTestId('mac-availability-banner')?.getAttribute('data-status')).toBe(
+      'reconnecting',
+    )
+  })
+
+  it('shows confirmed offline states and manual retry reconnecting state immediately without waiting for grace period', () => {
+    const { queryByTestId, rerender } = render(
+      <MacAvailabilityBanner status="mac_asleep" reconnectGraceMs={WAKEUP_RECONNECT_GRACE_MS} />,
+    )
+    expect(queryByTestId('mac-availability-banner')?.getAttribute('data-status')).toBe('mac_asleep')
+
+    rerender(<MacAvailabilityBanner status="reconnecting" reconnectGraceMs={0} />)
+    expect(queryByTestId('mac-availability-banner')?.getAttribute('data-status')).toBe(
+      'reconnecting',
+    )
   })
 })
 

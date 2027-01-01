@@ -23,6 +23,8 @@ interface MoreNavTile {
 const CORE_TILES: MoreNavTile[] = [
   { id: 'specs', to: '/specs', icon: 'article', label: 'Plans', iconColor: 'text-violet-600 dark:text-violet-400' },
   { id: 'chat', to: '/chat', icon: 'chat', label: 'Chat', iconColor: 'text-amber-600 dark:text-amber-400' },
+  { id: 'agents', to: '/agents', icon: 'smart_toy', label: 'Agents', iconColor: 'text-sky-600 dark:text-sky-400' },
+  { id: 'tasks', to: '/tasks', icon: 'task_alt', label: 'Tasks', iconColor: 'text-emerald-600 dark:text-emerald-400' },
   { id: 'activity', to: '/activity', icon: 'monitoring', label: 'Activity', iconColor: 'text-sky-600 dark:text-sky-400' },
   { id: 'projects', to: '/projects', icon: 'folder', label: 'Projects', iconColor: 'text-blue-600 dark:text-blue-400' },
   { id: 'usage', to: '/costs', icon: 'payments', label: 'Usage', iconColor: 'text-emerald-600 dark:text-emerald-400' },

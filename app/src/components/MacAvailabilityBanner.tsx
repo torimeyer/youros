@@ -8,8 +8,11 @@ export type MacAvailabilityStatus =
   | 'tailscale_disconnected'
   | 'revoked';
 
+export const WAKEUP_RECONNECT_GRACE_MS = 1500;
+
 export interface MacAvailabilityBannerProps {
   status: MacAvailabilityStatus;
+  reconnectGraceMs?: number;
   lastSeenAt?: string | number | Date | null;
   onRetry?: () => void;
   onReturnToPairing?: () => void;
@@ -38,6 +41,7 @@ function formatLastSeen(value?: string | number | Date | null): string | null {
 
 export function MacAvailabilityBanner({
   status,
+  reconnectGraceMs = 0,
   lastSeenAt = null,
   onRetry,
   onReturnToPairing,
@@ -48,6 +52,29 @@ export function MacAvailabilityBanner({
   const wakeTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const onRetryRef = useRef(onRetry);
   onRetryRef.current = onRetry;
+
+  const prevStatusRef = useRef<MacAvailabilityStatus | null>(null);
+  const reconnectTokenRef = useRef(0);
+  if (status === 'reconnecting' && prevStatusRef.current !== 'reconnecting') {
+    reconnectTokenRef.current += 1;
+  }
+  prevStatusRef.current = status;
+  const currentReconnectToken = reconnectTokenRef.current;
+
+  const [revealedReconnectToken, setRevealedReconnectToken] = useState<number>(0);
+
+  useEffect(() => {
+    if (status !== 'reconnecting' || reconnectGraceMs <= 0) {
+      return;
+    }
+    const token = currentReconnectToken;
+    const timer = setTimeout(() => {
+      setRevealedReconnectToken(token);
+    }, reconnectGraceMs);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [status, reconnectGraceMs, currentReconnectToken]);
 
   const clearWakeTimers = () => {
     for (const timer of wakeTimersRef.current) {
@@ -69,7 +96,12 @@ export function MacAvailabilityBanner({
     };
   }, []);
 
-  if (status === 'online') {
+  const suppressedByGrace =
+    status === 'reconnecting' &&
+    reconnectGraceMs > 0 &&
+    revealedReconnectToken !== currentReconnectToken;
+
+  if (status === 'online' || suppressedByGrace) {
     return null;
   }
 

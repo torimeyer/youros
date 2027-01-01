@@ -377,10 +377,31 @@ body {
 [data-theme="dark"] ::-webkit-scrollbar-thumb { background: #384969; }
 [data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4f6488; }
 
-/* Font size setting: scale the root html element so Tailwind rem text scales */
+/* Font size setting: scale the root html element so Tailwind rem text scales.
+   Desktop (>= 1024px) keeps dense 13px / 14px / 16px steps; mobile and compact
+   touch viewports (< 1024px) lift the scale to Apple HIG 15px / 16px / 18px
+   with a 12px smallest-caption floor and natural 44px (2.75rem) touch targets. */
 html[data-font-size="small"] { font-size: 13px; }
 html[data-font-size="medium"] { font-size: 14px; }
 html[data-font-size="large"] { font-size: 16px; }
+
+@media (max-width: 1023px) {
+  :root {
+    --text-xs: max(0.75rem, 12px);
+  }
+  html {
+    font-size: 16px;
+  }
+  html[data-font-size="small"] {
+    font-size: 15px;
+  }
+  html[data-font-size="medium"] {
+    font-size: 16px;
+  }
+  html[data-font-size="large"] {
+    font-size: 18px;
+  }
+}
 
 /* Compact mode: tighter spacing across the app */
 [data-compact="true"] .p-4 { padding: 0.75rem; }

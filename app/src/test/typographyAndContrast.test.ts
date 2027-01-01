@@ -40,22 +40,36 @@ const DARK_BG_EXCLUSIONS = [
 ]
 
 describe('Typography root scale and light-mode dark-button contrast', () => {
-  it('sets default html font-size to 14px and small/medium/large scales to 13px/14px/16px in index.css', () => {
+  it('sets desktop html font-size to 14px (13/14/16px) and lifts mobile (<1024px) scale to 16px (15/16/18px) in index.css', () => {
     const css = readFileSync(indexCssPath, 'utf8')
     expect(css).toMatch(/html\s*\{\s*font-size:\s*14px;\s*\}/)
     expect(css).toMatch(/html\[data-font-size="small"\]\s*\{\s*font-size:\s*13px;\s*\}/)
     expect(css).toMatch(/html\[data-font-size="medium"\]\s*\{\s*font-size:\s*14px;\s*\}/)
     expect(css).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*16px;\s*\}/)
+
+    const mobileBlock = css.match(/@media\s*\(max-width:\s*1023px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+    expect(mobileBlock).not.toBe('')
+    expect(mobileBlock).toMatch(/--text-xs:\s*max\(0\.75rem,\s*12px\);/)
+    expect(mobileBlock).toMatch(/html\s*\{\s*font-size:\s*16px;\s*\}/)
+    expect(mobileBlock).toMatch(/html\[data-font-size="small"\]\s*\{\s*font-size:\s*15px;\s*\}/)
+    expect(mobileBlock).toMatch(/html\[data-font-size="medium"\]\s*\{\s*font-size:\s*16px;\s*\}/)
+    expect(mobileBlock).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*18px;\s*\}/)
   })
 
-  it('keeps the smallest text step at 11px or larger at every font size setting', () => {
+  it('keeps the smallest text step at 11px or larger on desktop and 12px or larger on mobile at every font size setting', () => {
     const css = readFileSync(indexCssPath, 'utf8')
     const step = css.match(/--text-xs:\s*max\(([\d.]+)rem,\s*([\d.]+)px\);/)
     expect(step, 'Missing --text-xs with a pixel minimum').not.toBeNull()
-    const roots = [...css.matchAll(/html\[data-font-size="\w+"\]\s*\{\s*font-size:\s*([\d.]+)px;/g)].map((m) => Number(m[1]))
+    const roots = [...css.matchAll(/^html\[data-font-size="\w+"\]\s*\{\s*font-size:\s*([\d.]+)px;/gm)].map((m) => Number(m[1]))
     expect(roots).toHaveLength(3)
     for (const root of roots) {
       expect(Math.max(Number(step![1]) * root, Number(step![2]))).toBeGreaterThanOrEqual(11)
+    }
+    const mobileBlock = css.match(/@media\s*\(max-width:\s*1023px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+    const mobileRoots = [...mobileBlock.matchAll(/html\[data-font-size="\w+"\]\s*\{\s*font-size:\s*([\d.]+)px;/g)].map((m) => Number(m[1]))
+    expect(mobileRoots).toEqual([15, 16, 18])
+    for (const root of mobileRoots) {
+      expect(Math.max(0.75 * root, 12)).toBeGreaterThanOrEqual(12)
     }
   })
 

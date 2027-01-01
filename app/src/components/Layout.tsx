@@ -1,4 +1,5 @@
 import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from 'react'
+import type { TouchEvent as ReactTouchEvent } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { ErrorBoundary } from './ErrorBoundary'
 import { Sidebar } from './Sidebar'
@@ -15,7 +16,15 @@ import AdhdCheckin from './AdhdCheckin'
 import { Footer } from './Footer'
 import { MobileBottomNav } from './MobileBottomNav'
 import { PendingApprovalsBanner } from './PendingApprovalsBanner'
-import { MacAvailabilityBanner, type MacAvailabilityStatus } from './MacAvailabilityBanner'
+import Icon from './Icon'
+import { MobileProjectPill } from './MobileProjectPill'
+import { usePullToRefresh, requestPageRefresh, PULL_TO_REFRESH_THRESHOLD_PX } from '../hooks/usePullToRefresh'
+import { useEdgeSwipe } from '../hooks/useEdgeSwipe'
+import {
+  MacAvailabilityBanner,
+  WAKEUP_RECONNECT_GRACE_MS,
+  type MacAvailabilityStatus,
+} from './MacAvailabilityBanner'
 import {
   apiFetch,
   clearRemoteCsrfToken,
@@ -62,6 +71,8 @@ const ACCENT_CSS_MAP: Record<string, string> = {
 
 // lg breakpoint in Tailwind is 1024px
 const LG_BREAKPOINT = 1024
+// Pages whose content depends on the open project, so phones get the project pill there.
+const PROJECT_SCOPED_ROUTES = ['/specs', '/tasks', '/agents']
 
 export function Layout() {
   const chatOpen = useAppStore((s) => s.chatOpen)
@@ -120,6 +131,47 @@ export function Layout() {
   // under the bottom nav. While covered it takes no room and cannot scroll.
   const chatCoversPage = !isDesktop && (chatOpen || isChatRoute)
   const keyboardOpen = useMobileKeyboardOpen()
+
+  // Phone shell gestures and the project pill only apply on phone widths
+  // (decided from window.innerWidth, not a media query alone) and never while
+  // the chat covers the page.
+  const phoneShellActive = !isDesktop && !chatCoversPage
+  const showMobileProjectPill =
+    phoneShellActive && PROJECT_SCOPED_ROUTES.some((route) => location.pathname.startsWith(route))
+  const pullToRefresh = usePullToRefresh({
+    onRefresh: requestPageRefresh,
+    enabled: phoneShellActive,
+  })
+  const edgeSwipe = useEdgeSwipe({
+    enabled: phoneShellActive,
+    onSwipeRight: () => {
+      // Same as the iPhone back swipe: go to the previous screen in this app.
+      const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0
+      if (idx > 0) navigate(-1)
+    },
+  })
+  const phoneShellTouchHandlers = phoneShellActive
+    ? {
+        onTouchStart: (e: ReactTouchEvent<HTMLElement>) => {
+          pullToRefresh.handlers.onTouchStart(e)
+          edgeSwipe.onTouchStart(e)
+        },
+        onTouchMove: (e: ReactTouchEvent<HTMLElement>) => {
+          pullToRefresh.handlers.onTouchMove(e)
+          edgeSwipe.onTouchMove(e)
+        },
+        onTouchEnd: (e: ReactTouchEvent<HTMLElement>) => {
+          pullToRefresh.handlers.onTouchEnd()
+          edgeSwipe.onTouchEnd(e)
+        },
+        onTouchCancel: () => {
+          pullToRefresh.handlers.onTouchCancel()
+          edgeSwipe.onTouchCancel()
+        },
+      }
+    : {}
+  const pullIndicatorVisible =
+    phoneShellActive && (pullToRefresh.pullDistance > 0 || pullToRefresh.refreshing)
   const pathRef = useRef(location.pathname)
   pathRef.current = location.pathname
   useLayoutEffect(() => {
@@ -146,6 +198,10 @@ export function Layout() {
   const availabilitySeqRef = useRef(0)
   const availabilityAbortRef = useRef<AbortController | null>(null)
   const consecutivePollFailuresRef = useRef(0)
+  const [reconnectGraceMs, setReconnectGraceMs] = useState(0)
+  const wakeupGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const wakeupRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const wakeupGraceUntilRef = useRef(0)
   const [lastSeenAt, setLastSeenAt] = useState<string | null>(null)
   const [savedWakeInfo, setSavedWakeInfo] = useState<MacWakeInfo | null>(() => {
     const origin =
@@ -154,6 +210,18 @@ export function Layout() {
   })
   const agentsWsConnected = useRunningAgentsStore((s) => s.connected)
 
+  const clearWakeupTimers = useCallback(() => {
+    if (wakeupGraceTimerRef.current !== null) {
+      clearTimeout(wakeupGraceTimerRef.current)
+      wakeupGraceTimerRef.current = null
+    }
+    if (wakeupRetryTimerRef.current !== null) {
+      clearTimeout(wakeupRetryTimerRef.current)
+      wakeupRetryTimerRef.current = null
+    }
+    wakeupGraceUntilRef.current = 0
+  }, [])
+
   type SessionWithWakeInfo = RemoteSessionState & {
     wake_mac?: string | null
     wake_broadcast?: string | null
@@ -161,8 +229,14 @@ export function Layout() {
   }
 
   const checkMacAvailability = useCallback(
-    async (options?: { showReconnecting?: boolean; force?: boolean }) => {
+    async (options?: {
+      showReconnecting?: boolean
+      force?: boolean
+      wakeup?: boolean
+      wakeupVerification?: boolean
+    }) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        clearWakeupTimers()
         consecutivePollFailuresRef.current = 0
         setMacStatus('tailscale_disconnected')
         return
@@ -177,8 +251,32 @@ export function Layout() {
       const seq = ++availabilitySeqRef.current
       availabilityInFlightRef.current = true
 
-      if (options?.showReconnecting && macStatusRef.current !== 'online') {
-        setMacStatus('reconnecting')
+      if (options?.wakeup) {
+        if (wakeupGraceTimerRef.current !== null) {
+          clearTimeout(wakeupGraceTimerRef.current)
+        }
+        if (wakeupRetryTimerRef.current !== null) {
+          clearTimeout(wakeupRetryTimerRef.current)
+          wakeupRetryTimerRef.current = null
+        }
+        wakeupGraceUntilRef.current = Date.now() + WAKEUP_RECONNECT_GRACE_MS
+        setReconnectGraceMs(WAKEUP_RECONNECT_GRACE_MS)
+        if (macStatusRef.current === 'online') {
+          consecutivePollFailuresRef.current = 0
+        }
+        wakeupGraceTimerRef.current = setTimeout(() => {
+          wakeupGraceTimerRef.current = null
+          if (availabilityInFlightRef.current && seq === availabilitySeqRef.current) {
+            setReconnectGraceMs(0)
+            setMacStatus('reconnecting')
+          }
+        }, WAKEUP_RECONNECT_GRACE_MS)
+      } else if (options?.showReconnecting) {
+        clearWakeupTimers()
+        setReconnectGraceMs(0)
+        if (macStatusRef.current !== 'online') {
+          setMacStatus('reconnecting')
+        }
       }
 
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
@@ -188,17 +286,39 @@ export function Layout() {
       const handlePollFailure = () => {
         if (seq !== availabilitySeqRef.current) return
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          clearWakeupTimers()
           consecutivePollFailuresRef.current = 0
           setMacStatus('tailscale_disconnected')
           return
         }
         if (useRunningAgentsStore.getState().connected) {
+          clearWakeupTimers()
           consecutivePollFailuresRef.current = 0
           setMacStatus('online')
           return
         }
+        if (options?.wakeup && Date.now() < wakeupGraceUntilRef.current) {
+          if (wakeupGraceTimerRef.current !== null) {
+            clearTimeout(wakeupGraceTimerRef.current)
+            wakeupGraceTimerRef.current = null
+          }
+          const remainingMs = Math.max(1, wakeupGraceUntilRef.current - Date.now())
+          wakeupRetryTimerRef.current = setTimeout(() => {
+            wakeupRetryTimerRef.current = null
+            wakeupGraceUntilRef.current = 0
+            void checkMacAvailability({ force: true, wakeupVerification: true })
+          }, remainingMs)
+          return
+        }
+        clearWakeupTimers()
+        setReconnectGraceMs(0)
         consecutivePollFailuresRef.current += 1
-        if (macStatusRef.current === 'online' && consecutivePollFailuresRef.current < 2) {
+        if (
+          !options?.wakeup &&
+          !options?.wakeupVerification &&
+          macStatusRef.current === 'online' &&
+          consecutivePollFailuresRef.current < 2
+        ) {
           return
         }
         setMacStatus('mac_asleep')
@@ -213,6 +333,8 @@ export function Layout() {
         if (seq !== availabilitySeqRef.current) return
 
         if (res.status === 401) {
+          clearWakeupTimers()
+          setReconnectGraceMs(0)
           consecutivePollFailuresRef.current = 0
           setMacStatus('revoked')
           if (isRemoteSessionActive()) {
@@ -232,6 +354,8 @@ export function Layout() {
           return
         }
         if (res.status === 502 || res.status === 503 || res.status === 504) {
+          clearWakeupTimers()
+          setReconnectGraceMs(0)
           consecutivePollFailuresRef.current = 0
           setMacStatus('backend_stopped')
           return
@@ -244,6 +368,8 @@ export function Layout() {
         if (seq !== availabilitySeqRef.current) return
 
         if (data?.is_remote && (!data.authenticated || data.enabled === false)) {
+          clearWakeupTimers()
+          setReconnectGraceMs(0)
           consecutivePollFailuresRef.current = 0
           setMacStatus('revoked')
           if (isRemoteSessionActive()) {
@@ -265,6 +391,8 @@ export function Layout() {
           return
         }
 
+        clearWakeupTimers()
+        setReconnectGraceMs(0)
         consecutivePollFailuresRef.current = 0
         setMacStatus('online')
         setLastSeenAt(new Date().toISOString())
@@ -296,7 +424,7 @@ export function Layout() {
         }
       }
     },
-    [],
+    [clearWakeupTimers],
   )
 
   const handleWakeMac = useCallback(async () => {
@@ -348,7 +476,7 @@ export function Layout() {
         document.visibilityState === 'visible' &&
         (isRemoteSessionActive() || macStatusRef.current === 'mac_asleep')
       ) {
-        void checkMacAvailability({ force: true })
+        void checkMacAvailability({ force: true, wakeup: true })
       }
     }
     window.addEventListener('offline', handleOffline)
@@ -357,7 +485,7 @@ export function Layout() {
     document.addEventListener('visibilitychange', handleVisibilityChange)
     const unsubscribeResume = onAppResume(() => {
       if (isRemoteSessionActive() || macStatusRef.current === 'mac_asleep') {
-        void checkMacAvailability({ force: true })
+        void checkMacAvailability({ force: true, wakeup: true })
       }
     })
     return () => {
@@ -366,9 +494,10 @@ export function Layout() {
       window.removeEventListener(REMOTE_REVOKED_EVENT, handleRevoked)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       unsubscribeResume()
+      clearWakeupTimers()
       availabilityAbortRef.current?.abort()
     }
-  }, [checkMacAvailability])
+  }, [checkMacAvailability, clearWakeupTimers])
 
   // Periodic health check while a remote companion session is active so
   // sleep/disconnect/revoke states surface promptly on phones.
@@ -504,6 +633,7 @@ export function Layout() {
         id="main-content"
         data-testid="main-content"
         data-behind-chat={chatCoversPage ? 'true' : undefined}
+        {...phoneShellTouchHandlers}
         className={`${chatCoversPage ? 'h-dvh overflow-hidden' : 'min-h-dvh overflow-x-hidden'} min-w-0 flex flex-col ${
           demoMode ? 'pt-[calc(2rem+env(safe-area-inset-top,0px))] ' : ''
         }pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:pb-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] lg:pl-0 lg:pr-0 ${isResizing || isSidebarResizing ? '' : 'transition-[margin] duration-200'}`}
@@ -516,6 +646,36 @@ export function Layout() {
             : {}),
         }}
       >
+        {pullIndicatorVisible && (
+          <div
+            data-testid="pull-to-refresh-indicator"
+            role="status"
+            aria-live="polite"
+            className={`fixed left-0 right-0 z-[45] flex justify-center pointer-events-none ${
+              demoMode
+                ? 'top-[calc(2rem+env(safe-area-inset-top,0px)+3.75rem)]'
+                : 'top-[calc(env(safe-area-inset-top,0px)+3.75rem)]'
+            }`}
+            style={
+              pullToRefresh.refreshing
+                ? undefined
+                : { transform: `translateY(${Math.round(pullToRefresh.pullDistance / 3)}px)` }
+            }
+          >
+            <span className="inline-flex items-center gap-2 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow px-3 py-1.5 text-sm font-medium text-slate-700 dark:text-slate-200">
+              <Icon
+                name="refresh"
+                size={18}
+                className={pullToRefresh.refreshing ? 'animate-spin' : ''}
+              />
+              {pullToRefresh.refreshing
+                ? 'Refreshing...'
+                : pullToRefresh.pullDistance >= PULL_TO_REFRESH_THRESHOLD_PX
+                  ? 'Let go to refresh'
+                  : 'Pull down to refresh'}
+            </span>
+          </div>
+        )}
         <div className="flex-1">
           <div
             data-testid="layout-banners"
@@ -526,11 +686,21 @@ export function Layout() {
                       ? 'top-[calc(2rem+env(safe-area-inset-top,0px)+3.25rem)]'
                       : 'top-[calc(env(safe-area-inset-top,0px)+3.25rem)]'
                   } left-0 right-0 z-[55] px-3 space-y-2 empty:hidden pointer-events-auto`
-                : 'px-4 pt-3 space-y-2 empty:hidden'
+                : `px-4 ${
+                    demoMode
+                      ? 'pt-[4.25rem] sm:pt-[4.75rem]'
+                      : 'pt-[calc(4.25rem+env(safe-area-inset-top,0px))] sm:pt-[calc(4.75rem+env(safe-area-inset-top,0px))]'
+                  } pb-2 space-y-2 empty:hidden [&:not(:empty)+div_[data-testid=topbar-spacer]]:hidden`
             }
           >
+            {showMobileProjectPill && (
+              <div data-testid="mobile-project-pill-row" className="flex">
+                <MobileProjectPill />
+              </div>
+            )}
             <MacAvailabilityBanner
               status={macStatus}
+              reconnectGraceMs={reconnectGraceMs}
               lastSeenAt={lastSeenAt}
               onRetry={() => void checkMacAvailability({ force: true, showReconnecting: true })}
               onReturnToPairing={handleReturnToPairing}

@@ -723,27 +723,6 @@ export function Sidebar() {
 
   return (
     <>
-      {/* Mobile hamburger button, vertically centered inside the safe-area-aware TopBar */}
-      <button
-        onClick={() => setMobileOpen(true)}
-        className={`lg:hidden fixed ${
-          demoMode
-            ? 'top-[calc(2.625rem+env(safe-area-inset-top,0px))] sm:top-[calc(2.875rem+env(safe-area-inset-top,0px))]'
-            : 'top-[calc(0.625rem+env(safe-area-inset-top,0px))] sm:top-[calc(0.875rem+env(safe-area-inset-top,0px))]'
-        } z-50 h-9 w-9 flex items-center justify-center bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors ${sidebarPosition === 'right' ? 'right-[max(0.75rem,env(safe-area-inset-right,0px))] sm:right-[max(1rem,env(safe-area-inset-right,0px))]' : 'left-[max(0.75rem,env(safe-area-inset-left,0px))] sm:left-[max(1rem,env(safe-area-inset-left,0px))]'}`}
-        aria-label="Open menu"
-      >
-        <Icon name="menu" className="text-lg" />
-      </button>
-
-      {/* Mobile overlay */}
-      {mobileOpen && (
-        <div
-          className="lg:hidden fixed inset-0 bg-black/50 z-40"
-          onClick={() => setMobileOpen(false)}
-        />
-      )}
-
     <aside data-tour="sidebar" style={{ width: sidebarWidth }} className={`${
       demoMode
         ? 'h-[calc(100dvh-2rem-env(safe-area-inset-top,0px))] fixed top-[calc(2rem+env(safe-area-inset-top,0px))] pt-6'

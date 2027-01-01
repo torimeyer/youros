@@ -657,7 +657,7 @@ export function applyFeatureOrder(features: FeatureToggle[]): FeatureToggle[] {
   }
 }
 
-export const DEFAULT_MOBILE_NAV_PINS = ['chat', 'agents', 'tasks', 'settings', 'more']
+export const DEFAULT_MOBILE_NAV_PINS = ['chat', 'specs', 'agents', 'tasks', 'more']
 
 function migrateMobileNavPins(pins: string[]): { next: string[]; changed: boolean } {
   let changed = false

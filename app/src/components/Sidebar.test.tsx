@@ -1897,30 +1897,28 @@ describe('Sidebar RepoSwitcher (Phase 2A)', () => {
     expect(screen.getByTestId('repo-switcher').textContent).toContain('platform-core')
   })
 
-  it('positions the mobile hamburger button with portrait and landscape safe-area offsets', () => {
+  it('omits the redundant floating mobile hamburger button while keeping the desktop sidebar off-canvas below lg', () => {
     renderSidebar()
-    const hamburger = screen.getByRole('button', { name: 'Open menu' })
-    expect(hamburger.className).toContain('top-[calc(0.625rem+env(safe-area-inset-top,0px))]')
-    expect(hamburger.className).toContain('sm:top-[calc(0.875rem+env(safe-area-inset-top,0px))]')
-    expect(hamburger.className).toContain('left-[max(0.75rem,env(safe-area-inset-left,0px))]')
+    expect(screen.queryByRole('button', { name: 'Open menu' })).toBeNull()
+    const aside = document.querySelector('aside')
+    expect(aside?.className).toContain('-translate-x-full')
+    expect(aside?.className).toContain('lg:translate-x-0')
 
     act(() => {
       useAppStore.setState({ sidebarPosition: 'right' })
     })
-    const rightHamburger = screen.getByRole('button', { name: 'Open menu' })
-    expect(rightHamburger.className).toContain('right-[max(0.75rem,env(safe-area-inset-right,0px))]')
+    expect(screen.queryByRole('button', { name: 'Open menu' })).toBeNull()
+    expect(document.querySelector('aside')?.className).toContain('translate-x-full')
     act(() => {
       useAppStore.setState({ sidebarPosition: 'left' })
     })
   })
 
-  it('shifts the mobile hamburger button and sidebar drawer below DemoModeBanner in Demo Mode', () => {
+  it('shifts the sidebar drawer below DemoModeBanner in Demo Mode without rendering a mobile hamburger button', () => {
     enterDemoMode()
     try {
       renderSidebar()
-      const hamburger = screen.getByRole('button', { name: 'Open menu' })
-      expect(hamburger.className).toContain('top-[calc(2.625rem+env(safe-area-inset-top,0px))]')
-      expect(hamburger.className).toContain('sm:top-[calc(2.875rem+env(safe-area-inset-top,0px))]')
+      expect(screen.queryByRole('button', { name: 'Open menu' })).toBeNull()
       const aside = document.querySelector('aside')
       expect(aside?.className).toContain('top-[calc(2rem+env(safe-area-inset-top,0px))]')
     } finally {

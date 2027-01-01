@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { ALL_MOBILE_NAV_ITEMS, MobileBottomNav } from './MobileBottomNav'
-import { useAppStore } from '../stores/app'
+import { DEFAULT_MOBILE_NAV_PINS, useAppStore } from '../stores/app'
 import { useRunningAgentsStore } from '../stores/runningAgents'
 
 function LocationDisplay() {
@@ -14,13 +14,15 @@ describe('MobileBottomNav', () => {
   const originalInnerWidth = window.innerWidth
   const originalInnerHeight = window.innerHeight
   const originalVisualViewport = window.visualViewport
+  const originalFetch = globalThis.fetch
 
   beforeEach(() => {
-    useAppStore.setState({ chatOpen: false })
+    useAppStore.setState({ chatOpen: false, mobileNavPins: [...DEFAULT_MOBILE_NAV_PINS] })
     useRunningAgentsStore.setState({ count: 0, agents: [], connected: false, lastUpdatedAt: null })
   })
 
   afterEach(() => {
+    globalThis.fetch = originalFetch
     Object.defineProperty(window, 'innerWidth', {
       writable: true,
       configurable: true,
@@ -38,8 +40,7 @@ describe('MobileBottomNav', () => {
     })
   })
 
-  it('renders Chat, Agents, Tasks, Settings, and More tabs in default order', () => {
-    useAppStore.setState({ mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
+  it('renders Chat, Plans, Agents, Tasks, and More tabs in default order with 44px minimum tap targets', () => {
     render(
       <MemoryRouter initialEntries={['/more']}>
         <MobileBottomNav />
@@ -49,16 +50,28 @@ describe('MobileBottomNav', () => {
     const buttons = screen.getAllByRole('button')
     expect(buttons.map((b) => b.getAttribute('data-testid'))).toEqual([
       'mobile-nav-chat',
+      'mobile-nav-specs',
       'mobile-nav-agents',
       'mobile-nav-tasks',
-      'mobile-nav-settings',
       'mobile-nav-more',
     ])
+    for (const btn of buttons) {
+      expect(btn.className).toContain('min-h-[44px]')
+      expect(btn.className).toContain('min-w-[44px]')
+    }
     expect(screen.getByTestId('mobile-nav-more')).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByTestId('mobile-nav-agents-badge')).not.toBeInTheDocument()
   })
 
-  it('marks Settings active when on the settings page', () => {
+  it('marks Plans active on /specs and respects custom saved Settings pin when present', () => {
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/specs']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('mobile-nav-specs')).toHaveAttribute('aria-current', 'page')
+    unmount()
+
     useAppStore.setState({ mobileNavPins: ['chat', 'agents', 'tasks', 'settings', 'more'] })
     render(
       <MemoryRouter initialEntries={['/settings']}>
@@ -305,5 +318,101 @@ describe('MobileBottomNav', () => {
     const homeItem = ALL_MOBILE_NAV_ITEMS.find((item) => item.id === 'home')
     expect(homeItem?.label).toBe('Dashboard')
     expect(homeItem?.path).toBe('/')
+  })
+
+  it('shows amber Needs you badges on Chat, Plans, and Agents separately from green working agent count', async () => {
+    useRunningAgentsStore.setState({
+      count: 2,
+      agents: [
+        { name: 'builder-1', status: 'running' },
+        { name: 'builder-2', status: 'running' },
+      ],
+      connected: true,
+      lastUpdatedAt: new Date().toISOString(),
+    })
+
+    globalThis.fetch = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/chat/tool-approvals/pending')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              approvals: [
+                { approval_id: 'a1', tool: 'run_command', summary: 'Run migration', chat_id: 'c1' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      if (url.includes('/api/workflows/active-runs')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              runs: [
+                {
+                  run_id: 'run-limit',
+                  workflow_id: 'wf-1',
+                  workflow_name: 'Nightly fix',
+                  status: 'limit_reached',
+                  pending_limit_raise: {
+                    request_id: 'req-1',
+                    field: 'max_active_minutes',
+                    old_value: 15,
+                    new_value: 30,
+                    likely_extra_cost: '$0.20',
+                  },
+                },
+                {
+                  run_id: 'run-plan-review',
+                  workflow_id: 'wf-2',
+                  workflow_name: 'Delivery check',
+                  spec_title: 'Mobile App Shell Plan',
+                  status: 'waiting_for_approval',
+                  pending_final_approval: true,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }))
+    }) as unknown as typeof fetch
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-nav-attention-chat')).toHaveTextContent('1')
+      expect(screen.getByTestId('mobile-nav-attention-agents')).toHaveTextContent('1')
+      expect(screen.getByTestId('mobile-nav-attention-specs')).toHaveTextContent('1')
+    })
+
+    expect(screen.getByTestId('mobile-nav-agents-badge')).toHaveTextContent('2')
+    expect(screen.getByTestId('mobile-nav-attention-chat').className).toContain('bg-amber-500')
+    expect(screen.getByTestId('mobile-nav-attention-agents').className).toContain('bg-amber-500')
+    expect(screen.getByTestId('mobile-nav-attention-specs').className).toContain('bg-amber-500')
+  })
+
+  it('fails gracefully to zero attention badges when approval endpoints return 404 or empty', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('', { status: 404 })) as unknown as typeof fetch
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <MobileBottomNav />
+      </MemoryRouter>,
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByTestId('mobile-nav-attention-chat')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-nav-attention-specs')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-nav-attention-agents')).not.toBeInTheDocument()
   })
 })
