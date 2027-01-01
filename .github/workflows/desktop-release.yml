@@ -482,8 +482,8 @@ jobs:
             exit 1
           fi
           POLICY_OWNER="$(printf '%s\n' "${POLICY_LINE}" | awk '{print $2}' | head -n 1)"
-          if [ "${POLICY_OWNER}" != "root/root" ]; then
-            echo "Polkit policy must be root/root owned inside ${DEB_FILE}, got: ${POLICY_LINE}" >&2
+          if [ "${POLICY_OWNER}" != "root/root" ] && [ "${POLICY_OWNER}" != "0/0" ]; then
+            echo "Polkit policy must be root/root (0/0) owned inside ${DEB_FILE}, got: ${POLICY_LINE}" >&2
             exit 1
           fi
 
