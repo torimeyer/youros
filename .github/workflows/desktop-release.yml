@@ -552,12 +552,11 @@ jobs:
           sudo systemctl restart polkit 2>/dev/null || true
           sleep 1
           PKACTION_FILE="${RUNNER_TEMP}/pkaction.txt"
-          if ! pkaction --action-id com.youros.desktop.owner-approval --verbose > "${PKACTION_FILE}" 2>&1; then
-            echo "pkaction failed:" >&2
-            cat "${PKACTION_FILE}" >&2
-            exit 1
-          fi
+          # Note: polkit 0.105 on Ubuntu 22.04 prints the registered action and exits 1;
+          # validate the parsed output strictly instead of relying on pkaction's exit code.
+          pkaction --action-id com.youros.desktop.owner-approval --verbose > "${PKACTION_FILE}" 2>&1 || true
           cat "${PKACTION_FILE}"
+          grep -E '^com\.youros\.desktop\.owner-approval:$' "${PKACTION_FILE}" >/dev/null
           grep -E 'implicit active:[[:space:]]+auth_self$' "${PKACTION_FILE}" >/dev/null
           grep -E 'implicit inactive:[[:space:]]+no$' "${PKACTION_FILE}" >/dev/null
           grep -E 'implicit any:[[:space:]]+no$' "${PKACTION_FILE}" >/dev/null
