@@ -653,12 +653,13 @@ jobs:
         working-directory: desktop
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
           APP_VERSION: ${{ inputs.app_version }}
         run: |
           set -euo pipefail
           CONFIG_PATH="${RUNNER_TEMP}/tauri-version-override.json"
           python -c 'import json, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_text(json.dumps({"version": os.environ["APP_VERSION"]}), encoding="utf-8")' "${CONFIG_PATH}"
-          npx --yes @tauri-apps/cli@2 build --bundles deb,appimage --config "${CONFIG_PATH}"
+          npx --yes @tauri-apps/cli@2 build --verbose --bundles deb,appimage --config "${CONFIG_PATH}"
 
       - name: Upload Linux .deb and .AppImage artifacts
         uses: actions/upload-artifact@v4
