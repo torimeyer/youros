@@ -267,8 +267,11 @@ async def test_main_lifespan_starts_and_stops_power_controller_only_outside_pyte
         events.append("started")
         return _DummyController()
 
-    async def _noop_async(*args, **kwargs):
-        return None
+    async def _bg_started_true(*args, **kwargs) -> bool:
+        return True
+
+    async def _bg_started_false(*args, **kwargs) -> bool:
+        return False
 
     # Under pytest (_running_under_pytest() == True): never starts
     monkeypatch.setattr(main_mod, "_running_under_pytest", lambda: True)
@@ -288,10 +291,22 @@ async def test_main_lifespan_starts_and_stops_power_controller_only_outside_pyte
             pass
     assert events == []
 
-    # Outside pytest and not standby: starts on boot and stops on shutdown
+    # Outside pytest and not standby, when another engine holds background_work.lock: never starts
     monkeypatch.setattr(main_mod, "_running_under_pytest", lambda: False)
     monkeypatch.setattr(main_mod, "is_standby_mode", lambda: False)
-    monkeypatch.setattr(main_mod, "_start_autonomous_background_work", _noop_async)
+    monkeypatch.setattr(main_mod, "_start_autonomous_background_work", _bg_started_false)
+    with (
+        patch("services.engine_ownership.write_engine_owner_record", return_value={}),
+        patch("services.mac_power_assertion.start_mac_power_assertion_monitor", side_effect=_fake_start),
+    ):
+        async with main_mod.lifespan(main_mod.app):
+            pass
+    assert events == []
+
+    # Outside pytest and not standby with background work started: starts on boot and stops on shutdown
+    monkeypatch.setattr(main_mod, "_running_under_pytest", lambda: False)
+    monkeypatch.setattr(main_mod, "is_standby_mode", lambda: False)
+    monkeypatch.setattr(main_mod, "_start_autonomous_background_work", _bg_started_true)
     with (
         patch("services.engine_ownership.write_engine_owner_record", return_value={}),
         patch("services.mac_power_assertion.start_mac_power_assertion_monitor", side_effect=_fake_start),

@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-REAL_TORIOS_ROOT = Path(__file__).resolve().parents[2]
-REAPER_SCRIPT = REAL_TORIOS_ROOT / "scripts" / "worktree-reaper.sh"
+REAPER_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "worktree-reaper.sh"
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -55,10 +55,15 @@ def _branch_list(repo_dir: Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_provision_worktree_external_repo_clean_status_and_zero_torios_branches(tmp_path):
+def test_provision_worktree_external_repo_clean_status_and_zero_torios_branches(tmp_path, monkeypatch):
+    import config
     from services.spawn_pipeline import WorktreeLease, provision_agent_worktree
 
-    torios_branches_before = _branch_list(REAL_TORIOS_ROOT)
+    host_torios = tmp_path / "host_torios"
+    _init_external_repo(host_torios)
+    monkeypatch.setattr(config, "PROJECT_ROOT", host_torios)
+    monkeypatch.delenv("OSTK_PROJECT_ROOT", raising=False)
+    assert _branch_list(host_torios) == ["main"]
 
     external_app = tmp_path / "external_app"
     initial_sha = _init_external_repo(external_app)
@@ -83,8 +88,7 @@ def test_provision_worktree_external_repo_clean_status_and_zero_torios_branches(
         assert status_out == ""
 
         # Zero branches added to torios itself
-        torios_branches_after = _branch_list(REAL_TORIOS_ROOT)
-        assert torios_branches_after == torios_branches_before
+        assert _branch_list(host_torios) == ["main"]
     finally:
         _git(external_app, "worktree", "remove", "--force", str(lease.worktree_path), check=False)
         _git(external_app, "branch", "-D", lease.branch_name, check=False)
@@ -139,15 +143,22 @@ def test_build_short_socket_env_stays_under_macos_sun_len(tmp_path):
     deep_wt = tmp_path / ("nested_directory_" * 6) / ".youros" / "worktrees" / "agent-fix-bug"
     base_env = {"PATH": "/usr/bin:/bin"}
 
-    env1 = build_short_socket_env(base_env, deep_wt, "fix-bug")
-    env2 = build_short_socket_env(base_env, deep_wt, "fix-bug")
+    env1: dict[str, str] = {}
+    env2: dict[str, str] = {}
+    try:
+        env1 = build_short_socket_env(base_env, deep_wt, "fix-bug")
+        env2 = build_short_socket_env(base_env, deep_wt, "fix-bug")
 
-    assert "OSTK_PROJECT_ROOT" not in base_env
-    assert env1["OSTK_PROJECT_ROOT"] == str(deep_wt)
-    assert env1["YOUROS_SOCKET_DIR"].startswith("/tmp/yo-sock-")
-    assert len(env1["YOUROS_SOCKET_DIR"]) < 60
-    assert len(env1["YOUROS_SOCKET_DIR"] + "/ostk.sock") < 104
-    assert env1["YOUROS_SOCKET_DIR"] == env2["YOUROS_SOCKET_DIR"]
+        assert "OSTK_PROJECT_ROOT" not in base_env
+        assert env1["OSTK_PROJECT_ROOT"] == str(deep_wt)
+        assert env1["YOUROS_SOCKET_DIR"].startswith("/tmp/yo-sock-")
+        assert len(env1["YOUROS_SOCKET_DIR"]) < 60
+        assert len(env1["YOUROS_SOCKET_DIR"] + "/ostk.sock") < 104
+        assert env1["YOUROS_SOCKET_DIR"] == env2["YOUROS_SOCKET_DIR"]
+    finally:
+        for sock_dir in {env1.get("YOUROS_SOCKET_DIR", ""), env2.get("YOUROS_SOCKET_DIR", "")}:
+            if sock_dir.startswith("/tmp/yo-sock-"):
+                shutil.rmtree(sock_dir, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -155,14 +166,20 @@ def test_build_short_socket_env_stays_under_macos_sun_len(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_reset_to_save_point_and_merge_and_reap_lifecycle(tmp_path):
+def test_reset_to_save_point_and_merge_and_reap_lifecycle(tmp_path, monkeypatch):
+    import config
     from services.spawn_pipeline import (
         merge_and_reap_worktree,
         provision_agent_worktree,
         reset_to_save_point,
     )
 
-    torios_branches_before = _branch_list(REAL_TORIOS_ROOT)
+    host_torios = tmp_path / "host_torios"
+    _init_external_repo(host_torios)
+    monkeypatch.setattr(config, "PROJECT_ROOT", host_torios)
+    monkeypatch.delenv("OSTK_PROJECT_ROOT", raising=False)
+    assert _branch_list(host_torios) == ["main"]
+
     external_app = tmp_path / "external_app"
     initial_sha = _init_external_repo(external_app)
 
@@ -208,7 +225,7 @@ def test_reset_to_save_point_and_merge_and_reap_lifecycle(tmp_path):
     assert not lease.worktree_path.exists()
     assert "worktree-agent-fix-bug" not in _branch_list(external_app)
     assert _git(external_app, "status", "--porcelain").stdout == ""
-    assert _branch_list(REAL_TORIOS_ROOT) == torios_branches_before
+    assert _branch_list(host_torios) == ["main"]
 
 
 def test_merge_and_reap_conflict_aborts_cleanly_and_preserves_worktree(tmp_path):

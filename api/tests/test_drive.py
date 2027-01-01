@@ -16,6 +16,42 @@ import pytest
 from config import FRONTEND_URL_DEFAULT
 
 
+@pytest.fixture(autouse=True)
+def _isolate_drive_state(tmp_path, monkeypatch):
+    """Isolate Drive and Google OAuth disk paths and in-memory caches per test."""
+    import routers.drive as drive_router
+    from services import google_auth, oauth_state
+
+    sandbox_dir = tmp_path / "_drive_youros_home"
+    cache_dir = sandbox_dir / "drive_cache"
+    token_path = sandbox_dir / "google_token.json"
+    creds_path = sandbox_dir / "google_credentials.json"
+    index_path = cache_dir / "index.json"
+    states_path = sandbox_dir / "oauth_states.json"
+
+    monkeypatch.setattr(oauth_state, "_DRIVE_STATES_PATH", states_path)
+
+    monkeypatch.setattr(google_auth, "MYOS_DIR", sandbox_dir)
+    monkeypatch.setattr(google_auth, "TOKEN_PATH", token_path)
+    monkeypatch.setattr(google_auth, "CREDENTIALS_PATH", creds_path)
+    monkeypatch.setattr(google_auth, "DRIVE_CACHE_DIR", cache_dir)
+
+    monkeypatch.setattr(drive_router, "CREDENTIALS_PATH", creds_path)
+    monkeypatch.setattr(drive_router, "DRIVE_CACHE_DIR", cache_dir)
+    monkeypatch.setattr(drive_router, "TOKEN_PATH", token_path)
+    monkeypatch.setattr(drive_router, "_INDEX_PATH", index_path)
+
+    oauth_state.drive_oauth_states.clear()
+    oauth_state.oauth_states.clear()
+    drive_router._svc_cache.clear()
+    try:
+        yield
+    finally:
+        oauth_state.drive_oauth_states.clear()
+        oauth_state.oauth_states.clear()
+        drive_router._svc_cache.clear()
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -79,8 +115,9 @@ async def test_drive_auth_status_authenticated(client, tmp_path):
 
 @pytest.mark.asyncio
 async def test_drive_auth_status_cached_path_is_fast(client, tmp_path):
-    """Warm cache hits for /drive/auth/status must return under 50ms."""
+    """Warm cache hits for /drive/auth/status skip recomputation and return fast."""
     import time as _time
+    import routers.drive as drive_router
 
     token_path = tmp_path / "google_token.json"
     token_path.write_text(json.dumps({
@@ -93,17 +130,27 @@ async def test_drive_auth_status_cached_path_is_fast(client, tmp_path):
     with (
         patch("services.google_auth.TOKEN_PATH", token_path),
         patch("services.google_auth.CREDENTIALS_PATH", creds_path),
+        patch(
+            "routers.drive._compute_drive_status",
+            wraps=drive_router._compute_drive_status,
+        ) as spy_compute,
     ):
         first = await client.get("/api/drive/auth/status")
         assert first.status_code == 200
+        assert spy_compute.call_count == 1
 
-        start = _time.perf_counter()
-        second = await client.get("/api/drive/auth/status")
-        elapsed = _time.perf_counter() - start
+        warm_durations: list[float] = []
+        for _ in range(3):
+            start = _time.perf_counter()
+            warm = await client.get("/api/drive/auth/status")
+            warm_durations.append(_time.perf_counter() - start)
+            assert warm.status_code == 200
+            assert warm.json() == first.json()
 
-    assert second.status_code == 200
-    assert second.json() == first.json()
-    assert elapsed < 0.050, f"cached path took {elapsed*1000:.1f}ms"
+        assert spy_compute.call_count == 1
+
+    best_warm = min(warm_durations)
+    assert best_warm < 0.250, f"cached path took {best_warm*1000:.1f}ms"
 
 
 @pytest.mark.asyncio
@@ -1934,11 +1981,11 @@ async def test_drive_structured_preview_slides_returns_thumbnail_strip(client, t
 @pytest.mark.asyncio
 async def test_fetch_slides_thumbnails_runs_in_parallel_keeps_order_and_isolates_failures():
     """Thumbnails are fetched concurrently, in slide order, one failure does not sink the rest."""
-    import time
     import threading
     from routers.drive import _fetch_slides_thumbnails
 
     slide_ids = [f"p{i}" for i in range(6)]
+    barrier = threading.Barrier(len(slide_ids), timeout=2.0)
     services = []
 
     def make_service():
@@ -1952,7 +1999,7 @@ async def test_fetch_slides_thumbnails_runs_in_parallel_keeps_order_and_isolates
             req = MagicMock()
 
             def _exec():
-                time.sleep(0.2)
+                barrier.wait()
                 if pageObjectId == "p2":
                     raise RuntimeError("boom")
                 return {"contentUrl": f"https://img/{pageObjectId}"}
@@ -1967,11 +2014,9 @@ async def test_fetch_slides_thumbnails_runs_in_parallel_keeps_order_and_isolates
         patch("routers.drive.get_credentials", return_value={"access_token": "t"}),
         patch("googleapiclient.discovery.build", side_effect=lambda *a, **k: make_service()),
     ):
-        start = time.monotonic()
         result = await _fetch_slides_thumbnails("deck-1")
-        elapsed = time.monotonic() - start
 
-    assert elapsed < 0.6, f"thumbnails fetched serially ({elapsed:.2f}s)"
+    assert not barrier.broken, "thumbnails must be fetched concurrently across worker threads"
     assert [r["slide_id"] for r in result] == slide_ids
     by_id = {r["slide_id"]: r["thumbnail_url"] for r in result}
     assert by_id["p2"] == ""

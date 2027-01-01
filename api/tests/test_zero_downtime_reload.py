@@ -314,6 +314,32 @@ def _stop_fake_server_from_file(pid_file: Path, worker_script: Path) -> None:
         _stop_fake_server(int(raw), worker_script)
 
 
+def _stop_all_fake_servers_for_script(worker_script: Path) -> None:
+    """Stop any remaining fake server processes launched for worker_script."""
+    targets = {str(worker_script), str(worker_script.resolve())}
+    my_pid = os.getpid()
+    out = subprocess.run(
+        ["ps", "-axo", "pid=,command="],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    for raw_line in out.splitlines():
+        parts = raw_line.strip().split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            continue
+        pid = int(parts[0])
+        if pid == my_pid:
+            continue
+        cmd = parts[1]
+        tokens = {tok.strip("\"'") for tok in cmd.split()}
+        if targets & tokens or any(
+            f" {t} " in f" {cmd} " or f'"{t}"' in cmd or f"'{t}'" in cmd
+            for t in targets
+        ):
+            subprocess.run(["/bin/kill", "-9", str(pid)], check=False)
+
+
 def test_reload_agent_state_from_disk_merges_without_clobbering_active_procs(tmp_path):
     state_file = tmp_path / "agent_state.json"
     deleted_file = tmp_path / "deleted_agents.json"
@@ -588,7 +614,9 @@ def test_zero_downtime_reload_under_continuous_http_bombardment(tmp_path):
         stop_bombard.set()
         proxy.close()
         primary_v1.kill()
+        primary_v1.wait(timeout=2)
         _stop_fake_server_from_file(primary_v2_pid_file, worker_script)
+        _stop_all_fake_servers_for_script(worker_script)
 
 
 def test_zero_downtime_reload_aborts_safely_when_standby_fails_healthcheck(tmp_path):
@@ -674,6 +702,8 @@ def test_zero_downtime_reload_aborts_safely_when_standby_fails_healthcheck(tmp_p
         stop_bombard.set()
         proxy.close()
         primary_v1.kill()
+        primary_v1.wait(timeout=2)
+        _stop_all_fake_servers_for_script(worker_script)
 
 
 def test_zero_downtime_reload_cold_starts_primary_directly_when_primary_is_down(tmp_path):
@@ -738,6 +768,7 @@ def test_zero_downtime_reload_cold_starts_primary_directly_when_primary_is_down(
         assert health["role"] == "cold-primary"
     finally:
         _stop_fake_server_from_file(primary_pid_file, worker_script)
+        _stop_all_fake_servers_for_script(worker_script)
 
 
 def test_restart_backend_delegates_to_zero_downtime_unless_hard_passed(tmp_path):
@@ -811,6 +842,7 @@ def test_restart_backend_delegates_to_zero_downtime_unless_hard_passed(tmp_path)
         assert hard_marker.exists()
     finally:
         listener.kill()
+        listener.wait(timeout=2)
 
 
 @pytest.mark.asyncio
@@ -1008,18 +1040,21 @@ def test_zero_downtime_reload_sets_standby_env_and_promotes_on_primary_failure(t
         assert standby_health["promote_calls"] >= 1
     finally:
         primary_v1.kill()
+        primary_v1.wait(timeout=2)
         if standby_pid_from_health is not None:
             _stop_fake_server(standby_pid_from_health, worker_script)
+        _stop_all_fake_servers_for_script(worker_script)
 
 
 def test_backend_watchdog_restores_active_port_when_primary_recovers(tmp_path):
     assert WATCHDOG_SCRIPT.is_file()
-    youros_home = tmp_path / "youros_home"
+    tmp_resolved = tmp_path.resolve()
+    youros_home = tmp_resolved / "youros_home"
     youros_home.mkdir()
     state_file = youros_home / "shared_state.json"
     state_file.write_text("{}", encoding="utf-8")
     active_port_file = youros_home / "active_backend_port"
-    worker_script = tmp_path / "worker_server.py"
+    worker_script = tmp_resolved / "worker_server.py"
     _write_worker_server_script(worker_script)
 
     primary_port = _pick_free_port(18961)
@@ -1039,9 +1074,9 @@ def test_backend_watchdog_restores_active_port_when_primary_recovers(tmp_path):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    wd_pidfile = tmp_path / "wd.pid"
-    wd_logfile = tmp_path / "wd.log"
-    reload_lock = tmp_path / "reload.lock"
+    wd_pidfile = tmp_resolved / "wd.pid"
+    wd_logfile = tmp_resolved / "wd.log"
+    reload_lock = tmp_resolved / "reload.lock"
     wd_proc = None
     try:
         _wait_http_200(primary_port)
@@ -1054,6 +1089,7 @@ def test_backend_watchdog_restores_active_port_when_primary_recovers(tmp_path):
         env.update(
             {
                 "YOUROS_HOME": str(youros_home),
+                "YOUROS_WATCHDOG_STATE_DIR": str(tmp_resolved),
                 "YOUROS_WATCHDOG_PIDFILE": str(wd_pidfile),
                 "YOUROS_WATCHDOG_LOGFILE": str(wd_logfile),
                 "YOUROS_WATCHDOG_BACKEND_PORT": str(primary_port),
@@ -1064,6 +1100,8 @@ def test_backend_watchdog_restores_active_port_when_primary_recovers(tmp_path):
                 "YOUROS_WATCHDOG_INTERVAL": "1",
                 "YOUROS_WATCHDOG_PROBE_RETRY_SLEEP": "0",
                 "YOUROS_WATCHDOG_STANDBY_DRAIN": "0.1",
+                "YOUROS_WATCHDOG_ENGINE_CMD_PATTERN": r"worker_server\.py promoted-standby",
+                "YOUROS_WATCHDOG_ENGINE_PATH": str(tmp_resolved),
             }
         )
         wd_proc = subprocess.Popen(
@@ -1096,8 +1134,12 @@ def test_backend_watchdog_restores_active_port_when_primary_recovers(tmp_path):
     finally:
         if wd_proc is not None:
             wd_proc.kill()
+            wd_proc.wait(timeout=2)
         primary_proc.kill()
+        primary_proc.wait(timeout=2)
         standby_proc.kill()
+        standby_proc.wait(timeout=2)
+        _stop_all_fake_servers_for_script(worker_script)
 
 
 def test_restart_backend_refuses_when_worktree_agents_running_unless_forced(tmp_path):

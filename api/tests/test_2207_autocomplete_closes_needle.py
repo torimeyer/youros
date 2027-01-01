@@ -9,15 +9,15 @@ Fix: populate _pending_needle_closes in _autocomplete_exited_subagents and
 drain it asynchronously in the reconcile loop (same pattern as
 _pending_ghost_retries).
 
-→2620 amendment: the sweep queues a close ONLY on verified success — the
-agent's worktree has at least one commit ahead of main. These tests now
-carry that landing evidence (worktree metadata + mocked
-_compute_worktree_work_size); the no-evidence cases live in
+→2620 / 06280226 amendment: the sweep queues a close ONLY on verified landed
+success (the agent's worktree commit is merged into the target branch via
+_worktree_work_landed); the no-evidence and unmerged-branch cases live in
 test_2620_no_close_on_agent_failure.py.
 """
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -35,6 +35,27 @@ _STALE_TRANSCRIPT_AGE = 180  # seconds
 
 def _stale_iso() -> str:
     return (_NOW - timedelta(seconds=400)).isoformat()
+
+
+def _merged_worktree(tmp_path: Path, slug: str) -> Path:
+    """Create a real temp git repo + agent worktree commit merged onto main."""
+    def git(cwd: Path, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+    repo = tmp_path / f"repo-{slug}"
+    wt = tmp_path / f"wt-{slug}"
+    branch = f"worktree-agent-{slug}"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "T")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+    git(repo, "worktree", "add", "-q", str(wt), "-b", branch)
+    (wt / "work.py").write_text("WORK = 1\n", encoding="utf-8")
+    git(wt, "add", "work.py")
+    git(wt, "commit", "-q", "-m", "agent work")
+    git(repo, "merge", "-q", "--ff-only", branch)
+    return wt
 
 
 # ---------------------------------------------------------------------------
@@ -55,6 +76,7 @@ class TestAutocompletePendingNeedleCloses:
         import os
         os.utime(str(transcript), (stale_mtime, stale_mtime))
 
+        wt = _merged_worktree(tmp_path, "idle-agent")
         saved_meta = dict(agents_mod.agent_metadata)
         saved_closes = list(agents_mod._pending_needle_closes)
         try:
@@ -65,13 +87,12 @@ class TestAutocompletePendingNeedleCloses:
                 "source": "claude-code",
                 "needle_id": "42",
                 "spawned_at": _stale_iso(),
-                # →2620: closes require landing evidence (worktree commits).
+                # →2620 / 06280226: closes require merged worktree commits.
                 "isolation": "worktree",
-                "worktree_path": str(tmp_path / "wt-idle-agent"),
+                "worktree_path": str(wt),
             }
 
             with (
-                patch("routers.agents._compute_worktree_work_size", return_value={"commits": 1, "insertions": 5, "deletions": 0, "files_changed": 1}),
                 patch("routers.agents._resolve_transcript_source", return_value=transcript),
                 patch("routers.agents._transcript_grew_recently", return_value=False),
                 patch("routers.agents._is_ghost_completion", return_value=(False, "")),
@@ -107,6 +128,7 @@ class TestAutocompletePendingNeedleCloses:
         import os
         os.utime(str(transcript), (stale_mtime, stale_mtime))
 
+        wt = _merged_worktree(tmp_path, "multi-needle")
         saved_meta = dict(agents_mod.agent_metadata)
         saved_closes = list(agents_mod._pending_needle_closes)
         try:
@@ -118,13 +140,12 @@ class TestAutocompletePendingNeedleCloses:
                 "needle_id": "10",
                 "needle_ids": ["11", "12"],
                 "spawned_at": _stale_iso(),
-                # →2620: closes require landing evidence (worktree commits).
+                # →2620 / 06280226: closes require merged worktree commits.
                 "isolation": "worktree",
-                "worktree_path": str(tmp_path / "wt-multi-needle"),
+                "worktree_path": str(wt),
             }
 
             with (
-                patch("routers.agents._compute_worktree_work_size", return_value={"commits": 2, "insertions": 40, "deletions": 3, "files_changed": 4}),
                 patch("routers.agents._resolve_transcript_source", return_value=transcript),
                 patch("routers.agents._transcript_grew_recently", return_value=False),
                 patch("routers.agents._is_ghost_completion", return_value=(False, "")),
@@ -152,6 +173,7 @@ class TestAutocompletePendingNeedleCloses:
         """Path B: no-transcript agent past heartbeat threshold queues needle_id."""
         import routers.agents as agents_mod
 
+        wt = _merged_worktree(tmp_path, "no-transcript")
         saved_meta = dict(agents_mod.agent_metadata)
         saved_closes = list(agents_mod._pending_needle_closes)
         try:
@@ -162,16 +184,15 @@ class TestAutocompletePendingNeedleCloses:
                 "source": "claude-code",
                 "needle_id": "99",
                 "spawned_at": _stale_iso(),
-                # →2620: closes require landing evidence (worktree commits).
+                # →2620 / 06280226: closes require merged worktree commits.
                 "isolation": "worktree",
-                "worktree_path": str(tmp_path / "wt-no-transcript"),
+                "worktree_path": str(wt),
                 # →2659: Path B requires a confirmed-dead pid (_is_pid_alive
                 # is patched False below = dead). Pid-less rows are skipped.
                 "pid": 4242,
             }
 
             with (
-                patch("routers.agents._compute_worktree_work_size", return_value={"commits": 1, "insertions": 12, "deletions": 1, "files_changed": 2}),
                 patch("routers.agents._resolve_transcript_source", return_value=None),
                 patch("routers.agents._is_ghost_completion", return_value=(False, "")),
                 patch("routers.agents._proc_handle_is_alive", return_value=False),

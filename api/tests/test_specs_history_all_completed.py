@@ -16,8 +16,10 @@ Covers:
 4. Linked tasks closed in rotated .ostk/needles/issues.jsonl.1 and singular
    `Task: →NNN` frontmatter keys resolve task_summary and flip specs to
    complete.
-5. Newly auto-archived shipped specs stay visible in History (no black hole)
-   and >50 completed specs are returned without any artificial cap.
+5. Deliberately completed & archived shipped specs (via POST /api/specs/{path}/complete
+   with archive=True, since GET /api/specs is strictly read-only per 98473417)
+   stay visible in History (no black hole) and >50 completed specs are returned
+   without any artificial cap.
 """
 
 from __future__ import annotations
@@ -364,12 +366,27 @@ async def test_auto_archived_shipped_spec_remains_visible_in_history_and_no_pagi
             encoding="utf-8",
         )
 
-    # Plus 1 newly shipped spec in user_specs top-level that triggers auto-archive
-    (user_specs / "newly-shipped-feature.md").write_text(
+    # Plus 1 newly shipped spec in user_specs top-level
+    newly_path = user_specs / "newly-shipped-feature.md"
+    newly_path.write_text(
         "---\ntitle: Newly Shipped Feature\nstatus: spec\n---\n\n"
         "Implemented in app/src/Feature.tsx via →9001.\n",
         encoding="utf-8",
     )
+
+    # Item 22 (98473417): GET /api/specs is strictly read-only and never moves files on disk.
+    pre_resp = await client.get("/api/specs")
+    assert pre_resp.status_code == 200
+    assert newly_path.exists()
+
+    # Deliberately complete & archive the shipped spec via the production endpoint.
+    from urllib.parse import quote
+    comp_resp = await client.post(
+        f"/api/specs/{quote(str(newly_path), safe='')}/complete",
+        json={"archive": True},
+    )
+    assert comp_resp.status_code == 200
+    assert comp_resp.json()["archived"] is True
 
     resp1 = await client.get("/api/specs")
     assert resp1.status_code == 200
@@ -377,10 +394,10 @@ async def test_auto_archived_shipped_spec_remains_visible_in_history_and_no_pagi
     assert len(docs1) == 61, f"Expected all 61 completed specs with no cap, got {len(docs1)}"
 
     newly1 = next((d for d in docs1 if d["title"] == "Newly Shipped Feature"), None)
-    assert newly1 is not None, "Auto-archived shipped spec vanished on first poll"
+    assert newly1 is not None, "Archived shipped spec vanished on first poll"
     assert newly1["status"] == "complete"
     assert newly1["stage"] == "complete"
-    assert not (user_specs / "newly-shipped-feature.md").exists()
+    assert not newly_path.exists()
 
     # Second poll must also return all 61 from archive + user_specs
     resp2 = await client.get("/api/specs")
