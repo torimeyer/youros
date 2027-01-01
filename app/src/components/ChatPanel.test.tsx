@@ -5061,7 +5061,7 @@ describe('ChatPanel', () => {
       }
     })
 
-    it('applies high-contrast conversation background, borderless AI replies with neutral icon, and tinted user bubbles', async () => {
+    it('applies high-contrast conversation background, per-AI tinted bubbles with neutral icon, and blue user bubbles', async () => {
       localStorage.setItem(
         'myos-chat-messages',
         JSON.stringify([
@@ -5096,12 +5096,73 @@ describe('ChatPanel', () => {
       expect(userBody.className).toContain('dark:text-slate-100')
 
       const assistantBody = screen.getByTestId('bubble-body-polish-a1')
-      expect(assistantBody.className).not.toContain('border ')
+      expect(assistantBody.className).toContain('bg-violet-500/[0.07]')
+      expect(assistantBody.className).toContain('dark:bg-violet-500/[0.11]')
+      expect(assistantBody.className).toContain('border-violet-500/20')
+      expect(assistantBody.className).toContain('rounded-2xl')
+      expect(assistantBody.className).toContain('rounded-bl-sm')
       expect(assistantBody.className).not.toContain('bg-blue-500/10')
 
       const providerIcon = screen.getByTestId('msg-provider-icon-polish-a1')
       expect(providerIcon.className).toContain('text-slate-400')
       expect(providerIcon.className).toContain('dark:text-slate-500')
+    })
+
+    it('renders distinct per-AI tinted bubbles for Claude, Gemini, Codex, and generic assistant replies', () => {
+      localStorage.setItem(
+        'myos-chat-messages',
+        JSON.stringify([
+          {
+            id: 'tint-claude',
+            role: 'assistant',
+            content: 'Reply from Claude.',
+            model: 'claude',
+            timestamp: '2026-12-28T10:01:00.000Z',
+          },
+          {
+            id: 'tint-gemini',
+            role: 'assistant',
+            content: 'Reply from Gemini.',
+            model: 'Gemini',
+            timestamp: '2026-12-28T10:01:05.000Z',
+          },
+          {
+            id: 'tint-codex',
+            role: 'assistant',
+            content: 'Reply from Codex.',
+            model: 'codex',
+            timestamp: '2026-12-28T10:01:10.000Z',
+          },
+          {
+            id: 'tint-generic',
+            role: 'assistant',
+            content: 'Reply from generic assistant.',
+            timestamp: '2026-12-28T10:01:15.000Z',
+          },
+        ]),
+      )
+
+      render(<ChatPanel fullPage />)
+
+      const claudeBody = screen.getByTestId('bubble-body-tint-claude')
+      expect(claudeBody.className).toContain('bg-violet-500/[0.07]')
+      expect(claudeBody.className).toContain('border-violet-500/20')
+      expect(claudeBody.className).not.toContain('bg-blue-500/10')
+
+      const geminiBody = screen.getByTestId('bubble-body-tint-gemini')
+      expect(geminiBody.className).toContain('bg-emerald-500/[0.07]')
+      expect(geminiBody.className).toContain('border-emerald-500/20')
+      expect(geminiBody.className).not.toContain('bg-blue-500/10')
+
+      const codexBody = screen.getByTestId('bubble-body-tint-codex')
+      expect(codexBody.className).toContain('bg-amber-500/[0.08]')
+      expect(codexBody.className).toContain('border-amber-500/20')
+      expect(codexBody.className).not.toContain('bg-blue-500/10')
+
+      const genericBody = screen.getByTestId('bubble-body-tint-generic')
+      expect(genericBody.className).toContain('bg-slate-100/80')
+      expect(genericBody.className).toContain('border-slate-200/90')
+      expect(genericBody.className).not.toContain('bg-blue-500/10')
     })
 
     it('lets the user pick an alternate provider from the split Continue dropdown and immediately continues', async () => {

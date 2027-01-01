@@ -536,69 +536,71 @@ describe('Tasks page', () => {
     expect(screen.queryByText('Old completed task')).not.toBeInTheDocument()
   })
 
-  it('quick-add input and button calls POST /api/tasks', async () => {
+  it('omits the duplicate inline quick-add bar and keeps the single New Task button', async () => {
     renderTasks()
 
     await waitFor(() => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    const input = screen.getByTestId('quick-add-task-input')
-    fireEvent.change(input, { target: { value: 'New test task' } })
+    expect(screen.queryByTestId('quick-add-task-input')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('quick-add-task-submit')).not.toBeInTheDocument()
+    expect(screen.getByTestId('new-task-btn')).toBeInTheDocument()
+  })
 
-    const addButton = screen.getByTestId('quick-add-task-submit')
-    fireEvent.click(addButton)
+  it('myos-quick-add-task event switches to Tasks tab and opens the New Task modal', async () => {
+    renderTasks()
 
     await waitFor(() => {
-      expect(mockedApiPost).toHaveBeenCalledWith('/tasks', { title: 'New test task', priority: 'P1' })
+      expect(screen.getByText('Fix login bug')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Labels' }))
+    expect(screen.queryByTestId('new-task-modal')).not.toBeInTheDocument()
+
+    act(() => {
+      window.dispatchEvent(new Event('myos-quick-add-task'))
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('new-task-modal')).toBeInTheDocument()
+      expect(screen.getByTestId('new-task-modal-title-input')).toHaveFocus()
     })
   })
 
-  it('quick-add clears input after successful submission', async () => {
-    renderTasks()
+  it('?new=1 URL param opens the New Task modal', async () => {
+    render(
+      <MemoryRouter initialEntries={['/tasks?new=1']}>
+        <Tasks />
+      </MemoryRouter>
+    )
 
     await waitFor(() => {
-      expect(screen.getByText('Fix login bug')).toBeInTheDocument()
-    })
-
-    const input = screen.getByTestId('quick-add-task-input') as HTMLInputElement
-    fireEvent.change(input, { target: { value: 'New test task' } })
-    expect(input.value).toBe('New test task')
-
-    const addButton = screen.getByTestId('quick-add-task-submit')
-    fireEvent.click(addButton)
-
-    await waitFor(() => {
-      expect(input.value).toBe('')
+      expect(screen.getByTestId('new-task-modal')).toBeInTheDocument()
+      expect(screen.getByTestId('new-task-modal-title-input')).toHaveFocus()
     })
   })
 
-  it('quick-add does not call API with empty input', async () => {
+  it('task row uses full-width mobile title grid without duplicate priority badges', async () => {
     renderTasks()
 
     await waitFor(() => {
       expect(screen.getByText('Fix login bug')).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByTestId('quick-add-task-submit'))
+    const row = screen.getByTestId('task-row-1')
+    expect(row.className).toContain('grid-cols-[auto_minmax(0,1fr)_auto]')
+    expect(row.className).toContain('sm:flex')
 
-    expect(mockedApiPost).not.toHaveBeenCalled()
-  })
+    const title = screen.getByTestId('task-title-1')
+    const titleColumn = title.closest('.col-start-2')
+    expect(titleColumn).not.toBeNull()
+    expect(titleColumn!.className).toContain('min-w-0')
+    expect(titleColumn!.className).not.toContain('min-w-[200px]')
 
-  it('quick-add works with Enter key', async () => {
-    renderTasks()
-
-    await waitFor(() => {
-      expect(screen.getByText('Fix login bug')).toBeInTheDocument()
-    })
-
-    const input = screen.getByTestId('quick-add-task-input')
-    fireEvent.change(input, { target: { value: 'Enter key task' } })
-    fireEvent.keyDown(input, { key: 'Enter' })
-
-    await waitFor(() => {
-      expect(mockedApiPost).toHaveBeenCalledWith('/tasks', { title: 'Enter key task', priority: 'P1' })
-    })
+    const metaRow = screen.getByTestId('task-meta-row-1')
+    expect(metaRow.className).toContain('sm:contents')
+    expect(screen.getAllByTestId('priority-badge-1')).toHaveLength(1)
   })
 
   it('close button calls POST /api/tasks/{id}/close', async () => {
@@ -908,8 +910,9 @@ describe('Tasks page', () => {
     const closedCol = screen.getByTestId('board-column-closed')
     expect(closedCol).toHaveTextContent('Old completed task')
 
-    // Tasks can be added here too. The list's own filters are gone.
-    expect(screen.getByTestId('quick-add-task-input')).toBeInTheDocument()
+    // Tasks can be added here too via the header button. The list's own filters are gone.
+    expect(screen.getByTestId('new-task-btn')).toBeInTheDocument()
+    expect(screen.queryByTestId('quick-add-task-input')).not.toBeInTheDocument()
     expect(screen.queryByTestId('filter-drawer')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'List view' }))
@@ -4185,9 +4188,12 @@ describe('→2982 filter/sort memoization', () => {
     mockedApiPost.mockResolvedValue({})
   })
 
-  it('typing in the quick-add input does not re-run the task sort', async () => {
+  it('typing in the new task modal input does not re-run the task sort', async () => {
     renderTasks()
     await waitFor(() => expect(screen.getByText('Fix login bug')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByTestId('new-task-btn'))
+    const input = await screen.findByTestId('new-task-modal-title-input')
 
     // jsdom's own CSS engine (css-tree) sorts arrays on every DOM update, so
     // a bare global count is never zero. Count only sorts issued from this
@@ -4203,7 +4209,6 @@ describe('→2982 filter/sort memoization', () => {
       if (stack.includes('/src/pages/Tasks.tsx')) appSorts.push(stack)
       return origSort.call(this, cmp as never) as never
     })
-    const input = screen.getByTestId('quick-add-task-input')
     fireEvent.change(input, { target: { value: 'n' } })
     fireEvent.change(input, { target: { value: 'ne' } })
     fireEvent.change(input, { target: { value: 'new' } })

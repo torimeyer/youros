@@ -520,6 +520,23 @@ const MODEL_COLORS: Record<string, string> = {
   codex: 'text-amber-700 dark:text-amber-400',
 }
 
+const ASSISTANT_BUBBLE_FALLBACK =
+  'bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200/90 dark:border-slate-700/70'
+
+const ASSISTANT_BUBBLE_STYLES: Record<string, string> = {
+  claude:
+    'bg-violet-500/[0.07] dark:bg-violet-500/[0.11] border border-violet-500/20 dark:border-violet-400/25',
+  gemini:
+    'bg-emerald-500/[0.07] dark:bg-emerald-500/[0.11] border border-emerald-500/20 dark:border-emerald-400/25',
+  codex:
+    'bg-amber-500/[0.08] dark:bg-amber-500/[0.11] border border-amber-500/20 dark:border-amber-400/25',
+}
+
+function getAssistantBubbleStyle(provider?: string): string {
+  const key = (provider || '').trim().toLowerCase()
+  return ASSISTANT_BUBBLE_STYLES[key] ?? ASSISTANT_BUBBLE_FALLBACK
+}
+
 const LEGACY_CLAUDE_TIER_MODELS: Record<ClaudeTier, string> = {
   haiku: 'claude-haiku-5-5',
   sonnet: 'claude-sonnet-5-5',
@@ -8531,6 +8548,22 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               msg.role === 'assistant' &&
               Boolean(msg.content?.trim()) &&
               !isBubbleActivelyStreaming
+            const hasAssistantBubbleContent =
+              msg.role === 'assistant' && (
+                Boolean(msg.gifUrl) ||
+                msgImages.length > 0 ||
+                Boolean(msg.toolCalls && msg.toolCalls.length > 0) ||
+                Boolean(msg.prReview) ||
+                Boolean(msg.content?.trim()) ||
+                Boolean(msg.usageLimitNotice) ||
+                Boolean(msg.isError && !msg.usageLimitNotice && isLast) ||
+                Boolean(isLast && reconnecting && isStreaming) ||
+                Boolean(isLast && !multiAiStatus && (isStreaming || placeholderAwaitingServer) && !msg.toolCalls?.length && !activeStreamingBubbleIds.has(msg.id)) ||
+                Boolean(activeStreamingBubbleIds.has(msg.id) && !msg.content?.trim() && !msg.toolCalls?.some(tc => tc.result === undefined)) ||
+                Boolean(isStreaming && isLast && msg.toolCalls?.some(tc => tc.result === undefined)) ||
+                Boolean(isStreaming && isLast && stepProgress) ||
+                Boolean(confirmedDoneIds.has(msg.id) && !msg.content?.trim())
+              )
             return (
               <div
                 key={msg.id}
@@ -8621,13 +8654,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   </div>
                 )}
 
-                <div className={msg.role === 'user' ? 'relative flex w-full min-w-0 flex-col items-end' : `relative ${inBroadcastColumn ? 'w-full min-w-0' : 'max-w-[85%]'}`}>
+                <div className={msg.role === 'user' ? 'relative flex w-full min-w-0 flex-col items-end' : `relative ${inBroadcastColumn ? 'w-full min-w-0' : 'max-w-[92%] sm:max-w-[85%]'}`}>
                   <div
                     data-testid={`bubble-body-${msg.id}`}
                     className={
                       msg.role === 'user'
                         ? 'max-w-[75%] bg-blue-500/10 dark:bg-blue-500/15 border border-blue-500/20 text-slate-900 dark:text-slate-100 px-4 py-2.5 rounded-2xl rounded-br-sm text-sm break-words overflow-hidden'
-                        : `${inBroadcastColumn ? 'block w-full' : 'block w-full max-w-full'} py-0.5 text-sm text-slate-800 dark:text-slate-200 overflow-hidden break-words`
+                        : hasAssistantBubbleContent
+                          ? `${inBroadcastColumn ? 'block w-full' : 'block w-full max-w-full'} ${getAssistantBubbleStyle(msg.model)} px-3.5 py-2.5 rounded-2xl rounded-bl-sm text-sm text-slate-800 dark:text-slate-200 overflow-hidden break-words`
+                          : `${inBroadcastColumn ? 'block w-full' : 'block w-full max-w-full'} py-0.5 text-sm text-slate-800 dark:text-slate-200 overflow-hidden break-words`
                     }
                   >
                     {/* GIF display */}

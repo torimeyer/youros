@@ -390,7 +390,6 @@ function SortableTaskWrapper({ taskId, children }: SortableTaskWrapperProps) {
 }
 
 export default function Tasks() {
-  const inputRef = useRef<HTMLInputElement>(null);
   const taskRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -426,7 +425,6 @@ export default function Tasks() {
   const [loading, setLoading] = useState<boolean>(
     () => readTasksCache(useAppStore.getState().activeRepoPath).length === 0
   );
-  const [newTaskTitle, setNewTaskTitle] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [handoffTask, setHandoffTask] = useState<Task | null>(null);
   const [detailTab, setDetailTab] = useState<"context" | "history" | "related">("context");
@@ -916,7 +914,7 @@ export default function Tasks() {
   useEffect(() => {
     const handler = () => {
       setActiveTab("tasks");
-      inputRef.current?.focus();
+      setNewTaskModalOpen(true);
     };
     window.addEventListener('myos-quick-add-task', handler);
     return () => window.removeEventListener('myos-quick-add-task', handler);
@@ -926,7 +924,7 @@ export default function Tasks() {
   useEffect(() => {
     if (searchParams.get("new") !== "1") return;
     setActiveTab("tasks");
-    setTimeout(() => inputRef.current?.focus(), 50);
+    setNewTaskModalOpen(true);
     const next = new URLSearchParams(searchParams);
     next.delete("new");
     setSearchParams(next, { replace: true });
@@ -1035,23 +1033,6 @@ export default function Tasks() {
     },
     [fetchTasks]
   );
-
-  const addTask = async () => {
-    const title = newTaskTitle.trim();
-    if (!title) return;
-    const repoPath = resolveMutationRepoPath();
-    try {
-      await api.post(
-        withRepoQuery("/tasks", repoPath),
-        repoPath ? { title, priority: "P1", repo_path: repoPath } : { title, priority: "P1" }
-      );
-      setNewTaskTitle("");
-      await fetchTasks();
-    } catch (e) {
-      surfaceProjectSwitchError(e);
-      reportError('Failed to add task', e);
-    }
-  };
 
   const createFullTask = async () => {
     const title = modalTitle.trim();
@@ -1778,12 +1759,6 @@ export default function Tasks() {
       setDeleteAllLoading(false);
       // Refetch to reconcile any divergence.
       fetchTasks();
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") {
-      addTask();
     }
   };
 
@@ -2564,38 +2539,6 @@ export default function Tasks() {
           />
         ) : (
           <>
-            {/* Quick add input */}
-            <div className="flex items-center gap-2 sm:gap-2.5 mb-3 sm:mb-4">
-              <div className="flex-1 relative flex items-center">
-                <span className="pointer-events-none absolute left-3 inline-flex items-center text-blue-600 dark:text-blue-400 select-none">
-                  <Icon name="add" className="text-xl" />
-                </span>
-                <input
-                  ref={inputRef}
-                  type="text"
-                  data-testid="quick-add-task-input"
-                  aria-label="Add a task"
-                  value={newTaskTitle}
-                  onChange={(e) => setNewTaskTitle(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder="Add a task"
-                  className="w-full bg-blue-50/50 dark:bg-blue-500/5 border border-dashed border-blue-300 dark:border-blue-500/40 rounded-lg pl-10 pr-3 py-2 text-sm text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-solid focus:border-blue-500 transition-colors"
-                />
-              </div>
-              <button
-                onClick={addTask}
-                data-testid="quick-add-task-submit"
-                title="Add this task (Enter)"
-                className={`h-10 sm:h-9 px-3.5 flex items-center justify-center rounded-lg shrink-0 text-sm font-medium transition-colors ${
-                  newTaskTitle.trim()
-                    ? "bg-blue-600 hover:bg-blue-500 text-white"
-                    : "bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
-                }`}
-              >
-                Add
-              </button>
-            </div>
-
             {/* Compact single-line filter and sort toolbar. The board already
                 sorts by status, so it does not need it. */}
             {taskView === "list" && <div
@@ -2943,26 +2886,16 @@ export default function Tasks() {
                       (runningAgentTaskIds.has(task.id) && task.status !== "closed")
                         ? "ring-1 ring-blue-400/60 "
                         : ""
-                    }bg-white/60 dark:bg-slate-900/60 border rounded-lg px-4 py-3 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-2 cursor-pointer transition-colors ${
+                    }bg-white/60 dark:bg-slate-900/60 border rounded-lg px-3 sm:px-4 py-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1.5 sm:flex sm:flex-nowrap sm:items-center sm:gap-x-3 cursor-pointer transition-colors ${
                       selectedTaskId === task.id
                         ? "border-blue-500/60 bg-blue-500/5"
                         : "border-slate-200 dark:border-slate-800 hover:border-slate-200 dark:hover:border-slate-700"
                     }`}
                   >
-                    {runningAgentTaskIds.has(task.id) && task.status !== "closed" && (
-                      <span
-                        data-testid={`task-in-progress-indicator-${task.id}`}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/40"
-                        title="Agent is working on this task"
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full bg-blue-300 animate-pulse" />
-                        In progress
-                      </span>
-                    )}
                     <button
                       onClick={(e) => { e.stopPropagation(); task.status === "closed" ? reopenTask(task.id) : closeTask(task.id); }}
                       title={task.status === "closed" ? "Reopen" : "Mark done"}
-                      className={`w-5 h-5 rounded-full border-2 flex-shrink-0 flex items-center justify-center transition-colors ${
+                      className={`col-start-1 row-start-1 mt-0.5 sm:mt-0 sm:order-2 w-5 h-5 rounded-full border-2 flex-shrink-0 flex items-center justify-center transition-colors ${
                         task.status === "closed"
                           ? "border-green-500 bg-green-500/20 hover:border-amber-400 hover:bg-amber-500/20"
                           : "border-slate-600 hover:border-slate-400"
@@ -2972,15 +2905,7 @@ export default function Tasks() {
                         <Icon name="check" className="text-green-600 dark:text-green-400 text-xs" />
                       )}
                     </button>
-                    <span
-                      {...dragHandleProps}
-                      onClick={(e) => e.stopPropagation()}
-                      className="text-slate-500 dark:text-slate-400 text-xs sm:text-sm font-mono cursor-grab touch-none select-none shrink-0"
-                      title="Drag to reorder"
-                    >
-                      {formatTaskNumber(task.id)}
-                    </span>
-                    <div className="flex-1 min-w-[200px] sm:min-w-0">
+                    <div className="col-start-2 row-start-1 min-w-0 sm:flex-1 sm:order-4">
                       <div className="flex items-center gap-2 flex-wrap">
                         {editingTaskId === task.id ? (
                           <textarea
@@ -3138,58 +3063,81 @@ export default function Tasks() {
                       )}
 
                     </div>
-                    <div className="relative flex flex-col items-center justify-center gap-1 shrink-0">
-                      {isOldTask(task) && (
+                    <div
+                      data-testid={`task-meta-row-${task.id}`}
+                      className="col-start-2 col-span-2 row-start-2 flex flex-wrap items-center gap-2 sm:contents"
+                    >
+                      {runningAgentTaskIds.has(task.id) && task.status !== "closed" && (
                         <span
-                          role="img"
-                          className="flex text-amber-600 dark:text-amber-400"
-                          title={`Over ${OLD_TASK_DAYS} days old, time to review`}
-                          aria-label={`Over ${OLD_TASK_DAYS} days old, time to review`}
+                          data-testid={`task-in-progress-indicator-${task.id}`}
+                          className="sm:order-1 shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/40"
+                          title="Agent is working on this task"
                         >
-                          <Icon name="error" className="text-base" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-blue-300 animate-pulse" />
+                          In progress
                         </span>
                       )}
-                      <button
-                        type="button"
-                        data-testid={`priority-badge-${task.id}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setOpenPriorityDropdown(
-                            openPriorityDropdown === task.id ? null : task.id
-                          );
-                        }}
-                        className={`text-xs font-medium px-2 py-0.5 rounded cursor-pointer hover:ring-1 hover:ring-slate-400/40 dark:hover:ring-white/25 transition-all ${priorityStyles[task.priority] ?? priorityStyles.P2}`}
-                        title={`${task.priority} (${priorityLabels[task.priority] ?? "Normal"}): click to change priority`}
-                        aria-label={`Priority ${task.priority} ${priorityLabels[task.priority] ?? "Normal"}`}
+                      <span
+                        {...dragHandleProps}
+                        onClick={(e) => e.stopPropagation()}
+                        className="sm:order-3 text-slate-500 dark:text-slate-400 text-xs sm:text-sm font-mono cursor-grab touch-none select-none shrink-0"
+                        title="Drag to reorder"
                       >
-                        {task.priority}
-                      </button>
-                      {openPriorityDropdown === task.id && (
-                        <div className="absolute right-0 top-full mt-1 z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[130px]">
-                          {PRIORITIES.map((p) => (
-                            <button
-                              key={p}
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                updatePriority(task.id, p);
-                              }}
-                              className={`w-full text-left px-3 py-1.5 text-xs font-medium flex items-center justify-between gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors ${
-                                task.priority === p ? "opacity-50" : ""
-                              }`}
-                            >
-                              <span className="flex items-center gap-2">
-                                <span className={`w-2 h-2 rounded-full ${priorityDotColors[p]}`} />
-                                <span className={`px-1.5 py-0.5 rounded text-[11px] ${priorityStyles[p]}`}>{p}</span>
-                              </span>
-                              <span className="text-slate-500 dark:text-slate-400 font-normal">{priorityLabels[p]}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                        {formatTaskNumber(task.id)}
+                      </span>
+                      <div className="relative flex flex-row sm:flex-col items-center justify-center gap-1 shrink-0 sm:order-5">
+                        {isOldTask(task) && (
+                          <span
+                            role="img"
+                            className="flex text-amber-600 dark:text-amber-400"
+                            title={`Over ${OLD_TASK_DAYS} days old, time to review`}
+                            aria-label={`Over ${OLD_TASK_DAYS} days old, time to review`}
+                          >
+                            <Icon name="error" className="text-base" />
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid={`priority-badge-${task.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenPriorityDropdown(
+                              openPriorityDropdown === task.id ? null : task.id
+                            );
+                          }}
+                          className={`text-xs font-medium px-2 py-0.5 rounded cursor-pointer hover:ring-1 hover:ring-slate-400/40 dark:hover:ring-white/25 transition-all ${priorityStyles[task.priority] ?? priorityStyles.P2}`}
+                          title={`${task.priority} (${priorityLabels[task.priority] ?? "Normal"}): click to change priority`}
+                          aria-label={`Priority ${task.priority} ${priorityLabels[task.priority] ?? "Normal"}`}
+                        >
+                          {task.priority}
+                        </button>
+                        {openPriorityDropdown === task.id && (
+                          <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 z-50 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 min-w-[130px]">
+                            {PRIORITIES.map((p) => (
+                              <button
+                                key={p}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  updatePriority(task.id, p);
+                                }}
+                                className={`w-full text-left px-3 py-1.5 text-xs font-medium flex items-center justify-between gap-2 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors ${
+                                  task.priority === p ? "opacity-50" : ""
+                                }`}
+                              >
+                                <span className="flex items-center gap-2">
+                                  <span className={`w-2 h-2 rounded-full ${priorityDotColors[p]}`} />
+                                  <span className={`px-1.5 py-0.5 rounded text-[11px] ${priorityStyles[p]}`}>{p}</span>
+                                </span>
+                                <span className="text-slate-500 dark:text-slate-400 font-normal">{priorityLabels[p]}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
                     {/* Compact row overflow menu (...) */}
-                    <div className="relative flex items-center shrink-0">
+                    <div className="relative col-start-3 row-start-1 flex items-center shrink-0 sm:order-6">
                       <button
                         type="button"
                         data-testid={`task-actions-btn-${task.id}`}
