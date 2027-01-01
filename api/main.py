@@ -488,6 +488,14 @@ async def _acquire_background_work_lock() -> bool:
 
 async def _run_autonomous_background_loops() -> None:
     """Schedule all autonomous startup sweeps and background loops."""
+    from services.workflows import recover_workflows_on_startup
+
+    # The background lock is held here, including on standby promotion.
+    # Inspect PIDs before any pruning or recovery worker can change their rows.
+    try:
+        await recover_workflows_on_startup()
+    except DamagedFileError as exc:
+        _logging.getLogger("youros.startup").warning("Workflow recovery deferred: %s", exc)
     await prune_stale_agent_state()
     # →2985: the stale-agent recovery sweep used to run at routers.agents
     # import time, blocking cold start on git subprocesses. It now runs in
@@ -573,7 +581,7 @@ async def lifespan(app: FastAPI):
     # →2042: route all logging through a background queue FIRST, before any
     # other startup work logs anything. Without this, a logger.warning() on the
     # event loop (e.g. SlowCallMiddleware's per-slow-request warning) writes to
-    # stderr — a pipe under dev-backend.sh — and a full pipe buffer blocks the
+    # stderr (a pipe under dev-backend.sh), and a full pipe buffer blocks the
     # write while holding the global logging lock, freezing the whole loop.
     from services.nonblocking_logging import install_nonblocking_logging
     install_nonblocking_logging()
@@ -1365,7 +1373,7 @@ async def prewarm_savings():
         await asyncio.sleep(2)
         try:
             loop = asyncio.get_event_loop()
-            # Both calls shell out or do heavy I/O — run in a thread so the
+            # Both calls shell out or do heavy I/O, so run in a thread so the
             # event loop stays responsive to incoming requests while warming.
             await loop.run_in_executor(None, token_metrics.get_ostk_savings)
             from routers.costs import _compute_savings_for_period, _savings_cache

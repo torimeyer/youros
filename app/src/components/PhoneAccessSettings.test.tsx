@@ -485,4 +485,188 @@ describe('PhoneAccessSettings', () => {
     expect(screen.queryByTestId('pairing-code-display')).toBeNull();
     expect(screen.getByText('Paired New iPhone!')).toBeInTheDocument();
   });
+
+  it.each([
+    {
+      field: 'tailscale_state',
+      rawState: 'stopped',
+      expectedState: 'stopped',
+      expectedHeading: /Tailscale is stopped/i,
+      expectedGuidance: /connection is stopped/i,
+    },
+    {
+      field: 'tailscale_state',
+      rawState: 'signed_out',
+      expectedState: 'signed_out',
+      expectedHeading: /Tailscale needs sign-in/i,
+      expectedGuidance: /sign in to your account/i,
+    },
+    {
+      field: 'tailscale_state',
+      rawState: 'unavailable',
+      expectedState: 'unavailable',
+      expectedHeading: /Tailscale is not installed/i,
+      expectedGuidance: /Install Tailscale on this computer/i,
+    },
+    {
+      field: 'tailscale_state',
+      rawState: 'unknown',
+      expectedState: 'unknown',
+      expectedHeading: /Tailscale status could not be confirmed/i,
+      expectedGuidance: /could not check Tailscale right now/i,
+    },
+  ])(
+    'distinguishes $expectedState Tailscale state before showing a pairing QR code and never changes network settings automatically',
+    async ({ field, rawState, expectedState, expectedHeading, expectedGuidance }) => {
+      const qrPayload = JSON.stringify({
+        v: 1,
+        type: 'youros-pair',
+        origin: 'https://my-mac.tail1234.ts.net',
+        code: '612044',
+        mac: 'my-mac.tail1234.ts.net',
+      });
+
+      fetchMock.mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url === '/api/remote-access/status') {
+          return jsonResponse({
+            enabled: true,
+            port: 8010,
+            tailscale_host: 'my-mac.tail1234.ts.net',
+            device_count: 0,
+            [field]: rawState,
+          });
+        }
+        if (url === '/api/remote-access/devices') {
+          return jsonResponse({ devices: [] });
+        }
+        if (url === '/api/remote-access/pairing-code' && init?.method === 'POST') {
+          return jsonResponse({
+            code: '612044',
+            label: 'My iPhone',
+            permission: 'interact',
+            created_at: '2026-04-02T12:00:00Z',
+            expires_at: '2026-04-02T12:05:00Z',
+            ttl_seconds: 300,
+            qr_payload: qrPayload,
+            funnel_public: false,
+          });
+        }
+        return jsonResponse({}, 404);
+      });
+
+      render(<PhoneAccessSettings />);
+      await screen.findByText('No paired devices yet.');
+
+      const banner = screen.getByTestId('tailscale-status-banner');
+      expect(banner).toHaveAttribute('data-tailscale-status', expectedState);
+      expect(banner).toHaveTextContent(expectedHeading);
+      expect(banner).toHaveTextContent(expectedGuidance);
+      expect(banner).toHaveTextContent(/never changes your network settings automatically/i);
+
+      // Verify zero automatic network-changing mutations occurred on mount
+      const mutatingCallsOnLoad = fetchMock.mock.calls.filter(([, init]) => {
+        const method = (init?.method ?? 'GET').toUpperCase();
+        return method !== 'GET';
+      });
+      expect(mutatingCallsOnLoad).toHaveLength(0);
+
+      // Even if a pairing code is requested while Tailscale is not ready, do not render the QR code
+      fireEvent.click(screen.getByRole('button', { name: 'Pair a device' }));
+      expect(await screen.findByTestId('pairing-code-value')).toHaveTextContent('612044');
+      expect(screen.queryByTestId('pairing-qr-code')).toBeNull();
+      expect(screen.getByTestId('pairing-qr-blocked-note')).toBeInTheDocument();
+    },
+  );
+
+  it('reveals the pairing QR code after Check Tailscale status confirms Tailscale is running and uses 44px button classes', async () => {
+    let currentTailscaleStatus = 'stopped';
+    const qrPayload = JSON.stringify({
+      v: 1,
+      type: 'youros-pair',
+      origin: 'https://my-mac.tail1234.ts.net',
+      code: '908172',
+      mac: 'my-mac.tail1234.ts.net',
+    });
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/remote-access/status') {
+        return jsonResponse({
+          enabled: true,
+          port: 8010,
+          tailscale_host: 'my-mac.tail1234.ts.net',
+          device_count: 1,
+          tailscale_status: currentTailscaleStatus,
+        });
+      }
+      if (url === '/api/remote-access/devices') {
+        return jsonResponse({
+          devices: [
+            {
+              device_id: 'dev-touch',
+              label: 'Travel iPhone',
+              permission: 'interact',
+              created_at: '2026-04-01T12:00:00Z',
+              last_seen_at: '2026-04-02T15:30:00Z',
+              expires_at: '2026-05-01T12:00:00Z',
+              revoked: false,
+            },
+          ],
+        });
+      }
+      if (url === '/api/remote-access/pairing-code' && init?.method === 'POST') {
+        return jsonResponse({
+          code: '908172',
+          label: 'Travel iPad',
+          permission: 'interact',
+          created_at: '2026-04-02T12:00:00Z',
+          expires_at: '2026-04-02T12:05:00Z',
+          ttl_seconds: 300,
+          qr_payload: qrPayload,
+          funnel_public: false,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PhoneAccessSettings />);
+    await screen.findByText('Travel iPhone');
+
+    const checkBtn = screen.getByTestId('check-tailscale-status');
+    const saveBtn = screen.getByRole('button', { name: 'Save hostname' });
+    const pairBtn = screen.getByRole('button', { name: 'Pair a device' });
+    const revokeBtn = screen.getByRole('button', { name: 'Revoke' });
+    const toggleSwitch = screen.getByRole('switch', {
+      name: /enable phone & ipad access/i,
+    });
+
+    for (const control of [checkBtn, saveBtn, pairBtn, revokeBtn, toggleSwitch]) {
+      expect(control.className).toContain('min-h-[44px]');
+      expect(control.className).toContain('sm:min-h-0');
+      expect(control.className).toContain('pointer-coarse:min-h-[44px]');
+    }
+
+    fireEvent.click(pairBtn);
+    expect(await screen.findByTestId('pairing-code-value')).toHaveTextContent('908172');
+    expect(screen.queryByTestId('pairing-qr-code')).toBeNull();
+
+    // User opens and connects Tailscale outside yourOS, then clicks Check Tailscale status
+    currentTailscaleStatus = 'running';
+    fireEvent.click(checkBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('tailscale-status-banner')).toBeNull();
+    });
+    const qrImg = (await screen.findByTestId('pairing-qr-code')) as HTMLImageElement;
+    expect(qrImg.src).toMatch(/^data:image\/png;base64,/);
+
+    // Check Tailscale status never sent a PUT config mutation
+    const configMutations = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === '/api/remote-access/config' &&
+        (init?.method ?? 'GET').toUpperCase() !== 'GET',
+    );
+    expect(configMutations).toHaveLength(0);
+  });
 });

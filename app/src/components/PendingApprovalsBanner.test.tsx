@@ -362,4 +362,147 @@ describe('PendingApprovalsBanner', () => {
     act(() => hide());
     expect(screen.getByText('Build the app')).toBeInTheDocument();
   });
+
+  it('displays pending_limit_raise from active workflow runs with unknown cost fallback and 44px Approve on Mac button', async () => {
+    sessionStorage.setItem(REMOTE_CSRF_STORAGE_KEY, 'csrf-mac-limit');
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/chat/tool-approvals/pending') {
+        return jsonResponse({ approvals: [] });
+      }
+      if (url === '/api/workflows/active-runs') {
+        return jsonResponse({
+          runs: [
+            {
+              run_id: 'run-42',
+              workflow_id: 'wf-friends',
+              workflow_name: 'Friends review',
+              spec_title: 'Resume Work',
+              status: 'limit_reached',
+              active_elapsed_seconds: 3600,
+              max_active_minutes: 60,
+              starts_used: 10,
+              max_starts: 10,
+              repairs_used: 1,
+              max_repair_rounds: 2,
+              pending_limit_raise: {
+                request_id: 'req-99',
+                field: 'max_active_minutes',
+                old_value: 60,
+                new_value: 90,
+                likely_extra_cost: '',
+              },
+            },
+          ],
+        });
+      }
+      if (url === '/api/remote-access/session') {
+        return jsonResponse({ is_remote: false, authenticated: true });
+      }
+      if (url === '/api/workflows/runs/run-42/approve-limit-raise' && init?.method === 'POST') {
+        return jsonResponse({ ok: true, run_id: 'run-42' });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const onDecision = vi.fn();
+    render(<PendingApprovalsBanner pollIntervalMs={0} onDecision={onDecision} />);
+
+    const card = await screen.findByTestId('pending-limit-raise-run-42');
+    expect(card).toHaveTextContent('Friends review');
+    expect(card).toHaveTextContent('Resume Work');
+    expect(card).toHaveTextContent('60m to 90m');
+    expect(card).toHaveTextContent(/unknown/i);
+
+    const approveBtn = screen.getByRole('button', { name: 'Approve on Mac' });
+    expect(approveBtn.className).toContain('min-h-[44px]');
+
+    fireEvent.click(approveBtn);
+
+    expect(await screen.findByTestId('approval-feedback')).toHaveTextContent(
+      'Approved limit raise for Friends review',
+    );
+    expect(screen.queryByTestId('pending-limit-raise-run-42')).not.toBeInTheDocument();
+    expect(onDecision).toHaveBeenCalledWith('req-99', 'approved');
+
+    const postCall = fetchMock.mock.calls.find(
+      ([url]) => String(url) === '/api/workflows/runs/run-42/approve-limit-raise',
+    );
+    expect(postCall).toBeDefined();
+    expect(postCall?.[1]?.method).toBe('POST');
+    expect(postCall?.[1]?.headers).toMatchObject({
+      'Content-Type': 'application/json',
+      'X-YourOS-CSRF': 'csrf-mac-limit',
+    });
+  });
+
+  it('shows Waiting for approval on your Mac instead of Approve on Mac on a remote phone', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/chat/tool-approvals/pending') {
+        return jsonResponse({ approvals: [] });
+      }
+      if (url === '/api/workflows/active-runs') {
+        return jsonResponse({
+          runs: [
+            {
+              run_id: 'run-phone-7',
+              workflow_id: 'wf-build',
+              workflow_name: 'Build and check',
+              status: 'limit_reached',
+              active_elapsed_seconds: 1800,
+              max_active_minutes: 30,
+              starts_used: 10,
+              max_starts: 10,
+              repairs_used: 0,
+              max_repair_rounds: 2,
+              pending_limit_raise: {
+                request_id: 'req-phone-7',
+                field: 'max_starts',
+                old_value: 10,
+                new_value: 15,
+                likely_extra_cost: 'Included in your subscription',
+                requested_by: 'iPhone',
+              },
+            },
+          ],
+        });
+      }
+      if (url === '/api/remote-access/session') {
+        return jsonResponse({
+          is_remote: true,
+          authenticated: true,
+          permission: 'control',
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PendingApprovalsBanner pollIntervalMs={0} />);
+
+    const card = await screen.findByTestId('pending-limit-raise-run-phone-7');
+    expect(card).toHaveTextContent('Build and check');
+    expect(card).toHaveTextContent('10 to 15');
+    expect(card).toHaveTextContent('Included in your subscription');
+    expect(await screen.findByText('Waiting for approval on your Mac')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve on Mac' })).not.toBeInTheDocument();
+  });
+
+  it('ignores 404 on /api/workflows/active-runs and renders 44px tool approval buttons', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/chat/tool-approvals/pending') {
+        return jsonResponse({ approvals: [oneWaiting] });
+      }
+      return jsonResponse({ detail: 'Not Found' }, 404);
+    });
+
+    render(<PendingApprovalsBanner pollIntervalMs={0} />);
+
+    const approveBtn = await screen.findByRole('button', { name: 'Approve' });
+    const denyBtn = screen.getByRole('button', { name: 'Deny' });
+    expect(approveBtn.className).toContain('min-h-[44px]');
+    expect(denyBtn.className).toContain('min-h-[44px]');
+  });
 });

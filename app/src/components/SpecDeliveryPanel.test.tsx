@@ -358,4 +358,544 @@ describe('SpecDeliveryPanel', () => {
     expect(await screen.findByText('Some progress for this plan could not be read')).toBeInTheDocument()
     expect(screen.queryByText('No delivery activity recorded yet.')).not.toBeInTheDocument()
   })
+
+  it('renders unified next_step card, task_counts, and 44px action buttons from server receipts', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs/by-id/S042/receipts') {
+        return Promise.resolve({
+          spec_id: 'S042',
+          delivery_state: 'in_progress',
+          spec_revision: 3,
+          receipts: [
+            {
+              receipt_id: 'r1',
+              source: 'Claude',
+              role: 'implement',
+              summary: 'Built practice isolation',
+              test_results: '12 of 12 passed',
+              reported_at: '2026-12-31T10:00:00Z',
+            },
+          ],
+          active_tokens: [],
+          task_counts: {
+            total: 3,
+            completed: 2,
+            open: 1,
+            has_linked_tasks: true,
+            label: '2 of 3',
+          },
+          next_step: {
+            row: 5,
+            kind: 'review_finding',
+            status_label: 'Needs attention',
+            summary: "resolve the reviewer's finding and rerun the affected checks.",
+            actions: ['resume_work', 'choose_ai', 'view_evidence'],
+          },
+          delivery_report: {
+            title: 'Cross-session spec sync',
+            spec_id: 'S042',
+            goal: 'Keep plan progress in sync across tools.',
+            status_label: 'Needs attention',
+            generated_at: '2026-12-31T10:05:00Z',
+            checks: [
+              { id: 'ac_1', text: 'Repo selector saves canonical path', status: 'verified', evidence: '12 of 12 passed' },
+            ],
+            findings: [{ summary: 'Missing null guard on reload', status: 'open' }],
+            repairs: [],
+            open_items: ['ac_2'],
+          },
+        })
+      }
+      if (path === '/projects/repos') {
+        return Promise.resolve({ repos: [] })
+      }
+      return Promise.resolve({})
+    })
+
+    render(<SpecDeliveryPanel doc={basePromotedDoc} criteria={sampleCriteria} />)
+
+    const card = await screen.findByTestId('spec-next-step-card')
+    expect(card).toHaveTextContent('Needs attention')
+    expect(card).toHaveTextContent("Next: resolve the reviewer's finding and rerun the affected checks.")
+    expect(screen.getByTestId('spec-task-counts')).toHaveTextContent('2 of 3')
+
+    const resumeBtn = screen.getByTestId('resume-work-button')
+    const chooseAiBtn = screen.getByTestId('choose-ai-button')
+    const evidenceBtn = screen.getByTestId('view-evidence-button')
+    expect(resumeBtn.className).toContain('min-h-[44px]')
+    expect(chooseAiBtn.className).toContain('min-h-[44px]')
+    expect(evidenceBtn.className).toContain('min-h-[44px]')
+  })
+
+  it('shows No linked tasks when task_counts total is zero and shows active owner instead of Resume when someone owns the work', async () => {
+    const onOpenAgent = vi.fn()
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs/by-id/S042/receipts') {
+        return Promise.resolve({
+          spec_id: 'S042',
+          delivery_state: 'in_progress',
+          spec_revision: 3,
+          receipts: [],
+          task_counts: {
+            total: 0,
+            completed: 0,
+            open: 0,
+            has_linked_tasks: false,
+            label: 'No linked tasks',
+          },
+          next_step: {
+            row: 3,
+            kind: 'active_owner',
+            status_label: 'In progress',
+            summary: 'builder-claude-1 is working on this plan.',
+            actions: ['open_owner', 'view_evidence'],
+            active_owner: 'builder-claude-1',
+          },
+        })
+      }
+      if (path === '/projects/repos') return Promise.resolve({ repos: [] })
+      return Promise.resolve({})
+    })
+
+    render(
+      <SpecDeliveryPanel
+        doc={basePromotedDoc}
+        criteria={sampleCriteria}
+        onOpenAgent={onOpenAgent}
+      />
+    )
+
+    expect(await screen.findByTestId('spec-task-counts')).toHaveTextContent('No linked tasks')
+    expect(screen.queryByTestId('resume-work-button')).not.toBeInTheDocument()
+    const openOwnerBtn = screen.getByTestId('open-active-owner-button')
+    expect(openOwnerBtn).toHaveTextContent('builder-claude-1')
+    fireEvent.click(openOwnerBtn)
+    expect(onOpenAgent).toHaveBeenCalledWith('builder-claude-1')
+  })
+
+  it('keeps progress and next_step visible when /projects/repos is refused with 403, and shows Continue on Mac on view/interact phones', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs/by-id/S042/receipts') {
+        return Promise.resolve({
+          spec_id: 'S042',
+          delivery_state: 'in_progress',
+          spec_revision: 3,
+          receipts: [],
+          next_step: {
+            row: 6,
+            kind: 'interrupted',
+            status_label: 'Interrupted',
+            summary: 'Resume in the same folder.',
+            actions: ['resume_work', 'choose_ai', 'view_evidence'],
+          },
+        })
+      }
+      if (path === '/projects/repos') {
+        const err = Object.assign(new Error('Forbidden'), { status: 403 })
+        return Promise.reject(err)
+      }
+      if (path === '/remote-access/session') {
+        return Promise.resolve({ is_remote: true, authenticated: true, permission: 'view' })
+      }
+      return Promise.resolve({})
+    })
+
+    render(<SpecDeliveryPanel doc={basePromotedDoc} criteria={sampleCriteria} />)
+
+    const card = await screen.findByTestId('spec-next-step-card')
+    expect(card).toHaveTextContent('Interrupted')
+    expect(card).toHaveTextContent('Next: Resume in the same folder.')
+    expect(screen.getByTestId('continue-on-mac-notice')).toHaveTextContent('Continue on Mac')
+    expect(screen.queryByTestId('resume-work-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('choose-ai-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('copy-agent-handoff-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('save-repo-link-button')).not.toBeInTheDocument()
+    expect(screen.getByTestId('view-evidence-button')).toBeInTheDocument()
+  })
+
+  it('clears old next_step immediately when switching plans and ignores late replies from the previous plan', async () => {
+    let resolveFirstPlan!: (v: unknown) => void
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs/by-id/S042/receipts') {
+        return new Promise((r) => {
+          resolveFirstPlan = r
+        })
+      }
+      if (path === '/specs/by-id/S099/receipts') {
+        return Promise.resolve({
+          spec_id: 'S099',
+          delivery_state: 'ready_for_review',
+          spec_revision: 1,
+          receipts: [],
+          next_step: {
+            row: 10,
+            kind: 'ready_to_accept',
+            status_label: 'Ready to accept',
+            summary: 'Look over the evidence and accept.',
+            actions: ['view_evidence'],
+          },
+        })
+      }
+      return Promise.resolve({ repos: [] })
+    })
+
+    const { rerender } = render(
+      <SpecDeliveryPanel doc={basePromotedDoc} criteria={sampleCriteria} />
+    )
+
+    const secondDoc: SpecDeliveryDoc = {
+      ...basePromotedDoc,
+      path: '/Users/dev/.youros/specs/2026-12-31-second.md',
+      title: 'Second plan',
+      spec_id: 'S099',
+    }
+    rerender(<SpecDeliveryPanel doc={secondDoc} criteria={sampleCriteria} />)
+
+    expect(await screen.findByText(/Look over the evidence and accept\./)).toBeInTheDocument()
+
+    // Late reply from S042 arrives after S099 is already rendered: must be ignored.
+    resolveFirstPlan({
+      spec_id: 'S042',
+      delivery_state: 'in_progress',
+      spec_revision: 3,
+      receipts: [],
+      next_step: {
+        row: 5,
+        kind: 'review_finding',
+        status_label: 'Stale advice from S042',
+        summary: 'Old S042 finding must never appear on S099.',
+        actions: ['resume_work'],
+      },
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText(/Look over the evidence and accept\./)).toBeInTheDocument()
+    })
+    expect(screen.queryByText(/Old S042 finding/)).not.toBeInTheDocument()
+  })
+
+  it('displays outside work (uncommitted files, unlinked commits with Link/Unlink, reported tests, and fresh review offer)', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs/by-id/S042/receipts') {
+        return Promise.resolve({
+          spec_id: 'S042',
+          delivery_state: 'in_progress',
+          spec_revision: 3,
+          receipts: [
+            {
+              receipt_id: 'rcpt-human-1',
+              commit_sha: '9988776655443322110099887766554433221100',
+              summary: 'Hand-linked fix',
+              evidence_source: 'human_linked',
+              reported_at: '2026-12-31T09:00:00Z',
+            },
+          ],
+          outside_work: {
+            uncommitted_changes: {
+              count: 2,
+              files: [
+                { path: 'src/practice.ts', status: 'modified' },
+                { path: 'src/practice.test.ts', status: 'untracked' },
+              ],
+            },
+            unlinked_commits: [
+              {
+                sha: '1234567890abcdef1234567890abcdef12345678',
+                short_sha: '1234567',
+                message: 'Fix practice isolation edge case',
+              },
+            ],
+            reported_tests: [],
+            needs_fresh_review: true,
+            latest_review_agent: 'reviewer-codex-1',
+          },
+        })
+      }
+      return Promise.resolve({ repos: [] })
+    })
+    mockedApiPost.mockResolvedValue({ ok: true })
+
+    render(<SpecDeliveryPanel doc={basePromotedDoc} criteria={sampleCriteria} />)
+
+    const outside = await screen.findByTestId('outside-work-section')
+    expect(outside).toHaveTextContent('2 uncommitted files')
+    expect(outside).toHaveTextContent('src/practice.ts')
+    expect(outside).toHaveTextContent('Found, not linked')
+    expect(outside).toHaveTextContent('Fix practice isolation edge case')
+    expect(screen.getByTestId('fresh-review-banner')).toBeInTheDocument()
+
+    // Link commit without marking criteria verified
+    fireEvent.click(screen.getByTestId('link-commit-1234567'))
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/specs/by-id/S042/commits/link', {
+        commit_sha: '1234567890abcdef1234567890abcdef12345678',
+      })
+    })
+
+    // Unlink human-linked commit
+    fireEvent.click(screen.getByTestId('unlink-commit-9988776'))
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/specs/by-id/S042/commits/unlink', {
+        commit_sha: '9988776655443322110099887766554433221100',
+      })
+    })
+
+    // Report tests run in Terminal
+    fireEvent.click(screen.getByTestId('report-tests-button'))
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/specs/by-id/S042/reported-tests', {
+        note: 'I ran the tests',
+      })
+    })
+  })
+
+  it('Resume work opens running agent without starting another when already_running is true, and stops for confirmation when worktree is missing', async () => {
+    const onOpenAgent = vi.fn()
+    let previewMode: 'running' | 'missing_folder' = 'running'
+
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs/by-id/S042/receipts') {
+        return Promise.resolve({
+          spec_id: 'S042',
+          delivery_state: 'in_progress',
+          spec_revision: 4,
+          receipts: [],
+          next_step: {
+            row: 6,
+            kind: 'interrupted',
+            status_label: 'Interrupted',
+            summary: 'Resume in the same folder.',
+            actions: ['resume_work', 'choose_ai', 'view_evidence'],
+          },
+        })
+      }
+      if (path.startsWith('/specs/by-id/S042/resume-preview')) {
+        if (previewMode === 'running') {
+          return Promise.resolve({
+            already_running: true,
+            active_agent: 'builder-still-active',
+          })
+        }
+        return Promise.resolve({
+          already_running: false,
+          worktree_missing: true,
+          last_known_commit: 'cafe1234',
+          goal: 'Finish spec sync',
+          spec_revision: 4,
+          open_findings: ['Handle missing folder cleanly'],
+          outstanding_checks: ['ac_2: Copied handoff includes bearer token'],
+          uncommitted_files: [{ path: 'src/sync.ts', status: 'modified' }],
+        })
+      }
+      return Promise.resolve({ repos: [] })
+    })
+    mockedApiPost.mockResolvedValue({ ok: true, agent: 'resumed-agent-1' })
+
+    render(
+      <SpecDeliveryPanel
+        doc={basePromotedDoc}
+        criteria={sampleCriteria}
+        onOpenAgent={onOpenAgent}
+      />
+    )
+
+    const resumeBtn = await screen.findByTestId('resume-work-button')
+    fireEvent.click(resumeBtn)
+
+    await waitFor(() => {
+      expect(onOpenAgent).toHaveBeenCalledWith('builder-still-active')
+    })
+    expect(screen.queryByTestId('handoff-runtime-modal')).not.toBeInTheDocument()
+    expect(mockedApiPost).not.toHaveBeenCalled()
+
+    // Now test missing folder: must warn, show last commit, and block start until user confirms
+    previewMode = 'missing_folder'
+    fireEvent.click(resumeBtn)
+
+    const warning = await screen.findByTestId('worktree-missing-warning')
+    expect(warning).toHaveTextContent('cafe1234')
+    expect(screen.getByTestId('resume-context-preview')).toHaveTextContent('src/sync.ts')
+
+    const confirmBtn = screen.getByTestId('confirm-handoff-btn')
+    expect(confirmBtn).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('confirm-missing-worktree-checkbox'))
+    expect(confirmBtn).not.toBeDisabled()
+    fireEvent.click(confirmBtn)
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/specs/by-id/S042/resume',
+        expect.objectContaining({
+          preview: false,
+          confirm_recreate_from_commit: true,
+          approved_new_ai_context: true,
+          request_id: expect.any(String),
+        })
+      )
+    })
+  })
+
+  it('View evidence opens private delivery report and strips keys and private folder paths from saved local copy', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs/by-id/S042/receipts') {
+        return Promise.resolve({
+          spec_id: 'S042',
+          delivery_state: 'ready_for_review',
+          spec_revision: 3,
+          active_tokens: [{ token_id: 'tok_secret', role: 'implement' }],
+          repo_path: '/Users/torimeyer/private-repo/storefront',
+          receipts: [],
+          next_step: {
+            row: 10,
+            kind: 'ready_to_accept',
+            status_label: 'Ready to accept',
+            summary: 'Look over the evidence and accept.',
+            actions: ['view_evidence'],
+          },
+          delivery_report: {
+            title: 'Cross-session spec sync',
+            spec_id: 'S042',
+            goal: 'Sync progress in /Users/torimeyer/private-repo/storefront with Bearer yos_secret_handoff_999',
+            status_label: 'Ready to accept',
+            generated_at: '2026-12-31T12:00:00Z',
+            checks: [
+              {
+                id: 'ac_1',
+                text: 'Repo selector works',
+                status: 'verified',
+                evidence: `Ran vitest in /Users/torimeyer/private-repo/storefront with key ${'sk-' + 'ant-secret12345'}`,
+              },
+              {
+                id: 'ac_2',
+                text: 'Terminal note check',
+                status: 'unverified',
+                evidence: 'Reported in Terminal',
+              },
+            ],
+            findings: [{ summary: 'Resolved null check', status: 'resolved' }],
+            repairs: [{ agent: 'claude-repair-1', summary: 'Added guard' }],
+            open_items: ['Final human sign-off'],
+            secret_token_leak: 'yos_should_never_be_copied',
+          },
+        })
+      }
+      return Promise.resolve({ repos: [] })
+    })
+
+    let capturedBlobText = ''
+    const OriginalBlob = globalThis.Blob
+    const blobSpy = vi.spyOn(globalThis, 'Blob').mockImplementation(function (
+      parts?: BlobPart[],
+      options?: BlobPropertyBag
+    ) {
+      if (Array.isArray(parts)) {
+        capturedBlobText = parts.map((p) => String(p)).join('')
+      }
+      return new OriginalBlob(parts, options)
+    } as unknown as typeof Blob)
+
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:mock-report')
+    URL.revokeObjectURL = vi.fn()
+
+    try {
+      render(<SpecDeliveryPanel doc={basePromotedDoc} criteria={sampleCriteria} />)
+
+      // Cannot save before opening the report first
+      expect(screen.queryByTestId('save-delivery-report-button')).not.toBeInTheDocument()
+
+      fireEvent.click(await screen.findByTestId('view-evidence-button'))
+
+      const drawer = await screen.findByTestId('delivery-report-drawer')
+      expect(drawer).toHaveTextContent('Unverified')
+      expect(drawer).toHaveTextContent('Resolved null check')
+      expect(drawer).toHaveTextContent('Added guard')
+      expect(drawer).toHaveTextContent('Final human sign-off')
+      expect(drawer.textContent).not.toContain('/Users/torimeyer')
+      expect(drawer.textContent).not.toContain('yos_secret_handoff_999')
+      expect(drawer.textContent).not.toContain('sk-' + 'ant-secret12345')
+
+      fireEvent.click(screen.getByTestId('save-delivery-report-button'))
+
+      expect(capturedBlobText).toContain('Cross-session spec sync')
+      expect(capturedBlobText).toContain('Unverified')
+      expect(capturedBlobText).not.toContain('/Users/torimeyer')
+      expect(capturedBlobText).not.toContain('yos_secret_handoff_999')
+      expect(capturedBlobText).not.toContain('yos_should_never_be_copied')
+      expect(capturedBlobText).not.toContain('sk-' + 'ant-secret12345')
+      expect(capturedBlobText).not.toContain('/Users/dev/code/storefront')
+    } finally {
+      blobSpy.mockRestore()
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+    }
+  })
+
+  it('Choose AI asks again before sending project context to a different AI and posts to /resume', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs/by-id/S042/receipts') {
+        return Promise.resolve({
+          spec_id: 'S042',
+          delivery_state: 'in_progress',
+          spec_revision: 3,
+          receipts: [
+            {
+              receipt_id: 'r-claude',
+              source: 'claude-code',
+              role: 'implement',
+              summary: 'Started implementation',
+              reported_at: '2026-12-31T09:00:00Z',
+            },
+          ],
+          next_step: {
+            row: 6,
+            kind: 'interrupted',
+            status_label: 'Interrupted',
+            summary: 'Resume in the same folder.',
+            actions: ['resume_work', 'choose_ai', 'view_evidence'],
+          },
+        })
+      }
+      if (path.startsWith('/specs/by-id/S042/resume-preview')) {
+        return Promise.resolve({
+          already_running: false,
+          worktree_missing: false,
+          goal: 'Cross-session spec sync',
+          spec_revision: 3,
+          open_findings: [],
+          outstanding_checks: ['ac_1'],
+        })
+      }
+      return Promise.resolve({ repos: [] })
+    })
+    mockedApiPost.mockResolvedValue({ ok: true, agent: 'codex-resumed-1' })
+
+    render(<SpecDeliveryPanel doc={basePromotedDoc} criteria={sampleCriteria} />)
+
+    fireEvent.click(await screen.findByTestId('choose-ai-button'))
+
+    const dialog = await screen.findByTestId('handoff-runtime-modal')
+    expect(dialog).toBeInTheDocument()
+    expect(dialog.textContent).not.toMatch(/runtime|needle|hand ?off/i)
+
+    const confirmBtn = screen.getByTestId('confirm-handoff-btn')
+    expect(confirmBtn).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('approve-new-ai-context-checkbox'))
+    expect(confirmBtn).not.toBeDisabled()
+    fireEvent.click(confirmBtn)
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/specs/by-id/S042/resume',
+        expect.objectContaining({
+          preview: false,
+          target_runtime: 'codex',
+          approved_new_ai_context: true,
+        })
+      )
+    })
+  })
 })

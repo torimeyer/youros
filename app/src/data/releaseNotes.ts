@@ -10,10 +10,33 @@ export interface ReleaseGroup {
 }
 
 const releaseNotes: ReleaseGroup[] = [
+  // v5.21.0
+  {
+    date: '2026-12-31',
+    label: 'December 31, 2026 (latest)',
+    entries: [
+      {
+        title: 'Resume Work across Mac, phone, and every AI',
+        description: 'Open any plan on your Mac or paired phone to see what is finished, what is left, and one clear next step. Hand off work between Claude, Codex, and Gemini in the same folder without losing uncommitted edits, link commits or Terminal test runs done outside yourOS, and save a sanitized private delivery report with no keys or private folder paths.',
+      },
+      {
+        title: 'Reusable Workflows, one verified stage at a time',
+        description: 'Start from ready-made plan workflows (Quick change, Fix a bug, Feature development, Research, and Release readiness) or save a workflow that worked to reuse in another project without carrying private paths, keys, or old approvals. Build moves forward one verified stage at a time while keeping finished, verified, reviewed, and approved status separate.',
+      },
+      {
+        title: 'Run Until Done with upfront limits and Friends Review',
+        description: 'Review and agree to clear start, time, repair, and $0-default spending limits before an unattended run begins. Choose the AI for each step (including two-reviewer Friends Review), pause or stop with confirmed process shutdown that keeps your changes, supervise progress from a paired phone, and return to verified results or a plain explanation of what needs your decision.',
+      },
+      {
+        title: 'Clearer Tailscale checks before phone pairing',
+        description: 'Phone and iPad Access now tells apart stopped, signed-out, not-installed, and unconfirmed Tailscale states with plain-English guidance before showing a pairing QR code, without ever changing your network settings automatically.',
+      },
+    ],
+  },
   // v5.20.0
   {
     date: '2026-12-30',
-    label: 'December 30, 2026 (latest)',
+    label: 'December 30, 2026',
     entries: [
       {
         title: 'Claude 5.6, live Gemini Neon default, and Gemini pictures',

@@ -369,35 +369,46 @@ def test_build_reviewer_command_gemini_uses_isolated_zero_mcp_policy(
 ) -> None:
     from services.review_runner import REVIEWER_PROMPT, build_reviewer_command
 
-    monkeypatch.setattr("services.review_runner._find_cli_binary", lambda name: f"/usr/local/bin/{name}")
+    monkeypatch.setattr(
+        "services.review_runner._find_cli_binary",
+        lambda name: "/usr/local/bin/agy" if name == "gemini" else f"/usr/local/bin/{name}",
+    )
 
     isolated_home = tmp_path / "iso_home"
     isolated_home.mkdir()
+    review_dir = tmp_path / "review"
+    review_dir.mkdir()
 
     cmd, _env = build_reviewer_command(
         reviewer_runtime="gemini",
-        review_dir=tmp_path / "review",
+        review_dir=review_dir,
         prompt=REVIEWER_PROMPT,
         schema_path=isolated_home / "schema.json",
         output_path=isolated_home / "output.json",
         isolated_home=isolated_home,
     )
 
-    assert cmd[0] == "/usr/local/bin/gemini"
-    assert "--approval-mode" in cmd and cmd[cmd.index("--approval-mode") + 1] == "plan"
-    assert "--policy" in cmd
-    policy_path = Path(cmd[cmd.index("--policy") + 1])
-    assert policy_path.parent == isolated_home
-    assert "readonly-critique.toml" not in str(policy_path)
-    assert policy_path.exists()
+    assert cmd[0] == "/usr/local/bin/agy"
+    assert "--mode" in cmd and cmd[cmd.index("--mode") + 1] == "plan"
+    assert "--sandbox" in cmd
+    assert "--disable-slash-commands" in cmd
+    assert "--no-server" in cmd
+    assert "--settings" in cmd
+    settings_payload = json.loads(cmd[cmd.index("--settings") + 1])
+    denied = settings_payload.get("permissions", {}).get("deny", [])
+    assert "mcp(*)" in denied
+    assert "write_file(*)" in denied
+    assert "command(*)" in denied
 
-    policy_text = policy_path.read_text(encoding="utf-8")
-    assert "ostk" not in policy_text.lower()
-    assert "readonly-critique.toml" not in policy_text
+    hooks_path = review_dir / ".agents" / "hooks.json"
+    guard_script = isolated_home / "agy_review_guard.py"
+    assert hooks_path.exists()
+    assert guard_script.exists()
+    guard_text = guard_script.read_text(encoding="utf-8")
+    assert "ostk" not in guard_text.lower()
+    assert "'decision': 'deny'" in guard_text
     for allowed_tool in ("read_file", "glob", "grep_search", "list_directory"):
-        assert allowed_tool in policy_text
-    assert 'mcpName = "*"' in policy_text
-    assert 'decision = "deny"' in policy_text
+        assert allowed_tool in guard_text
 
 
 # ---------------------------------------------------------------------------

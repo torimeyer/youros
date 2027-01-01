@@ -247,10 +247,15 @@ async def test_create_draft_falls_back_to_active_repo_when_git_and_skips_when_no
 
 @pytest.mark.asyncio
 async def test_create_from_template_stamps_repo_identity_and_revision(
-    client, isolated_sync_env
+    client, isolated_sync_env, monkeypatch
 ):
     repo_b = isolated_sync_env["repo_b"]
     expected_identity = resolve_repo_identity(repo_b)
+
+    async def fake_list_git_repos():
+        return isolated_sync_env["discovered_payload"]
+
+    monkeypatch.setattr(projects_router, "list_git_repos", fake_list_git_repos)
 
     templates_resp = await client.get("/api/specs/templates")
     assert templates_resp.status_code == 200

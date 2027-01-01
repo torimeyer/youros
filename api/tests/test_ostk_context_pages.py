@@ -394,7 +394,7 @@ async def test_execute_runtime_handoff_promotes_pins_and_embeds_context_page_poi
 
     try:
         agents_mod.agent_metadata["origin-claude"] = {
-            "status": "running",
+            "status": "completed",
             "runtime": "claude",
             "model": "claude-sonnet-4-5",
             "repo_path": str(ext_repo),
@@ -402,6 +402,7 @@ async def test_execute_runtime_handoff_promotes_pins_and_embeds_context_page_poi
             "branch_name": "main",
             "base_sha": base_sha,
             "task_id": "3114",
+            "locks": ["README.md"],
         }
 
         captured_gemini: dict = {}
@@ -473,6 +474,11 @@ async def test_execute_runtime_handoff_promotes_pins_and_embeds_context_page_poi
             "s015-google-setup-inflight-survey",
         ]
 
+        for _ in range(50):
+            if agents_mod.agent_metadata.get(out["to_agent"], {}).get("status") == "completed":
+                break
+            await asyncio.sleep(0.01)
+
         # Verify HTTP routes /api/agents/{name}/handoff-runtime and /api/tasks/{task_id}/handoff-runtime
         # pass structured context_pages directly even with a clean transition_note (no note scraping).
         import routers.tasks as tasks_mod
@@ -522,6 +528,11 @@ async def test_execute_runtime_handoff_promotes_pins_and_embeds_context_page_poi
         prompt2 = gem_argv2[gem_argv2.index("-p") + 1]
         assert prompt2.count("Pinned ostk context pages (load via ostk context-load <name>):") == 1
         assert "ostk context-load modal-selected-page" in prompt2
+
+        for _ in range(50):
+            if agents_mod.agent_metadata.get(r_http.json()["to_agent"], {}).get("status") == "completed":
+                break
+            await asyncio.sleep(0.01)
 
         # Task handoff route also accepts structured context_pages directly.
         pin_mock.reset_mock()

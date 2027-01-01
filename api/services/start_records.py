@@ -13,6 +13,8 @@ unclear, the answer is to ask, never to start it again.
 from __future__ import annotations
 
 import asyncio
+import copy
+import json
 import os
 import subprocess
 import threading
@@ -27,7 +29,7 @@ from fastapi import HTTPException
 
 from models.schemas import TERMINAL_AGENT_STATUSES
 from services.atomic_io import atomic_write_json, exclusive_file_lock
-from services.damaged_files import load_json
+from services.damaged_files import damage_notice, load_json
 from services.runtime_sessions import _is_pid_alive
 from services.youros_paths import youros_home
 
@@ -72,11 +74,17 @@ def _check(data: dict) -> None:
     for record in data.get("active", {}).values():
         if not isinstance(record, dict) or not _RECORD <= record.keys():
             raise ValueError("a record is incomplete")
+        if "run_id" in record and record["run_id"] is not None and not isinstance(record["run_id"], str):
+            raise ValueError("record run_id must be a string or null")
         launches = record["agents"]
         if not isinstance(launches, dict) or not all(
             isinstance(a, dict) and {"name", "state", "at"} <= a.keys() for a in launches.values()
         ):
             raise ValueError("a launch is incomplete")
+        for launch in launches.values():
+            for opt_key in ("run_id", "step_id", "attempt_id"):
+                if opt_key in launch and launch[opt_key] is not None and not isinstance(launch[opt_key], str):
+                    raise ValueError(f"launch {opt_key} must be a string or null")
     for request in data.get("requests", {}).values():
         if not isinstance(request, dict) or not {"key", "answer"} <= request.keys():
             raise ValueError("a request is incomplete")
@@ -169,6 +177,209 @@ def _assess(record: dict) -> tuple[str, list[str]]:
     return ("unclear", unclear) if unclear else ("ended", [])
 
 
+def _classify_launch_readonly(
+    launch: dict[str, Any],
+    agent_metadata: dict[str, Any],
+    check_pid: Callable[[Any], bool],
+) -> tuple[str, Optional[int], Optional[str]]:
+    """Return (outcome, pid, meta_status) for read-only inspection.
+
+    Distinguishes:
+      - ``"active"``: process is alive or checked in recently without terminal status
+      - ``"finished"``: refused before launch or terminal result saved in agent_metadata
+      - ``"interrupted"``: PID is gone while agent_metadata has no terminal result saved
+      - ``"unclear"``: no PID and no confirmed terminal result
+    """
+    launch_state = str(launch.get("state") or "")
+    if launch_state == "refused":
+        return "finished", None, "refused"
+
+    began = _parse(launch.get("at"))
+    raw_meta = agent_metadata.get(launch.get("name"))
+    meta: Optional[dict[str, Any]] = raw_meta if isinstance(raw_meta, dict) else None
+    if meta is not None:
+        spawned = _parse(meta.get("spawned_at"))
+        if not (spawned and began and spawned >= began):
+            meta = None
+
+    pid = (meta or {}).get("pid")
+    if pid is None:
+        pid = launch.get("pid")
+    meta_status = str((meta or {}).get("status") or "").strip().lower() or None
+
+    if meta is None and launch_state == "launching":
+        if isinstance(pid, int) and not isinstance(pid, bool):
+            return ("active" if bool(check_pid(pid)) else "interrupted"), pid, None
+        return "unclear", None, None
+
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        if meta_status == "completed":
+            return "finished", pid, meta_status
+        if bool(check_pid(pid)) and meta_status not in _CONFIRMED_ENDED:
+            return "active", pid, meta_status
+        if meta_status in _CONFIRMED_ENDED:
+            return "finished", pid, meta_status
+        # PID is gone while agent_metadata has NO confirmed terminal result saved!
+        return "interrupted", pid, meta_status
+
+    if meta_status in _CONFIRMED_ENDED:
+        return "finished", None, meta_status
+    if launch_state == "ended" and meta is not None:
+        return "finished", None, meta_status
+    if meta_status in _ENDED:
+        return "unclear", None, meta_status
+
+    seen = _parse((meta or {}).get("last_heartbeat_at")) or _parse((meta or {}).get("spawned_at"))
+    if seen and _now() - seen < _CHECK_IN:
+        return "active", None, meta_status
+    return "unclear", None, meta_status
+
+
+def inspect_start_key(
+    key: str,
+    *,
+    start_records_path: Optional[Path] = None,
+    pid_alive_fn: Optional[Callable[[Any], bool]] = None,
+) -> dict[str, Any]:
+    """Read-only inspection of ``key`` without creating lock files or mutating disk.
+
+    Distinguishes ``"interrupted"`` (PID gone while ``agent_metadata`` has no
+    confirmed terminal result saved, or owner died pre-launch) from
+    ``"finished"``, ``"active"``, ``"unclear"``, and ``"missing"``.
+    """
+    from routers.agents import agent_metadata
+
+    sr_file = Path(start_records_path) if start_records_path is not None else path()
+    check_pid = pid_alive_fn or _is_pid_alive
+
+    empty_base = {
+        "key": key,
+        "records_damaged": False,
+        "state": "missing",
+        "run_id": None,
+        "record": None,
+        "agents": [],
+        "running_agents": [],
+        "interrupted_agents": [],
+        "finished_agents": [],
+        "unclear_agents": [],
+    }
+
+    if damage_notice(sr_file) is not None:
+        return {**empty_base, "records_damaged": True, "state": "unclear"}
+
+    if not sr_file.exists():
+        return empty_base
+
+    try:
+        raw_text = sr_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return empty_base
+    except OSError:
+        return {**empty_base, "records_damaged": True, "state": "unclear"}
+
+    if not raw_text.strip():
+        return empty_base
+
+    try:
+        parsed = json.loads(raw_text)
+        if not isinstance(parsed, dict):
+            raise ValueError("start_records root must be a dict")
+        _check(parsed)
+    except (ValueError, TypeError):
+        return {**empty_base, "records_damaged": True, "state": "unclear"}
+
+    record = (parsed.get("active") or {}).get(key)
+    if not isinstance(record, dict):
+        return empty_base
+
+    inspected_agents: list[dict[str, Any]] = []
+    running_agents: list[str] = []
+    interrupted_agents: list[str] = []
+    finished_agents: list[str] = []
+    unclear_agents: list[str] = []
+
+    for launch_id, launch in (record.get("agents") or {}).items():
+        if not isinstance(launch, dict):
+            continue
+        outcome, pid_val, meta_status = _classify_launch_readonly(launch, agent_metadata, check_pid)
+        aname = str(launch.get("name") or "")
+        entry = {
+            "launch_id": launch_id,
+            "name": aname,
+            "launch_state": launch.get("state"),
+            "outcome": outcome,
+            "at": launch.get("at"),
+            "pid": pid_val,
+            "metadata_status": meta_status,
+            "run_id": launch.get("run_id") if launch.get("run_id") is not None else record.get("run_id"),
+            "step_id": launch.get("step_id"),
+            "attempt_id": launch.get("attempt_id"),
+        }
+        inspected_agents.append(entry)
+        if outcome == "active":
+            running_agents.append(aname)
+        elif outcome == "interrupted":
+            interrupted_agents.append(aname)
+        elif outcome == "finished":
+            finished_agents.append(aname)
+        else:
+            unclear_agents.append(aname)
+
+    owner_active = False
+    prelaunch_interrupted = False
+    owner_unclear = False
+    if record.get("phase") == "starting":
+        if record.get("owner") == _ME:
+            owner_active = True
+        else:
+            owner_pid = record.get("owner_pid")
+            if isinstance(owner_pid, int) and owner_pid != os.getpid() and bool(check_pid(owner_pid)):
+                began = _process_began(owner_pid)
+                if not began or not record.get("owner_began"):
+                    owner_unclear = True
+                elif began == record.get("owner_began"):
+                    owner_active = True
+                elif not inspected_agents:
+                    prelaunch_interrupted = True
+            elif not inspected_agents:
+                prelaunch_interrupted = True
+
+    # Launched agents' own outcomes decide the state. A process gone with no
+    # saved result is "interrupted" even while its owner is still starting,
+    # because a live owner does not bring that agent's work back. The owner's
+    # phase only decides when nothing has launched yet; ``owner_starting``
+    # still tells callers a live owner may launch more.
+    if running_agents:
+        overall = "active"
+    elif interrupted_agents:
+        overall = "interrupted"
+    elif unclear_agents or owner_unclear:
+        overall = "unclear"
+    elif inspected_agents:
+        overall = "finished"
+    elif owner_active:
+        overall = "active"
+    elif prelaunch_interrupted:
+        overall = "interrupted"
+    else:
+        overall = "finished"
+
+    return {
+        "key": key,
+        "records_damaged": False,
+        "state": overall,
+        "owner_starting": owner_active,
+        "run_id": record.get("run_id"),
+        "record": copy.deepcopy(record),
+        "agents": inspected_agents,
+        "running_agents": running_agents,
+        "interrupted_agents": interrupted_agents,
+        "finished_agents": finished_agents,
+        "unclear_agents": unclear_agents,
+    }
+
+
 @dataclass
 class Start:
     """One go at starting some work. Always call ``finish`` at the end."""
@@ -177,6 +388,7 @@ class Start:
     id: str
     started_at: str
     request_id: Optional[str] = None
+    run_id: Optional[str] = None
     _launches: dict[int, str] = field(default_factory=dict)
 
     def _change(self, change: Callable[[dict], Any]) -> None:
@@ -185,15 +397,37 @@ class Start:
             if record and record["id"] == self.id:
                 change(record)
 
-    async def spawn(self, body: Any) -> Any:
+    async def spawn(
+        self,
+        body: Any,
+        *,
+        run_id: Optional[str] = None,
+        step_id: Optional[str] = None,
+        attempt_id: Optional[str] = None,
+    ) -> Any:
         """Launch one agent, saving the intent first and the outcome after.
 
         Raises UnclearLaunch when the agent may have started anyway.
         """
         from routers.agents import active_agents, agent_metadata, spawn_agent
 
+        eff_run_id = run_id or getattr(body, "workflow_run_id", None) or self.run_id
+        eff_step_id = step_id or getattr(body, "workflow_step_id", None)
+        eff_attempt_id = attempt_id or getattr(body, "attempt_id", None)
+
         launch_id = self._launches[id(body)] = uuid.uuid4().hex
-        launch = {"name": body.name, "state": "launching", "at": _now().isoformat()}
+        launch: dict[str, Any] = {
+            "name": body.name,
+            "state": "launching",
+            "at": _now().isoformat(),
+        }
+        if eff_run_id is not None:
+            launch["run_id"] = str(eff_run_id)
+        if eff_step_id is not None:
+            launch["step_id"] = str(eff_step_id)
+        if eff_attempt_id is not None:
+            launch["attempt_id"] = str(eff_attempt_id)
+
         before = active_agents.get(body.name)
         self._change(lambda r: r["agents"].__setitem__(launch_id, launch))
 
@@ -288,7 +522,13 @@ class Claim:
     answer: Optional[dict] = None
 
 
-def claim(key: str, *, request_id: Optional[str] = None, start_again: bool = False) -> Claim:
+def claim(
+    key: str,
+    *,
+    request_id: Optional[str] = None,
+    start_again: bool = False,
+    run_id: Optional[str] = None,
+) -> Claim:
     """Ask to start the work called ``key``.
 
     ``request_id`` marks one press of a button, so a retry gets the first
@@ -304,8 +544,9 @@ def claim(key: str, *, request_id: Optional[str] = None, start_again: bool = Fal
             state, agents = _assess(record)
             if state == "active" or (state == "unclear" and not start_again):
                 return Claim(state, agents=agents)
-        start = Start(key, uuid.uuid4().hex, _now().isoformat(), request_id)
-        data["active"][key] = {
+        clean_run_id = str(run_id) if run_id is not None else None
+        start = Start(key, uuid.uuid4().hex, _now().isoformat(), request_id, run_id=clean_run_id)
+        entry: dict[str, Any] = {
             "id": start.id,
             "started_at": start.started_at,
             "owner": _ME,
@@ -314,6 +555,9 @@ def claim(key: str, *, request_id: Optional[str] = None, start_again: bool = Fal
             "phase": "starting",
             "agents": {},
         }
+        if clean_run_id is not None:
+            entry["run_id"] = clean_run_id
+        data["active"][key] = entry
         return Claim("new", start=start)
 
 

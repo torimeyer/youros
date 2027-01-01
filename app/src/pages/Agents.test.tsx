@@ -12,6 +12,7 @@ import Activity from './Activity'
 import { useLocksStore } from '../stores/locksStore'
 import userEvent from '@testing-library/user-event'
 import { TodayDigestPanel, type DigestData } from './TodayDigestPanel'
+import * as agentUtils from '../lib/agentUtils'
 import { agentTitleParts } from '../lib/agentUtils'
 import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
 import { useAppStore } from '../stores/app'
@@ -8238,3 +8239,427 @@ describe('Agents page - stale lock separation, reservation details, idle state, 
     })
   })
 })
+
+describe('Section 1.0 - Actual working AI mismatch and handoff tooltip', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    _resetSidebarBus()
+    useRunningAgentsStore.setState({ count: 0, agents: [], connected: false, lastUpdatedAt: null })
+    useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
+  })
+
+  it('formats a mismatch note only when requested and actual AI providers differ', () => {
+    const fn = (agentUtils as Record<string, unknown>).formatAgentAiMismatchNote as
+      | ((a: Record<string, unknown>) => string | null)
+      | undefined
+    expect(typeof fn).toBe('function')
+    expect(fn!({ requested_provider: 'gemini', actual_provider: 'claude' })).toBe(
+      'Running on Claude (Gemini was chosen)',
+    )
+    expect(fn!({ requested_provider: 'Claude', actual_provider: 'codex' })).toBe(
+      'Running on Codex (Claude was chosen)',
+    )
+    expect(fn!({ requested_provider: 'claude', actual_provider: 'Claude' })).toBeNull()
+    expect(fn!({ requested_provider: 'claude', actual_provider: 'claude-code' })).toBeNull()
+    expect(fn!({ requested_provider: null, actual_provider: 'claude' })).toBeNull()
+    expect(fn!({ requested_provider: 'gemini', actual_provider: '' })).toBeNull()
+  })
+
+  it('renders mismatch pill on active and recent agent rows and updates handoff tooltip to include all AIs', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') {
+        return {
+          daemon_running: true,
+          status: 'ok',
+          active: ['fallback-worker', 'matched-worker'],
+          agents: [
+            {
+              name: 'fallback-worker',
+              status: 'running',
+              source: 'claude-code',
+              model: 'sonnet',
+              requested_provider: 'gemini',
+              actual_provider: 'claude',
+              fallback_reason: 'Gemini CLI unsupported',
+              spawned_at: new Date(Date.now() - 25_000).toISOString(),
+              last_heartbeat_at: MOCK_HEARTBEAT,
+            },
+            {
+              name: 'matched-worker',
+              status: 'running',
+              source: 'claude-code',
+              model: 'sonnet',
+              requested_provider: 'claude',
+              actual_provider: 'Claude',
+              spawned_at: new Date(Date.now() - 20_000).toISOString(),
+              last_heartbeat_at: MOCK_HEARTBEAT,
+            },
+            {
+              name: 'recent-fallback-worker',
+              status: 'completed',
+              source: 'ui',
+              model: 'sonnet',
+              requested_provider: 'codex',
+              actual_provider: 'claude',
+              spawned_at: new Date(Date.now() - 120_000).toISOString(),
+            },
+          ],
+        }
+      }
+      if (path === '/agents/templates') return mockTemplatesResponse
+      return {}
+    })
+
+    // Collapsed active view first
+    clearActiveExpandedState()
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const activePill = await screen.findByTestId('agent-ai-mismatch-fallback-worker')
+    expect(activePill).toHaveTextContent('Running on Claude (Gemini was chosen)')
+    expect(screen.queryByTestId('agent-ai-mismatch-matched-worker')).not.toBeInTheDocument()
+
+    const collapsedHandoff = screen.getByTestId('handoff-agent-fallback-worker')
+    expect(collapsedHandoff).toHaveAttribute('title', 'Hand off this work to another AI')
+
+    // Expand active card and check expanded handoff tooltip + single mismatch pill
+    fireEvent.click(screen.getByTestId('active-agent-toggle-fallback-worker'))
+    await waitFor(() => {
+      expect(screen.getByTestId('handoff-agent-fallback-worker')).toHaveAttribute(
+        'title',
+        'Hand off this work to another AI',
+      )
+    })
+    expect(screen.getAllByTestId('agent-ai-mismatch-fallback-worker')).toHaveLength(1)
+
+    unmount()
+
+    // Recent tab view
+    render(
+      <MemoryRouter initialEntries={['/agents?tab=recent']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const recentPill = await screen.findByTestId('agent-ai-mismatch-recent-fallback-worker')
+    expect(recentPill).toHaveTextContent('Running on Claude (Codex was chosen)')
+    expect(screen.getByTestId('handoff-agent-recent-fallback-worker')).toHaveAttribute(
+      'title',
+      'Hand off this work to another AI',
+    )
+  })
+})
+
+describe('Section 3E - Active Workflow Runs supervision card across phone and Mac permissions', () => {
+  const sampleRun = {
+    run_id: 'run-1',
+    workflow_id: 'wf-release',
+    workflow_name: 'Friends review',
+    spec_title: 'Practice mode isolation',
+    status: 'paused' as const,
+    current_step_name: 'Independent review',
+    current_provider: 'codex',
+    active_elapsed_seconds: 1080,
+    max_active_minutes: 60,
+    starts_used: 3,
+    max_starts: 10,
+    repairs_used: 1,
+    max_repair_rounds: 2,
+    billing_mode: 'subscription' as const,
+    pause_reason: 'Reached repair round check. Waiting for guidance.',
+    pending_limit_raise: null,
+    pending_final_approval: true,
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    _resetSidebarBus()
+    useRunningAgentsStore.setState({ count: 0, agents: [], connected: false, lastUpdatedAt: null })
+    useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
+  })
+
+  it('hides the workflow supervision strip when active-runs returns 404 or empty', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/workflows/active-runs') throw new ApiError(404, '{"detail":"Not Found"}')
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('empty-state')
+    expect(screen.queryByTestId('active-workflow-runs-panel')).not.toBeInTheDocument()
+  })
+
+  it('renders Stopping... and unconfirmed agents without ever saying Stopped while status is stopping', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/workflows/active-runs') {
+        return {
+          runs: [
+            {
+              ...sampleRun,
+              run_id: 'run-stopping',
+              status: 'stopping',
+              pause_reason: null,
+              pending_final_approval: false,
+              unconfirmed_agents: ['builder-2', 'reviewer-1'],
+            },
+          ],
+        }
+      }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const panel = await screen.findByTestId('active-workflow-runs-panel')
+    expect(panel).toHaveTextContent('Stopping...')
+    expect(panel).toHaveTextContent('builder-2')
+    expect(panel).toHaveTextContent('reviewer-1')
+    expect(within(panel).queryByText(/^Stopped$/)).not.toBeInTheDocument()
+  })
+
+  it('shows read-only progress and Continue on Mac on a view-only phone with no action buttons', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/remote-access/session') {
+        return { is_remote: true, authenticated: true, permission: 'view' }
+      }
+      if (path === '/workflows/active-runs') {
+        return { runs: [sampleRun] }
+      }
+      return {}
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const panel = await screen.findByTestId('active-workflow-runs-panel')
+    expect(panel).toHaveTextContent('Independent review')
+    expect(panel).toHaveTextContent('Codex')
+    expect(panel).toHaveTextContent('18m of 60m')
+    expect(panel).toHaveTextContent('3 of 10')
+    expect(panel).toHaveTextContent('1 of 2')
+    expect(panel).toHaveTextContent('Reached repair round check. Waiting for guidance.')
+    expect(panel).toHaveTextContent('Continue on Mac')
+
+    expect(within(panel).queryByRole('button', { name: /pause/i })).not.toBeInTheDocument()
+    expect(within(panel).queryByRole('button', { name: /stop/i })).not.toBeInTheDocument()
+    expect(within(panel).queryByRole('button', { name: /raise limit/i })).not.toBeInTheDocument()
+    expect(within(panel).queryByRole('button', { name: /approve/i })).not.toBeInTheDocument()
+  })
+
+  it('allows Pause and Stop with 44px buttons on an interact phone without Raise Limit or Start buttons', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/remote-access/session') {
+        return { is_remote: true, authenticated: true, permission: 'interact' }
+      }
+      if (path === '/workflows/active-runs') {
+        return {
+          runs: [{ ...sampleRun, status: 'running', pause_reason: null }],
+        }
+      }
+      return {}
+    })
+    mockedApiPost.mockResolvedValue({ ok: true })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const panel = await screen.findByTestId('active-workflow-runs-panel')
+    const pauseBtn = within(panel).getByRole('button', { name: 'Pause' })
+    const stopBtn = within(panel).getByRole('button', { name: 'Stop' })
+    expect(pauseBtn.className).toContain('min-h-[44px]')
+    expect(stopBtn.className).toContain('min-h-[44px]')
+
+    expect(within(panel).queryByRole('button', { name: /raise limit/i })).not.toBeInTheDocument()
+    expect(within(panel).queryByRole('button', { name: /approve/i })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('spawn-agent-btn')).not.toBeInTheDocument()
+
+    fireEvent.click(pauseBtn)
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/workflows/runs/run-1/pause', {})
+    })
+
+    fireEvent.click(stopBtn)
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/workflows/runs/run-1/stop', {})
+    })
+  })
+
+  it('shows pre-raise limits summary before posting raise-limit-request and Mac-only final approval note on a control phone', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/remote-access/session') {
+        return { is_remote: true, authenticated: true, permission: 'control' }
+      }
+      if (path === '/workflows/active-runs') {
+        return { runs: [sampleRun] }
+      }
+      return {}
+    })
+    mockedApiPost.mockResolvedValue({ ok: true })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const panel = await screen.findByTestId('active-workflow-runs-panel')
+    expect(panel).toHaveTextContent('Final approval requires your Mac')
+    expect(within(panel).queryByRole('button', { name: 'Approve final result' })).not.toBeInTheDocument()
+
+    const askBtn = screen.getByTestId('ask-raise-limit-run-1')
+    expect(askBtn.className).toContain('min-h-[44px]')
+    fireEvent.click(askBtn)
+
+    // Must NOT post before user reviews and confirms the pre-raise summary
+    expect(mockedApiPost).not.toHaveBeenCalledWith(
+      '/workflows/runs/run-1/raise-limit-request',
+      expect.anything(),
+    )
+
+    const summary = await screen.findByTestId('raise-limit-summary-run-1')
+    expect(summary).toHaveTextContent('Approval happens on your Mac')
+    expect(summary).toHaveTextContent('Your subscription')
+
+    const confirmBtn = screen.getByTestId('confirm-raise-limit-request-run-1')
+    expect(confirmBtn.className).toContain('min-h-[44px]')
+    fireEvent.click(confirmBtn)
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/workflows/runs/run-1/raise-limit-request',
+        expect.objectContaining({
+          field: 'max_active_minutes',
+          old_value: 60,
+          new_value: 90,
+        }),
+      )
+    })
+  })
+
+  it('allows Approve limit raise and Approve final result directly on local Mac', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/remote-access/session') {
+        return { is_remote: false, authenticated: true }
+      }
+      if (path === '/workflows/active-runs') {
+        return {
+          runs: [
+            {
+              ...sampleRun,
+              pending_limit_raise: {
+                request_id: 'req-mac-1',
+                field: 'max_starts',
+                old_value: 10,
+                new_value: 15,
+                likely_extra_cost: 'Included in your subscription',
+              },
+              pending_final_approval: true,
+            },
+          ],
+        }
+      }
+      return {}
+    })
+    mockedApiPost.mockResolvedValue({ ok: true })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const panel = await screen.findByTestId('active-workflow-runs-panel')
+    const approveRaiseBtn = within(panel).getByRole('button', { name: 'Approve limit raise' })
+    const approveFinalBtn = within(panel).getByRole('button', { name: 'Approve final result' })
+    expect(approveRaiseBtn.className).toContain('min-h-[44px]')
+    expect(approveFinalBtn.className).toContain('min-h-[44px]')
+
+    fireEvent.click(approveRaiseBtn)
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/workflows/runs/run-1/approve-limit-raise',
+        expect.objectContaining({
+          request_id: 'req-mac-1',
+          field: 'max_starts',
+          new_value: 15,
+        }),
+      )
+    })
+
+    fireEvent.click(approveFinalBtn)
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith('/workflows/runs/run-1/approve-final', {})
+    })
+  })
+
+  it('shows Raise limit on local Mac when no pending_limit_raise exists and opens the pre-raise summary before approving', async () => {
+    mockedApiGet.mockImplementation(async (path: string) => {
+      if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+      if (path === '/remote-access/session') {
+        return { is_remote: false, authenticated: true }
+      }
+      if (path === '/workflows/active-runs') {
+        return {
+          runs: [{ ...sampleRun, status: 'running', pause_reason: null, pending_limit_raise: null, pending_final_approval: false }],
+        }
+      }
+      return {}
+    })
+    mockedApiPost.mockResolvedValue({ ok: true })
+
+    render(
+      <MemoryRouter initialEntries={['/agents']}>
+        <Agents />
+      </MemoryRouter>,
+    )
+
+    const panel = await screen.findByTestId('active-workflow-runs-panel')
+    const raiseBtn = within(panel).getByRole('button', { name: 'Raise limit' })
+    expect(raiseBtn.className).toContain('min-h-[44px]')
+
+    fireEvent.click(raiseBtn)
+    const summary = await screen.findByTestId('raise-limit-summary-run-1')
+    expect(summary).toHaveTextContent('Review limits before raising')
+
+    fireEvent.click(screen.getByTestId('confirm-raise-limit-request-run-1'))
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/workflows/runs/run-1/approve-limit-raise',
+        expect.objectContaining({
+          field: 'max_active_minutes',
+          old_value: 60,
+          new_value: 90,
+        }),
+      )
+    })
+  })
+})
+

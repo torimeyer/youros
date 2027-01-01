@@ -31,6 +31,7 @@ class TaskCreate(BaseModel):
 
 class TaskClose(BaseModel):
     reason: Optional[str] = None
+    repo_path: Optional[str] = None
 
 
 class TaskUpdate(BaseModel):
@@ -57,23 +58,27 @@ class TaskUpdate(BaseModel):
     # this project. Works on closed tasks so a wrong stamp from the
     # board's auto-close can be fixed after the fact (→2972).
     commit_ref: Optional[str] = None
+    repo_path: Optional[str] = None
 
 
 class TaskReorder(BaseModel):
     task_id: str
     new_priority: str
     position: int
+    repo_path: Optional[str] = None
 
 
 class TaskLink(BaseModel):
     target: str
     relation: str = "blocks"
+    repo_path: Optional[str] = None
 
 
 class TaskDeleteAll(BaseModel):
     status: str = "all"  # "open", "closed", or "all"
     priority: Optional[List[str]] = None  # e.g. ["P0", "P1"]
     labels: Optional[List[str]] = None   # label IDs
+    repo_path: Optional[str] = None
 
 
 class Settings(BaseModel):
@@ -353,6 +358,17 @@ class AgentSpawn(BaseModel):
     # without editing files). When True, Review Gate keeps isolation="none"
     # and the spawned subagent runs with read-only tool permissions.
     read_only: bool = False
+    # Explicit per-step AI runtime choice ("claude" | "codex" | "gemini").
+    provider: Optional[str] = None
+    # Target git repository path so builds run in the plan's linked project.
+    repo_path: Optional[str] = None
+    base_sha: Optional[str] = None
+    # Shared worktree reuse across Implement -> Verify -> Review -> Repair steps.
+    reuse_worktree_path: Optional[str] = None
+    reuse_branch_name: Optional[str] = None
+    keep_worktree: bool = False
+    workflow_step_id: Optional[str] = None
+    attempt_id: Optional[str] = None
 
 
 class AgentNudge(BaseModel):
@@ -391,6 +407,7 @@ class CommitCreate(BaseModel):
     spec: Optional[str] = None
     section: Optional[str] = None
     agent: Optional[str] = None
+    repo_path: Optional[str] = None
 
 
 class SpecDraft(BaseModel):

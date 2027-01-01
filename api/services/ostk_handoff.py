@@ -32,6 +32,16 @@ from services.youros_paths import youros_home
 logger = logging.getLogger(__name__)
 
 _claude_handoff_tasks: set[asyncio.Task[Any]] = set()
+_inflight_handoff_sources: set[str] = set()
+
+_GIT_STRIP_ENV_KEYS = frozenset({
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+})
 
 _CLAUDE_STRIP_ENV_KEYS = frozenset({
     "ANTHROPIC_API_KEY",
@@ -234,6 +244,195 @@ def _collect_worktree_git_log(target_cwd: Path, base_sha: Optional[str]) -> tupl
     return head_sha, git_log
 
 
+def _clean_readonly_git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_STRIP_ENV_KEYS}
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    return env
+
+
+def _agent_process_is_live(
+    source_agent_name: Optional[str],
+    source_meta: Optional[dict[str, Any]] = None,
+) -> bool:
+    """Return True when the source agent still has a live running process."""
+    if not source_agent_name:
+        return False
+    from routers import agents as agents_mod
+    from services.process_control import find_pids_matching
+    from services.spawn_isolation import _agent_process_is_live as _iso_is_live, is_agent_starting
+
+    if is_agent_starting(source_agent_name):
+        return True
+    if _iso_is_live(source_agent_name):
+        return True
+    if isinstance(source_meta, dict) and source_agent_name not in agents_mod.agent_metadata:
+        try:
+            pid = int(source_meta.get("pid") or 0)
+        except (TypeError, ValueError):
+            return False
+        if pid <= 0 or not agents_mod._is_pid_alive(pid):
+            return False
+        if source_meta.get("status") == "running":
+            return True
+        wt = str(source_meta.get("worktree_path") or "")
+        return agents_mod._is_pid_my_child(pid) or (bool(wt) and pid in find_pids_matching(wt))
+    return False
+
+
+def _infer_source_runtime(source_meta: Optional[dict[str, Any]]) -> Optional[str]:
+    if not isinstance(source_meta, dict):
+        return None
+    explicit = str(source_meta.get("runtime") or source_meta.get("actual_provider") or "").strip().lower()
+    if explicit in {"claude", "codex", "gemini"}:
+        return explicit
+    src_tag = str(source_meta.get("source") or "").strip().lower()
+    model_tag = str(source_meta.get("model") or "").strip().lower()
+    if "codex" in src_tag or "codex" in model_tag:
+        return "codex"
+    if "gemini" in src_tag or "gemini" in model_tag:
+        return "gemini"
+    if "claude" in src_tag or "claude" in model_tag or model_tag in {"sonnet", "opus", "haiku"}:
+        return "claude"
+    return None
+
+
+def _collect_uncommitted_files(target_cwd: Path) -> list[dict[str, str]]:
+    """Inspect uncommitted modified, added, untracked, deleted, and renamed files read-only."""
+    if not target_cwd.is_dir():
+        return []
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(target_cwd),
+                "-c",
+                "core.quotePath=false",
+                "status",
+                "--porcelain=v1",
+                "-uall",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+            env=_clean_readonly_git_env(),
+        )
+    except Exception:
+        return []
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+
+    items: list[dict[str, str]] = []
+    for raw_line in proc.stdout.splitlines():
+        if len(raw_line) < 4:
+            continue
+        xy = raw_line[:2]
+        path_part = raw_line[3:].strip()
+        if " -> " in path_part and ("R" in xy or "C" in xy):
+            path_part = path_part.split(" -> ", 1)[1].strip()
+        if not path_part:
+            continue
+        if "?" in xy:
+            kind = "untracked"
+        elif "D" in xy:
+            kind = "deleted"
+        elif "R" in xy:
+            kind = "renamed"
+        elif "A" in xy:
+            kind = "added"
+        else:
+            kind = "modified"
+        items.append({"path": path_part, "status": kind, "xy": xy})
+    return items
+
+
+def _resolve_last_known_commit(
+    resolved_repo: Path,
+    branch_name: Optional[str],
+    source_meta: Optional[dict[str, Any]],
+    base_sha: Optional[str],
+) -> Optional[str]:
+    """Find the most recent commit SHA for a missing worktree from branch ref, metadata, or repo HEAD."""
+    candidates: list[str] = []
+    if branch_name:
+        candidates.append(f"refs/heads/{branch_name}")
+        candidates.append(branch_name)
+    meta_head = str((source_meta or {}).get("head_sha") or "").strip()
+    if meta_head:
+        candidates.append(meta_head)
+    if base_sha:
+        candidates.append(base_sha)
+    candidates.append("HEAD")
+
+    if resolved_repo.is_dir():
+        env = _clean_readonly_git_env()
+        for ref in candidates:
+            try:
+                rp = subprocess.run(
+                    ["git", "-C", str(resolved_repo), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                    check=False,
+                    env=env,
+                )
+                if rp.returncode == 0 and rp.stdout.strip():
+                    return rp.stdout.strip()
+            except Exception:
+                continue
+    return meta_head or base_sha or None
+
+
+def _normalize_findings_list(
+    open_findings: Optional[list[Any]],
+    source_meta: Optional[dict[str, Any]],
+    resolved_repo: Path,
+    branch_name: Optional[str],
+) -> list[str]:
+    raw_items: list[Any] = []
+    if open_findings is not None:
+        raw_items = list(open_findings)
+    elif isinstance((source_meta or {}).get("open_findings"), list):
+        raw_items = list((source_meta or {}).get("open_findings") or [])
+    elif branch_name and resolved_repo.is_dir():
+        try:
+            from services.review_gate import load_record
+
+            rec = load_record(resolved_repo, branch_name)
+            if isinstance(rec, dict) and isinstance(rec.get("findings"), list):
+                raw_items = list(rec["findings"])
+        except Exception:
+            raw_items = []
+
+    formatted: list[str] = []
+    for item in raw_items:
+        if isinstance(item, dict):
+            msg = str(
+                item.get("message")
+                or item.get("summary")
+                or item.get("title")
+                or json.dumps(item, ensure_ascii=False)
+            ).strip()
+        else:
+            msg = str(item or "").strip()
+        if msg:
+            formatted.append(msg)
+    return formatted
+
+
+def _normalize_checks_list(
+    outstanding_checks: Optional[list[str]],
+    source_meta: Optional[dict[str, Any]],
+) -> list[str]:
+    raw_checks = (
+        list(outstanding_checks)
+        if outstanding_checks is not None
+        else list((source_meta or {}).get("outstanding_checks") or [])
+    )
+    return [str(c).strip() for c in raw_checks if str(c or "").strip()]
+
+
 def _collect_latest_failing_test(repo_root: Path, worktree_path: Optional[Path]) -> str:
     candidates: list[Path] = []
     if worktree_path is not None:
@@ -342,6 +541,10 @@ def _compose_handoff_prompt(
     pinned_decisions: list[str],
     prior_prompt: str,
     context_pages: Optional[list[str]] = None,
+    uncommitted_files: Optional[list[dict[str, str]]] = None,
+    spec_revision: Optional[str] = None,
+    open_findings: Optional[list[str]] = None,
+    outstanding_checks: Optional[list[str]] = None,
 ) -> str:
     sections: list[str] = [
         f"[CROSS-RUNTIME HANDOFF -> {target_runtime.upper()}]",
@@ -355,11 +558,13 @@ def _compose_handoff_prompt(
             f"Branch: {branch_name or 'HEAD'}\n"
             f"Save-Point Base SHA: {base_sha or 'unknown'}\n"
             f"Current HEAD SHA: {head_sha or 'unknown'}\n"
-            "IMPORTANT: Do NOT reset or discard existing commits on this branch. Build directly on top of HEAD."
+            "IMPORTANT: Do NOT reset or discard existing commits or uncommitted files in this folder. Build directly on top of the current state."
         ),
     ]
     if task_id:
         sections.append(f"Task ID: {task_id}")
+    if spec_revision:
+        sections.append(f"Current Plan Version: {spec_revision}")
     if transition_note:
         sections.append(f"Transition Instructions:\n{transition_note.strip()}")
     if context_pages and (
@@ -370,6 +575,21 @@ def _compose_handoff_prompt(
         sections.append(
             "Pinned ostk context pages (load via ostk context-load <name>):\n"
             + "\n".join(pointer_lines)
+        )
+    if uncommitted_files:
+        file_lines = [f"- {entry['path']} ({entry['status']})" for entry in uncommitted_files]
+        sections.append(
+            "Uncommitted files currently in this folder (inspect before editing; "
+            "do not assume who changed them, and do not reset or discard them):\n"
+            + "\n".join(file_lines)
+        )
+    if open_findings:
+        sections.append(
+            "Open Findings:\n" + "\n".join(f"- {finding}" for finding in open_findings)
+        )
+    if outstanding_checks:
+        sections.append(
+            "Outstanding Checks:\n" + "\n".join(f"- {chk}" for chk in outstanding_checks)
         )
     if git_log:
         sections.append(f"Existing Commits Ahead of Base:\n{git_log}")
@@ -570,6 +790,162 @@ async def _spawn_claude_reusing_worktree(req: SpawnRequest) -> SpawnResult:
     )
 
 
+def build_handoff_preview(
+    *,
+    target_runtime: str,
+    agent_name: Optional[str] = None,
+    task_id: Optional[str] = None,
+    transition_note: Optional[str] = None,
+    repo_path: Optional[str] = None,
+    worktree_path: Optional[str] = None,
+    expected_worktree_path: Optional[str] = None,
+    branch_name: Optional[str] = None,
+    base_sha: Optional[str] = None,
+    context_pages: Optional[list[str]] = None,
+    spec_revision: Optional[str] = None,
+    open_findings: Optional[list[Any]] = None,
+    outstanding_checks: Optional[list[str]] = None,
+    workflow_run_id: Optional[str] = None,
+    run_limit_reserved: bool = False,
+) -> dict[str, Any]:
+    """Read-only preview of what Resume Work / Choose AI will send to ``target_runtime``.
+
+    Touches nothing on disk and spawns no subprocesses.
+    """
+    import routers.agents as agents_mod
+
+    norm_runtime = str(target_runtime or "").strip().lower()
+    if norm_runtime not in {"gemini", "claude", "codex"}:
+        raise ValueError(
+            f"Unsupported target_runtime {target_runtime!r}; expected 'gemini', 'claude', or 'codex'."
+        )
+
+    effective_context_pages = _normalize_context_pages(context_pages)
+    source_agent: Optional[str] = None
+    source_meta: Optional[dict[str, Any]] = None
+
+    if agent_name:
+        canonical = agents_mod._resolve_agent_name(agent_name)
+        source_meta = agents_mod.agent_metadata.get(canonical)
+        if source_meta is None and not (worktree_path or expected_worktree_path):
+            raise LookupError(f"Agent {agent_name!r} not found")
+        source_agent = canonical
+    elif task_id:
+        tnum = _normalize_task_num(task_id)
+        source_agent, source_meta = _find_latest_agent_for_task(agents_mod.agent_metadata, tnum)
+
+    effective_task_id = (
+        task_id
+        or (source_meta or {}).get("task_id")
+        or (source_meta or {}).get("needle_id")
+    )
+    explicit_repo = repo_path or (source_meta or {}).get("repo_path")
+    resolved_repo = spawn_pipeline.resolve_target_repo(explicit_repo)
+
+    recorded_wt = expected_worktree_path or worktree_path or (source_meta or {}).get("worktree_path")
+    effective_branch = (
+        branch_name
+        or (source_meta or {}).get("branch_name")
+        or (source_meta or {}).get("worktree_branch")
+    )
+    effective_base_sha = base_sha or (source_meta or {}).get("base_sha")
+
+    already_running = bool(source_agent and _agent_process_is_live(source_agent, source_meta))
+    if not already_running and isinstance(source_meta, dict):
+        prev_ho = source_meta.get("handed_off_to")
+        if prev_ho and _agent_process_is_live(str(prev_ho)):
+            already_running = True
+
+    wt_missing = bool(recorded_wt and not Path(str(recorded_wt)).expanduser().exists())
+    last_commit = _resolve_last_known_commit(
+        resolved_repo, effective_branch, source_meta, effective_base_sha
+    )
+
+    if recorded_wt and not wt_missing:
+        wt_dir = Path(str(recorded_wt)).expanduser().resolve()
+        head_sha, git_log = _collect_worktree_git_log(wt_dir, effective_base_sha)
+        uncommitted = _collect_uncommitted_files(wt_dir)
+        latest_fail = _collect_latest_failing_test(resolved_repo, wt_dir)
+    else:
+        wt_dir = resolved_repo
+        head_sha, git_log = (last_commit or "", "")
+        uncommitted = []
+        latest_fail = _collect_latest_failing_test(resolved_repo, None)
+
+    pinned = _collect_pinned_decisions(resolved_repo)
+    source_runtime = _infer_source_runtime(source_meta)
+    prior_prompt = str((source_meta or {}).get("prompt") or "")
+    effective_spec_rev = (
+        spec_revision
+        or str(
+            (source_meta or {}).get("spec_revision")
+            or (source_meta or {}).get("plan_version")
+            or ""
+        ).strip()
+        or None
+    )
+    norm_findings = _normalize_findings_list(open_findings, source_meta, resolved_repo, effective_branch)
+    norm_checks = _normalize_checks_list(outstanding_checks, source_meta)
+
+    prompt_preview = _compose_handoff_prompt(
+        source_agent=source_agent,
+        source_runtime=source_runtime,
+        target_runtime=norm_runtime,
+        task_id=str(effective_task_id) if effective_task_id else None,
+        transition_note=transition_note,
+        worktree_path=wt_dir,
+        branch_name=effective_branch,
+        base_sha=effective_base_sha,
+        head_sha=head_sha,
+        git_log=git_log,
+        ostk_handoff_info={},
+        work_activate_info={},
+        latest_failing_test=latest_fail,
+        pinned_decisions=pinned,
+        prior_prompt=prior_prompt,
+        context_pages=effective_context_pages,
+        uncommitted_files=uncommitted,
+        spec_revision=effective_spec_rev,
+        open_findings=norm_findings,
+        outstanding_checks=norm_checks,
+    )
+
+    goal = (
+        (transition_note or "").strip()
+        or str((source_meta or {}).get("task") or "").strip()
+        or prior_prompt[:300]
+    )
+    commits = [line for line in git_log.splitlines() if line.strip()] if git_log else []
+    requires_new_ai_consent = bool(source_runtime and norm_runtime != source_runtime)
+
+    return {
+        "target_runtime": norm_runtime,
+        "from_agent": source_agent,
+        "from_runtime": source_runtime,
+        "requires_new_ai_consent": requires_new_ai_consent,
+        "already_running": already_running,
+        "active_agent": source_agent if already_running else None,
+        "worktree_missing": wt_missing,
+        "missing_path": str(Path(str(recorded_wt)).expanduser()) if wt_missing else None,
+        "last_commit": last_commit,
+        "repo_path": str(resolved_repo),
+        "worktree_path": str(wt_dir) if (recorded_wt and not wt_missing) else None,
+        "branch_name": effective_branch,
+        "base_sha": effective_base_sha,
+        "head_sha": head_sha,
+        "task_id": str(effective_task_id) if effective_task_id else None,
+        "goal": goal,
+        "spec_revision": effective_spec_rev,
+        "open_findings": norm_findings,
+        "outstanding_checks": norm_checks,
+        "commits": commits,
+        "uncommitted_files": uncommitted,
+        "context_pages": effective_context_pages,
+        "locks": list((source_meta or {}).get("locks") or []),
+        "prompt_preview": prompt_preview,
+    }
+
+
 async def execute_runtime_handoff(
     *,
     target_runtime: str,
@@ -579,11 +955,21 @@ async def execute_runtime_handoff(
     transition_note: Optional[str] = None,
     repo_path: Optional[str] = None,
     worktree_path: Optional[str] = None,
+    expected_worktree_path: Optional[str] = None,
     branch_name: Optional[str] = None,
     base_sha: Optional[str] = None,
     context_pages: Optional[list[str]] = None,
+    locks: Optional[list[str]] = None,
+    allow_while_running: bool = False,
+    confirm_recreate_from_commit: bool = False,
+    approved_new_ai_context: bool = True,
+    spec_revision: Optional[str] = None,
+    open_findings: Optional[list[Any]] = None,
+    outstanding_checks: Optional[list[str]] = None,
+    workflow_run_id: Optional[str] = None,
+    run_limit_reserved: bool = False,
 ) -> dict[str, Any]:
-    """Execute a cross-runtime handoff preserving worktree, commits, and ostk state."""
+    """Execute a cross-runtime handoff preserving worktree, commits, uncommitted files, and ostk state."""
     import routers.agents as agents_mod
 
     norm_runtime = str(target_runtime or "").strip().lower()
@@ -600,12 +986,31 @@ async def execute_runtime_handoff(
     if agent_name:
         canonical = agents_mod._resolve_agent_name(agent_name)
         source_meta = agents_mod.agent_metadata.get(canonical)
-        if source_meta is None and not worktree_path:
+        if source_meta is None and not (worktree_path or expected_worktree_path):
             raise LookupError(f"Agent {agent_name!r} not found")
         source_agent = canonical
     elif task_id:
         tnum = _normalize_task_num(task_id)
         source_agent, source_meta = _find_latest_agent_for_task(agents_mod.agent_metadata, tnum)
+
+    # 1. Active-agent check: if the source agent (or an already-launched handoff child) is still working,
+    # start nothing and report the active agent so the UI opens it.
+    if not allow_while_running:
+        if source_agent and _agent_process_is_live(source_agent, source_meta):
+            return {
+                "ok": False,
+                "already_running": True,
+                "active_agent": source_agent,
+                "started": False,
+            }
+        prev_target = (source_meta or {}).get("handed_off_to")
+        if prev_target and _agent_process_is_live(str(prev_target)):
+            return {
+                "ok": False,
+                "already_running": True,
+                "active_agent": str(prev_target),
+                "started": False,
+            }
 
     effective_task_id = (
         task_id
@@ -617,14 +1022,22 @@ async def execute_runtime_handoff(
     explicit_repo = repo_path or (source_meta or {}).get("repo_path")
     resolved_repo = spawn_pipeline.resolve_target_repo(explicit_repo)
 
-    new_agent_name = _mint_handoff_agent_name(
-        existing_names=set(agents_mod.agent_metadata.keys()),
-        source_agent=source_agent,
-        task_num=task_num,
-        target_runtime=norm_runtime,
-    )
+    source_runtime = _infer_source_runtime(source_meta)
 
-    raw_wt = worktree_path or (source_meta or {}).get("worktree_path")
+    # 2. Context-sharing consent gate: switching to a DIFFERENT AI requires human approval.
+    if source_runtime and norm_runtime != source_runtime and not approved_new_ai_context:
+        return {
+            "ok": False,
+            "consent_required": True,
+            "approved_new_ai_context": False,
+            "from_agent": source_agent,
+            "from_runtime": source_runtime,
+            "target_runtime": norm_runtime,
+            "repo_path": str(resolved_repo),
+            "started": False,
+        }
+
+    raw_wt = expected_worktree_path or worktree_path or (source_meta or {}).get("worktree_path")
     effective_branch = (
         branch_name
         or (source_meta or {}).get("branch_name")
@@ -632,204 +1045,332 @@ async def execute_runtime_handoff(
     )
     effective_base_sha = base_sha or (source_meta or {}).get("base_sha")
 
-    if raw_wt and Path(raw_wt).expanduser().exists():
-        effective_wt_path = Path(raw_wt).expanduser().resolve()
-    else:
-        lease = await asyncio.to_thread(
-            spawn_pipeline.provision_agent_worktree,
+    # 3. Missing-folder check: never silently recreate a missing worktree from HEAD without decision.
+    if raw_wt and not Path(str(raw_wt)).expanduser().exists():
+        last_commit = await asyncio.to_thread(
+            _resolve_last_known_commit,
             resolved_repo,
-            new_agent_name,
-            effective_base_sha or "HEAD",
+            effective_branch,
+            source_meta,
+            effective_base_sha,
         )
-        effective_wt_path = lease.worktree_path
-        effective_branch = lease.branch_name
-        effective_base_sha = lease.base_sha
+        if not confirm_recreate_from_commit:
+            return {
+                "ok": False,
+                "worktree_missing": True,
+                "missing_path": str(Path(str(raw_wt)).expanduser()),
+                "last_commit": last_commit,
+                "branch_name": effective_branch,
+                "repo_path": str(resolved_repo),
+                "started": False,
+            }
 
-    target_cwd = effective_wt_path if effective_wt_path.is_dir() else resolved_repo
-    target_arg = (target_model or "").strip() or norm_runtime
-    transition_text = (
-        (transition_note or "").strip()
-        or f"Cross-runtime handoff from {source_agent or f'task {task_num}'} to {norm_runtime}"
-    )
+    # 4. Concurrent double-press guard (e.g. Mac and phone pressing Resume together).
+    inflight_key: Optional[str] = None
+    if not allow_while_running and (source_agent or raw_wt):
+        inflight_key = source_agent or str(Path(str(raw_wt)).expanduser())
+        if inflight_key in _inflight_handoff_sources:
+            return {
+                "ok": False,
+                "already_running": True,
+                "active_agent": source_agent or inflight_key,
+                "started": False,
+            }
+        _inflight_handoff_sources.add(inflight_key)
 
-    ostk_handoff_info, work_activate_info = await asyncio.gather(
-        asyncio.to_thread(_run_ostk_handoff, target_cwd, target_arg, transition_text),
-        asyncio.to_thread(_run_ostk_work_activate, target_cwd, task_num),
-    )
+    try:
+        new_agent_name = _mint_handoff_agent_name(
+            existing_names=set(agents_mod.agent_metadata.keys()),
+            source_agent=source_agent,
+            task_num=task_num,
+            target_runtime=norm_runtime,
+        )
 
-    if effective_context_pages:
-        from services import ostk_context_pages
+        effective_run_id = workflow_run_id or (source_meta or {}).get("workflow_run_id")
+        if effective_run_id and not run_limit_reserved:
+            from fastapi import HTTPException
+            from services import run_limits as _rl_mod
 
-        for page_name in effective_context_pages:
-            try:
-                await ostk_context_pages.pin_context_page(page_name, cwd=target_cwd)
-                await ostk_context_pages.restore_context_page(page_name, cwd=target_cwd)
-            except Exception as exc:
-                logger.debug(
-                    "ostk_handoff.context_page_degraded page=%s err=%s",
-                    page_name,
-                    exc,
+            if _rl_mod.get_run(str(effective_run_id)) is not None:
+                _rl_gate = _rl_mod.may_i_start_agent(
+                    str(effective_run_id),
+                    caller_kind="handoff",
+                    agent_name=new_agent_name,
+                    provider=norm_runtime,
                 )
+                if not _rl_gate.get("allowed"):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "run_limit_blocked",
+                            "reason": _rl_gate.get("reason"),
+                            "message": _rl_gate.get("message"),
+                            "run_id": str(effective_run_id),
+                        },
+                    )
 
-    head_sha, git_log = await asyncio.to_thread(
-        _collect_worktree_git_log,
-        target_cwd,
-        effective_base_sha,
-    )
-    latest_failing_test = await asyncio.to_thread(
-        _collect_latest_failing_test,
-        resolved_repo,
-        effective_wt_path,
-    )
-    pinned_decisions = await asyncio.to_thread(_collect_pinned_decisions, resolved_repo)
+        if raw_wt and Path(str(raw_wt)).expanduser().exists():
+            effective_wt_path = Path(str(raw_wt)).expanduser().resolve()
+        else:
+            recreate_ref = (
+                await asyncio.to_thread(
+                    _resolve_last_known_commit,
+                    resolved_repo,
+                    effective_branch,
+                    source_meta,
+                    effective_base_sha,
+                )
+                or effective_base_sha
+                or "HEAD"
+            )
+            lease = await asyncio.to_thread(
+                spawn_pipeline.provision_agent_worktree,
+                resolved_repo,
+                new_agent_name,
+                recreate_ref,
+            )
+            effective_wt_path = lease.worktree_path
+            effective_branch = lease.branch_name
+            if not effective_base_sha:
+                effective_base_sha = lease.base_sha
 
-    source_runtime = (source_meta or {}).get("runtime")
-    prior_prompt = str((source_meta or {}).get("prompt") or "")
+        target_cwd = effective_wt_path if effective_wt_path.is_dir() else resolved_repo
+        target_arg = (target_model or "").strip() or norm_runtime
+        transition_text = (
+            (transition_note or "").strip()
+            or f"Cross-runtime handoff from {source_agent or f'task {task_num}'} to {norm_runtime}"
+        )
 
-    handoff_prompt = _compose_handoff_prompt(
-        source_agent=source_agent,
-        source_runtime=source_runtime,
-        target_runtime=norm_runtime,
-        task_id=str(effective_task_id) if effective_task_id else None,
-        transition_note=transition_note,
-        worktree_path=effective_wt_path,
-        branch_name=effective_branch,
-        base_sha=effective_base_sha,
-        head_sha=head_sha,
-        git_log=git_log,
-        ostk_handoff_info=ostk_handoff_info,
-        work_activate_info=work_activate_info,
-        latest_failing_test=latest_failing_test,
-        pinned_decisions=pinned_decisions,
-        prior_prompt=prior_prompt,
-        context_pages=effective_context_pages,
-    )
+        ostk_handoff_info, work_activate_info = await asyncio.gather(
+            asyncio.to_thread(_run_ostk_handoff, target_cwd, target_arg, transition_text),
+            asyncio.to_thread(_run_ostk_work_activate, target_cwd, task_num),
+        )
 
-    from services.live_task_plan import read_plan
-    plan = read_plan("agent", (source_meta or {}).get("plan_key") or source_agent) if source_agent else {"todos": []}
-    unfinished = [item["subject"] for item in plan["todos"] if item["status"] != "completed"]
-    if unfinished:
-        handoff_prompt += "\n\nUnfinished checklist from the previous run:\n" + "\n".join(
-            f"- {subject}" for subject in unfinished
-        )[:8000]
+        if effective_context_pages:
+            from services import ostk_context_pages
 
-    if target_model and target_model.strip():
-        default_model_for_runtime = target_model.strip()
-    elif norm_runtime == "gemini":
-        default_model_for_runtime = "gemini-3.1-pro"
-    elif norm_runtime == "codex":
-        default_model_for_runtime = "codex"
-    else:
-        default_model_for_runtime = "claude-sonnet-4-6"
+            for page_name in effective_context_pages:
+                try:
+                    await ostk_context_pages.pin_context_page(page_name, cwd=target_cwd)
+                    await ostk_context_pages.restore_context_page(page_name, cwd=target_cwd)
+                except Exception as exc:
+                    logger.debug(
+                        "ostk_handoff.context_page_degraded page=%s err=%s",
+                        page_name,
+                        exc,
+                    )
 
-    spawn_req = SpawnRequest(
-        name=new_agent_name,
-        prompt=handoff_prompt,
-        model=default_model_for_runtime,
-        isolation="worktree",
-        repo_path=str(resolved_repo),
-        base_sha=effective_base_sha,
-        task=f"Handoff ({norm_runtime}) for {effective_task_id or source_agent or new_agent_name}",
-        extra={
-            "reuse_worktree_path": str(effective_wt_path),
-            "reuse_branch_name": effective_branch,
+        head_sha, git_log = await asyncio.to_thread(
+            _collect_worktree_git_log,
+            target_cwd,
+            effective_base_sha,
+        )
+        uncommitted_files = await asyncio.to_thread(_collect_uncommitted_files, target_cwd)
+        latest_failing_test = await asyncio.to_thread(
+            _collect_latest_failing_test,
+            resolved_repo,
+            effective_wt_path,
+        )
+        pinned_decisions = await asyncio.to_thread(_collect_pinned_decisions, resolved_repo)
+
+        prior_prompt = str((source_meta or {}).get("prompt") or "")
+        effective_spec_rev = (
+            spec_revision
+            or str(
+                (source_meta or {}).get("spec_revision")
+                or (source_meta or {}).get("plan_version")
+                or ""
+            ).strip()
+            or None
+        )
+        norm_findings = _normalize_findings_list(
+            open_findings, source_meta, resolved_repo, effective_branch
+        )
+        norm_checks = _normalize_checks_list(outstanding_checks, source_meta)
+
+        handoff_prompt = _compose_handoff_prompt(
+            source_agent=source_agent,
+            source_runtime=source_runtime,
+            target_runtime=norm_runtime,
+            task_id=str(effective_task_id) if effective_task_id else None,
+            transition_note=transition_note,
+            worktree_path=effective_wt_path,
+            branch_name=effective_branch,
+            base_sha=effective_base_sha,
+            head_sha=head_sha,
+            git_log=git_log,
+            ostk_handoff_info=ostk_handoff_info,
+            work_activate_info=work_activate_info,
+            latest_failing_test=latest_failing_test,
+            pinned_decisions=pinned_decisions,
+            prior_prompt=prior_prompt,
+            context_pages=effective_context_pages,
+            uncommitted_files=uncommitted_files,
+            spec_revision=effective_spec_rev,
+            open_findings=norm_findings,
+            outstanding_checks=norm_checks,
+        )
+
+        from services.live_task_plan import read_plan
+        plan = read_plan("agent", (source_meta or {}).get("plan_key") or source_agent) if source_agent else {"todos": []}
+        unfinished = [item["subject"] for item in plan["todos"] if item["status"] != "completed"]
+        if unfinished:
+            handoff_prompt += "\n\nUnfinished checklist from the previous run:\n" + "\n".join(
+                f"- {subject}" for subject in unfinished
+            )[:8000]
+
+        if target_model and target_model.strip():
+            default_model_for_runtime = target_model.strip()
+        elif norm_runtime == "gemini":
+            default_model_for_runtime = "gemini-3.1-pro"
+        elif norm_runtime == "codex":
+            default_model_for_runtime = "codex"
+        else:
+            default_model_for_runtime = "claude-sonnet-4-6"
+
+        effective_locks = (
+            list(locks)
+            if locks is not None
+            else list((source_meta or {}).get("locks") or [])
+        )
+
+        spawn_req = SpawnRequest(
+            name=new_agent_name,
+            prompt=handoff_prompt,
+            model=default_model_for_runtime,
+            provider=norm_runtime,
+            isolation="worktree",
+            repo_path=str(resolved_repo),
+            base_sha=effective_base_sha,
+            reuse_worktree_path=str(effective_wt_path),
+            reuse_branch_name=effective_branch,
+            keep_worktree=True,
+            task=f"Handoff ({norm_runtime}) for {effective_task_id or source_agent or new_agent_name}",
+            extra={
+                "reuse_worktree_path": str(effective_wt_path),
+                "reuse_branch_name": effective_branch,
+                "branch_name": effective_branch,
+                "base_sha": effective_base_sha,
+                "keep_worktree": True,
+                "locks": effective_locks,
+                "task_id": str(effective_task_id) if effective_task_id else None,
+                "needle_id": str(effective_task_id) if effective_task_id else None,
+                "source": "handoff",
+                "handed_off_from": source_agent,
+            },
+        )
+
+        if norm_runtime == "gemini":
+            from services.gemini_cli_provider import GeminiCliRuntimeProvider
+
+            spawn_res = await GeminiCliRuntimeProvider().spawn_subagent(spawn_req)
+        elif norm_runtime == "codex":
+            from services.codex_provider import CodexRuntimeProvider
+
+            spawn_res = await CodexRuntimeProvider().spawn_subagent(spawn_req)
+        else:
+            from services.claude_code_provider import ClaudeCodeRuntimeProvider
+            from services.spawn_isolation import guard_agent_start
+
+            class _ClaudeHandoffProvider(ClaudeCodeRuntimeProvider):
+                @guard_agent_start
+                async def spawn_subagent(
+                    self, request: Optional[SpawnRequest] = None, /, **fields: Any
+                ) -> SpawnResult:
+                    return await super().spawn_subagent(request, **fields)
+
+            provider = _ClaudeHandoffProvider(spawn_fn=_spawn_claude_reusing_worktree)
+            spawn_res = await provider.spawn_subagent(spawn_req)
+
+        handoff_ts = datetime.now(timezone.utc).isoformat()
+
+        if source_meta is not None:
+            source_meta["handed_off_to"] = new_agent_name
+            source_meta["handed_off_at"] = handoff_ts
+
+        new_meta = agents_mod.agent_metadata.get(new_agent_name)
+        if new_meta is not None:
+            new_meta["handed_off_from"] = source_agent
+            new_meta["source"] = "handoff"
+            new_meta["runtime"] = norm_runtime
+            new_meta["requested_provider"] = norm_runtime
+            new_meta["actual_provider"] = norm_runtime
+            new_meta["worktree_path"] = str(effective_wt_path)
+            new_meta["branch_name"] = effective_branch
+            new_meta["worktree_branch"] = effective_branch
+            new_meta["base_sha"] = effective_base_sha
+            new_meta["repo_path"] = str(resolved_repo)
+            new_meta["keep_worktree"] = True
+            if effective_locks:
+                new_meta["locks"] = list(effective_locks)
+            if effective_spec_rev:
+                new_meta["spec_revision"] = effective_spec_rev
+            if effective_task_id:
+                new_meta["task_id"] = str(effective_task_id)
+                new_meta["needle_id"] = str(effective_task_id)
+            if effective_run_id:
+                new_meta["workflow_run_id"] = str(effective_run_id)
+
+        handoffs_path = youros_home() / "memory" / "handoffs.jsonl"
+        handoffs_path.parent.mkdir(parents=True, exist_ok=True)
+        record: dict[str, Any] = {
+            "timestamp": handoff_ts,
+            "from_agent": source_agent,
+            "to_agent": new_agent_name,
+            "from_runtime": source_runtime,
+            "target_runtime": norm_runtime,
+            "target_model": (new_meta or {}).get("model") or default_model_for_runtime,
+            "task_id": str(effective_task_id) if effective_task_id else None,
+            "repo_path": str(resolved_repo),
+            "worktree_path": str(effective_wt_path),
             "branch_name": effective_branch,
             "base_sha": effective_base_sha,
-            "task_id": str(effective_task_id) if effective_task_id else None,
-            "needle_id": str(effective_task_id) if effective_task_id else None,
-            "source": "handoff",
-            "handed_off_from": source_agent,
-        },
-    )
+            "head_sha": head_sha,
+            "transition_note": transition_note,
+            "context_pages": effective_context_pages,
+            "locks": effective_locks,
+            "spec_revision": effective_spec_rev,
+            "open_findings": norm_findings,
+            "outstanding_checks": norm_checks,
+            "uncommitted_files": uncommitted_files,
+            "ostk_handoff": ostk_handoff_info,
+            "ostk_work_activate": work_activate_info,
+            "pid": spawn_res.pid,
+            "transcript_path": spawn_res.transcript_path,
+        }
+        with open(handoffs_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    if norm_runtime == "gemini":
-        from services.gemini_cli_provider import GeminiCliRuntimeProvider
-
-        spawn_res = await GeminiCliRuntimeProvider().spawn_subagent(spawn_req)
-    elif norm_runtime == "codex":
-        from services.codex_provider import CodexRuntimeProvider
-
-        spawn_res = await CodexRuntimeProvider().spawn_subagent(spawn_req)
-    else:
-        from services.claude_code_provider import ClaudeCodeRuntimeProvider
-        from services.spawn_isolation import guard_agent_start
-
-        class _ClaudeHandoffProvider(ClaudeCodeRuntimeProvider):
-            @guard_agent_start
-            async def spawn_subagent(
-                self, request: Optional[SpawnRequest] = None, /, **fields: Any
-            ) -> SpawnResult:
-                return await super().spawn_subagent(request, **fields)
-
-        provider = _ClaudeHandoffProvider(spawn_fn=_spawn_claude_reusing_worktree)
-        spawn_res = await provider.spawn_subagent(spawn_req)
-
-    handoff_ts = datetime.now(timezone.utc).isoformat()
-
-    if source_meta is not None:
-        source_meta["handed_off_to"] = new_agent_name
-        source_meta["handed_off_at"] = handoff_ts
-
-    new_meta = agents_mod.agent_metadata.get(new_agent_name)
-    if new_meta is not None:
-        new_meta["handed_off_from"] = source_agent
-        new_meta["source"] = "handoff"
-        new_meta["runtime"] = norm_runtime
-        new_meta["worktree_path"] = str(effective_wt_path)
-        new_meta["branch_name"] = effective_branch
-        new_meta["worktree_branch"] = effective_branch
-        new_meta["base_sha"] = effective_base_sha
-        new_meta["repo_path"] = str(resolved_repo)
-        if effective_task_id:
-            new_meta["task_id"] = str(effective_task_id)
-            new_meta["needle_id"] = str(effective_task_id)
-
-    handoffs_path = youros_home() / "memory" / "handoffs.jsonl"
-    handoffs_path.parent.mkdir(parents=True, exist_ok=True)
-    record: dict[str, Any] = {
-        "timestamp": handoff_ts,
-        "from_agent": source_agent,
-        "to_agent": new_agent_name,
-        "from_runtime": source_runtime,
-        "target_runtime": norm_runtime,
-        "target_model": (new_meta or {}).get("model") or default_model_for_runtime,
-        "task_id": str(effective_task_id) if effective_task_id else None,
-        "repo_path": str(resolved_repo),
-        "worktree_path": str(effective_wt_path),
-        "branch_name": effective_branch,
-        "base_sha": effective_base_sha,
-        "head_sha": head_sha,
-        "transition_note": transition_note,
-        "context_pages": effective_context_pages,
-        "ostk_handoff": ostk_handoff_info,
-        "ostk_work_activate": work_activate_info,
-        "pid": spawn_res.pid,
-        "transcript_path": spawn_res.transcript_path,
-    }
-    with open(handoffs_path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-
-    return {
-        "ok": True,
-        "from_agent": source_agent,
-        "to_agent": new_agent_name,
-        "from_runtime": source_runtime,
-        "target_runtime": norm_runtime,
-        "target_model": record["target_model"],
-        "task_id": record["task_id"],
-        "repo_path": str(resolved_repo),
-        "worktree_path": str(effective_wt_path),
-        "branch_name": effective_branch,
-        "base_sha": effective_base_sha,
-        "head_sha": head_sha,
-        "pid": spawn_res.pid,
-        "status": spawn_res.status,
-        "transcript_path": spawn_res.transcript_path,
-        "context_pages": effective_context_pages,
-        "ostk_handoff": ostk_handoff_info,
-        "ostk_work_activate": work_activate_info,
-        "handoffs_path": str(handoffs_path),
-    }
+        return {
+            "ok": True,
+            "started": True,
+            "from_agent": source_agent,
+            "to_agent": new_agent_name,
+            "from_runtime": source_runtime,
+            "target_runtime": norm_runtime,
+            "target_model": record["target_model"],
+            "task_id": record["task_id"],
+            "repo_path": str(resolved_repo),
+            "worktree_path": str(effective_wt_path),
+            "branch_name": effective_branch,
+            "base_sha": effective_base_sha,
+            "head_sha": head_sha,
+            "pid": spawn_res.pid,
+            "status": spawn_res.status,
+            "transcript_path": spawn_res.transcript_path,
+            "context_pages": effective_context_pages,
+            "locks": effective_locks,
+            "spec_revision": effective_spec_rev,
+            "open_findings": norm_findings,
+            "outstanding_checks": norm_checks,
+            "uncommitted_files": uncommitted_files,
+            "ostk_handoff": ostk_handoff_info,
+            "ostk_work_activate": work_activate_info,
+            "handoffs_path": str(handoffs_path),
+        }
+    finally:
+        if inflight_key is not None:
+            _inflight_handoff_sources.discard(inflight_key)
 
 
-__all__ = ["execute_runtime_handoff"]
+__all__ = ["build_handoff_preview", "execute_runtime_handoff"]

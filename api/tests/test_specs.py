@@ -141,7 +141,7 @@ async def test_build_vision_spec_has_no_build_phase(client, tmp_path, monkeypatc
 
 @pytest.mark.asyncio
 async def test_build_gemini_degrades_to_claude_with_note(client, tmp_path, monkeypatch):
-    """A Gemini build degrades to a Claude model with an honest note (phase 3 ->1933)."""
+    """A Gemini build runs natively with provider='gemini' (no Claude downgrade)."""
     from services import ostk as ostk_module
     from routers import specs as specs_router
     import routers.agents as agents_router
@@ -162,15 +162,16 @@ async def test_build_gemini_degrades_to_claude_with_note(client, tmp_path, monke
 
     async def fake_spawn_agent(body):
         captured["model"] = body.model
+        captured["provider"] = body.provider
         return {"agent": body.name}
     monkeypatch.setattr(agents_router, "spawn_agent", fake_spawn_agent)
 
     resp = await client.post("/api/specs/docs/spec/gem-build.md/build?model=gemini")
     assert resp.status_code == 200
     data = resp.json()
-    # Builder must NOT be handed a Gemini model (would 142-byte no-op on claude --print).
-    assert captured["model"] not in ("gemini", "@gemini")
-    assert "Builds run on Claude" in data["message"]
+    assert captured["provider"] == "gemini"
+    assert "gemini" in (captured["model"] or "").lower()
+    assert "Builds run on Claude" not in data["message"]
 
 
 @pytest.mark.asyncio
@@ -3427,10 +3428,7 @@ async def test_doc_draft_refuses_hooks_shaped_titles():
 
 @pytest.mark.asyncio
 async def test_build_spec_with_gemini_model(client, tmp_path, monkeypatch):
-    """POST /api/specs/{path}/build?model=gemini degrades to a Claude model.
-    Builders run a claude --print subprocess that cannot run Gemini, so the
-    @gemini model must NOT reach the spawn (it would silently no-op); the
-    response says builds run on Claude. (->1933)"""
+    """POST /api/specs/{path}/build?model=gemini dispatches natively to provider='gemini'."""
     from services import ostk as ostk_module
     from routers import specs as specs_router
 
@@ -3460,7 +3458,7 @@ async def test_build_spec_with_gemini_model(client, tmp_path, monkeypatch):
     spawned: list[dict] = []
 
     async def fake_spawn_agent(body):
-        spawned.append({"name": body.name, "model": body.model})
+        spawned.append({"name": body.name, "model": body.model, "provider": body.provider})
         return {"agent": body.name}
 
     import routers.agents as agents_router
@@ -3473,12 +3471,9 @@ async def test_build_spec_with_gemini_model(client, tmp_path, monkeypatch):
     data = resp.json()
     assert data["agents"] == ["build-gemini-test-101"]
     assert len(spawned) == 1
-    # Builders run claude --print, which cannot run Gemini; @gemini must NOT
-    # reach the spawn (it would silently no-op). It degrades to Claude. (->1933)
-    assert spawned[0]["model"] not in ("gemini", "@gemini"), (
-        f"Gemini must not reach claude --print; got {spawned[0]['model']!r}"
-    )
-    assert "Builds run on Claude" in data["message"]
+    assert spawned[0]["provider"] == "gemini"
+    assert "gemini" in (spawned[0]["model"] or "").lower()
+    assert "Builds run on Claude" not in data["message"]
 
 
 @pytest.mark.asyncio
@@ -4659,4 +4654,184 @@ async def test_pre_launch_500s_surface_real_error_and_retry_without_needs_check(
     assert asked["needs_check"] is True and asked["agents"] == []
     confirmed = (await client.post(f"{ONCE}?start_again=true")).json()
     assert confirmed["agents"]
+
+
+@pytest.mark.asyncio
+async def test_list_specs_bounded_warm_work_and_readonly_files(client, tmp_path, monkeypatch):
+    """GET /api/specs does bounded warm work, never calls ostk.list_tasks, and keeps files read-only."""
+    from services import ostk as ostk_module
+    from routers import specs as specs_router
+
+    specs_dir = tmp_path / "docs" / "spec"
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    home_dir = tmp_path / "youros_home"
+    (home_dir / "specs").mkdir(parents=True, exist_ok=True)
+    (home_dir / "drafts").mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setenv("YOUROS_HOME", str(home_dir))
+    monkeypatch.setattr(ostk_module.ostk, "cwd", str(tmp_path))
+    monkeypatch.setattr("config.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(ostk_module, "USER_SPECS_DIR", home_dir / "specs")
+    monkeypatch.setattr(ostk_module, "USER_DRAFTS_DIR", home_dir / "drafts")
+    monkeypatch.setattr(specs_router, "_spec_claims", {})
+
+    # Create 20 completed specs and 4 active specs.
+    doc_entries: list[dict] = []
+    original_bytes: dict[Path, bytes] = {}
+    for idx in range(24):
+        is_completed = idx < 20
+        status = "completed" if is_completed else "spec"
+        fname = f"perf-spec-{idx:02d}.md"
+        path = specs_dir / fname
+        content = (
+            f"---\ntitle: Perf Spec {idx:02d}\nstatus: {status}\ntype: engineering\n"
+            f"spec_id: S{100 + idx}\nspec_revision: 1\n---\n\n"
+            f"# Perf Spec {idx:02d}\n\n"
+            f"## Problem\nVerify fast bounded listing.\n\n"
+            f"## Acceptance criteria\n- [{'x' if is_completed else ' '}] Criterion {idx}\n"
+        )
+        path.write_text(content, encoding="utf-8")
+        original_bytes[path] = path.read_bytes()
+        doc_entries.append(
+            {
+                "path": f"docs/spec/{fname}",
+                "filename": fname,
+                "title": f"Perf Spec {idx:02d}",
+                "status": status,
+                "type": "engineering",
+                "task_ids": [],
+            }
+        )
+
+    async def fake_list_docs(misfiled_out=None):
+        return [dict(d) for d in doc_entries]
+
+    list_tasks_calls = 0
+
+    async def spy_list_tasks(*args, **kwargs):
+        nonlocal list_tasks_calls
+        list_tasks_calls += 1
+        return []
+
+    from services import gemini_ready as gemini_ready_module
+
+    readiness_calls: list[str] = []
+    orig_readiness = gemini_ready_module.compute_spec_readiness
+
+    def spy_readiness(path_str, *args, **kwargs):
+        readiness_calls.append(str(path_str))
+        return orig_readiness(path_str, *args, **kwargs)
+
+    monkeypatch.setattr(ostk_module.ostk, "list_docs", fake_list_docs)
+    monkeypatch.setattr(ostk_module.ostk, "list_tasks", spy_list_tasks)
+    monkeypatch.setattr(gemini_ready_module, "compute_spec_readiness", spy_readiness)
+
+    # First (cold) call hydrates caches.
+    r1 = await client.get("/api/specs")
+    assert r1.status_code == 200
+    assert len(r1.json()["docs"]) == 24
+    assert list_tasks_calls == 0
+
+    # Second (warm) call must skip readiness recomputation for the 20 unchanged completed specs.
+    readiness_calls.clear()
+    r2 = await client.get("/api/specs")
+    assert r2.status_code == 200
+    assert len(r2.json()["docs"]) == 24
+    assert list_tasks_calls == 0
+    assert len(readiness_calls) == 4, (
+        f"Expected readiness computed only for 4 active specs on warm read, got {len(readiness_calls)}"
+    )
+
+    # Strictly read-only: every spec file must be byte-for-byte untouched on disk.
+    for path, before in original_bytes.items():
+        assert path.read_bytes() == before
+
+    # Editing one completed spec file invalidates its cache immediately.
+    edited = specs_dir / "perf-spec-00.md"
+    edited.write_text(
+        edited.read_text(encoding="utf-8").replace("Perf Spec 00", "Updated Perf Spec 00"),
+        encoding="utf-8",
+    )
+    readiness_calls.clear()
+    r3 = await client.get("/api/specs")
+    assert r3.status_code == 200
+    assert len(readiness_calls) == 5  # 4 active + 1 edited completed spec
+
+
+@pytest.mark.asyncio
+async def test_list_spec_plans_include_all_skips_list_docs_and_caches_previews(
+    client, tmp_path, monkeypatch
+):
+    """GET /api/specs/plans?include_all=true skips full list_tasks/list_docs work and caches unchanged previews."""
+    from unittest.mock import AsyncMock
+    from services import ostk as ostk_module
+    from routers import projects as projects_router
+    from routers import specs as specs_router
+
+    fake_home = tmp_path / "youros_home"
+    saved_dir = fake_home / "plans"
+    saved_dir.mkdir(parents=True, exist_ok=True)
+    for idx in range(25):
+        p = saved_dir / f"2026-12-28-plan-{idx:02d}.md"
+        p.write_text(f"# Cached Plan {idx:02d}\n\nPlan details {idx}.\n", encoding="utf-8")
+
+    ostk_cwd = tmp_path / "ostk_cwd"
+    transcripts_dir = ostk_cwd / "transcripts"
+    transcripts_dir.mkdir(parents=True, exist_ok=True)
+    (transcripts_dir / "plan-777.md").write_text("# Direct Task Plan\n\nBody.\n", encoding="utf-8")
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(specs_router, "youros_home", lambda: fake_home)
+    monkeypatch.setattr(projects_router, "get_active_repo_path", lambda: repo_dir)
+    monkeypatch.setattr(projects_router, "list_git_repos", AsyncMock(return_value={"repos": []}))
+    monkeypatch.setattr(ostk_module.ostk, "cwd", str(ostk_cwd))
+
+    list_tasks_calls = 0
+
+    async def spy_list_tasks(*args, **kwargs):
+        nonlocal list_tasks_calls
+        list_tasks_calls += 1
+        return []
+
+    monkeypatch.setattr(ostk_module.ostk, "list_tasks", spy_list_tasks)
+
+    preview_reads = 0
+    orig_read_preview = specs_router._read_plan_preview
+
+    def spy_read_preview(path, *args, **kwargs):
+        nonlocal preview_reads
+        preview_reads += 1
+        return orig_read_preview(path, *args, **kwargs)
+
+    monkeypatch.setattr(specs_router, "_read_plan_preview", spy_read_preview)
+
+    # First (cold) request reads all 25 plan previews and discovers the task plan directly.
+    r1 = await client.get("/api/specs/plans?include_all=true")
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert len(d1["plans"]) == 25
+    assert len(d1["task_plans"]) == 1
+    assert d1["task_plans"][0]["task_id"] == "777"
+    assert list_tasks_calls == 0
+    assert preview_reads == 25
+
+    # Second (warm) request hits the preview cache for all 25 unchanged plan files.
+    preview_reads = 0
+    r2 = await client.get("/api/specs/plans?include_all=true")
+    assert r2.status_code == 200
+    assert len(r2.json()["plans"]) == 25
+    assert list_tasks_calls == 0
+    assert preview_reads == 0
+
+    # Editing one plan file invalidates only that single file.
+    target = saved_dir / "2026-12-28-plan-00.md"
+    target.write_text("# Revised Plan Title\n\nUpdated body content.\n", encoding="utf-8")
+    r3 = await client.get("/api/specs/plans?include_all=true")
+    assert r3.status_code == 200
+    assert preview_reads == 1
+    titles = {p["title"] for p in r3.json()["plans"]}
+    assert "Revised Plan Title" in titles
+
 

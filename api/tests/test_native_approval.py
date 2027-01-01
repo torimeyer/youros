@@ -262,3 +262,227 @@ async def test_start_fresh_names_the_file_in_the_mac_prompt(monkeypatch):
     monkeypatch.setattr(a, "_authenticate", lambda reason: asked.append(reason) or True)
     await a.authorize("storage.fresh", "start_records.json")
     assert asked == ["Start fresh without a damaged file: start_records.json"]
+
+
+@pytest.mark.asyncio
+async def test_strict_actions_registered_and_never_bypass_via_one_time_exception(monkeypatch):
+    from services import native_approval as a
+
+    assert "run.raise_limit" in a.ACTIONS
+    assert "run.final_approval" in a.ACTIONS
+    a.revoke()
+
+    # One-time 5-minute exceptions cannot be granted for strict run actions
+    monkeypatch.setattr(a, "_authenticate", lambda reason: True)
+    for strict_action in ("run.raise_limit", "run.final_approval"):
+        with pytest.raises(HTTPException) as exc_info:
+            await a.grant(strict_action)
+        assert exc_info.value.status_code == 403
+
+    # Active "Merge anyway" (review.override) exception cannot satisfy raise_limit or final_approval
+    await a.grant("review.override")
+    assert a.status()["action"] == "review.override"
+
+    monkeypatch.setattr(a, "_authenticate", lambda reason: False)
+    with pytest.raises(HTTPException) as exc_raise:
+        await a.authorize_strict(
+            "run.raise_limit",
+            "Raise max starts from 5 to 10",
+            run_id="run-1",
+            binding_value="max_starts=10",
+        )
+    assert exc_raise.value.status_code == 403
+
+    with pytest.raises(HTTPException) as exc_final:
+        await a.authorize_strict(
+            "run.final_approval",
+            "Approve commit abc1234",
+            run_id="run-1",
+            binding_value="commit=abc1234",
+        )
+    assert exc_final.value.status_code == 403
+
+    # Unrelated review.override exception was neither consulted nor consumed
+    assert a.status()["action"] == "review.override"
+
+    # Even if _exception were forcibly populated in memory with the exact strict action,
+    # authorize_strict STILL requires live Touch ID / Mac password verification
+    monkeypatch.setattr(a, "_exception", ("run.raise_limit", a.time() + 300, a.monotonic() + 300))
+    with pytest.raises(HTTPException) as exc_seeded:
+        await a.authorize_strict(
+            "run.raise_limit",
+            "Raise max starts from 5 to 10",
+            run_id="run-1",
+            binding_value="max_starts=10",
+        )
+    assert exc_seeded.value.status_code == 403
+    a.revoke()
+
+
+@pytest.mark.asyncio
+async def test_authorize_strict_enforces_local_mac_and_active_console(monkeypatch):
+    from services import native_approval as a
+
+    # Remote phone (even full control) is refused with 403
+    with monkeypatch.context() as m:
+        m.setattr(a, "is_remote_request", lambda: True)
+        with pytest.raises(HTTPException) as exc_remote:
+            await a.authorize_strict(
+                "run.raise_limit",
+                "Raise budget",
+                run_id="run-7",
+                binding_value="max_dollars=25",
+            )
+        assert exc_remote.value.status_code == 403
+
+    # Locked / headless Mac console is refused with 403
+    with monkeypatch.context() as m:
+        m.setattr(a, "_active_console", lambda: False)
+        with pytest.raises(HTTPException) as exc_console:
+            await a.authorize_strict(
+                "run.final_approval",
+                "Approve final diff",
+                run_id="run-7",
+                binding_value="sha=deadbeef",
+            )
+        assert exc_console.value.status_code == 403
+
+    # Local unlocked Mac with Touch ID mints a bound receipt
+    prompts: list[str] = []
+    monkeypatch.setattr(a, "_authenticate", lambda reason: prompts.append(reason) or True)
+    receipt = await a.authorize_strict(
+        "run.raise_limit",
+        "Raise max starts from 3 to 6",
+        run_id="run-7",
+        binding_value="max_starts=6",
+    )
+    assert receipt["receipt_id"].startswith("apr_")
+    assert receipt["action"] == "run.raise_limit"
+    assert receipt["run_id"] == "run-7"
+    assert receipt["binding_value"] == "max_starts=6"
+    assert receipt["approved_by_device"] == "local_mac"
+    assert receipt["approved_at"]
+    assert receipt["expires_at"]
+    assert receipt["consumed"] is False
+    assert len(prompts) == 1
+    assert "run-7" in prompts[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clock", ["time", "monotonic"])
+async def test_consume_strict_approval_receipt_single_use_binding_and_expiry(monkeypatch, clock):
+    from services import native_approval as a
+
+    monkeypatch.setattr(a, "_authenticate", lambda reason: True)
+    plan_receipt = await a.authorize_strict(
+        "review.confirm",
+        "Agree to initial run limits",
+        run_id="run-42",
+        binding_value="max_starts=5",
+    )
+    raise_receipt = await a.authorize_strict(
+        "run.raise_limit",
+        "Raise max starts to 8",
+        run_id="run-42",
+        binding_value="max_starts=8",
+    )
+
+    # Missing or unknown receipt refused
+    for bad_id in ("", "apr_missing"):
+        with pytest.raises(HTTPException) as exc_missing:
+            a.consume_strict_approval_receipt(
+                bad_id,
+                action="run.raise_limit",
+                run_id="run-42",
+                binding_value="max_starts=8",
+            )
+        assert exc_missing.value.status_code == 403
+
+    # Plan approval receipt CANNOT stand in for limit raise or final approval
+    for wrong_action in ("run.raise_limit", "run.final_approval"):
+        with pytest.raises(HTTPException) as exc_wrong_action:
+            a.consume_strict_approval_receipt(
+                plan_receipt["receipt_id"],
+                action=wrong_action,
+                run_id="run-42",
+                binding_value="max_starts=5",
+            )
+        assert exc_wrong_action.value.status_code == 403
+
+    # Limit raise receipt CANNOT stand in for final approval
+    with pytest.raises(HTTPException) as exc_raise_as_final:
+        a.consume_strict_approval_receipt(
+            raise_receipt["receipt_id"],
+            action="run.final_approval",
+            run_id="run-42",
+            binding_value="max_starts=8",
+        )
+    assert exc_raise_as_final.value.status_code == 403
+
+    # Wrong run_id refused
+    with pytest.raises(HTTPException) as exc_wrong_run:
+        a.consume_strict_approval_receipt(
+            raise_receipt["receipt_id"],
+            action="run.raise_limit",
+            run_id="run-99",
+            binding_value="max_starts=8",
+        )
+    assert exc_wrong_run.value.status_code == 403
+
+    # Wrong binding_value (different limit or result digest) refused
+    with pytest.raises(HTTPException) as exc_wrong_val:
+        a.consume_strict_approval_receipt(
+            raise_receipt["receipt_id"],
+            action="run.raise_limit",
+            run_id="run-42",
+            binding_value="max_starts=20",
+        )
+    assert exc_wrong_val.value.status_code == 403
+
+    # Remote request cannot consume a strict Mac receipt
+    with monkeypatch.context() as m:
+        m.setattr(a, "is_remote_request", lambda: True)
+        with pytest.raises(HTTPException) as exc_remote:
+            a.consume_strict_approval_receipt(
+                raise_receipt["receipt_id"],
+                action="run.raise_limit",
+                run_id="run-42",
+                binding_value="max_starts=8",
+            )
+        assert exc_remote.value.status_code == 403
+
+    # Valid single-use consumption succeeds once, then refuses replay
+    consumed = a.consume_strict_approval_receipt(
+        raise_receipt["receipt_id"],
+        action="run.raise_limit",
+        run_id="run-42",
+        binding_value="max_starts=8",
+    )
+    assert consumed["consumed"] is True
+    assert consumed["approved_by_device"] == "local_mac"
+
+    with pytest.raises(HTTPException) as exc_replay:
+        a.consume_strict_approval_receipt(
+            raise_receipt["receipt_id"],
+            action="run.raise_limit",
+            run_id="run-42",
+            binding_value="max_starts=8",
+        )
+    assert exc_replay.value.status_code == 403
+
+    # Expired receipt refused on both wall and monotonic clocks
+    expiring = await a.authorize_strict(
+        "run.final_approval",
+        "Approve result",
+        run_id="run-42",
+        binding_value="sha=112233",
+    )
+    monkeypatch.setattr(a, clock, lambda: 1e12)
+    with pytest.raises(HTTPException) as exc_expired:
+        a.consume_strict_approval_receipt(
+            expiring["receipt_id"],
+            action="run.final_approval",
+            run_id="run-42",
+            binding_value="sha=112233",
+        )
+    assert exc_expired.value.status_code == 403

@@ -218,6 +218,7 @@ async def run_review_for_agent(
     from routers import agents as core
     from services.git_receipts import verify_task_receipt
     from services.review_runner import run_independent_review
+    from services import chatgpt_sign_in, run_limits
     from services.spawn_pipeline import _determine_target_branch, resolve_target_repo
 
     canonical = core._resolve_agent_name(agent_name)
@@ -343,6 +344,9 @@ async def run_review_for_agent(
         if isinstance(prev_findings, list) and prev_findings:
             prior_findings = prev_findings
 
+    run_id = str(meta.get("workflow_run_id") or meta.get("run_id") or "")
+    limited_run = run_limits.get_run(run_id) if run_id else None
+    review_reservation = None
     _ACTIVE_REVIEW_FINGERPRINTS[key] = fingerprint
     rec["state"] = "reviewing"
     rec["reason"] = None
@@ -351,6 +355,24 @@ async def run_review_for_agent(
 
     try:
         async with _get_review_semaphore():
+            reviewer_auth = {}
+            if reviewer_runtime == "codex" and chatgpt_sign_in.status()["state"] in ("ready", "plan_off"):
+                reviewer_auth["codex_access_token"] = await chatgpt_sign_in.access_token()
+                reviewer_auth["codex_account_email"] = chatgpt_sign_in.status().get("email")
+            if limited_run:
+                gate = run_limits.may_i_start_agent(
+                    run_id,
+                    caller_kind="review",
+                    agent_name=f"{canonical}-review",
+                    provider=reviewer_runtime,
+                    codex_account_email=reviewer_auth.get("codex_account_email"),
+                )
+                if not gate["allowed"]:
+                    rec.update(state="needs_you", reason=gate["message"])
+                    save_record(rec)
+                    await _publish_review_event(canonical, rec)
+                    return rec
+                review_reservation = gate["reservation_id"]
             run_result = await asyncio.to_thread(
                 run_independent_review,
                 repo_root=repo_root,
@@ -360,6 +382,7 @@ async def run_review_for_agent(
                 requirements=requirements,
                 test_runs=receipt.test_runs,
                 prior_findings=prior_findings,
+                **reviewer_auth,
             )
     except asyncio.CancelledError:
         rec = load_record(repo_root, branch_name) or rec
@@ -377,6 +400,8 @@ async def run_review_for_agent(
         await _publish_review_event(canonical, rec)
         return rec
     finally:
+        if review_reservation:
+            run_limits.mark_agent_ended(run_id, reservation_id=review_reservation)
         if _ACTIVE_REVIEW_FINGERPRINTS.get(key) == fingerprint:
             _ACTIVE_REVIEW_FINGERPRINTS.pop(key, None)
 
@@ -459,6 +484,8 @@ async def run_review_for_agent(
 
     if effective_outcome == "changes_needed":
         max_rev = get_review_gate_max_revisions()
+        if limited_run:
+            max_rev = run_limits.require_run(run_id)["limits"]["max_repair_rounds_per_finding"]
         used = int(rec.get("revisions_used") or 0)
         if used < max_rev:
             if wt_path is None or not wt_path.exists():
@@ -468,6 +495,22 @@ async def run_review_for_agent(
                 await _publish_review_event(canonical, rec)
                 return rec
 
+            repair_reservation = None
+            if limited_run:
+                gate = run_limits.may_i_start_agent(
+                    run_id,
+                    caller_kind="repair",
+                    agent_name=f"{canonical}-repair",
+                    provider=builder_runtime,
+                    finding_id=f"{key}:{req_hash}",
+                    repair_note=effective_reason,
+                )
+                if not gate["allowed"]:
+                    rec.update(state="needs_you", reason=gate["message"])
+                    save_record(rec)
+                    await _publish_review_event(canonical, rec)
+                    return rec
+                repair_reservation = gate["reservation_id"]
             next_rev = used + 1
             rec["revisions_used"] = next_rev
             rec["state"] = "revising"
@@ -494,11 +537,25 @@ async def run_review_for_agent(
                     worktree_path=str(wt_path),
                     branch_name=branch_name,
                     base_sha=meta.get("base_sha") or merge_base_sha,
+                    locks=meta.get("locks"),
+                    workflow_run_id=run_id or None,
+                    run_limit_reserved=bool(repair_reservation),
                 )
                 new_agent = handoff_res.get("to_agent") or handoff_res.get("agent_name")
+                if not new_agent or handoff_res.get("ok") is False:
+                    if repair_reservation:
+                        run_limits.release_unused_reservation(run_id, repair_reservation)
+                    raise RuntimeError("The builder could not restart in its original folder.")
                 if new_agent:
+                    if repair_reservation and handoff_res.get("pid"):
+                        run_limits.attach_agent_pid(
+                            run_id, repair_reservation, pid=handoff_res["pid"], agent_name=new_agent
+                        )
                     new_meta = core.agent_metadata.get(new_agent)
                     if new_meta is not None:
+                        if repair_reservation:
+                            new_meta["run_limits_reservation_id"] = repair_reservation
+                            new_meta["workflow_run_id"] = run_id
                         if spec_path:
                             new_meta["spec_path"] = spec_path
                         if task_title and not new_meta.get("task"):
@@ -836,6 +893,11 @@ async def override_agent_review_endpoint(
             detail=f"Branch '{branch_name}' was not found in {repo_root}.",
         )
 
+    from services.workflows import check_agent_run_final_approval
+
+    allowed, refusal = check_agent_run_final_approval(meta, head_sha)
+    if not allowed:
+        raise HTTPException(status_code=403, detail=refusal)
     actor = await authorize("review.override", f"{branch_name} at {head_sha} in {repo_root}")
     await _check_approved_head(repo_root, branch_name, head_sha)
 

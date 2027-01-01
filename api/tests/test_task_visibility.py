@@ -196,3 +196,301 @@ async def test_dashboard_focus_includes_real_priority_tasks(client):
     assert "t-3" in focus_ids
     assert "t-2" not in focus_ids
     assert data["counts"]["open"] == 2
+
+
+# ---------- Section 1A: Accurate plan task counting & visibility ----------
+
+
+def test_count_plan_linked_tasks_three_linked_two_finished(tmp_path):
+    """Section 1A: three linked tasks, two finished, shows '2 of 3'."""
+    from services.task_source_store import TaskSourceStore
+    from services.task_visibility import count_plan_linked_tasks
+
+    repo_a = tmp_path / "project-a"
+    (repo_a / ".git").mkdir(parents=True)
+    store = TaskSourceStore(tmp_path / "task_source.json")
+
+    for tid in ("→41", "→42", "→43"):
+        store.set_task_origin_plan(tid, "S030", repo_path=repo_a, plan_uid="2026-12-31T10:00:00Z")
+
+    tasks = [
+        _make_task("→41", "Build backend store", priority="P1", status="closed"),
+        _make_task("→42", "Build count helper", priority="P1", status="closed"),
+        _make_task("→43", "Add phone progress view", priority="P1", status="open"),
+    ]
+    counts = count_plan_linked_tasks(
+        repo_a,
+        "S030",
+        tasks,
+        plan_uid="2026-12-31T10:00:00Z",
+        source_store=store,
+    )
+    assert counts == {
+        "total": 3,
+        "completed": 2,
+        "open": 1,
+        "has_linked_tasks": True,
+        "label": "2 of 3",
+    }
+
+
+@pytest.mark.asyncio
+async def test_agent_deleted_task_still_counts_as_finished(client, tmp_path, monkeypatch):
+    """Section 1A: when an agent deletes its task anyway (no source=user), the plan still counts it as finished."""
+    from routers import tasks as tasks_mod
+    from services.task_source_store import TaskSourceStore
+    from services.task_visibility import count_plan_linked_tasks
+
+    repo_a = tmp_path / "project-a"
+    (repo_a / ".git").mkdir(parents=True)
+    store = TaskSourceStore(tmp_path / "task_source.json")
+    monkeypatch.setattr(tasks_mod, "task_source_store", store)
+    monkeypatch.setattr("services.ostk.get_effective_root", lambda: repo_a)
+    monkeypatch.setitem(tasks_mod.ostk.__dict__, "cwd", None)
+
+    for tid in ("→41", "→42", "→43"):
+        store.set_task_origin_plan(tid, "S030", repo_path=repo_a, plan_uid="2026-12-31T10:00:00Z")
+
+    live_tasks = [
+        _make_task("→41", "Step 1", priority="P1", status="closed"),
+        _make_task("→42", "Step 2", priority="P1", status="open"),
+        _make_task("→43", "Step 3", priority="P1", status="open"),
+    ]
+
+    with (
+        patch.object(tasks_mod.ostk, "list_tasks", AsyncMock(return_value=list(live_tasks))),
+        patch.object(tasks_mod.ostk, "delete_task", AsyncMock(return_value="deleted →42")),
+    ):
+        # Agent calls DELETE /api/tasks/→42 without source=user
+        del_resp = await client.delete("/api/tasks/→42")
+        assert del_resp.status_code == 200
+
+    remaining_tasks = [t for t in live_tasks if t["id"] != "→42"]
+    counts = count_plan_linked_tasks(
+        repo_a,
+        "S030",
+        remaining_tasks,
+        plan_uid="2026-12-31T10:00:00Z",
+        source_store=store,
+    )
+    assert counts == {
+        "total": 3,
+        "completed": 2,
+        "open": 1,
+        "has_linked_tasks": True,
+        "label": "2 of 3",
+    }
+
+
+@pytest.mark.asyncio
+async def test_person_deleted_task_leaves_plan_count(client, tmp_path, monkeypatch):
+    """Section 1A: a task deleted explicitly by a person (source=user) leaves the plan count."""
+    from routers import tasks as tasks_mod
+    from services.task_source_store import TaskSourceStore
+    from services.task_visibility import count_plan_linked_tasks
+
+    repo_a = tmp_path / "project-a"
+    (repo_a / ".git").mkdir(parents=True)
+    store = TaskSourceStore(tmp_path / "task_source.json")
+    monkeypatch.setattr(tasks_mod, "task_source_store", store)
+    monkeypatch.setattr("services.ostk.get_effective_root", lambda: repo_a)
+    monkeypatch.setitem(tasks_mod.ostk.__dict__, "cwd", None)
+
+    for tid in ("→41", "→42", "→43"):
+        store.set_task_origin_plan(tid, "S030", repo_path=repo_a, plan_uid="2026-12-31T10:00:00Z")
+
+    live_tasks = [
+        _make_task("→41", "Step 1", priority="P1", status="closed"),
+        _make_task("→42", "Step 2", priority="P1", status="open"),
+        _make_task("→43", "Step 3", priority="P1", status="open"),
+    ]
+
+    with (
+        patch.object(tasks_mod.ostk, "list_tasks", AsyncMock(return_value=list(live_tasks))),
+        patch.object(tasks_mod.ostk, "delete_task", AsyncMock(return_value="deleted →42")),
+    ):
+        # Human clicks Delete task on the Tasks page (?source=user)
+        del_resp = await client.delete("/api/tasks/→42", params={"source": "user"})
+        assert del_resp.status_code == 200
+
+    remaining_tasks = [t for t in live_tasks if t["id"] != "→42"]
+    # Even if plan frontmatter still lists 41, 42, 43, person-deleted 42 leaves the count!
+    counts = count_plan_linked_tasks(
+        repo_a,
+        "S030",
+        remaining_tasks,
+        plan_uid="2026-12-31T10:00:00Z",
+        linked_task_ids=["41", "42", "43"],
+        source_store=store,
+    )
+    assert counts == {
+        "total": 2,
+        "completed": 1,
+        "open": 1,
+        "has_linked_tasks": True,
+        "label": "1 of 2",
+    }
+
+
+def test_two_projects_both_having_task_42_stay_separate(tmp_path):
+    """Section 1A: two projects that both have task 42 never collide in links, tombstones, or counts."""
+    from services.task_source_store import TaskSourceStore
+    from services.task_visibility import count_plan_linked_tasks
+
+    repo_a = tmp_path / "project-a"
+    repo_b = tmp_path / "project-b"
+    (repo_a / ".git").mkdir(parents=True)
+    (repo_b / ".git").mkdir(parents=True)
+    store = TaskSourceStore(tmp_path / "task_source.json")
+
+    store.set_task_origin_plan("→42", "S030", repo_path=repo_a, plan_uid="uid-a")
+    store.set_task_origin_plan("→42", "S030", repo_path=repo_b, plan_uid="uid-b")
+
+    # Agent deletes task 42 in Project A while Project B's task 42 stays open.
+    store.record_agent_deleted_task("→42", repo_path=repo_a)
+    store.remove_task("→42", repo_path=repo_a)
+
+    counts_a = count_plan_linked_tasks(
+        repo_a,
+        "S030",
+        tasks=[],
+        plan_uid="uid-a",
+        source_store=store,
+    )
+    counts_b = count_plan_linked_tasks(
+        repo_b,
+        "S030",
+        tasks=[_make_task("→42", "Project B task", priority="P1", status="open")],
+        plan_uid="uid-b",
+        source_store=store,
+    )
+
+    assert counts_a == {
+        "total": 1,
+        "completed": 1,
+        "open": 0,
+        "has_linked_tasks": True,
+        "label": "1 of 1",
+    }
+    assert counts_b == {
+        "total": 1,
+        "completed": 0,
+        "open": 1,
+        "has_linked_tasks": True,
+        "label": "0 of 1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_closed_build_tasks_stay_off_normal_tasks_page(client):
+    """Section 1A: closed build tasks stay off the default open Tasks view and appear when status=closed."""
+    all_rows = [
+        _make_task("→101", "Open feature task", priority="P1", status="open"),
+        _make_task("→102", "Closed plan build task", priority="P1", status="closed"),
+    ]
+    assert is_visible_task(all_rows[0]) is True
+    assert is_visible_task(all_rows[1]) is False
+
+    with patch("routers.tasks.ostk.list_tasks", AsyncMock(return_value=list(all_rows))):
+        default_resp = await client.get("/api/tasks")
+        closed_resp = await client.get("/api/tasks", params={"status": "closed"})
+
+    assert default_resp.status_code == 200
+    default_ids = [t["id"] for t in default_resp.json()["tasks"]]
+    assert default_ids == ["→101"]
+
+    assert closed_resp.status_code == 200
+    closed_ids = [t["id"] for t in closed_resp.json()["tasks"]]
+    assert "→102" in closed_ids
+
+
+def test_hidden_checklist_rows_are_never_counted_as_tasks(tmp_path):
+    """Section 1A: hidden AC checklist rows, session rows, and e2e rows are never visible or counted."""
+    from services.task_source_store import TaskSourceStore
+    from services.task_visibility import count_plan_linked_tasks
+
+    repo_a = tmp_path / "project-a"
+    (repo_a / ".git").mkdir(parents=True)
+    store = TaskSourceStore(tmp_path / "task_source.json")
+
+    ac_open = {"id": "→501", "title": "AC row 1", "priority": "", "spec_ref": "docs/spec/s030.md", "status": "open"}
+    ac_closed = {"id": "→502", "title": "AC row 2", "spec_ref": "docs/spec/s030.md", "status": "closed"}
+    sess_row = _make_task("→503", "Session in repo", priority="P1", status="open", description="session-task: abc")
+    e2e_row = _make_task("→504", "e2e-smoke-leftover", priority="P1", status="closed")
+    real_closed = _make_task("→505", "Real build task 1", priority="P1", status="closed")
+    real_open = _make_task("→506", "Real build task 2", priority="P1", status="open")
+
+    assert is_visible_task(ac_open) is False
+    assert is_visible_task(ac_closed) is False
+
+    for tid in ("→501", "→502", "→503", "→504", "→505", "→506"):
+        store.set_task_origin_plan(tid, "S030", repo_path=repo_a, plan_uid="uid-s030")
+
+    counts = count_plan_linked_tasks(
+        repo_a,
+        "S030",
+        tasks=[ac_open, ac_closed, sess_row, e2e_row, real_closed, real_open],
+        plan_uid="uid-s030",
+        linked_task_ids=["501", "502", "503", "504", "505", "506"],
+        source_store=store,
+    )
+    assert counts == {
+        "total": 2,
+        "completed": 1,
+        "open": 1,
+        "has_linked_tasks": True,
+        "label": "1 of 2",
+    }
+
+
+def test_deleted_plan_old_progress_never_appears_under_new_plan_with_same_id(tmp_path):
+    """Section 1A: a deleted plan's old progress never leaks onto a new plan that gets the same S0NN ID."""
+    from services.task_source_store import TaskSourceStore
+    from services.task_visibility import count_plan_linked_tasks, resolve_plan_linked_task_ids
+
+    repo_a = tmp_path / "project-a"
+    (repo_a / ".git").mkdir(parents=True)
+    store = TaskSourceStore(tmp_path / "task_source.json")
+
+    # Old S030 had two tasks (one closed, one agent-deleted).
+    store.set_task_origin_plan("→61", "S030", repo_path=repo_a, plan_uid="2026-12-01T09:00:00Z")
+    store.set_task_origin_plan("→62", "S030", repo_path=repo_a, plan_uid="2026-12-01T09:00:00Z")
+    store.record_agent_deleted_task("→62", repo_path=repo_a)
+    store.remove_task("→62", repo_path=repo_a)
+
+    old_tasks = [_make_task("→61", "Old plan finished work", priority="P1", status="closed")]
+    assert count_plan_linked_tasks(
+        repo_a,
+        "S030",
+        old_tasks,
+        plan_uid="2026-12-01T09:00:00Z",
+        source_store=store,
+    )["label"] == "2 of 2"
+    assert set(
+        resolve_plan_linked_task_ids(
+            repo_a, "S030", plan_uid="2026-12-01T09:00:00Z", source_store=store
+        )
+    ) == {"61", "62"}
+
+    # Old S030 was deleted and a brand-new plan receives ID S030 with a new created_at/plan_uid.
+    new_counts = count_plan_linked_tasks(
+        repo_a,
+        "S030",
+        old_tasks,
+        plan_uid="2026-12-31T19:00:00Z",
+        source_store=store,
+    )
+    assert new_counts == {
+        "total": 0,
+        "completed": 0,
+        "open": 0,
+        "has_linked_tasks": False,
+        "label": "No linked tasks",
+    }
+    assert (
+        resolve_plan_linked_task_ids(
+            repo_a, "S030", plan_uid="2026-12-31T19:00:00Z", source_store=store
+        )
+        == []
+    )
+

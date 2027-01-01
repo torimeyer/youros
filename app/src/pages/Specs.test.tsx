@@ -2981,26 +2981,32 @@ describe('Done with unchecked criteria (→2231-→2234)', () => {
     return card
   }
 
-  // →2232: fully done only when every criterion is checked.
-  it('shows done-with-unchecked info, not the fully-done banner, when criteria remain (→2232)', async () => {
+  // →2232 / Release 1E: done-with-unchecked and fully-done guidance now lives
+  // inside the unified SpecDeliveryPanel card with zero competing page banners.
+  it('shows done-with-unchecked info inside unified delivery card, not the fully-done state, when criteria remain (→2232)', async () => {
     renderSpecs()
     await expandCard('half done spec')
 
-    expect(screen.getByTestId('done-unchecked-info')).toBeInTheDocument()
+    const panel = screen.getByTestId('spec-delivery-panel')
+    const info = screen.getByTestId('done-unchecked-info')
+    expect(panel).toContainElement(info)
+    expect(screen.getAllByTestId('done-unchecked-info')).toHaveLength(1)
     expect(screen.queryByTestId('spec-fully-done')).toBeNull()
 
     // The unchecked criteria are listed as information.
-    const info = screen.getByTestId('done-unchecked-info')
     expect(info.textContent).toContain('second thing works')
     expect(info.textContent).toContain('third thing works')
     expect(info.textContent).not.toContain('first thing works')
   })
 
-  it('shows the fully-done banner only when all criteria are checked (→2232)', async () => {
+  it('shows the fully-done state inside unified delivery card only when all criteria are checked (→2232)', async () => {
     renderSpecs()
     await expandCard('all done spec')
 
-    expect(screen.getByTestId('spec-fully-done')).toBeInTheDocument()
+    const panel = screen.getByTestId('spec-delivery-panel')
+    const doneEl = screen.getByTestId('spec-fully-done')
+    expect(panel).toContainElement(doneEl)
+    expect(screen.getAllByTestId('spec-fully-done')).toHaveLength(1)
     expect(screen.queryByTestId('done-unchecked-info')).toBeNull()
   })
 
@@ -4212,5 +4218,530 @@ describe('Plans page redesign', () => {
       cleanPreviewSnippet('> **Heads up:** Check `app/src/pages/Specs.tsx:42` and [docs](https://example.com).')
     ).toBe('Heads up: Check and docs.')
     expect(cleanPreviewSnippet('### Simple Heading')).toBe('Simple Heading')
+  })
+})
+
+describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and Run Until Done limits', () => {
+  const mockedApiPatch = vi.mocked(api.patch)
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    })
+  })
+
+  it('retires competing page banners on promoted specs while keeping 44px action buttons and showing stale next_step on completed specs whose requirements changed', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') {
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/spec/ready-promoted.md',
+              filename: 'ready-promoted.md',
+              title: 'Ready Promoted Plan',
+              spec_id: 'S101',
+              spec_revision: 2,
+              status: 'ready',
+              created_at: '2026-12-31T08:00:00Z',
+              promoted_at: '2026-12-31T08:05:00Z',
+              body: '- [ ] First check',
+              acceptance_criteria: [{ text: 'First check', checked: false }],
+            },
+            {
+              path: 'docs/spec/changed-complete.md',
+              filename: 'changed-complete.md',
+              title: 'Completed But Changed Plan',
+              spec_id: 'S102',
+              spec_revision: 5,
+              status: 'complete',
+              created_at: '2026-12-31T07:00:00Z',
+              promoted_at: '2026-12-31T07:05:00Z',
+              body: '- [x] First check',
+              acceptance_criteria: [{ text: 'First check', checked: true }],
+            },
+          ],
+        })
+      }
+      if (path === '/specs/by-id/S101/receipts') {
+        return Promise.resolve({
+          spec_id: 'S101',
+          spec_revision: 2,
+          delivery_state: 'unstarted',
+          receipts: [],
+          next_step: {
+            row: 9,
+            kind: 'unchecked_criteria',
+            status_label: 'Ready',
+            summary: 'Open the first unchecked item, or start building.',
+            actions: ['resume_work', 'view_evidence'],
+          },
+        })
+      }
+      if (path === '/specs/by-id/S102/receipts') {
+        return Promise.resolve({
+          spec_id: 'S102',
+          spec_revision: 5,
+          delivery_state: 'stale',
+          receipts: [],
+          next_step: {
+            row: 8,
+            kind: 'stale_proof',
+            status_label: 'Needs recheck',
+            summary: 'The plan changed after its proof was collected. Check the affected parts again.',
+            actions: ['resume_work', 'view_evidence'],
+            stale_items: ['ac_1: First check'],
+          },
+        })
+      }
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
+      return Promise.resolve({ repos: [] })
+    })
+
+    renderSpecs()
+    const readyCard = await screen.findByText('Ready Promoted Plan')
+    fireEvent.click(readyCard.closest('[data-testid="spec-card"]')!)
+
+    expect(await screen.findByTestId('spec-next-step-card')).toHaveTextContent(
+      'Next: Open the first unchecked item, or start building.'
+    )
+    // Old competing page banner outside SpecDeliveryPanel is retired
+    expect(
+      screen.queryByText(/Click "Build it" to turn this spec into tasks and spawn a builder agent/i)
+    ).not.toBeInTheDocument()
+
+    const buildBtn = screen.getByTestId('build-button')
+    expect(buildBtn.className).toContain('min-h-[44px]')
+
+    // Completed plan with stale requirements shows row 8 next_step, not "Every task closed and the feature is live"
+    switchToSpecsTab()
+    fireEvent.click(screen.getByTestId('show-history-button'))
+    const doneCard = await screen.findByText('Completed But Changed Plan')
+    fireEvent.click(doneCard.closest('[data-testid="spec-card"]')!)
+
+    expect(await screen.findByTestId('spec-next-step-card')).toHaveTextContent(
+      'Check the affected parts again.'
+    )
+    expect(screen.queryByTestId('spec-fully-done')).not.toBeInTheDocument()
+  })
+
+  it('sends expected_revision and reusable request_id on Build, refreshes on 409 stale plan, and names actual working AI on provider mismatch', async () => {
+    let specsFetchCount = 0
+    let buildSucceeded = false
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') {
+        specsFetchCount += 1
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/spec/rev-plan.md',
+              filename: 'rev-plan.md',
+              title: 'Revision Guarded Plan',
+              spec_id: 'S200',
+              spec_revision: specsFetchCount === 1 ? 3 : 4,
+              status: buildSucceeded ? 'in-progress' : 'ready',
+              created_at: '2026-12-31T09:00:00Z',
+              promoted_at: '2026-12-31T09:05:00Z',
+              body: '- [ ] Guard build revision',
+              acceptance_criteria: [{ text: 'Guard build revision', checked: false }],
+            },
+          ],
+        })
+      }
+      if (path.includes('spawn-preflight')) return Promise.resolve({ conflicts: [] })
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
+      return Promise.resolve({ repos: [] })
+    })
+
+    // Attempt 1: transient network failure -> retry must reuse exact same request_id
+    mockedApiPost.mockRejectedValueOnce(new TypeError('Network connection lost'))
+    // Attempt 2: 409 stale plan -> refreshes plan and shows plain-English message
+    mockedApiPost.mockRejectedValueOnce(
+      new ApiError(409, JSON.stringify({ detail: { error: 'stale_plan', current_revision: 4 } }))
+    )
+    // Attempt 3: succeeds on rev 4 with provider mismatch (requested Gemini, actual Claude)
+    mockedApiPost.mockImplementationOnce(async () => {
+      buildSucceeded = true
+      return {
+        agents: ['builder-claude-9'],
+        message: 'Started 1 agent on Claude.',
+        requested_provider: 'gemini',
+        actual_provider: 'claude',
+        provider_switch_reason: 'Gemini CLI is not signed in',
+      }
+    })
+
+    renderSpecs()
+    const card = await screen.findByText('Revision Guarded Plan')
+    fireEvent.click(card.closest('[data-testid="spec-card"]')!)
+
+    const buildBtn = await screen.findByTestId('build-button')
+    fireEvent.click(buildBtn)
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledTimes(1)
+    })
+    const firstBody = mockedApiPost.mock.calls[0][1] as { expected_revision: number; request_id: string }
+    expect(firstBody.expected_revision).toBe(3)
+    expect(typeof firstBody.request_id).toBe('string')
+    expect(firstBody.request_id.length).toBeGreaterThan(6)
+
+    // Retry after lost connection reuses the exact same request_id
+    await waitFor(() => expect(screen.getByTestId('build-button')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('build-button'))
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('This plan changed since you opened it. Showing the latest version.')
+      ).toBeInTheDocument()
+    })
+    const secondBody = mockedApiPost.mock.calls[1][1] as { expected_revision: number; request_id: string }
+    expect(secondBody.request_id).toBe(firstBody.request_id)
+    expect(specsFetchCount).toBeGreaterThanOrEqual(2)
+
+    // Next press after 409 sends updated expected_revision=4 with a fresh request_id and shows AI mismatch
+    fireEvent.click(screen.getByTestId('build-button'))
+    await waitFor(() => {
+      expect(screen.getByTestId('build-provider-mismatch')).toBeInTheDocument()
+    })
+    const thirdBody = mockedApiPost.mock.calls[2][1] as { expected_revision: number; request_id: string }
+    expect(thirdBody.expected_revision).toBe(4)
+    expect(thirdBody.request_id).not.toBe(firstBody.request_id)
+    expect(screen.getByTestId('build-provider-mismatch')).toHaveTextContent(/Claude/)
+    expect(screen.getByTestId('build-provider-mismatch')).toHaveTextContent(/Gemini/)
+  })
+
+  it('suggests Feature development on a new engineering plan without starting anything, and renders Workflow row with Change, Duplicate, Edit, Remove, Save for reuse, and stage preview with Cost unknown', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') {
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/spec/new-eng.md',
+              filename: 'new-eng.md',
+              title: 'New Engineering Feature',
+              spec_id: 'S301',
+              spec_revision: 1,
+              type: 'engineering',
+              status: 'ready',
+              created_at: '2026-12-31T10:00:00Z',
+              promoted_at: '2026-12-31T10:05:00Z',
+              body: '- [ ] Ship isolated worktree stages',
+              acceptance_criteria: [{ text: 'Ship isolated worktree stages', checked: false }],
+              allowed_files: ['app/src/pages/Specs.tsx'],
+            },
+          ],
+        })
+      }
+      if (path === '/workflows/plan-templates') {
+        return Promise.resolve({
+          workflows: [
+            {
+              id: 'feature_development',
+              name: 'Feature development',
+              stages: [
+                { id: 'research', name: 'Research', role: 'research', provider: 'gemini', files: [], reviewer: 'None', approvals: [] },
+                { id: 'plan', name: 'Plan', role: 'plan', provider: 'claude', files: [], reviewer: 'Human', approvals: ['Approve scope'] },
+                { id: 'implement', name: 'Implement', role: 'implement', provider: 'claude', files: ['app/src/pages/Specs.tsx'], reviewer: 'Codex', approvals: [] },
+                { id: 'verify', name: 'Verify', role: 'verify', provider: 'claude', files: ['app/src/pages/Specs.tsx'], reviewer: 'None', approvals: [] },
+                { id: 'review', name: 'Review', role: 'review', provider: 'codex', files: ['app/src/pages/Specs.tsx'], reviewer: 'Codex', approvals: ['Final acceptance'] },
+              ],
+            },
+            {
+              id: 'quick_change',
+              name: 'Quick change',
+              stages: [
+                { id: 'implement', name: 'Implement', role: 'implement', provider: 'claude', files: ['app/src/pages/Specs.tsx'], reviewer: 'Codex', approvals: [] },
+                { id: 'test', name: 'Test', role: 'verify', provider: 'claude', files: ['app/src/pages/Specs.tsx'], reviewer: 'None', approvals: [] },
+                { id: 'review', name: 'Review', role: 'review', provider: 'codex', files: ['app/src/pages/Specs.tsx'], reviewer: 'Codex', approvals: ['Final acceptance'] },
+              ],
+            },
+          ],
+        })
+      }
+      if (path.includes('spawn-preflight')) return Promise.resolve({ conflicts: [] })
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
+      return Promise.resolve({ repos: [] })
+    })
+    mockedApiPatch.mockResolvedValue({ ok: true })
+    mockedApiPost.mockImplementation((url: string) => {
+      if (url.includes('/build?preview=true')) {
+        return Promise.resolve({
+          preview: true,
+          stage: {
+            id: 'research',
+            name: 'Research',
+            index: 1,
+            total: 5,
+            provider: 'gemini',
+            files: ['app/src/pages/Specs.tsx'],
+            approvals: ['Stops after this stage and waits for your approval'],
+            estimated_cost: null,
+          },
+        })
+      }
+      if (url === '/workflows/plan-templates') {
+        return Promise.resolve({ ok: true, id: 'saved_clean_workflow' })
+      }
+      return Promise.resolve({ agents: ['stage-research-1'], message: 'Started Research stage.' })
+    })
+
+    renderSpecs()
+    const card = await screen.findByText('New Engineering Feature')
+    fireEvent.click(card.closest('[data-testid="spec-card"]')!)
+
+    // Suggests Feature development and starts nothing automatically
+    const suggestion = await screen.findByTestId('workflow-suggestion')
+    expect(suggestion).toHaveTextContent('Feature development')
+    expect(mockedApiPost).not.toHaveBeenCalled()
+
+    // Accept the suggestion -> renders collapsed Workflow row with name and stage count
+    fireEvent.click(screen.getByTestId('accept-suggested-workflow-button'))
+    await waitFor(() => {
+      expect(mockedApiPatch).toHaveBeenCalledWith(
+        '/specs/by-id/S301/workflow',
+        expect.objectContaining({ workflow_id: 'feature_development' })
+      )
+    })
+
+    const workflowRow = await screen.findByTestId('plan-workflow-row')
+    expect(workflowRow).toHaveTextContent('Feature development')
+    expect(workflowRow).toHaveTextContent('5 stages')
+    expect(screen.queryByTestId('plan-workflow-details')).not.toBeInTheDocument()
+
+    // Expand workflow row -> shows stages, files, per-step AI, reviewer, approvals, and 44px controls
+    fireEvent.click(screen.getByTestId('plan-workflow-toggle'))
+    const details = await screen.findByTestId('plan-workflow-details')
+    expect(details).toHaveTextContent('Implement')
+    expect(details).toHaveTextContent('app/src/pages/Specs.tsx')
+    expect(details).toHaveTextContent('Codex')
+    expect(details).toHaveTextContent('Final acceptance')
+
+    for (const testId of [
+      'workflow-change-button',
+      'workflow-duplicate-button',
+      'workflow-edit-button',
+      'workflow-remove-button',
+      'workflow-save-reuse-button',
+    ]) {
+      const btn = screen.getByTestId(testId)
+      expect(btn.className).toContain('min-h-[44px]')
+    }
+
+    // Save workflow for reuse: flags private paths / keys in custom instructions and strips project paths
+    fireEvent.click(screen.getByTestId('workflow-save-reuse-button'))
+    const reuseModal = await screen.findByTestId('save-workflow-reuse-modal')
+    expect(reuseModal).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('workflow-reuse-instructions-input'), {
+      target: { value: 'Check /Users/torimeyer/secret-folder with sk-live-12345' },
+    })
+    expect(screen.getByTestId('workflow-reuse-flagged-warning')).toBeInTheDocument()
+    expect(screen.getByTestId('confirm-save-workflow-reuse-button')).toBeDisabled()
+    fireEvent.change(screen.getByTestId('workflow-reuse-instructions-input'), {
+      target: { value: 'Run unit tests before independent review.' },
+    })
+    fireEvent.click(screen.getByTestId('confirm-save-workflow-reuse-button'))
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        '/workflows/plan-templates',
+        expect.not.objectContaining({ repo_path: expect.anything(), project_id: expect.anything() })
+      )
+    })
+
+    // Pressing Build previews the next stage first with Cost unknown before starting 1 stage
+    fireEvent.click(screen.getByTestId('build-button'))
+    const previewModal = await screen.findByTestId('workflow-stage-preview-modal')
+    expect(previewModal).toHaveTextContent('Research')
+    expect(screen.getByTestId('stage-preview-cost')).toHaveTextContent(/Cost unknown/i)
+
+    fireEvent.click(screen.getByTestId('confirm-start-stage-button'))
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        `/specs/${encodeURIComponent('docs/spec/new-eng.md')}/build`,
+        expect.objectContaining({
+          stage_id: 'research',
+          run_mode: 'one_stage_at_a_time',
+          expected_revision: 1,
+        })
+      )
+    })
+  })
+
+  it('requires explicit agreement to the Before you start summary for Run Until Done and asks again if a limit changes', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') {
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/spec/unattended.md',
+              filename: 'unattended.md',
+              title: 'Unattended Feature Run',
+              spec_id: 'S302',
+              spec_revision: 2,
+              workflow_id: 'quick_change',
+              workflow_run_mode: 'until_done',
+              status: 'ready',
+              created_at: '2026-12-31T11:00:00Z',
+              promoted_at: '2026-12-31T11:05:00Z',
+              body: '- [ ] Finish unattended run safely',
+              acceptance_criteria: [{ text: 'Finish unattended run safely', checked: false }],
+            },
+          ],
+        })
+      }
+      if (path.includes('spawn-preflight')) return Promise.resolve({ conflicts: [] })
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
+      return Promise.resolve({ repos: [] })
+    })
+    mockedApiPost.mockResolvedValue({ agents: ['unattended-1'], message: 'Run started.' })
+
+    renderSpecs()
+    const card = await screen.findByText('Unattended Feature Run')
+    fireEvent.click(card.closest('[data-testid="spec-card"]')!)
+
+    fireEvent.click(await screen.findByTestId('build-button'))
+
+    const modal = await screen.findByTestId('run-until-done-summary-modal')
+    expect(modal).toHaveTextContent('Before you start')
+    expect(modal).toHaveTextContent('10')
+    expect(modal).toHaveTextContent('60 minutes')
+    expect(modal).toHaveTextContent('Your subscription')
+    expect(modal).toHaveTextContent('$0')
+    expect(modal).toHaveTextContent('Never merge, deploy, or publish')
+    expect(modal).toHaveTextContent('One never counts as another')
+
+    const startBtn = screen.getByTestId('confirm-run-until-done-button')
+    expect(startBtn).toBeDisabled()
+    expect(mockedApiPost).not.toHaveBeenCalled()
+
+    // Agree first
+    fireEvent.click(screen.getByTestId('agree-limits-checkbox'))
+    expect(startBtn).not.toBeDisabled()
+
+    // Changing a limit after agreeing clears agreement and asks again!
+    fireEvent.change(screen.getByTestId('limit-max-starts-input'), {
+      target: { value: '12' },
+    })
+    expect(screen.getByTestId('limits-changed-notice')).toBeInTheDocument()
+    expect(startBtn).toBeDisabled()
+
+    // Re-agree to updated summary and start
+    fireEvent.click(screen.getByTestId('agree-limits-checkbox'))
+    expect(startBtn).not.toBeDisabled()
+    fireEvent.click(startBtn)
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        `/specs/${encodeURIComponent('docs/spec/unattended.md')}/build`,
+        expect.objectContaining({
+          run_mode: 'until_done',
+          expected_revision: 2,
+          agreed_summary_digest: expect.any(String),
+          limits: expect.objectContaining({
+            max_agent_starts: 12,
+            max_repair_rounds: 2,
+            max_minutes: 60,
+            max_spend_usd: 0,
+          }),
+        })
+      )
+    })
+  })
+
+  it('supports Duplicate, per-step AI Edit, Change, and Remove on Workflow row, and hides mutation buttons on view/interact phones', async () => {
+    let phonePermission: string | null = null
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') {
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/spec/wf-edit.md',
+              filename: 'wf-edit.md',
+              title: 'Workflow Edit Spec',
+              spec_id: 'S310',
+              spec_revision: 1,
+              workflow_id: 'quick_change',
+              status: 'ready',
+              created_at: '2026-12-31T11:30:00Z',
+              promoted_at: '2026-12-31T11:35:00Z',
+              body: '- [ ] Edit workflow stages cleanly',
+              acceptance_criteria: [{ text: 'Edit workflow stages cleanly', checked: false }],
+            },
+          ],
+        })
+      }
+      if (path === '/remote-access/session') {
+        return Promise.resolve(
+          phonePermission
+            ? { is_remote: true, authenticated: true, permission: phonePermission }
+            : {}
+        )
+      }
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
+      return Promise.resolve({ repos: [] })
+    })
+    mockedApiPatch.mockResolvedValue({ ok: true })
+
+    const { unmount } = renderSpecs()
+    const card = await screen.findByText('Workflow Edit Spec')
+    fireEvent.click(card.closest('[data-testid="spec-card"]')!)
+
+    const row = await screen.findByTestId('plan-workflow-row')
+    expect(row).toHaveTextContent('Quick change')
+    expect(row).toHaveTextContent('3 stages')
+
+    fireEvent.click(screen.getByTestId('plan-workflow-toggle'))
+    await screen.findByTestId('plan-workflow-details')
+
+    // Duplicate makes an independent copy
+    fireEvent.click(screen.getByTestId('workflow-duplicate-button'))
+    await waitFor(() => {
+      expect(screen.getByTestId('plan-workflow-row')).toHaveTextContent('Quick change (Copy)')
+    })
+
+    // Edit per-step AI choice
+    fireEvent.click(screen.getByTestId('workflow-edit-button'))
+    expect(screen.getByTestId('workflow-inline-editor')).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('workflow-stage-ai-implement'), {
+      target: { value: 'codex' },
+    })
+    await waitFor(() => {
+      expect(mockedApiPatch).toHaveBeenCalledWith(
+        '/specs/by-id/S310/workflow',
+        expect.objectContaining({
+          workflow: expect.objectContaining({
+            stages: expect.arrayContaining([
+              expect.objectContaining({ id: 'implement', provider: 'codex' }),
+            ]),
+          }),
+        })
+      )
+    })
+
+    // Remove clears the workflow from the plan
+    fireEvent.click(screen.getByTestId('workflow-remove-button'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('plan-workflow-row')).not.toBeInTheDocument()
+    })
+
+    unmount()
+
+    // On an interact phone, mutating buttons (Build it, Unlock and edit, Workflow mutators) are hidden
+    phonePermission = 'interact'
+    renderSpecs()
+    const phoneCard = await screen.findByText('Workflow Edit Spec')
+    fireEvent.click(phoneCard.closest('[data-testid="spec-card"]')!)
+    await waitFor(() => {
+      expect(screen.getByTestId('continue-on-mac-notice')).toHaveTextContent('Continue on Mac')
+    })
+    expect(screen.queryByTestId('build-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('unlock-spec-button')).not.toBeInTheDocument()
   })
 })

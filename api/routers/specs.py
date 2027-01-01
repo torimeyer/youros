@@ -1,12 +1,16 @@
 import asyncio
+import contextlib
+import copy
 from datetime import datetime, timezone
 import hmac
 import json
 import logging
 import os
 import re
+import subprocess
+import time
 from pathlib import Path, PurePosixPath
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -15,16 +19,30 @@ from pydantic import BaseModel, ConfigDict, Field
 import config
 from models.schemas import SpecDraft, SpecPromote, SpecDecompose
 from services import ostk as ostk_module
+from services import ostk_handoff, run_limits, workflows as workflows_service
 from services.atomic_io import atomic_write_text
 from services.ostk import ostk, OstkError, OstkService, SpecIdConflictError
+from services.plan_workflow_templates import (
+    PlanWorkflowValidationError,
+    get_plan_workflow_template,
+    suggest_workflow_for_spec,
+    validate_plan_workflow_payload,
+)
+from services.remote_access import (
+    is_remote_request,
+    redact_plan_payload_for_remote,
+    remote_permission,
+)
 from services.repo_identity import (
     RepoIdentity,
+    canonicalize_repo_path,
     is_git_repo,
     resolve_repo_identity,
     validate_authorized_repo,
 )
 from services.settings_store import get_spec_completion_policy
 from services.spec_audit import audit_all_specs, compute_shipped, compute_husk_status
+from services.spec_commit_scanner import discover_outside_work_async
 from services.spec_mutations import (
     SpecRevisionConflictError,
     apply_criteria_updates,
@@ -37,13 +55,25 @@ from services.spec_mutations import (
 )
 from services import start_records
 from services.spec_receipts import (
+    build_private_delivery_report,
     compute_delivery_state,
+    compute_next_step,
+    effective_human_commit_links,
+    format_private_delivery_report_markdown,
+    has_newer_commit_after_review_finding,
+    inspect_plan_start_state,
+    list_human_commit_links,
     list_receipts,
+    list_reported_test_notes,
     receipts_damaged,
+    record_human_commit_link,
     record_receipt,
+    record_reported_test_note,
+    scrub_private_report_text,
 )
 from services.spec_report_tokens import (
     _hash_token,
+    _parse_utc as _parse_token_utc,
     _read_records as _read_token_records,
     _resolve_store_path as _resolve_token_store_path,
     list_active_tokens,
@@ -52,8 +82,15 @@ from services.spec_report_tokens import (
     verify_handoff_token,
 )
 from services.task_source_store import task_source_store
+from services.task_visibility import (
+    count_plan_linked_tasks,
+    resolve_plan_linked_task_ids,
+)
 from services.tracing import trace_event
 from services.youros_paths import youros_home
+
+_ORIG_LIST_RECEIPTS = list_receipts
+_ORIG_LIST_ACTIVE_TOKENS = list_active_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +190,102 @@ _spec_journey_ids: dict[str, str] = {}
 # preserved (no agents.py changes, no cross-router imports at call time).
 _spec_task_origin: dict[str, str] = {}
 
+# In-memory map: task_id -> linked canonical repo_path for specs linked to a project.
+# Used by close_spec_builder_task and _advance_spec_status_if_all_builder_tasks_closed_async
+# so task closure stays pinned to the plan's repository even if the active workspace switched.
+_task_repo_paths: dict[str, str] = {}
+
+# Bounded read-only caches for fast Plans tab loading (keyed on path + mtime_ns + size).
+_SPEC_FILE_META_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_SPEC_FILE_META_CACHE_MAX = 512
+_SPEC_READINESS_CACHE: dict[tuple[str, int, int, str, int], tuple[bool, list[dict]]] = {}
+_SPEC_READINESS_CACHE_MAX = 512
+_RECEIPT_FILE_CACHE: dict[tuple[str, int, int], list[dict]] = {}
+_RECEIPT_FILE_CACHE_MAX = 512
+_PLAN_PREVIEW_CACHE: dict[tuple[str, int, int], tuple[str, str]] = {}
+_PLAN_PREVIEW_CACHE_MAX = 2048
+_TRACKED_PLAN_FILE_CACHE: dict[tuple[str, int, int], tuple[str, str]] = {}
+_TRACKED_PLAN_FILE_CACHE_MAX = 512
+_DISCOVERED_REPO_PLANS_CACHE: dict[tuple[int, str, str], tuple[float, list[tuple[Path, str]]]] = {}
+_DISCOVERED_REPO_PLANS_TTL_S = 15.0
+
+
+def _cache_put(cache: dict, key: Any, value: Any, max_size: int) -> None:
+    """Insert into a bounded dict cache, evicting oldest entries when full."""
+    if len(cache) >= max_size:
+        # Evict oldest ~25% to keep amortized insertion O(1).
+        drop_count = max(1, max_size // 4)
+        for old_key in list(cache.keys())[:drop_count]:
+            cache.pop(old_key, None)
+    cache[key] = value
+
+
+@contextlib.contextmanager
+def _pinned_project_root(repo_path: Optional[str | Path]):
+    """Temporarily pin ostk._PROJECT_IN_USE to a plan's linked repository."""
+    if not repo_path:
+        yield
+        return
+    cleaned = str(repo_path).strip()
+    if not cleaned:
+        yield
+        return
+    target = str(Path(cleaned).expanduser())
+    token = ostk_module._PROJECT_IN_USE.set(target)
+    try:
+        yield
+    finally:
+        ostk_module._PROJECT_IN_USE.reset(token)
+
+
+def _parse_allowed_files(text: str) -> list[str]:
+    """Parse frontmatter allowed_files from inline comma list, JSON list, or YAML bullets."""
+    raw = read_frontmatter_value(text, "allowed_files").strip()
+    if raw:
+        if raw.startswith("[") and raw.endswith("]"):
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    return [str(x).strip() for x in parsed if str(x or "").strip()]
+            except json.JSONDecodeError:
+                inner = raw[1:-1]
+                return [
+                    part.strip().strip('"').strip("'")
+                    for part in inner.split(",")
+                    if part.strip().strip('"').strip("'")
+                ]
+        return [
+            part.strip().strip('"').strip("'")
+            for part in raw.split(",")
+            if part.strip().strip('"').strip("'")
+        ]
+
+    lines = text.split("\n")
+    if not (lines and lines[0].strip() == "---"):
+        return []
+    fm_end: Optional[int] = None
+    for i, line in enumerate(lines[1:], 1):
+        if line.strip() == "---":
+            fm_end = i
+            break
+    if fm_end is None:
+        return []
+    items: list[str] = []
+    in_key = False
+    for line in lines[1:fm_end]:
+        stripped = line.strip()
+        if stripped.startswith("allowed_files:"):
+            in_key = True
+            continue
+        if in_key:
+            if stripped.startswith("- "):
+                val = stripped[2:].strip().strip('"').strip("'")
+                if val:
+                    items.append(val)
+            elif stripped:
+                in_key = False
+    return items
+
 
 # In-memory registry: spec_path -> list of claim records.
 # Each claim record: {agent: str, source: str, started_at: str, task_ids: [str]}.
@@ -231,9 +364,10 @@ def _read_artifact_registry() -> list[dict]:
 
 
 def _save_assignments() -> None:
-    """Atomically persist _spec_task_origin and _spec_claims to disk."""
+    """Atomically persist _spec_task_origin, _task_repo_paths, and _spec_claims to disk."""
     data = {
         "spec_task_origin": dict(_spec_task_origin),
+        "task_repo_paths": dict(_task_repo_paths),
         "spec_claims": dict(_spec_claims),
     }
     tmp = SPEC_ASSIGNMENTS_PATH.with_suffix(".tmp")
@@ -256,6 +390,7 @@ def _load_assignments() -> None:
     try:
         data = json.loads(SPEC_ASSIGNMENTS_PATH.read_text(encoding="utf-8"))
         _spec_task_origin.update(data.get("spec_task_origin", {}))
+        _task_repo_paths.update(data.get("task_repo_paths", {}))
         _spec_claims.update(data.get("spec_claims", {}))
     except Exception as exc:
         logger.warning("spec_assignments load failed: %s", exc)
@@ -674,29 +809,8 @@ def _validate_write_doc_path(path: str) -> None:
         )
 
 
-def _read_umbrella_fields(path_str: str) -> dict:
-    """Return is_umbrella and parent_slug by reading frontmatter from the spec file.
-
-    Specs declare hierarchy via two frontmatter keys:
-      umbrella: true        — this spec groups one or more leaf specs under it
-      parent: <slug>        — this leaf belongs to the umbrella whose filename
-                              stem matches <slug>
-
-    Both fields default to False / None when absent or unreadable.
-    """
-    if not path_str:
-        return {"is_umbrella": False, "parent_slug": None}
-    raw = path_str.expanduser() if hasattr(path_str, "expanduser") else path_str
-    if raw.startswith("~"):
-        abs_path = Path(raw).expanduser()
-    elif raw.startswith("/"):
-        abs_path = Path(raw)
-    else:
-        abs_path = _effective_repo_root() / raw
-    try:
-        text = abs_path.read_text()
-    except OSError:
-        return {"is_umbrella": False, "parent_slug": None}
+def _read_umbrella_fields_from_text(text: str) -> dict:
+    """Parse umbrella and parent frontmatter keys from already-loaded spec text."""
     lines = text.split("\n")
     if not lines or lines[0].strip() != "---":
         return {"is_umbrella": False, "parent_slug": None}
@@ -722,6 +836,222 @@ def _read_umbrella_fields(path_str: str) -> dict:
     return {"is_umbrella": is_umbrella, "parent_slug": parent_slug}
 
 
+def _read_umbrella_fields(path_str: str) -> dict:
+    """Return is_umbrella and parent_slug by reading frontmatter from the spec file.
+
+    Specs declare hierarchy via two frontmatter keys:
+      umbrella: true        this spec groups one or more leaf specs under it
+      parent: <slug>        this leaf belongs to the umbrella whose filename
+                            stem matches <slug>
+
+    Both fields default to False / None when absent or unreadable.
+    """
+    if not path_str:
+        return {"is_umbrella": False, "parent_slug": None}
+    raw = path_str.expanduser() if hasattr(path_str, "expanduser") else path_str
+    if raw.startswith("~"):
+        abs_path = Path(raw).expanduser()
+    elif raw.startswith("/"):
+        abs_path = Path(raw)
+    else:
+        abs_path = _effective_repo_root() / raw
+    try:
+        text = abs_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {"is_umbrella": False, "parent_slug": None}
+    return _read_umbrella_fields_from_text(text)
+
+
+def _load_spec_file_meta_cached(abs_path: Optional[Path]) -> tuple[dict[str, Any], Optional[tuple[int, int]]]:
+    """Read and parse spec frontmatter + umbrella metadata once per (path, mtime_ns, size)."""
+    default_meta: dict[str, Any] = {
+        "is_umbrella": False,
+        "parent_slug": None,
+        "project_id": None,
+        "repo_path": None,
+        "target_branch": None,
+        "spec_revision": 1,
+        "spec_id": "",
+        "workflow_id": None,
+        "workflow_run_mode": None,
+        "workflow_removed": False,
+        "allowed_files": [],
+        "artifact_template": "",
+        "template_id": "",
+    }
+    if abs_path is None:
+        return default_meta, None
+    try:
+        st = abs_path.stat()
+    except OSError:
+        return default_meta, None
+    sig = (st.st_mtime_ns, st.st_size)
+    cache_key = (str(abs_path), sig[0], sig[1])
+    cached = _SPEC_FILE_META_CACHE.get(cache_key)
+    if cached is not None:
+        return cached, sig
+    try:
+        text = abs_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return default_meta, None
+    umbrella = _read_umbrella_fields_from_text(text)
+    wf_id = read_frontmatter_value(text, "workflow_id").strip() or None
+    wf_mode = read_frontmatter_value(text, "workflow_run_mode").strip() or None
+    wf_removed = read_frontmatter_value(text, "workflow_removed").strip().lower() in ("true", "yes", "1")
+    meta = {
+        "is_umbrella": umbrella["is_umbrella"],
+        "parent_slug": umbrella["parent_slug"],
+        "project_id": read_frontmatter_value(text, "project_id") or None,
+        "repo_path": read_frontmatter_value(text, "repo_path") or None,
+        "target_branch": read_frontmatter_value(text, "target_branch") or None,
+        "spec_revision": read_spec_revision(text),
+        "spec_id": read_frontmatter_value(text, "spec_id").strip().upper(),
+        "workflow_id": wf_id,
+        "workflow_run_mode": wf_mode if wf_mode in ("one_stage_at_a_time", "until_done") else None,
+        "workflow_removed": wf_removed,
+        "allowed_files": _parse_allowed_files(text),
+        "artifact_template": read_frontmatter_value(text, "artifact_template").strip(),
+        "template_id": read_frontmatter_value(text, "template").strip(),
+    }
+    _cache_put(_SPEC_FILE_META_CACHE, cache_key, meta, _SPEC_FILE_META_CACHE_MAX)
+    return meta, sig
+
+
+def _batch_active_token_counts() -> dict[str, int]:
+    """Read spec_report_tokens.json once and return {SPEC_ID: active_count}."""
+    store_path = _resolve_token_store_path()
+    if not store_path.exists():
+        return {}
+    now_dt = datetime.now(timezone.utc)
+    counts: dict[str, int] = {}
+    for record in _read_token_records(store_path):
+        if record.get("revoked", False):
+            continue
+        expires_dt = _parse_token_utc(record.get("expires_at"))
+        if expires_dt is None or now_dt >= expires_dt:
+            continue
+        sid = str(record.get("spec_id", "")).strip().upper()
+        if sid:
+            counts[sid] = counts.get(sid, 0) + 1
+    return counts
+
+
+def _list_existing_receipt_files() -> dict[str, Path]:
+    """Scan youros_home()/spec_receipts once and return {SPEC_ID: file_path}."""
+    receipts_dir = youros_home() / "spec_receipts"
+    found: dict[str, Path] = {}
+    try:
+        with os.scandir(receipts_dir) as it:
+            for entry in it:
+                if entry.is_file() and entry.name.endswith(".json"):
+                    sid = entry.name[:-5].upper()
+                    if _SPEC_ID_RE.fullmatch(sid):
+                        found[sid] = Path(entry.path)
+    except OSError:
+        return {}
+    return found
+
+
+def _read_receipts_for_list_specs(
+    spec_id: str, existing_files: Optional[dict[str, Path]]
+) -> list[dict]:
+    """Read receipts for spec_id using mtime+size cache when list_receipts is unpatched."""
+    if list_receipts is not _ORIG_LIST_RECEIPTS or existing_files is None:
+        return list_receipts(spec_id)
+    rfile = existing_files.get(spec_id)
+    if rfile is None:
+        return []
+    try:
+        st = rfile.stat()
+    except OSError:
+        return []
+    cache_key = (str(rfile), st.st_mtime_ns, st.st_size)
+    cached = _RECEIPT_FILE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    loaded = list_receipts(spec_id)
+    _cache_put(_RECEIPT_FILE_CACHE, cache_key, loaded, _RECEIPT_FILE_CACHE_MAX)
+    return loaded
+
+
+_LIST_DOCS_FINGERPRINT_CACHE: dict[str, tuple[tuple, list[dict], list[str]]] = {}
+_LIST_DOCS_FINGERPRINT_CACHE_MAX = 16
+
+
+def _dir_md_fingerprint(directory: Path, *, recursive: bool = False) -> tuple:
+    """Return a fast (name, mtime_ns, size) tuple for markdown files under directory."""
+    if not directory.is_dir():
+        return ()
+    items: list[tuple[str, int, int]] = []
+    if recursive:
+        stack = [directory]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.name.endswith(".md"):
+                            try:
+                                st = entry.stat()
+                                items.append((entry.path, st.st_mtime_ns, st.st_size))
+                            except OSError:
+                                continue
+            except OSError:
+                continue
+    else:
+        try:
+            with os.scandir(directory) as it:
+                for entry in it:
+                    if entry.name.endswith(".md") and entry.is_file():
+                        try:
+                            st = entry.stat()
+                            items.append((entry.name, st.st_mtime_ns, st.st_size))
+                        except OSError:
+                            continue
+        except OSError:
+            return ()
+    items.sort()
+    return tuple(items)
+
+
+def _compute_list_docs_fingerprint(repo_root: Path) -> tuple:
+    """Compute a fast filesystem fingerprint covering all inputs to ostk.list_docs()."""
+    user_specs = ostk_module.USER_SPECS_DIR
+    user_drafts = ostk_module.USER_DRAFTS_DIR
+    docs_dir = repo_root / "docs"
+    task_files: list[tuple[str, int, int]] = []
+    for base in (repo_root / ".ostk" / "needles", repo_root / ".ostk"):
+        if base.is_dir():
+            try:
+                with os.scandir(base) as it:
+                    for entry in it:
+                        if entry.name.startswith("issues.jsonl") and entry.is_file():
+                            try:
+                                st = entry.stat()
+                                task_files.append((entry.path, st.st_mtime_ns, st.st_size))
+                            except OSError:
+                                continue
+            except OSError:
+                continue
+    task_files.sort()
+    return (
+        str(repo_root),
+        str(user_specs),
+        str(user_drafts),
+        _dir_md_fingerprint(user_specs),
+        _dir_md_fingerprint(user_drafts),
+        _dir_md_fingerprint(user_specs / "archive", recursive=True),
+        _dir_md_fingerprint(docs_dir / "spec"),
+        _dir_md_fingerprint(docs_dir / "specs"),
+        _dir_md_fingerprint(docs_dir / "archive", recursive=True),
+        _dir_md_fingerprint(docs_dir / "spec" / "archive", recursive=True),
+        _dir_md_fingerprint(docs_dir / "specs" / "archive", recursive=True),
+        tuple(task_files),
+    )
+
+
 @router.get("/specs")
 async def list_specs(clear_to_build: Optional[bool] = None):
     """List all draft and spec documents with lifecycle metadata.
@@ -733,200 +1063,181 @@ async def list_specs(clear_to_build: Optional[bool] = None):
     /specs/recent for the Recent Documents widget. Including them would
     inflate the page count and show agent plan files as user specs.
 
-    Specs that meet the auto-archive condition (all linked tasks closed
-    and all referenced files exist) are silently moved to
-    ~/.youros/specs/archive/ and excluded from the list.
+    Strictly read-only: never mutates spec files, receipts, or task state.
     """
     try:
-        # →2018 (live freeze): list_specs used to run ALL of its per-doc
-        # enrichment — compute_spec_status re-apply, _read_umbrella_fields,
-        # the auto-archive scan (compute_shipped), scratch-note cleanup, and
-        # compute_spec_readiness — synchronously on the event loop. Each of
-        # those does read_text/exists/glob per file. Under the dashboard's
-        # repeated /api/specs polling that synchronous work blocked the single
-        # event loop for the full scan duration on every request, so other
-        # requests and WebSocket publish ticks piled up behind it and the
-        # server wedged (HTTP 000) until restart. Fix: resolve the two async
-        # dependencies (list_docs, list_tasks) first, then run the entire
-        # synchronous enrichment body in a worker thread so the loop stays
-        # responsive. list_docs itself now offloads its own file scan too.
-        # →2954: non-spec markdown in the user specs/drafts dirs is
-        # excluded by list_docs; collect the filenames so the response
-        # can report them instead of hiding them silently.
-        misfiled: list[str] = []
-        docs = await ostk.list_docs(misfiled_out=misfiled)
-        docs = [d for d in docs if d.get("status") != "plan"]
-
-        # Resolve task statuses up front (the only other await in the body) so
-        # the heavy synchronous enrichment below can run entirely off-loop.
-        # Seed with rotated closed tasks from .ostk/needles/issues.jsonl* first,
-        # then overlay active list_tasks() statuses (→3107).
-        from services.ostk import (
-            COMPLETED_SPEC_STATUSES as _COMPLETED_SPEC_STATUSES,
-            read_rotated_task_statuses as _read_rotated_task_statuses,
+        repo_root = _effective_repo_root()
+        can_use_doc_cache = (
+            getattr(ostk.list_docs, "__func__", None) is OstkService.list_docs
+            and getattr(ostk.list_tasks, "__func__", None) is OstkService.list_tasks
         )
-        needle_statuses: dict[str, str] = {}
-        try:
-            needle_statuses.update(
-                await asyncio.to_thread(
-                    _read_rotated_task_statuses, _effective_repo_root()
-                )
-            )
-        except Exception:
-            pass
-        try:
-            raw_tasks = await ostk.list_tasks()
-            for t in raw_tasks:
-                nid = str(t.get("id", ""))
-                if nid:
-                    needle_statuses[nid] = t.get("status", "open")
-                    norm_nid = ostk._normalize_task_id(nid)
-                    if norm_nid:
-                        needle_statuses[norm_nid] = t.get("status", "open")
-        except Exception:
-            pass
+        misfiled: list[str] = []
+        docs: Optional[list[dict]] = None
+        fingerprint: Optional[tuple] = None
+        cache_key = f"{repo_root}|{ostk_module.USER_SPECS_DIR}|{ostk_module.USER_DRAFTS_DIR}"
+        if can_use_doc_cache:
+            fingerprint = await asyncio.to_thread(_compute_list_docs_fingerprint, repo_root)
+            cached_entry = _LIST_DOCS_FINGERPRINT_CACHE.get(cache_key)
+            if cached_entry is not None and cached_entry[0] == fingerprint:
+                docs = copy.deepcopy(cached_entry[1])
+                misfiled = list(cached_entry[2])
 
-        def _enrich_specs_sync(docs: list, needle_statuses: dict) -> list:
-            # Exclude subagent scratch notes (→1749): files in docs/draft/ that are
-            # diagnosis/debug notes, not real specs with Problem/Goals/ACs.
-            # Collect filtered-out scratch notes for lifecycle cleanup below.
-            _scratch_notes: list[dict] = []
+        if docs is None:
+            docs = await ostk.list_docs(misfiled_out=misfiled)
+            docs = [d for d in docs if d.get("status") != "plan"]
+            if can_use_doc_cache and fingerprint is not None:
+                _cache_put(
+                    _LIST_DOCS_FINGERPRINT_CACHE,
+                    cache_key,
+                    (fingerprint, copy.deepcopy(docs), list(misfiled)),
+                    _LIST_DOCS_FINGERPRINT_CACHE_MAX,
+                )
+
+        from services.ostk import COMPLETED_SPEC_STATUSES as _COMPLETED_SPEC_STATUSES
+
+        def _enrich_specs_sync(docs: list, root: Path) -> list:
             _filtered_docs: list[dict] = []
             for _d in docs:
-                if _is_scratch_note(_d.get("path", ""), _d.get("title", ""), _d):
-                    _scratch_notes.append(_d)
-                else:
+                if not _is_scratch_note(_d.get("path", ""), _d.get("title", ""), _d):
                     _filtered_docs.append(_d)
-            docs = _filtered_docs
-            # Also exclude test-artifact specs (→1751) and agent-written audit/report
-            # docs. Standing rule: specs are only created when the user asks; agent reports
-            # (cut audits, regression checks, root-cause writeups, date-stamped triage
-            # files) must not appear here.
             docs = [
-                d for d in docs
+                d for d in _filtered_docs
                 if not _is_test_artifact_spec(d.get("path", ""), d.get("title", ""))
             ]
 
-            # Re-apply compute_spec_status with active claims from _spec_claims.
-            # list_docs() calls compute_spec_status without claims so its returned
-            # status ignores terminal-agent activity.  We correct that here by
-            # re-running it for any doc that has registered claims.
-            for _d in docs:
-                _path = _d.get("path", "")
-                if not _path:
-                    continue
-                _abs = (
-                    Path(os.path.expanduser(_path))
-                    if _path.startswith("/") or _path.startswith("~")
-                    else (_effective_repo_root() / _path)
-                )
-                _claims = _get_claims_for_doc(_path, _abs)
-                if not _claims:
-                    continue
-                _raw_ids = _d.get("task_ids", [])
-                _norm_ids = [ostk._normalize_task_id(t) for t in _raw_ids]
-                _summary = _d.get("task_summary", {})
-                _n_open = _summary.get("open", len(_norm_ids))
-                _task_map = (
-                    {tid: "closed" for tid in _norm_ids}
-                    if _norm_ids and _n_open == 0
-                    else {}
-                )
-                _d["status"] = ostk.compute_spec_status(
-                    _d["status"], _norm_ids, _task_map, claims=_claims
-                )
-
-            # Umbrella / leaf hierarchy enrichment
-            for d in docs:
-                d.update(_read_umbrella_fields(d.get("path", "")))
-
-            # Item 22: GET /api/specs is strictly read-only. Completing specs,
-            # archiving them, and cleaning up scratch notes happen only through
-            # the deliberate POST /api/specs/{spec_path}/complete step.
-
-            # Gemini-ready enrichment
             try:
                 from services.gemini_ready import compute_spec_readiness
-                import config
-                from pathlib import Path as _Path
-                for d in docs:
-                    raw_path = d.get("path", "")
-                    abs_path = (
-                        raw_path if raw_path.startswith("/") or raw_path.startswith("~")
-                        else str(_effective_repo_root() / raw_path)
-                    )
-                    r = compute_spec_readiness(abs_path)
-                    d["clear_to_build"] = r.ready
-                    d["clear_to_build_checks"] = r.as_dict()["checks"]
-                    # Readiness is a pre-build signal ("is this ready to build?").
-                    # A spec that is already complete/done must never be flagged
-                    # "needs clarity" — the build decision is moot once it shipped.
-                    _status = str(d.get("status") or "").strip().lower()
-                    if not r.ready and _status not in _COMPLETED_SPEC_STATUSES:
-                        # Surface needs_clarity as information; never downgrade the
-                        # spec's status. Readiness informs, it does not block.
-                        d["needs_clarity"] = True
             except Exception:
-                for d in docs:
-                    d.setdefault("clear_to_build", False)
-                    d.setdefault("clear_to_build_checks", [])
+                compute_spec_readiness = None
 
-            for d in docs:
-                if str(d.get("status") or "").strip().lower() not in _COMPLETED_SPEC_STATUSES:
-                    continue
-                open_boxes = sum(
-                    1 for c in (d.get("acceptance_criteria") or [])
-                    if not c.get("checked")
-                )
-                if open_boxes:
-                    d["ac_open_count"] = open_boxes
-                    noun = "checkbox is" if open_boxes == 1 else "checkboxes are"
-                    d["status_warning"] = (
-                        f"Marked done, but {open_boxes} {noun} still unchecked "
-                        "in the spec file."
-                    )
+            readiness_fn_id = id(compute_spec_readiness) if compute_spec_readiness is not None else 0
+            root_str = str(root)
+            use_batched_tokens = list_active_tokens is _ORIG_LIST_ACTIVE_TOKENS
+            token_counts_map = _batch_active_token_counts() if use_batched_tokens else None
+            existing_receipt_files = (
+                _list_existing_receipt_files() if list_receipts is _ORIG_LIST_RECEIPTS else None
+            )
 
             for d in docs:
                 raw_path = d.get("path", "")
                 abs_path: Optional[Path] = None
-                text = ""
                 if raw_path:
                     abs_path = (
                         Path(os.path.expanduser(raw_path))
                         if raw_path.startswith("/") or raw_path.startswith("~")
-                        else (_effective_repo_root() / raw_path)
+                        else (root / raw_path)
                     )
+
+                claims = _get_claims_for_doc(raw_path, abs_path, repo_root=root)
+                if claims:
+                    raw_ids = d.get("task_ids", [])
+                    norm_ids = [ostk._normalize_task_id(t) for t in raw_ids]
+                    summary = d.get("task_summary", {})
+                    n_open = summary.get("open", len(norm_ids))
+                    task_map = (
+                        {tid: "closed" for tid in norm_ids}
+                        if norm_ids and n_open == 0
+                        else {}
+                    )
+                    d["status"] = ostk.compute_spec_status(
+                        d["status"], norm_ids, task_map, claims=claims
+                    )
+
+                meta, sig = _load_spec_file_meta_cached(abs_path)
+                d["is_umbrella"] = meta["is_umbrella"]
+                d["parent_slug"] = meta["parent_slug"]
+
+                norm_status = str(d.get("status") or "").strip().lower()
+                is_completed = norm_status in _COMPLETED_SPEC_STATUSES
+
+                if compute_spec_readiness is not None and abs_path is not None:
                     try:
-                        if abs_path.exists():
-                            text = abs_path.read_text(encoding="utf-8", errors="replace")
-                    except OSError:
-                        text = ""
-                d["project_id"] = read_frontmatter_value(text, "project_id") or None
-                d["repo_path"] = read_frontmatter_value(text, "repo_path") or None
-                d["target_branch"] = read_frontmatter_value(text, "target_branch") or None
-                d["spec_revision"] = read_spec_revision(text)
-                raw_sid = (
-                    str(d.get("spec_id") or read_frontmatter_value(text, "spec_id") or "")
-                    .strip()
-                    .upper()
-                )
+                        abs_str = str(abs_path)
+                        if is_completed and sig is not None:
+                            r_key = (abs_str, sig[0], sig[1], root_str, readiness_fn_id)
+                            cached_r = _SPEC_READINESS_CACHE.get(r_key)
+                            if cached_r is not None:
+                                r_ready, r_checks = cached_r
+                            else:
+                                r = compute_spec_readiness(abs_str)
+                                r_ready = r.ready
+                                r_checks = r.as_dict()["checks"]
+                                _cache_put(
+                                    _SPEC_READINESS_CACHE,
+                                    r_key,
+                                    (r_ready, r_checks),
+                                    _SPEC_READINESS_CACHE_MAX,
+                                )
+                        else:
+                            r = compute_spec_readiness(abs_str)
+                            r_ready = r.ready
+                            r_checks = r.as_dict()["checks"]
+                        d["clear_to_build"] = r_ready
+                        d["clear_to_build_checks"] = r_checks
+                        if not r_ready and not is_completed:
+                            d["needs_clarity"] = True
+                    except Exception:
+                        d.setdefault("clear_to_build", False)
+                        d.setdefault("clear_to_build_checks", [])
+                else:
+                    d.setdefault("clear_to_build", False)
+                    d.setdefault("clear_to_build_checks", [])
+
+                if is_completed:
+                    open_boxes = sum(
+                        1 for c in (d.get("acceptance_criteria") or [])
+                        if not c.get("checked")
+                    )
+                    if open_boxes:
+                        d["ac_open_count"] = open_boxes
+                        noun = "checkbox is" if open_boxes == 1 else "checkboxes are"
+                        d["status_warning"] = (
+                            f"Marked done, but {open_boxes} {noun} still unchecked "
+                            "in the spec file."
+                        )
+
+                d["project_id"] = meta["project_id"]
+                d["repo_path"] = meta["repo_path"]
+                d["target_branch"] = meta["target_branch"]
+                d["spec_revision"] = meta["spec_revision"]
+                d["workflow_id"] = meta["workflow_id"]
+                if meta["workflow_run_mode"]:
+                    d["workflow_run_mode"] = meta["workflow_run_mode"]
+                if meta["allowed_files"]:
+                    d["allowed_files"] = list(meta["allowed_files"])
+
+                raw_sid = str(d.get("spec_id") or meta["spec_id"] or "").strip().upper()
+                if raw_sid and not d.get("spec_id"):
+                    d["spec_id"] = raw_sid
+
                 if _SPEC_ID_RE.fullmatch(raw_sid):
-                    receipts = list_receipts(raw_sid)
-                    active_tokens = list_active_tokens(raw_sid)
+                    receipts = _read_receipts_for_list_specs(raw_sid, existing_receipt_files)
+                    if token_counts_map is not None:
+                        active_tokens_count = token_counts_map.get(raw_sid, 0)
+                    else:
+                        active_tokens_count = len(list_active_tokens(raw_sid))
                 else:
                     receipts = []
-                    active_tokens = []
-                claims = _get_claims_for_doc(raw_path, abs_path)
+                    active_tokens_count = 0
+
                 d["delivery_state"] = compute_delivery_state(
                     str(d.get("status") or ""),
                     receipts,
                     active_claims=claims,
                 )
                 d["receipt_count"] = len(receipts)
-                d["active_handoff_tokens_count"] = len(active_tokens)
+                d["active_handoff_tokens_count"] = active_tokens_count
+                d["suggested_workflow_id"] = suggest_workflow_for_spec(
+                    {
+                        **d,
+                        "workflow_removed": meta["workflow_removed"],
+                        "artifact_template": meta["artifact_template"],
+                        "template_id": meta["template_id"],
+                    }
+                )
             return docs
 
-        docs = await asyncio.to_thread(_enrich_specs_sync, docs, needle_statuses)
+        docs = await asyncio.to_thread(_enrich_specs_sync, docs, repo_root)
         if clear_to_build is not None:
             docs = [d for d in docs if d.get("clear_to_build") is clear_to_build]
         return {"docs": docs, "misfiled": misfiled}
@@ -1089,20 +1400,28 @@ def _find_archived_spec_by_id(spec_id: str) -> Optional[Path]:
     return OstkService.find_archived_spec_by_id(norm_id, _spec_scan_dirs())
 
 
-def _spec_claim_key(spec_file: Path) -> str:
+def _spec_claim_key(spec_file: Path, *, repo_root: Optional[Path] = None) -> str:
     """Compute the canonical _spec_claims map key matching list_docs display paths."""
+    root = repo_root if repo_root is not None else Path(ostk.cwd)
     try:
-        return str(spec_file.relative_to(Path(ostk.cwd)))
+        return str(spec_file.relative_to(root))
     except ValueError:
         return str(spec_file)
 
 
-def _get_claims_for_doc(doc_path: str, abs_path: Optional[Path] = None) -> list[dict]:
+def _get_claims_for_doc(
+    doc_path: str,
+    abs_path: Optional[Path] = None,
+    *,
+    repo_root: Optional[Path] = None,
+) -> list[dict]:
     """Look up active claims for a spec by display path or resolved absolute path."""
+    if not _spec_claims:
+        return []
     if doc_path and doc_path in _spec_claims:
         return list(_spec_claims.get(doc_path, []))
     if abs_path is not None:
-        key_from_file = _spec_claim_key(abs_path)
+        key_from_file = _spec_claim_key(abs_path, repo_root=repo_root)
         if key_from_file in _spec_claims:
             return list(_spec_claims.get(key_from_file, []))
         abs_str = str(abs_path)
@@ -1119,24 +1438,39 @@ def _get_claims_for_doc(doc_path: str, abs_path: Optional[Path] = None) -> list[
 
 def _get_claims_for_spec_file(spec_file: Path) -> list[dict]:
     """Return active claims recorded for an on-disk spec file."""
+    if not _spec_claims:
+        return []
     return _get_claims_for_doc(_spec_claim_key(spec_file), spec_file)
 
 
-def _resolve_creation_repo_identity(repo_path: Optional[str]) -> Optional[RepoIdentity]:
+async def _resolve_creation_repo_identity(
+    repo_path: Optional[str],
+    *,
+    discovered_repos: Optional[list[dict]] = None,
+) -> Optional[RepoIdentity]:
     """Resolve canonical repository identity for spec creation.
 
-    Uses an explicit repo_path when provided (validating it is a real git repo),
-    otherwise falls back to projects.get_active_repo_path() only if it is a
-    valid git repository.
+    Uses an explicit repo_path when provided (validating it belongs to an
+    authorized discovered git repository), otherwise falls back to
+    projects.get_active_repo_path() only if it is a valid git repository.
     """
+    from routers import projects as projects_router
+
     if repo_path is not None and repo_path.strip():
+        repos_list = discovered_repos
+        if repos_list is None:
+            try:
+                repos_resp = await projects_router.list_git_repos()
+                repos_list = (
+                    repos_resp.get("repos", []) if isinstance(repos_resp, dict) else []
+                )
+            except Exception:
+                repos_list = []
         try:
-            return validate_authorized_repo(repo_path, discovered_repos=None)
+            return validate_authorized_repo(repo_path, discovered_repos=repos_list)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
-        from routers import projects as projects_router
-
         active = projects_router.get_active_repo_path()
         if active and is_git_repo(Path(active)):
             return resolve_repo_identity(active)
@@ -1413,72 +1747,894 @@ async def delete_all_spec_handoff_tokens(spec_id: str):
     }
 
 
-@router.get("/specs/by-id/{spec_id}/receipts")
-async def get_spec_receipts_by_id(spec_id: str):
-    """Return structured delivery receipts, claims, criteria, and active tokens for a spec."""
-    norm_id = _normalize_spec_id_or_400(spec_id)
-    spec_file = _resolve_active_spec_by_id(norm_id)
-    receipts = list_receipts(norm_id)
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+
+class SpecCommitLinkRequest(BaseModel):
+    commit_sha: str
+    branch: Optional[str] = None
+    message: Optional[str] = None
+
+
+class SpecReportedTestRequest(BaseModel):
+    note: str
+    command: Optional[str] = None
+    commit_sha: Optional[str] = None
+
+
+class SpecResumeRequest(BaseModel):
+    target_runtime: str = "claude"
+    target_model: Optional[str] = None
+    transition_note: Optional[str] = None
+    context_pages: Optional[list[str]] = None
+    approved_new_ai_context: bool = False
+    confirm_recreate_from_commit: bool = False
+    request_id: Optional[str] = None
+    start_again: bool = False
+    preview: bool = False
+
+
+class SpecWorkflowUpdate(BaseModel):
+    workflow_id: Optional[str] = None
+    run_mode: Optional[Literal["one_stage_at_a_time", "until_done"]] = None
+    workflow: Optional[dict[str, Any]] = None
+
+
+def _spec_since_iso(text: str, spec_file: Optional[Path]) -> Optional[str]:
+    """Return baseline ISO timestamp for outside-work commit discovery."""
+    for key in ("promoted_at", "created_at"):
+        val = read_frontmatter_value(text, key).strip()
+        if val:
+            return val
+    if spec_file is not None:
+        try:
+            st = spec_file.stat()
+            ts = st.st_mtime
+            birthtime = getattr(st, "st_birthtime", None)
+            if isinstance(birthtime, (int, float)) and birthtime > 0:
+                ts = min(ts, birthtime)
+            return (
+                datetime.fromtimestamp(ts, tz=timezone.utc)
+                .replace(microsecond=0)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+        except OSError:
+            pass
+    return None
+
+
+def _extract_spec_goal(text: str, title: str) -> str:
+    """Return a concise plain-text goal from the spec body for the private delivery report."""
+    body = _strip_frontmatter(text)
+    in_goal_section = False
+    collected: list[str] = []
+    for raw_line in body.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("## "):
+            heading = stripped[3:].strip().lower()
+            if heading in ("problem", "goal", "what we want", "summary", "overview"):
+                in_goal_section = True
+                continue
+            if in_goal_section and collected:
+                break
+            in_goal_section = False
+            continue
+        if in_goal_section and stripped and not stripped.startswith(("- [ ]", "- [x]", "#")):
+            collected.append(stripped)
+            if len(" ".join(collected)) >= 240:
+                break
+    if collected:
+        return " ".join(collected)[:300]
+    return title
+
+
+def _find_plan_agents(
+    norm_id: str,
+    spec_file: Optional[Path],
+    linked_task_ids: list[str],
+    spec_repo_path: Optional[str],
+    claims: list[dict],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return matching (agent_name, metadata) entries for this plan in newest-first order."""
+    from routers import agents as agents_mod
+
+    task_set = {str(tid).strip().lstrip("\u2192") for tid in linked_task_ids if str(tid or "").strip()}
+    claim_agents = {str(c.get("agent") or "").strip() for c in claims if isinstance(c, dict)}
+    for tid in task_set:
+        assigned = _task_assignments.get(tid)
+        if assigned:
+            claim_agents.add(assigned)
+
+    spec_abs_str = ""
+    if spec_file is not None:
+        try:
+            spec_abs_str = str(spec_file.resolve())
+        except OSError:
+            spec_abs_str = str(spec_file)
+
+    expected_canonical = ""
+    if spec_repo_path:
+        try:
+            expected_canonical = str(canonicalize_repo_path(spec_repo_path))
+        except Exception:
+            expected_canonical = str(Path(spec_repo_path).expanduser())
+
+    matched: list[tuple[str, dict[str, Any]]] = []
+    for name, meta in reversed(list(agents_mod.agent_metadata.items())):
+        if not isinstance(meta, dict):
+            continue
+        meta_repo = str(meta.get("repo_path") or "").strip()
+        if expected_canonical and meta_repo:
+            try:
+                cand_canonical = str(canonicalize_repo_path(meta_repo))
+            except Exception:
+                cand_canonical = str(Path(meta_repo).expanduser())
+            if cand_canonical != expected_canonical:
+                continue
+
+        meta_sid = str(meta.get("spec_id") or "").strip().upper()
+        meta_spath = str(meta.get("spec_path") or "").strip()
+        meta_tid = str(meta.get("task_id") or "").strip().lstrip("\u2192")
+        meta_nid = str(meta.get("needle_id") or "").strip().lstrip("\u2192")
+        meta_nids = {
+            str(x).strip().lstrip("\u2192")
+            for x in (meta.get("needle_ids") or [])
+            if str(x or "").strip()
+        }
+
+        is_match = (
+            (meta_sid and meta_sid == norm_id)
+            or (spec_abs_str and meta_spath and meta_spath == spec_abs_str)
+            or (meta_tid and meta_tid in task_set)
+            or (meta_nid and meta_nid in task_set)
+            or bool(meta_nids & task_set)
+            or (name in claim_agents)
+        )
+        if is_match:
+            matched.append((name, meta))
+    return matched
+
+
+def _verify_git_commit_in_repo(repo_path: Path, commit_sha: str) -> tuple[bool, str, str]:
+    """Read-only verification that commit_sha exists in repo_path. Returns (exists, full_sha, subject)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    try:
+        rp = subprocess.run(
+            ["git", "-C", str(repo_path), "rev-parse", "--verify", f"{commit_sha}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+            env=env,
+        )
+        if rp.returncode != 0 or not (rp.stdout or "").strip():
+            return False, "", ""
+        full_sha = rp.stdout.strip().lower()
+        sp = subprocess.run(
+            ["git", "-C", str(repo_path), "show", "-s", "--format=%s", full_sha],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+            env=env,
+        )
+        subject = (sp.stdout or "").strip() if sp.returncode == 0 else ""
+        return True, full_sha, subject
+    except Exception:
+        return False, "", ""
+
+
+async def _build_spec_delivery_bundle(
+    norm_id: str,
+    spec_file: Optional[Path],
+    text: str,
+    *,
+    is_archived: bool = False,
+    is_deleted: bool = False,
+) -> dict[str, Any]:
+    """Assemble strictly read-only delivery receipts, task counts, outside work, next step, and report."""
+    raw_receipts = list_receipts(norm_id)
+    human_links = list_human_commit_links(norm_id)
+    reported_notes = list_reported_test_notes(norm_id)
     progress_unavailable = receipts_damaged(norm_id)
     active_tokens = list_active_tokens(norm_id)
     completion_policy = get_spec_completion_policy()
+
+    status = (
+        "deleted"
+        if is_deleted
+        else (read_frontmatter_value(text, "status") or ("complete" if is_archived else "spec"))
+    )
+    spec_rev = None if is_deleted else read_spec_revision(text)
+    spec_project_id = None if is_deleted else (read_frontmatter_value(text, "project_id") or None)
+    spec_repo_path = None if is_deleted else (read_frontmatter_value(text, "repo_path") or None)
+    spec_target_branch = None if is_deleted else (read_frontmatter_value(text, "target_branch") or None)
+    claims = [] if (is_archived or is_deleted or spec_file is None) else _get_claims_for_spec_file(spec_file)
+    parsed_criteria = [] if is_deleted else parse_acceptance_criteria(text)
+    fm_task_ids = [] if is_deleted else _extract_task_ids_from_spec_frontmatter(text)
+    title = (
+        norm_id
+        if is_deleted
+        else _extract_markdown_title(text, spec_file.stem if spec_file is not None else norm_id)
+    )
+
+    spec_path_str = str(spec_file) if spec_file is not None else None
+    task_counts = count_plan_linked_tasks(
+        spec_repo_path,
+        norm_id,
+        linked_task_ids=fm_task_ids,
+        spec_path=spec_path_str,
+        source_store=task_source_store,
+    )
+    linked_task_ids = resolve_plan_linked_task_ids(
+        spec_repo_path,
+        norm_id,
+        linked_task_ids=fm_task_ids,
+        spec_path=spec_path_str,
+        source_store=task_source_store,
+    )
+
+    # Active human-linked commits (collapsing link/unlink history per SHA).
+    effective_links = effective_human_commit_links(human_links)
+    active_linked_entries: list[dict[str, Any]] = [
+        item for item in effective_links.values() if item.get("linked") is True
+    ]
+
+    already_linked_shas: set[str] = set()
+    for rcpt in raw_receipts:
+        if isinstance(rcpt, dict) and str(rcpt.get("delivery_event") or "").lower() != "orphan":
+            rsha = str(rcpt.get("commit_sha") or "").strip().lower()
+            if rsha:
+                already_linked_shas.add(rsha)
+    for item in active_linked_entries:
+        lsha = str(item.get("commit_sha") or "").strip().lower()
+        if lsha:
+            already_linked_shas.add(lsha)
+
+    discovered_unlinked: list[dict[str, Any]] = []
+    uncommitted_info: dict[str, Any] = {"has_uncommitted": False, "count": 0, "files": []}
+    if not is_deleted and spec_repo_path and Path(spec_repo_path).expanduser().is_dir():
+        since_iso = _spec_since_iso(text, spec_file)
+        discovered = await discover_outside_work_async(
+            spec_repo_path,
+            spec_id=norm_id,
+            branch_name=spec_target_branch,
+            since_iso=since_iso,
+            expected_project_id=spec_project_id,
+            linked_commit_shas=already_linked_shas,
+        )
+        raw_uncommitted = discovered.get("uncommitted")
+        if isinstance(raw_uncommitted, dict):
+            uncommitted_info = {
+                "has_uncommitted": bool(raw_uncommitted.get("has_uncommitted")),
+                "count": int(raw_uncommitted.get("count") or 0),
+                "files": list(raw_uncommitted.get("files") or []),
+            }
+        for c in discovered.get("found_not_linked") or []:
+            csha = str(c.get("commit_sha") or c.get("hash") or "").strip().lower()
+            if not csha:
+                continue
+            discovered_unlinked.append(
+                {
+                    "sha": csha,
+                    "short_sha": csha[:7],
+                    "commit_sha": csha,
+                    "message": str(c.get("summary") or c.get("message") or "").strip(),
+                    "author": str(c.get("author") or "unknown"),
+                    "timestamp": str(c.get("committed_at") or ""),
+                    "branch": c.get("branch"),
+                    "verified": False,
+                }
+            )
+
+    # Check if a review finding exists and whether a newer commit followed it.
+    latest_review_finding: Optional[dict[str, Any]] = None
+    findings_for_report: list[dict[str, Any]] = []
+    for rec in raw_receipts:
+        if not isinstance(rec, dict):
+            continue
+        is_rev = (
+            str(rec.get("delivery_event") or "").strip().lower() == "review"
+            or str(rec.get("role") or "").strip().lower() == "review"
+        )
+        if is_rev:
+            summary_low = str(rec.get("summary") or "").lower()
+            has_failed_crit = any(
+                isinstance(cr, dict) and (cr.get("passed") is False or cr.get("verified") is False)
+                for cr in (rec.get("criteria_reported") or [])
+            )
+            if has_failed_crit or any(w in summary_low for w in ("finding", "issue", "problem", "changes requested", "fail")):
+                latest_review_finding = rec
+                findings_for_report.append(
+                    {
+                        "summary": rec.get("summary") or "Review finding",
+                        "status": "open",
+                        "reviewer": rec.get("source") or "reviewer",
+                        "commit_sha": rec.get("commit_sha") or "",
+                        "reported_at": rec.get("reported_at") or "",
+                    }
+                )
+
+    needs_fresh_review = bool(
+        latest_review_finding
+        and has_newer_commit_after_review_finding(raw_receipts, human_links, latest_review_finding)
+    )
+    review_state_for_next: Optional[dict[str, Any]] = None
+    if latest_review_finding is not None:
+        review_state_for_next = {
+            "has_problem": True,
+            "findings_count": len(findings_for_report),
+            "newer_commit_after_finding": needs_fresh_review,
+            "finding_at": latest_review_finding.get("reported_at"),
+            "finding_commit_sha": latest_review_finding.get("commit_sha"),
+        }
+
+    outside_work: dict[str, Any] = {
+        "uncommitted_changes": uncommitted_info,
+        "has_uncommitted": uncommitted_info["has_uncommitted"],
+        "uncommitted_count": uncommitted_info["count"],
+        "unlinked_commits": discovered_unlinked,
+        "linked_commits": [
+            {
+                "sha": str(item.get("commit_sha") or ""),
+                "short_sha": str(item.get("commit_sha") or "")[:7],
+                "commit_sha": str(item.get("commit_sha") or ""),
+                "message": str(item.get("message") or ""),
+                "branch": item.get("branch"),
+                "recorded_at": item.get("recorded_at"),
+                "verified": False,
+            }
+            for item in active_linked_entries
+        ],
+        "reported_tests": [
+            {
+                "note_id": n.get("note_id"),
+                "note": n.get("note", ""),
+                "command": n.get("command"),
+                "reported_at": n.get("reported_at", ""),
+                "verified": False,
+                "verification_status": n.get("verification_status", "reported_not_verified"),
+            }
+            for n in reported_notes
+        ],
+        "needs_fresh_review": needs_fresh_review,
+        "latest_review_agent": (
+            latest_review_finding.get("source") if latest_review_finding else None
+        ),
+    }
+
+    plan_agent_pairs = _find_plan_agents(
+        norm_id, spec_file, linked_task_ids, spec_repo_path, claims
+    )
+    plan_agent_records = {name: meta for name, meta in plan_agent_pairs}
+    start_state = (
+        inspect_plan_start_state(
+            _plan_key(str(spec_file)),
+            agent_records=plan_agent_records,
+            receipts=raw_receipts,
+        )
+        if spec_file is not None
+        else {"records_damaged": False, "start_record": None}
+    )
+
+    next_step = compute_next_step(
+        status,
+        spec_revision=spec_rev,
+        criteria=parsed_criteria,
+        receipts=raw_receipts,
+        archived=is_archived,
+        records_damaged=bool(progress_unavailable or start_state.get("records_damaged")),
+        start_record=start_state.get("start_record"),
+        agent_records=plan_agent_records,
+        review_state=review_state_for_next,
+        outside_work=outside_work,
+        human_commit_links=human_links,
+        reported_test_notes=reported_notes,
+    )
+
+    raw_report = build_private_delivery_report(
+        spec_id=norm_id,
+        title=title,
+        goal=_extract_spec_goal(text, title),
+        spec_status=status,
+        status_label=next_step.get("status_label"),
+        spec_revision=spec_rev,
+        criteria=parsed_criteria,
+        receipts=raw_receipts,
+        findings=findings_for_report,
+        human_commit_links=human_links,
+        reported_test_notes=reported_notes,
+        repo_path=spec_repo_path,
+    )
+    report_markdown = scrub_private_report_text(
+        format_private_delivery_report_markdown(raw_report),
+        repo_path=spec_repo_path,
+    )
+    delivery_report: dict[str, Any] = {
+        **raw_report,
+        "checks": [
+            {
+                **chk,
+                "id": chk.get("check_id", ""),
+                "text": chk.get("label", ""),
+            }
+            for chk in (raw_report.get("checks") or [])
+        ],
+        "repairs": [
+            {
+                **rep,
+                "agent": rep.get("actor"),
+            }
+            for rep in (raw_report.get("repairs") or [])
+        ],
+        "open_items": [
+            (
+                f"{item['label']} ({item['reason']})"
+                if isinstance(item, dict) and item.get("reason")
+                else (item.get("label", "") if isinstance(item, dict) else str(item))
+            )
+            for item in (raw_report.get("open_items") or [])
+        ],
+        "markdown": report_markdown,
+    }
+
+    # Combine stored delivery receipts with currently active human-linked commits
+    # so the delivery timeline renders linked commits explicitly marked unverified.
+    display_receipts: list[dict[str, Any]] = list(raw_receipts)
+    for item in active_linked_entries:
+        sha = str(item.get("commit_sha") or "").strip().lower()
+        if not sha:
+            continue
+        display_receipts.append(
+            {
+                "receipt_id": item.get("link_id") or f"link_{sha[:8]}",
+                "spec_id": norm_id,
+                "project_id": spec_project_id,
+                "repo_path": spec_repo_path,
+                "branch": item.get("branch") or spec_target_branch,
+                "commit_sha": sha,
+                "source": item.get("actor") or "person",
+                "session_id": None,
+                "role": "person",
+                "reported_at": item.get("recorded_at"),
+                "summary": item.get("message") or f"Linked commit {sha[:7]}",
+                "test_results": None,
+                "evidence_source": "human_linked",
+                "spec_revision": str(spec_rev) if spec_rev is not None else None,
+                "criteria_reported": [],
+                "delivery_event": "commit_linked",
+                "verified": False,
+                "verification_status": "not_verified",
+            }
+        )
+
+    payload: dict[str, Any] = {
+        "spec_id": norm_id,
+        "spec_revision": spec_rev,
+        "status": status,
+        "delivery_state": compute_delivery_state(status, raw_receipts, active_claims=claims),
+        "project_id": spec_project_id,
+        "repo_path": spec_repo_path,
+        "target_branch": spec_target_branch,
+        "receipts": display_receipts,
+        "progress_unavailable": progress_unavailable,
+        "claims": claims,
+        "criteria": parsed_criteria,
+        "active_tokens": active_tokens,
+        "completion_policy": completion_policy,
+        "task_counts": task_counts,
+        "next_step": next_step,
+        "outside_work": outside_work,
+        "delivery_report": delivery_report,
+        "remote_permission": remote_permission() if is_remote_request() else None,
+    }
+    return redact_plan_payload_for_remote(payload)
+
+
+@router.get("/specs/by-id/{spec_id}/receipts")
+async def get_spec_receipts_by_id(spec_id: str):
+    """Return structured delivery receipts, next step, task counts, outside work, and report."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    spec_file = _resolve_active_spec_by_id(norm_id)
 
     if spec_file is None:
         archived_file = _find_archived_spec_by_id(norm_id)
         if archived_file is not None:
             text = archived_file.read_text(encoding="utf-8", errors="replace")
-            status = read_frontmatter_value(text, "status") or "complete"
-            return {
-                "spec_id": norm_id,
-                "spec_revision": read_spec_revision(text),
-                "status": status,
-                "delivery_state": compute_delivery_state(status, receipts, []),
-                "project_id": read_frontmatter_value(text, "project_id") or None,
-                "repo_path": read_frontmatter_value(text, "repo_path") or None,
-                "target_branch": read_frontmatter_value(text, "target_branch") or None,
-                "receipts": receipts,
-                "progress_unavailable": progress_unavailable,
-                "claims": [],
-                "criteria": parse_acceptance_criteria(text),
-                "active_tokens": active_tokens,
-                "completion_policy": completion_policy,
-            }
-        if receipts or progress_unavailable:
-            return {
-                "spec_id": norm_id,
-                "spec_revision": None,
-                "status": "deleted",
-                "delivery_state": compute_delivery_state("deleted", receipts, []),
-                "project_id": None,
-                "repo_path": None,
-                "target_branch": None,
-                "receipts": receipts,
-                "progress_unavailable": progress_unavailable,
-                "claims": [],
-                "criteria": [],
-                "active_tokens": active_tokens,
-                "completion_policy": completion_policy,
-            }
+            return await _build_spec_delivery_bundle(
+                norm_id, archived_file, text, is_archived=True
+            )
+        raw_receipts = list_receipts(norm_id)
+        progress_unavailable = receipts_damaged(norm_id)
+        if raw_receipts or progress_unavailable:
+            return await _build_spec_delivery_bundle(
+                norm_id, None, "", is_deleted=True
+            )
         raise HTTPException(status_code=404, detail=f"Spec {norm_id} not found.")
 
     text = spec_file.read_text(encoding="utf-8", errors="replace")
-    status = read_frontmatter_value(text, "status") or "spec"
+    return await _build_spec_delivery_bundle(norm_id, spec_file, text)
+
+
+@router.get("/specs/by-id/{spec_id}/report")
+async def get_spec_delivery_report_by_id(spec_id: str):
+    """Return the scrubbed private delivery report for a spec by spec_id."""
+    bundle = await get_spec_receipts_by_id(spec_id)
+    return redact_plan_payload_for_remote(
+        {
+            "spec_id": bundle["spec_id"],
+            "delivery_report": bundle["delivery_report"],
+            "markdown": bundle["delivery_report"].get("markdown", ""),
+        }
+    )
+
+
+@router.post("/specs/by-id/{spec_id}/commits/link")
+async def link_spec_commit_by_id(spec_id: str, body: SpecCommitLinkRequest):
+    """Record a human link to an existing commit in the plan's repository (marked not verified)."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    spec_file = _resolve_active_spec_by_id(norm_id)
+    if spec_file is None:
+        if _find_archived_spec_by_id(norm_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Spec {norm_id} is archived and cannot be modified.",
+            )
+        raise HTTPException(status_code=404, detail=f"Spec {norm_id} not found.")
+
+    raw_sha = (body.commit_sha or "").strip()
+    if not _COMMIT_SHA_RE.fullmatch(raw_sha):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide a valid commit SHA (7 to 40 hex characters).",
+        )
+
+    text = spec_file.read_text(encoding="utf-8", errors="replace")
+    spec_repo_path = read_frontmatter_value(text, "repo_path").strip()
+    spec_target_branch = read_frontmatter_value(text, "target_branch").strip() or None
+    if not spec_repo_path or not Path(spec_repo_path).expanduser().is_dir():
+        raise HTTPException(
+            status_code=409,
+            detail="Link a git repository to this plan before linking commits.",
+        )
+
+    exists, full_sha, subject = await asyncio.to_thread(
+        _verify_git_commit_in_repo,
+        Path(spec_repo_path).expanduser(),
+        raw_sha,
+    )
+    if not exists:
+        raise HTTPException(
+            status_code=404,
+            detail="That commit was not found in this plan's repository.",
+        )
+
+    entry = record_human_commit_link(
+        norm_id,
+        full_sha,
+        linked=True,
+        branch=(body.branch or "").strip() or spec_target_branch,
+        message=(body.message or "").strip() or subject,
+    )
+    return {"ok": True, "spec_id": norm_id, "link": entry}
+
+
+@router.post("/specs/by-id/{spec_id}/commits/unlink")
+async def unlink_spec_commit_by_id(spec_id: str, body: SpecCommitLinkRequest):
+    """Unlink a previously human-linked commit from this plan."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    spec_file = _resolve_active_spec_by_id(norm_id)
+    if spec_file is None:
+        if _find_archived_spec_by_id(norm_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Spec {norm_id} is archived and cannot be modified.",
+            )
+        raise HTTPException(status_code=404, detail=f"Spec {norm_id} not found.")
+
+    raw_sha = (body.commit_sha or "").strip()
+    if not _COMMIT_SHA_RE.fullmatch(raw_sha):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide a valid commit SHA (7 to 40 hex characters).",
+        )
+
+    text = spec_file.read_text(encoding="utf-8", errors="replace")
+    spec_repo_path = read_frontmatter_value(text, "repo_path").strip()
+    spec_target_branch = read_frontmatter_value(text, "target_branch").strip() or None
+
+    resolved_sha = raw_sha.lower()
+    if spec_repo_path and Path(spec_repo_path).expanduser().is_dir():
+        exists, full_sha, _ = await asyncio.to_thread(
+            _verify_git_commit_in_repo,
+            Path(spec_repo_path).expanduser(),
+            raw_sha,
+        )
+        if exists and full_sha:
+            resolved_sha = full_sha
+
+    entry = record_human_commit_link(
+        norm_id,
+        resolved_sha,
+        linked=False,
+        branch=(body.branch or "").strip() or spec_target_branch,
+    )
+    return {"ok": True, "spec_id": norm_id, "link": entry}
+
+
+@router.post("/specs/by-id/{spec_id}/reported-tests")
+async def record_spec_reported_tests_by_id(spec_id: str, body: SpecReportedTestRequest):
+    """Record a person's 'I ran the tests' note (always marked reported, not verified)."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    spec_file = _resolve_active_spec_by_id(norm_id)
+    if spec_file is None:
+        if _find_archived_spec_by_id(norm_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Spec {norm_id} is archived and cannot be modified.",
+            )
+        raise HTTPException(status_code=404, detail=f"Spec {norm_id} not found.")
+
+    if not isinstance(body.note, str) or not body.note.strip():
+        raise HTTPException(status_code=422, detail="Provide a non-empty test note.")
+
+    entry = record_reported_test_note(
+        norm_id,
+        note=body.note.strip(),
+        command=body.command,
+        commit_sha=body.commit_sha,
+    )
+    return {"ok": True, "spec_id": norm_id, "reported_test": entry}
+
+
+def _resolve_plan_resume_context(
+    norm_id: str, spec_file: Path, text: str
+) -> dict[str, Any]:
+    """Gather linked project, agent, worktree, revision, and open checks for Resume Work."""
+    spec_rev = read_spec_revision(text)
+    spec_repo_path = read_frontmatter_value(text, "repo_path").strip() or None
+    spec_target_branch = read_frontmatter_value(text, "target_branch").strip() or None
+    fm_task_ids = _extract_task_ids_from_spec_frontmatter(text)
     claims = _get_claims_for_spec_file(spec_file)
+    linked_task_ids = resolve_plan_linked_task_ids(
+        spec_repo_path,
+        norm_id,
+        linked_task_ids=fm_task_ids,
+        spec_path=str(spec_file),
+        source_store=task_source_store,
+    )
+    plan_agents = _find_plan_agents(
+        norm_id, spec_file, linked_task_ids, spec_repo_path, claims
+    )
+
+    # Prefer a currently running agent if one exists; otherwise pick the most recent matching agent.
+    chosen_name: Optional[str] = None
+    chosen_meta: Optional[dict[str, Any]] = None
+    for name, meta in plan_agents:
+        if str(meta.get("status") or "").strip().lower() == "running":
+            chosen_name, chosen_meta = name, meta
+            break
+    if chosen_name is None and plan_agents:
+        chosen_name, chosen_meta = plan_agents[0]
+
+    source_task_id = (
+        (chosen_meta or {}).get("task_id")
+        or (chosen_meta or {}).get("needle_id")
+        or (linked_task_ids[0] if linked_task_ids else None)
+    )
+    source_worktree = (chosen_meta or {}).get("worktree_path") or spec_repo_path
+    source_branch = (
+        (chosen_meta or {}).get("branch_name")
+        or (chosen_meta or {}).get("worktree_branch")
+        or spec_target_branch
+    )
+    parsed_criteria = parse_acceptance_criteria(text)
+    outstanding_checks = [c["text"] for c in parsed_criteria if not c.get("checked")]
+
     return {
-        "spec_id": norm_id,
-        "spec_revision": read_spec_revision(text),
-        "status": status,
-        "delivery_state": compute_delivery_state(status, receipts, active_claims=claims),
-        "project_id": read_frontmatter_value(text, "project_id") or None,
-        "repo_path": read_frontmatter_value(text, "repo_path") or None,
-        "target_branch": read_frontmatter_value(text, "target_branch") or None,
-        "receipts": receipts,
-        "progress_unavailable": progress_unavailable,
-        "claims": claims,
-        "criteria": parse_acceptance_criteria(text),
-        "active_tokens": active_tokens,
-        "completion_policy": completion_policy,
+        "spec_revision": spec_rev,
+        "repo_path": spec_repo_path,
+        "target_branch": spec_target_branch,
+        "agent_name": chosen_name,
+        "task_id": str(source_task_id) if source_task_id else None,
+        "worktree_path": str(source_worktree) if source_worktree else None,
+        "branch_name": source_branch,
+        "outstanding_checks": outstanding_checks,
+        "title": _extract_markdown_title(text, spec_file.stem),
     }
+
+
+def _format_preview_commits(raw_commits: Any) -> list[dict[str, str]]:
+    """Normalize git oneline commit strings into {sha, message} dicts for the resume modal."""
+    formatted: list[dict[str, str]] = []
+    for entry in raw_commits or []:
+        if isinstance(entry, dict):
+            sha = str(entry.get("sha") or entry.get("hash") or "").strip()
+            msg = str(entry.get("message") or entry.get("summary") or "").strip()
+            if sha:
+                formatted.append({"sha": sha, "message": msg})
+        elif isinstance(entry, str) and entry.strip():
+            parts = entry.strip().split(" ", 1)
+            formatted.append({"sha": parts[0], "message": parts[1] if len(parts) > 1 else ""})
+    return formatted
+
+
+@router.get("/specs/by-id/{spec_id}/resume-preview")
+async def preview_spec_resume_by_id(spec_id: str, target_runtime: str = "claude"):
+    """Read-only preview of what Resume Work or Choose AI will send for this plan."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    spec_file = _resolve_active_spec_by_id(norm_id)
+    if spec_file is None:
+        if _find_archived_spec_by_id(norm_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Spec {norm_id} is archived and cannot be resumed.",
+            )
+        raise HTTPException(status_code=404, detail=f"Spec {norm_id} not found.")
+
+    text = spec_file.read_text(encoding="utf-8", errors="replace")
+    ctx = _resolve_plan_resume_context(norm_id, spec_file, text)
+    try:
+        raw_preview = await asyncio.to_thread(
+            ostk_handoff.build_handoff_preview,
+            target_runtime=target_runtime,
+            agent_name=ctx["agent_name"],
+            task_id=ctx["task_id"],
+            repo_path=ctx["repo_path"],
+            worktree_path=ctx["worktree_path"],
+            branch_name=ctx["branch_name"],
+            spec_revision=str(ctx["spec_revision"]),
+            outstanding_checks=ctx["outstanding_checks"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return {
+        **raw_preview,
+        "spec_id": norm_id,
+        "spec_revision": ctx["spec_revision"],
+        "last_known_commit": raw_preview.get("last_commit"),
+        "commits": _format_preview_commits(raw_preview.get("commits")),
+        "goal": raw_preview.get("goal") or ctx["title"],
+    }
+
+
+@router.post("/specs/by-id/{spec_id}/resume")
+async def resume_spec_by_id(spec_id: str, body: SpecResumeRequest):
+    """Continue a plan in its working folder on the same or another AI, starting only once."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    spec_file = _resolve_active_spec_by_id(norm_id)
+    if spec_file is None:
+        if _find_archived_spec_by_id(norm_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Spec {norm_id} is archived and cannot be resumed.",
+            )
+        raise HTTPException(status_code=404, detail=f"Spec {norm_id} not found.")
+
+    if body.preview:
+        return await preview_spec_resume_by_id(norm_id, target_runtime=body.target_runtime)
+
+    text = spec_file.read_text(encoding="utf-8", errors="replace")
+    ctx = _resolve_plan_resume_context(norm_id, spec_file, text)
+
+    resume_key = f"resume:{norm_id}:{spec_file.resolve()}"
+    claim = start_records.claim(
+        resume_key,
+        request_id=body.request_id,
+        start_again=body.start_again,
+    )
+    if claim.kind == "repeat":
+        return claim.answer
+    if claim.kind == "active":
+        return {
+            "ok": False,
+            "already_running": True,
+            "active_agent": claim.agents[0] if claim.agents else None,
+            "started": False,
+            "message": "This plan is already running.",
+        }
+    if claim.kind == "unclear":
+        return {
+            "ok": False,
+            "needs_check": True,
+            "started": False,
+            "message": "yourOS cannot tell whether the previous run finished. Check Agents first.",
+        }
+
+    try:
+        result = await ostk_handoff.execute_runtime_handoff(
+            target_runtime=body.target_runtime,
+            agent_name=ctx["agent_name"],
+            target_model=body.target_model,
+            task_id=ctx["task_id"],
+            transition_note=body.transition_note,
+            repo_path=ctx["repo_path"],
+            worktree_path=ctx["worktree_path"],
+            branch_name=ctx["branch_name"],
+            context_pages=body.context_pages,
+            confirm_recreate_from_commit=body.confirm_recreate_from_commit,
+            approved_new_ai_context=body.approved_new_ai_context,
+            spec_revision=str(ctx["spec_revision"]),
+            outstanding_checks=ctx["outstanding_checks"],
+        )
+    except ValueError as exc:
+        claim.start.finish()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LookupError as exc:
+        claim.start.finish()
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception:
+        claim.start.finish()
+        raise
+
+    if isinstance(result, dict):
+        if result.get("started"):
+            claim.start.remember(result)
+        claim.start.finish()
+        return result
+
+    claim.start.finish()
+    return {"ok": True, "started": True}
+
+
+def _apply_plan_workflow_update(spec_file: Path, body: SpecWorkflowUpdate) -> dict[str, Any]:
+    """Validate and persist a plan's workflow choice into spec frontmatter."""
+    wf_id = (body.workflow_id or "").strip() or None
+    run_mode = body.run_mode or "one_stage_at_a_time"
+
+    if wf_id is not None:
+        if body.workflow is not None:
+            try:
+                validate_plan_workflow_payload(body.workflow)
+            except PlanWorkflowValidationError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        else:
+            known = get_plan_workflow_template(wf_id) or workflows_service.get_workflow(wf_id)
+            if known is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Workflow '{wf_id}' was not found.",
+                )
+
+    def _mutate(text: str, _rev: int) -> tuple[str, None]:
+        if wf_id is None:
+            updated = upsert_frontmatter_key(text, "workflow_id", "")
+            updated = upsert_frontmatter_key(updated, "workflow_removed", "true")
+            return updated, None
+        updated = upsert_frontmatter_key(text, "workflow_id", wf_id)
+        updated = upsert_frontmatter_key(updated, "workflow_run_mode", run_mode)
+        updated = upsert_frontmatter_key(updated, "workflow_removed", "false")
+        return updated, None
+
+    _, new_rev, _ = mutate_spec_locked(spec_file, _mutate, bump_revision=True)
+    return {
+        "ok": True,
+        "workflow_id": wf_id,
+        "run_mode": run_mode,
+        "spec_revision": new_rev,
+    }
+
+
+@router.patch("/specs/by-id/{spec_id}/workflow")
+async def patch_spec_workflow_by_id(spec_id: str, body: SpecWorkflowUpdate):
+    """Save or clear the workflow template and run mode on an active spec by spec_id."""
+    norm_id = _normalize_spec_id_or_400(spec_id)
+    spec_file = _resolve_active_spec_by_id(norm_id)
+    if spec_file is None:
+        if _find_archived_spec_by_id(norm_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Spec {norm_id} is archived and cannot be modified.",
+            )
+        raise HTTPException(status_code=404, detail=f"Spec {norm_id} not found.")
+
+    res = _apply_plan_workflow_update(spec_file, body)
+    return {"spec_id": norm_id, **res}
 
 
 @router.post("/specs/by-id/{spec_id}/report")
@@ -1781,26 +2937,50 @@ def _tracked_plan_spec_ids() -> dict[str, str]:
     specs_dir = ostk_module.USER_SPECS_DIR
     if not specs_dir.is_dir():
         return tracked
-    for md in sorted(specs_dir.glob("*.md")):
-        try:
-            text = md.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        source_plan = read_frontmatter_value(text, "source_plan_path").strip()
-        sid = read_frontmatter_value(text, "spec_id").strip().upper()
-        if not source_plan or not sid:
+    try:
+        entries = sorted(os.scandir(specs_dir), key=lambda e: e.name)
+    except OSError:
+        return tracked
+    for entry in entries:
+        if not entry.name.endswith(".md") or not entry.is_file():
             continue
         try:
-            key = str(Path(source_plan).expanduser().resolve())
+            st = entry.stat()
         except OSError:
-            key = source_plan
-        tracked[key] = sid
+            continue
+        ckey = (entry.path, st.st_mtime_ns, st.st_size)
+        cached = _TRACKED_PLAN_FILE_CACHE.get(ckey)
+        if cached is not None:
+            resolved_src, sid = cached
+        else:
+            try:
+                text = Path(entry.path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            source_plan = read_frontmatter_value(text, "source_plan_path").strip()
+            sid = read_frontmatter_value(text, "spec_id").strip().upper()
+            if source_plan and sid:
+                try:
+                    resolved_src = str(Path(source_plan).expanduser().resolve())
+                except OSError:
+                    resolved_src = source_plan
+            else:
+                resolved_src, sid = "", ""
+            _cache_put(
+                _TRACKED_PLAN_FILE_CACHE,
+                ckey,
+                (resolved_src, sid),
+                _TRACKED_PLAN_FILE_CACHE_MAX,
+            )
+        if resolved_src and sid:
+            tracked[resolved_src] = sid
     return tracked
 
 
 _PLAN_BODY_MAX_CHARS = 4_000
 _LOCAL_PLANS_DEFAULT_LIMIT = 30
 _LOCAL_PLANS_INCLUDE_ALL_LIMIT = 2_000
+_TASK_PLAN_FILE_RE = re.compile(r"^plan-(\d+)\.md$")
 
 
 def _read_plan_preview(path: Path, max_chars: int = _PLAN_BODY_MAX_CHARS + 2_048) -> str:
@@ -1809,13 +2989,33 @@ def _read_plan_preview(path: Path, max_chars: int = _PLAN_BODY_MAX_CHARS + 2_048
         return fh.read(max_chars)
 
 
+def _read_plan_title_and_body_cached(
+    resolved_md: Path,
+    resolved_str: str,
+    fallback_title: str,
+    mtime_ns: int,
+    size: int,
+) -> tuple[str, str]:
+    """Return cached (title, capped_body) for a plan file keyed on (path, mtime_ns, size)."""
+    ckey = (resolved_str, mtime_ns, size)
+    cached = _PLAN_PREVIEW_CACHE.get(ckey)
+    if cached is not None:
+        return cached
+    text = _read_plan_preview(resolved_md)
+    title = _extract_markdown_title(text, fallback_title)
+    body = text[:_PLAN_BODY_MAX_CHARS]
+    result = (title, body)
+    _cache_put(_PLAN_PREVIEW_CACHE, ckey, result, _PLAN_PREVIEW_CACHE_MAX)
+    return result
+
+
 def _collect_plan_candidates(
     plans_dir: Path,
     *,
     plan_type: str,
     repo_name: Optional[str],
     seen_resolved: set[str],
-) -> list[tuple[float, Path, Path, str, str, Optional[str]]]:
+) -> list[tuple[float, int, int, Path, Path, str, str, Optional[str]]]:
     """Collect metadata-only plan candidates from a single directory without reading contents.
 
     Skips any markdown file whose resolved target escapes ``plans_dir`` (symlink containment).
@@ -1824,45 +3024,56 @@ def _collect_plan_candidates(
         if not plans_dir.is_dir():
             return []
         resolved_dir = plans_dir.resolve()
+        entries = list(os.scandir(resolved_dir))
     except OSError:
         return []
 
-    candidates: list[tuple[float, Path, Path, str, str, Optional[str]]] = []
-    for md in plans_dir.glob("*.md"):
+    candidates: list[tuple[float, int, int, Path, Path, str, str, Optional[str]]] = []
+    for entry in entries:
+        if not entry.name.endswith(".md"):
+            continue
         try:
-            resolved_md = md.resolve()
-            if not resolved_md.is_relative_to(resolved_dir):
-                continue
-            if not resolved_md.is_file():
-                continue
+            md = Path(entry.path)
+            if entry.is_symlink():
+                resolved_md = md.resolve()
+                if not resolved_md.is_relative_to(resolved_dir):
+                    continue
+                if not resolved_md.is_file():
+                    continue
+                stat = resolved_md.stat()
+            else:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                resolved_md = md
+                stat = entry.stat(follow_symlinks=False)
             resolved_str = str(resolved_md)
             if resolved_str in seen_resolved:
                 continue
-            stat = resolved_md.stat()
         except (OSError, ValueError):
             continue
         seen_resolved.add(resolved_str)
         candidates.append(
-            (stat.st_mtime, md, resolved_md, resolved_str, plan_type, repo_name)
+            (stat.st_mtime, stat.st_mtime_ns, stat.st_size, md, resolved_md, resolved_str, plan_type, repo_name)
         )
     return candidates
 
 
 def _hydrate_plan_candidates(
-    candidates: list[tuple[float, Path, Path, str, str, Optional[str]]],
+    candidates: list[tuple[float, int, int, Path, Path, str, str, Optional[str]]],
     *,
     tracked: dict[str, str],
     include_body: bool,
 ) -> list[dict]:
-    """Read markdown contents only for the selected top-N plan candidates."""
+    """Read markdown contents (mtime-cached) only for the selected top-N plan candidates."""
     items: list[dict] = []
-    for mtime, md, resolved_md, resolved_str, plan_type, repo_name in candidates:
+    for mtime, mtime_ns, size, md, resolved_md, resolved_str, plan_type, repo_name in candidates:
+        fallback_title = md.stem.replace("-", " ").replace("_", " ").strip() or md.stem
         try:
-            text = _read_plan_preview(resolved_md)
+            title, body = _read_plan_title_and_body_cached(
+                resolved_md, resolved_str, fallback_title, mtime_ns, size
+            )
         except OSError:
             continue
-        fallback_title = md.stem.replace("-", " ").replace("_", " ").strip() or md.stem
-        title = _extract_markdown_title(text, fallback_title)
         modified_at = (
             datetime.fromtimestamp(mtime, tz=timezone.utc)
             .isoformat()
@@ -1878,13 +3089,13 @@ def _hydrate_plan_candidates(
         if include_body:
             item["plan_type"] = plan_type
             item["repo_name"] = repo_name
-            item["body"] = text[:_PLAN_BODY_MAX_CHARS]
+            item["body"] = body
         items.append(item)
     return items
 
 
 def _select_and_hydrate_plan_candidates(
-    candidates: list[tuple[float, Path, Path, str, str, Optional[str]]],
+    candidates: list[tuple[float, int, int, Path, Path, str, str, Optional[str]]],
     *,
     tracked: dict[str, str],
     include_body: bool,
@@ -1909,33 +3120,35 @@ def _select_and_hydrate_plan_candidates(
 
     hydrated: list[dict] = []
     matched_total = 0
-    for mtime, md, resolved_md, resolved_str, plan_type, repo_name in candidates:
+    for mtime, mtime_ns, size, md, resolved_md, resolved_str, plan_type, repo_name in candidates:
         meta_match = (
             norm_query in md.name.lower()
             or norm_query in resolved_str.lower()
             or (repo_name is not None and norm_query in repo_name.lower())
         )
-        text: Optional[str] = None
+        body: Optional[str] = None
         title: Optional[str] = None
         fallback_title = md.stem.replace("-", " ").replace("_", " ").strip() or md.stem
 
         if not meta_match:
             try:
-                text = _read_plan_preview(resolved_md)
+                title, body = _read_plan_title_and_body_cached(
+                    resolved_md, resolved_str, fallback_title, mtime_ns, size
+                )
             except OSError:
                 continue
-            title = _extract_markdown_title(text, fallback_title)
             if norm_query not in title.lower():
                 continue
         elif len(hydrated) < limit:
             try:
-                text = _read_plan_preview(resolved_md)
+                title, body = _read_plan_title_and_body_cached(
+                    resolved_md, resolved_str, fallback_title, mtime_ns, size
+                )
             except OSError:
                 continue
-            title = _extract_markdown_title(text, fallback_title)
 
         matched_total += 1
-        if len(hydrated) >= limit or text is None or title is None:
+        if len(hydrated) >= limit or body is None or title is None:
             continue
 
         modified_at = (
@@ -1953,18 +3166,18 @@ def _select_and_hydrate_plan_candidates(
         if include_body:
             item["plan_type"] = plan_type
             item["repo_name"] = repo_name
-            item["body"] = text[:_PLAN_BODY_MAX_CHARS]
+            item["body"] = body
         hydrated.append(item)
 
     truncated_count = max(0, matched_total - len(hydrated))
     return hydrated, matched_total, truncated_count
 
 
-def _read_task_plan_body(rel_path: str, fallback_body: str) -> tuple[str, Optional[float]]:
+def _read_task_plan_body(rel_path: str, fallback_body: str, *, repo_root: Optional[Path] = None) -> tuple[str, Optional[float]]:
     """Read full task plan markdown from disk (capped) and return (body, mtime)."""
     if rel_path and "\x00" not in rel_path:
         try:
-            root = Path(ostk.cwd).resolve()
+            root = (repo_root if repo_root is not None else Path(ostk.cwd)).resolve()
             candidate = (root / rel_path).resolve()
             if candidate.is_relative_to(root) and candidate.is_file():
                 stat = candidate.stat()
@@ -1973,6 +3186,67 @@ def _read_task_plan_body(rel_path: str, fallback_body: str) -> tuple[str, Option
         except (OSError, ValueError):
             pass
     return (fallback_body or "")[:_PLAN_BODY_MAX_CHARS], None
+
+
+def _collect_task_plans_direct_sync(repo_root: Path, norm_query: str) -> list[dict]:
+    """Scan transcripts/plan-*.md directly without triggering a redundant full list_docs scan."""
+    transcripts_dir = repo_root / "transcripts"
+    if not transcripts_dir.is_dir():
+        return []
+    task_entries: list[tuple[float, dict]] = []
+    try:
+        entries = list(os.scandir(transcripts_dir))
+    except OSError:
+        return []
+    for entry in entries:
+        m = _TASK_PLAN_FILE_RE.match(entry.name)
+        if not m or not entry.is_file():
+            continue
+        needle_id = m.group(1)
+        rel_path = f"transcripts/{entry.name}"
+        try:
+            st = entry.stat()
+            text = Path(entry.path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if ostk._is_orphan_plan_transcript(text):
+            continue
+        title = f"Plan for \u2192{needle_id}"
+        for line in text.split("\n"):
+            stripped = line.strip()
+            if stripped and not stripped.startswith("[heartbeat"):
+                candidate = stripped.lstrip("#").lstrip("*").rstrip("*").strip()
+                if candidate and candidate != "---":
+                    title = candidate[:80]
+                    break
+        if norm_query:
+            haystack = " ".join(
+                part for part in (title, entry.name, rel_path, needle_id) if part
+            ).lower()
+            if norm_query not in haystack:
+                continue
+        mtime = st.st_mtime
+        modified_at = (
+            datetime.fromtimestamp(mtime, tz=timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        task_entries.append(
+            (
+                mtime,
+                {
+                    "plan_type": "task_plan",
+                    "filename": entry.name,
+                    "path": rel_path,
+                    "title": title,
+                    "task_id": needle_id,
+                    "modified_at": modified_at,
+                    "body": text[:_PLAN_BODY_MAX_CHARS],
+                },
+            )
+        )
+    task_entries.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in task_entries]
 
 
 @router.get("/specs/plans")
@@ -2033,53 +3307,160 @@ async def list_spec_plans(
 
     from routers import projects as projects_router
 
-    repo_dirs: list[tuple[Path, str]] = []
-    seen_repo_plan_dirs: set[str] = set()
-
-    def _add_repo_plan_dir(repo_root: Path, repo_name: Optional[str] = None) -> None:
-        try:
-            resolved_root = repo_root.expanduser().resolve()
-            candidate_plans = (resolved_root / "plans").resolve()
-        except OSError:
-            return
-        if not candidate_plans.is_relative_to(resolved_root):
-            return
-        key = str(candidate_plans)
-        if key in seen_repo_plan_dirs:
-            return
-        seen_repo_plan_dirs.add(key)
-        repo_dirs.append((candidate_plans, repo_name or resolved_root.name))
-
+    repo_root = _effective_repo_root()
+    active_repo: Optional[Path] = None
     try:
-        active_repo = projects_router.get_active_repo_path()
-        if active_repo:
-            _add_repo_plan_dir(Path(active_repo))
+        raw_active = projects_router.get_active_repo_path()
+        if raw_active:
+            active_repo = Path(raw_active)
     except Exception:
-        pass
+        active_repo = None
 
-    try:
-        repos_resp = await projects_router.list_git_repos()
-    except Exception:
-        repos_resp = {}
-    discovered_repos = (
-        repos_resp.get("repos", []) if isinstance(repos_resp, dict) else []
+    list_repos_fn = getattr(projects_router, "list_git_repos", None)
+    is_real_list_repos = (
+        callable(list_repos_fn)
+        and getattr(list_repos_fn, "__module__", "") == "routers.projects"
+        and getattr(list_repos_fn, "__name__", "") == "list_git_repos"
     )
-    for repo in discovered_repos:
-        if not isinstance(repo, dict):
-            continue
-        rname = repo.get("name") if isinstance(repo.get("name"), str) else None
-        for key in ("canonical_repo_path", "path"):
-            rval = repo.get(key)
-            if isinstance(rval, str) and rval.strip():
-                _add_repo_plan_dir(Path(rval.strip()), rname)
-        for wt in repo.get("worktrees") or []:
-            if isinstance(wt, str) and wt.strip():
-                _add_repo_plan_dir(Path(wt.strip()), rname)
+
+    async def _resolve_repo_plan_dirs() -> list[tuple[Path, str]]:
+        repo_dirs_local: list[tuple[Path, str]] = []
+        seen_repo_plan_dirs: set[str] = set()
+
+        def _add_repo_plan_dir(r_root: Path, repo_name: Optional[str] = None) -> None:
+            try:
+                resolved_root = r_root.expanduser().resolve()
+                candidate_plans = (resolved_root / "plans").resolve()
+            except OSError:
+                return
+            if not candidate_plans.is_relative_to(resolved_root):
+                return
+            key = str(candidate_plans)
+            if key in seen_repo_plan_dirs:
+                return
+            seen_repo_plan_dirs.add(key)
+            repo_dirs_local.append((candidate_plans, repo_name or resolved_root.name))
+
+        if active_repo is not None:
+            _add_repo_plan_dir(active_repo)
+
+        cache_key = (id(list_repos_fn), str(active_repo or ""), str(resolved_home))
+        now_mono = time.monotonic()
+        if is_real_list_repos:
+            cached_entry = _DISCOVERED_REPO_PLANS_CACHE.get(cache_key)
+            if cached_entry is not None and (now_mono - cached_entry[0]) < _DISCOVERED_REPO_PLANS_TTL_S:
+                return list(cached_entry[1])
+
+        try:
+            repos_resp = await projects_router.list_git_repos()
+        except Exception:
+            repos_resp = {}
+        discovered_repos = (
+            repos_resp.get("repos", []) if isinstance(repos_resp, dict) else []
+        )
+        for repo in discovered_repos:
+            if not isinstance(repo, dict):
+                continue
+            rname = repo.get("name") if isinstance(repo.get("name"), str) else None
+            for key in ("canonical_repo_path", "path"):
+                rval = repo.get(key)
+                if isinstance(rval, str) and rval.strip():
+                    _add_repo_plan_dir(Path(rval.strip()), rname)
+            for wt in repo.get("worktrees") or []:
+                if isinstance(wt, str) and wt.strip():
+                    _add_repo_plan_dir(Path(wt.strip()), rname)
+
+        if is_real_list_repos:
+            _cache_put(_DISCOVERED_REPO_PLANS_CACHE, cache_key, (now_mono, list(repo_dirs_local)), 32)
+        return repo_dirs_local
+
+    ostk_cwd_path = Path(ostk.cwd)
+
+    async def _collect_task_plans_async() -> list[dict]:
+        # Avoid a redundant full ostk.list_docs() scan when list_docs is unmocked:
+        # task plans live strictly in transcripts/plan-*.md under ostk.cwd.
+        if getattr(ostk.list_docs, "__func__", None) is OstkService.list_docs:
+            return await asyncio.to_thread(_collect_task_plans_direct_sync, ostk_cwd_path, norm_query)
+
+        try:
+            docs = await ostk.list_docs()
+        except Exception:
+            docs = []
+
+        def _collect_from_docs_sync() -> list[dict]:
+            task_entries: list[tuple[float, dict]] = []
+            for doc in docs:
+                if not isinstance(doc, dict) or doc.get("status") != "plan":
+                    continue
+                rel_path = str(doc.get("path") or "").strip()
+                if not rel_path:
+                    continue
+                filename = str(doc.get("filename") or Path(rel_path).name)
+                task_ids = doc.get("task_ids")
+                task_id: Optional[str] = None
+                if isinstance(task_ids, list) and task_ids:
+                    first_tid = str(task_ids[0]).strip()
+                    if first_tid:
+                        task_id = first_tid
+                title = str(doc.get("title") or "").strip() or (
+                    Path(filename).stem.replace("-", " ").replace("_", " ").strip()
+                )
+                if norm_query:
+                    haystack = " ".join(
+                        part for part in (title, filename, rel_path, task_id or "") if part
+                    ).lower()
+                    if norm_query not in haystack:
+                        continue
+                body_text, disk_mtime = _read_task_plan_body(
+                    rel_path, str(doc.get("body") or ""), repo_root=ostk_cwd_path
+                )
+                updated_ms = doc.get("updated_at_ms")
+                sort_ts = 0.0
+                modified_at = ""
+                if isinstance(updated_ms, (int, float)) and updated_ms > 0:
+                    sort_ts = float(updated_ms) / 1000.0
+                    modified_at = (
+                        datetime.fromtimestamp(sort_ts, tz=timezone.utc)
+                        .isoformat()
+                        .replace("+00:00", "Z")
+                    )
+                elif disk_mtime is not None:
+                    sort_ts = disk_mtime
+                    modified_at = (
+                        datetime.fromtimestamp(disk_mtime, tz=timezone.utc)
+                        .isoformat()
+                        .replace("+00:00", "Z")
+                    )
+                elif doc.get("created_at"):
+                    modified_at = str(doc["created_at"]).replace("+00:00", "Z")
+                task_entries.append(
+                    (
+                        sort_ts,
+                        {
+                            "plan_type": "task_plan",
+                            "filename": filename,
+                            "path": rel_path,
+                            "title": title,
+                            "task_id": task_id,
+                            "modified_at": modified_at,
+                            "body": body_text,
+                        },
+                    )
+                )
+            task_entries.sort(key=lambda item: item[0], reverse=True)
+            return [item[1] for item in task_entries]
+
+        return await asyncio.to_thread(_collect_from_docs_sync)
+
+    repo_dirs, task_plans = await asyncio.gather(
+        _resolve_repo_plan_dirs(),
+        _collect_task_plans_async(),
+    )
 
     def _collect_local_plans_sync() -> tuple[list[dict], int, int]:
         tracked = _tracked_plan_spec_ids()
         seen_resolved: set[str] = set()
-        candidates: list[tuple[float, Path, Path, str, str, Optional[str]]] = []
+        candidates: list[tuple[float, int, int, Path, Path, str, str, Optional[str]]] = []
         if saved_dir_contained:
             candidates.extend(
                 _collect_plan_candidates(
@@ -2110,76 +3491,6 @@ async def list_spec_plans(
     plans, total_local_plans, truncated_count = await asyncio.to_thread(
         _collect_local_plans_sync
     )
-
-    try:
-        docs = await ostk.list_docs()
-    except Exception:
-        docs = []
-
-    def _collect_task_plans_sync() -> list[dict]:
-        task_entries: list[tuple[float, dict]] = []
-        for doc in docs:
-            if not isinstance(doc, dict) or doc.get("status") != "plan":
-                continue
-            rel_path = str(doc.get("path") or "").strip()
-            if not rel_path:
-                continue
-            filename = str(doc.get("filename") or Path(rel_path).name)
-            task_ids = doc.get("task_ids")
-            task_id: Optional[str] = None
-            if isinstance(task_ids, list) and task_ids:
-                first_tid = str(task_ids[0]).strip()
-                if first_tid:
-                    task_id = first_tid
-            title = str(doc.get("title") or "").strip() or (
-                Path(filename).stem.replace("-", " ").replace("_", " ").strip()
-            )
-            if norm_query:
-                haystack = " ".join(
-                    part for part in (title, filename, rel_path, task_id or "") if part
-                ).lower()
-                if norm_query not in haystack:
-                    continue
-            body_text, disk_mtime = _read_task_plan_body(
-                rel_path, str(doc.get("body") or "")
-            )
-            updated_ms = doc.get("updated_at_ms")
-            sort_ts = 0.0
-            modified_at = ""
-            if isinstance(updated_ms, (int, float)) and updated_ms > 0:
-                sort_ts = float(updated_ms) / 1000.0
-                modified_at = (
-                    datetime.fromtimestamp(sort_ts, tz=timezone.utc)
-                    .isoformat()
-                    .replace("+00:00", "Z")
-                )
-            elif disk_mtime is not None:
-                sort_ts = disk_mtime
-                modified_at = (
-                    datetime.fromtimestamp(disk_mtime, tz=timezone.utc)
-                    .isoformat()
-                    .replace("+00:00", "Z")
-                )
-            elif doc.get("created_at"):
-                modified_at = str(doc["created_at"]).replace("+00:00", "Z")
-            task_entries.append(
-                (
-                    sort_ts,
-                    {
-                        "plan_type": "task_plan",
-                        "filename": filename,
-                        "path": rel_path,
-                        "title": title,
-                        "task_id": task_id,
-                        "modified_at": modified_at,
-                        "body": body_text,
-                    },
-                )
-            )
-        task_entries.sort(key=lambda item: item[0], reverse=True)
-        return [item[1] for item in task_entries]
-
-    task_plans = await asyncio.to_thread(_collect_task_plans_sync)
     return {
         "plans": plans,
         "task_plans": task_plans,
@@ -2324,7 +3635,7 @@ async def create_spec_from_plan(body: SpecFromPlanRequest):
     )
     title = " ".join(title.splitlines()).strip() or fallback_title
 
-    identity = _resolve_creation_repo_identity(body.repo_path)
+    identity = await _resolve_creation_repo_identity(body.repo_path)
     new_spec_id = OstkService._next_spec_id(_spec_scan_dirs(), youros_home() / "spec_receipts")
     promoted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -2429,7 +3740,7 @@ async def create_draft(body: SpecDraftCreate):
             status_code=400,
             detail="Titles containing 'hook' belong in ~/.youros/hooks/, not as a spec draft.",
         )
-    identity = _resolve_creation_repo_identity(body.repo_path)
+    identity = await _resolve_creation_repo_identity(body.repo_path)
     from services.spec_templates import canonical_spec_template_body
     _slug = re.sub(r"[^a-z0-9]+", "-", body.title.lower()).strip("-")[:80] or "untitled"
     ostk_module.USER_DRAFTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -2609,7 +3920,7 @@ async def create_from_template(body: SpecFromTemplate):
         candidate_name = f"{_slug}-{suffix}.md"
         suffix += 1
 
-    identity = _resolve_creation_repo_identity(body.repo_path)
+    identity = await _resolve_creation_repo_identity(body.repo_path)
     rendered_body = render_spec_from_template(
         template,
         title,
@@ -4146,6 +5457,28 @@ async def _build_fallback_from_acceptance_criteria(
     return configs
 
 
+def _resolve_repo_path_for_spec_task(
+    task_id: str, spec_path: Optional[str] = None
+) -> Optional[str]:
+    """Return the linked repository path for a spec-builder task if known."""
+    norm = str(task_id or "").strip().lstrip("\u2192")
+    if norm and norm in _task_repo_paths:
+        return _task_repo_paths[norm]
+    sp = spec_path or (_spec_task_origin.get(norm) if norm else None)
+    if sp:
+        try:
+            full = _effective_repo_root() / os.path.expanduser(sp)
+            if full.is_file():
+                rp = read_frontmatter_value(
+                    full.read_text(encoding="utf-8", errors="replace"), "repo_path"
+                ).strip()
+                if rp:
+                    return rp
+        except OSError:
+            pass
+    return None
+
+
 async def close_spec_builder_task(
     agent_name: str,
     task_id: Optional[str] = None,
@@ -4168,29 +5501,23 @@ async def close_spec_builder_task(
             target_tid = norm
     if not target_tid:
         return None
-    try:
-        await ostk.close_task(target_tid, closed_reason="completed")
-    except Exception:
-        # A "task not found" error here is expected when the builder's
-        # prompt told it to DELETE the task row (to keep the Tasks page
-        # clean after a spec build). In that case the task is already
-        # effectively closed. We still want to advance the spec status,
-        # so log and fall through instead of bailing out. Without this,
-        # the advancer never runs, the spec stays in ``building``
-        # forever, and the "Your feature is live" notification never
-        # fires.
-        logger.exception(
-            "close_spec_builder_task: ostk close failed for task %s agent %s (continuing to advance spec)",
-            target_tid,
-            agent_name,
-        )
-    try:
-        await _advance_spec_status_if_all_builder_tasks_closed_async(target_tid)
-    except Exception:
-        logger.exception(
-            "close_spec_builder_task: spec-status advance failed for task %s",
-            target_tid,
-        )
+    linked_repo = _resolve_repo_path_for_spec_task(target_tid)
+    with _pinned_project_root(linked_repo):
+        try:
+            await ostk.close_task(target_tid, closed_reason="completed")
+        except Exception:
+            logger.exception(
+                "close_spec_builder_task: ostk close failed for task %s agent %s (continuing to advance spec)",
+                target_tid,
+                agent_name,
+            )
+        try:
+            await _advance_spec_status_if_all_builder_tasks_closed_async(target_tid)
+        except Exception:
+            logger.exception(
+                "close_spec_builder_task: spec-status advance failed for task %s",
+                target_tid,
+            )
     return target_tid
 
 
@@ -4216,114 +5543,82 @@ async def _advance_spec_status_if_all_builder_tasks_closed_async(
     if not sibling_ids:
         return None
 
-    try:
-        all_tasks = await ostk.list_tasks()
-    except OstkError:
-        return None
-    status_by_id: dict[str, str] = {}
-    for t in all_tasks:
-        raw = t.get("id")
-        norm = str(raw or "").lstrip("\u2192")
-        if norm:
-            status_by_id[norm] = t.get("status", "open")
+    linked_repo = _resolve_repo_path_for_spec_task(norm_tid, spec_path=spec_path)
+    with _pinned_project_root(linked_repo):
+        try:
+            all_tasks = await ostk.list_tasks()
+        except OstkError:
+            return None
+        status_by_id: dict[str, str] = {}
+        for t in all_tasks:
+            raw = t.get("id")
+            norm = str(raw or "").lstrip("\u2192")
+            if norm:
+                status_by_id[norm] = t.get("status", "open")
 
-    # Treat "task that is no longer in ostk's list" as effectively closed.
-    # Build-it agents DELETE their task row on completion to keep the Tasks
-    # page clean. Claim-path agents may also delete or simply never close
-    # their tasks. In either case, missing-from-list means the work is done
-    # (the task was either deleted or the spec was completed externally).
-    # _spec_task_origin is now populated from both build_spec AND from spec
-    # frontmatter via _rebuild_origin_from_spec_dirs / claim_spec, so sibling_ids
-    # covers all registered paths.
-    for tid in sibling_ids:
-        effective = status_by_id.get(tid, "deleted")
-        if effective not in ("closed", "deleted"):
+        for tid in sibling_ids:
+            effective = status_by_id.get(tid, "deleted")
+            if effective not in ("closed", "deleted"):
+                return None
+
+        # Item 22: respect Require review before marking the spec complete.
+        if _spec_has_pending_review(spec_path, sibling_ids):
             return None
 
-    # Item 22: respect Require review before marking the spec complete.
-    if _spec_has_pending_review(spec_path, sibling_ids):
-        return None
+        full = _effective_repo_root() / os.path.expanduser(spec_path)
+        if not full.exists():
+            return None
+        from datetime import datetime as _dt, timezone as _tz
 
-    # Every sibling closed. Rewrite the spec frontmatter.
-    # Use expanduser so tilde-prefixed user-local paths (e.g. ~/.youros/specs/foo.md)
-    # resolve correctly. Joining an absolute path onto PROJECT_ROOT yields the
-    # absolute path unchanged, so repo-relative paths still work.
-    full = _effective_repo_root() / os.path.expanduser(spec_path)
-    if not full.exists():
-        return None
-    from datetime import datetime as _dt, timezone as _tz
+        completed_at = _dt.now(_tz.utc).isoformat()
+        flipped = False
 
-    completed_at = _dt.now(_tz.utc).isoformat()
-    flipped = False
-
-    def _complete(text: str) -> str:
-        nonlocal flipped
-        lines = text.split("\n")
-        if not (lines and lines[0].strip() == "---"):
-            return text
-        for i, line in enumerate(lines[1:], 1):
-            stripped = line.strip()
-            if stripped == "---":
-                break
-            if not stripped.startswith("status:"):
-                continue
-            current_val = stripped[len("status:"):].strip().strip('"').strip("'")
-            if current_val == "complete":
-                # Already complete: skip the rewrite and the notification. The
-                # notification service only collapses repeats while the row is
-                # unread; once the user reads the bell, a second call would
-                # insert a NEW row and re-fire the modal.
+        def _complete(text: str) -> str:
+            nonlocal flipped
+            lines = text.split("\n")
+            if not (lines and lines[0].strip() == "---"):
                 return text
-            indent = line[: len(line) - len(line.lstrip())]
-            # Write ``complete`` (not ``done``) so the reader
-            # (compute_spec_status) and the frontend recognize it.
-            lines[i] = f"{indent}status: complete"
-            flipped = True
-            # →2600: stamp the completion timestamp into the spec's own
-            # frontmatter (journey_complete) so the flag survives restarts
-            # without a new store.
-            return _frontmatter_set_key("\n".join(lines), "journey_complete", completed_at)
-        return text
+            for i, line in enumerate(lines[1:], 1):
+                stripped = line.strip()
+                if stripped == "---":
+                    break
+                if not stripped.startswith("status:"):
+                    continue
+                current_val = stripped[len("status:"):].strip().strip('"').strip("'")
+                if current_val == "complete":
+                    return text
+                indent = line[: len(line) - len(line.lstrip())]
+                lines[i] = f"{indent}status: complete"
+                flipped = True
+                return _frontmatter_set_key("\n".join(lines), "journey_complete", completed_at)
+            return text
 
-    try:
-        text, _ = edit_spec_text(full, _complete)
-    except OSError:
-        return None
-    if flipped:
-        # Fire the "Your feature is live" persistent notification here,
-        # on the auto-advancer path that flips status when every builder
-        # task closes. Without this, a Build-it that terminates cleanly
-        # lands silently: the modal watcher only sees the transition if
-        # the spec file is still on disk and the watcher was mounted,
-        # and the TopBar toast never fires because no notification row
-        # was ever written. The /verify endpoint also fires the same
-        # notification; dedup in services/notifications.py on the
-        # ``target`` key collapses repeat emits for the same spec.
-        _fire_spec_complete_notification(spec_path)
-        journey_id = (
-            _read_frontmatter_value(text, "journey_id")
-            or _spec_journey_ids.get(spec_path, "")
-        )
-        trace_event(
-            "spec_built_complete",
-            spec_path=spec_path,
-            task_count=len(sibling_ids),
-            journey_id=journey_id or None,
-        )
-        # →2588: record journey completion in the activity feed the moment
-        # the final agent run finishes. last_agent is the builder tied to
-        # the task whose close triggered this advance — the journey's last
-        # step — so the UI can pull that agent's output later.
-        if journey_id:
-            trace_event(
-                "spec_journey_complete",
-                spec_path=spec_path,
-                journey_id=journey_id,
-                completed_at=completed_at,
-                last_agent=_task_assignments.get(norm_tid) or None,
-                task_count=len(sibling_ids),
+        try:
+            text, _ = edit_spec_text(full, _complete)
+        except OSError:
+            return None
+        if flipped:
+            _fire_spec_complete_notification(spec_path)
+            journey_id = (
+                _read_frontmatter_value(text, "journey_id")
+                or _spec_journey_ids.get(spec_path, "")
             )
-        return spec_path
+            trace_event(
+                "spec_built_complete",
+                spec_path=spec_path,
+                task_count=len(sibling_ids),
+                journey_id=journey_id or None,
+            )
+            if journey_id:
+                trace_event(
+                    "spec_journey_complete",
+                    spec_path=spec_path,
+                    journey_id=journey_id,
+                    completed_at=completed_at,
+                    last_agent=_task_assignments.get(norm_tid) or None,
+                    task_count=len(sibling_ids),
+                )
+            return spec_path
     return None
 
 
@@ -4424,7 +5719,21 @@ async def _resolve_task_configs(spec_path: str) -> list[dict]:
         return []
 
 
-_VALID_BUILD_MODELS = {"sonnet", "opus", "haiku", "gemini"}
+_VALID_BUILD_MODELS = {"sonnet", "opus", "haiku", "gemini", "codex"}
+
+
+def _resolve_model_and_provider(
+    requested_model: Optional[str],
+) -> tuple[str, Optional[str]]:
+    """Map an explicit build model choice to (model_name, provider)."""
+    raw = (requested_model or "").strip().lower()
+    if raw in ("gemini", "@gemini"):
+        return ("gemini-3.1-pro", "gemini")
+    if raw == "codex":
+        return ("codex", "codex")
+    if raw in ("sonnet", "opus", "haiku"):
+        return (raw, "claude")
+    return ("sonnet", None)
 
 
 async def _build_artifact_agent(
@@ -4441,10 +5750,11 @@ async def _build_artifact_agent(
     """
     from models.schemas import AgentSpawn
 
-    spec_text = spec_full_path.read_text()
+    spec_text = spec_full_path.read_text(encoding="utf-8", errors="replace")
+    spec_repo_path = read_frontmatter_value(spec_text, "repo_path").strip() or None
     spec_name = Path(spec_path).stem
     agent_name = f"spec-{spec_name}-{template}"
-    chosen_model = model or "sonnet"
+    chosen_model, chosen_provider = _resolve_model_and_provider(model)
 
     prompt = (
         f"You are building the spec: {spec_path}\n\n"
@@ -4465,6 +5775,8 @@ async def _build_artifact_agent(
         name=agent_name,
         prompt=prompt,
         model=chosen_model,
+        provider=chosen_provider,
+        repo_path=spec_repo_path,
         budget=2.0,
         template=template,
         source="spec-build",
@@ -4687,6 +5999,430 @@ def _plan_key(spec_path: str) -> str:
     return f"plan:{(_effective_repo_root() / os.path.expanduser(spec_path)).resolve()}"
 
 
+class SpecBuildRequest(BaseModel):
+    model: Optional[str] = None
+    expected_revision: Optional[int] = None
+    request_id: Optional[str] = None
+    start_again: Optional[bool] = None
+    workflow_id: Optional[str] = None
+    stage_id: Optional[str] = None
+    run_mode: Optional[Literal["one_stage_at_a_time", "until_done"]] = None
+    agreed_summary_digest: Optional[str] = None
+    limits: Optional[dict[str, Any]] = None
+    run_id: Optional[str] = None
+    preview: Optional[bool] = None
+
+
+@router.patch("/specs/{spec_path:path}/workflow")
+async def patch_spec_workflow_by_path(spec_path: str, body: SpecWorkflowUpdate):
+    """Save or clear the workflow template and run mode on a spec or draft by path."""
+    _validate_doc_path(spec_path)
+    full = _effective_repo_root() / os.path.expanduser(spec_path)
+    if not full.exists():
+        raise HTTPException(status_code=404, detail=f"Spec not found: {spec_path}")
+    return _apply_plan_workflow_update(full, body)
+
+
+def _normalize_plan_limits_payload(raw_limits: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Normalize optional limits overrides from UI or API callers."""
+    src = raw_limits if isinstance(raw_limits, dict) else {}
+    max_starts = src.get("max_starts")
+    if max_starts is None:
+        max_starts = src.get("max_agent_starts")
+    if max_starts is None:
+        max_starts = run_limits.DEFAULT_MAX_STARTS
+
+    max_repairs = src.get("max_repair_rounds_per_finding")
+    if max_repairs is None:
+        max_repairs = src.get("max_repair_rounds")
+
+    max_minutes = src.get("max_active_minutes")
+    if max_minutes is None:
+        max_minutes = src.get("max_minutes")
+    if max_minutes is None:
+        max_minutes = run_limits.DEFAULT_MAX_ACTIVE_MINUTES
+
+    billing_mode = str(src.get("billing_mode") or "subscription").strip().lower()
+    allow_paid_key = bool(src.get("allow_paid_key", False))
+    max_spend_usd = src.get("max_spend_usd")
+    return {
+        "max_starts": max_starts,
+        "max_repair_rounds_per_finding": max_repairs,
+        "max_active_minutes": max_minutes,
+        "billing_mode": billing_mode,
+        "allow_paid_key": allow_paid_key,
+        "max_spend_usd": max_spend_usd,
+    }
+
+
+def _resolve_plan_workflow_definition(
+    workflow_id: str,
+    spec_path: str,
+    spec_text: str,
+) -> tuple[str, dict[str, Any]]:
+    """Resolve deterministic per-plan workflow ID and base template/workflow definition."""
+    wf_def = get_plan_workflow_template(workflow_id) or workflows_service.get_workflow(workflow_id)
+    if wf_def is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Workflow '{workflow_id}' was not found.",
+        )
+    spec_id = read_frontmatter_value(spec_text, "spec_id").strip().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", (spec_id or Path(spec_path).stem).lower()).strip("-") or "plan"
+    wf_slug = re.sub(r"[^a-z0-9_-]+", "-", workflow_id.lower()).strip("-") or "wf"
+    if workflow_id.startswith(f"plan-{slug}-"):
+        plan_wf_id = workflow_id
+    else:
+        plan_wf_id = f"plan-{slug}-{wf_slug}"
+    return plan_wf_id, wf_def
+
+
+def _build_plan_step_providers(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build canonical step_providers list matching workflows.prepare_plan_workflow_run."""
+    return [
+        {
+            "step_id": s["id"],
+            "provider": str(s.get("provider") or "claude"),
+            "model": s.get("model"),
+        }
+        for s in steps
+    ]
+
+
+def _build_workflow_stage_preview_response(
+    *,
+    workflow_id: str,
+    plan_wf_id: str,
+    wf_def: dict[str, Any],
+    run_mode: str,
+    spec_rev: int,
+    allowed_files: list[str],
+    stage_id: Optional[str],
+    limits_cfg: dict[str, Any],
+) -> dict[str, Any]:
+    """Build the read-only stage preview + pre-run limits summary without mutating disk."""
+    steps = list(wf_def.get("steps") or [])
+    if not steps:
+        raise HTTPException(status_code=422, detail="Selected workflow has no stages.")
+
+    chosen_idx = 0
+    if stage_id:
+        for idx, step in enumerate(steps):
+            if step.get("id") == stage_id:
+                chosen_idx = idx
+                break
+    stage = steps[chosen_idx]
+    stage_files = list(stage.get("files") or []) or list(allowed_files)
+    approvals: list[str] = []
+    if stage.get("requires_human_approval"):
+        approvals.append(str(stage.get("approval_kind") or "Human approval"))
+    if run_mode == "one_stage_at_a_time":
+        approvals.append("Stops after this stage and waits for your approval")
+
+    step_providers = _build_plan_step_providers(steps)
+    wf_version = int(wf_def.get("version") or 1)
+    try:
+        limits_summary = run_limits.build_run_limits_summary(
+            workflow_id=plan_wf_id,
+            workflow_version=wf_version,
+            step_providers=step_providers,
+            max_starts=limits_cfg["max_starts"],
+            max_repair_rounds_per_finding=limits_cfg["max_repair_rounds_per_finding"],
+            max_active_minutes=limits_cfg["max_active_minutes"],
+            billing_mode=limits_cfg["billing_mode"],
+            allow_paid_key=limits_cfg["allow_paid_key"],
+            max_spend_usd=limits_cfg["max_spend_usd"],
+            spec_revision=str(spec_rev),
+        )
+    except run_limits.RunLimitsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return {
+        "preview": True,
+        "workflow_id": workflow_id,
+        "plan_workflow_id": plan_wf_id,
+        "run_mode": run_mode,
+        "spec_revision": spec_rev,
+        "stage": {
+            "id": stage["id"],
+            "name": stage.get("name") or stage["id"],
+            "index": chosen_idx + 1,
+            "total": len(steps),
+            "provider": str(stage.get("provider") or "claude"),
+            "reviewer": "Independent reviewer" if stage.get("requires_review") else "None",
+            "files": stage_files,
+            "approvals": approvals,
+            "estimated_cost": stage.get("budget"),
+        },
+        "limits_summary": limits_summary,
+        "message": f"Ready to run stage '{stage.get('name') or stage['id']}'.",
+    }
+
+
+def _materialize_plan_workflow(
+    *,
+    plan_wf_id: str,
+    wf_def: dict[str, Any],
+    spec_path: str,
+    spec_id: Optional[str],
+    spec_title: str,
+    spec_repo_path: Optional[str],
+    allowed_files: list[str],
+) -> dict[str, Any]:
+    """Ensure a persisted plan workflow definition exists in workflows.json for this plan."""
+    existing = workflows_service.get_workflow(plan_wf_id)
+    if existing is not None:
+        return existing
+
+    plan_context = (
+        f"\n\nPlan context:\n"
+        f"- Plan file: {spec_path}\n"
+        f"- Plan title: {spec_title}\n"
+        + (f"- Plan ID: {spec_id}\n" if spec_id else "")
+        + (f"- Repository: {spec_repo_path}\n" if spec_repo_path else "")
+    )
+    cloned_steps: list[dict[str, Any]] = []
+    for raw_step in wf_def.get("steps") or []:
+        step = dict(raw_step)
+        base_prompt = str(step.get("prompt") or "").strip()
+        if spec_path not in base_prompt:
+            step["prompt"] = f"{base_prompt}{plan_context}".strip()
+        if step.get("edits_files") and allowed_files and not step.get("files"):
+            step["files"] = list(allowed_files)
+        cloned_steps.append(step)
+
+    payload: dict[str, Any] = {
+        "id": plan_wf_id,
+        "name": str(wf_def.get("name") or plan_wf_id),
+        "description": str(wf_def.get("description") or ""),
+        "version": int(wf_def.get("version") or 1),
+        "execution_mode": "one_stage_at_a_time",
+        "requires_human_approval": bool(wf_def.get("requires_human_approval", False)),
+        "deploys": False,
+        "steps": cloned_steps,
+    }
+    if wf_def.get("id") and get_plan_workflow_template(str(wf_def["id"])) is not None:
+        payload["base_template_id"] = str(wf_def["id"])
+    for opt_key in ("icon", "outcome_summary", "release_phase", "max_rounds", "on_max_rounds_reached", "blind_parallel_reviews"):
+        if opt_key in wf_def and wf_def[opt_key] is not None:
+            payload[opt_key] = wf_def[opt_key]
+
+    return workflows_service.create_plan_workflow(payload)
+
+
+async def _dispatch_plan_workflow_build(
+    *,
+    spec_path: str,
+    spec_text: str,
+    workflow_id: str,
+    run_mode: str,
+    preview: bool,
+    stage_id: Optional[str],
+    agreed_summary_digest: Optional[str],
+    raw_limits: Optional[dict[str, Any]],
+    run_id: Optional[str],
+    request_id: Optional[str],
+    start_again: bool,
+) -> Any:
+    """Preview or dispatch a plan build through services.workflows + services.run_limits."""
+    spec_rev = read_spec_revision(spec_text)
+    spec_id = read_frontmatter_value(spec_text, "spec_id").strip().upper() or None
+    spec_repo_path = read_frontmatter_value(spec_text, "repo_path").strip() or None
+    spec_title = _extract_markdown_title(spec_text, Path(spec_path).stem)
+    allowed_files = _parse_allowed_files(spec_text)
+    limits_cfg = _normalize_plan_limits_payload(raw_limits)
+
+    plan_wf_id, wf_def = _resolve_plan_workflow_definition(
+        workflow_id, spec_path, spec_text
+    )
+
+    preview_payload = _build_workflow_stage_preview_response(
+        workflow_id=workflow_id,
+        plan_wf_id=plan_wf_id,
+        wf_def=wf_def,
+        run_mode=run_mode,
+        spec_rev=spec_rev,
+        allowed_files=allowed_files,
+        stage_id=stage_id,
+        limits_cfg=limits_cfg,
+    )
+    if preview:
+        return preview_payload
+
+    wf_steps = list(wf_def.get("steps") or [])
+    step_ids = {s["id"] for s in wf_steps}
+    if run_mode == "until_done":
+        expected_digest = preview_payload["limits_summary"]["summary_digest"]
+        provided_digest = str(agreed_summary_digest or "").strip()
+        if not provided_digest:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "Review and agree to the run limits summary before starting.",
+                    "reason": "missing_agreed_summary",
+                    "limits_summary": preview_payload["limits_summary"],
+                },
+            )
+        if not hmac.compare_digest(provided_digest, expected_digest):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "The run limits changed since the summary was shown. Review and agree again.",
+                    "reason": "summary_mismatch",
+                    "limits_summary": preview_payload["limits_summary"],
+                },
+            )
+    else:
+        chosen_stage = (stage_id or "").strip()
+        if not chosen_stage or chosen_stage not in step_ids:
+            raise HTTPException(
+                status_code=422,
+                detail="Choose a valid workflow stage to run.",
+            )
+
+    claim = start_records.claim(
+        _plan_key(spec_path),
+        request_id=request_id,
+        start_again=start_again,
+    )
+    if claim.kind == "repeat":
+        return claim.answer
+    if claim.kind == "active":
+        return {
+            "agents": claim.agents,
+            "already_building": True,
+            "has_unchecked_acs": True,
+            "message": "This plan is already being built. Watch the Agents tab.",
+        }
+    if claim.kind == "unclear":
+        who = f" ({', '.join(claim.agents)})" if claim.agents else ""
+        return {
+            "agents": [],
+            "needs_check": True,
+            "has_unchecked_acs": True,
+            "message": (
+                f"yourOS cannot tell whether the last build{who} is still working. "
+                "Check the Agents tab before starting it again."
+            ),
+        }
+
+    try:
+        persisted_wf = _materialize_plan_workflow(
+            plan_wf_id=plan_wf_id,
+            wf_def=wf_def,
+            spec_path=spec_path,
+            spec_id=spec_id,
+            spec_title=spec_title,
+            spec_repo_path=spec_repo_path,
+            allowed_files=allowed_files,
+        )
+        step_providers = _build_plan_step_providers(persisted_wf.get("steps") or wf_steps)
+        files_by_step = {
+            s["id"]: list(s.get("files") or allowed_files)
+            for s in (persisted_wf.get("steps") or wf_steps)
+            if s.get("edits_files") and (s.get("files") or allowed_files)
+        }
+        try:
+            _wf_snap, run_snap, wf_start = workflows_service.prepare_plan_workflow_run(
+                plan_wf_id,
+                run_id=run_id,
+                execution_mode=run_mode,
+                approved_stage_id=stage_id if run_mode == "one_stage_at_a_time" else None,
+                spec_id=spec_id,
+                spec_title=spec_title,
+                spec_revision=str(spec_rev),
+                repo_path=spec_repo_path,
+                files_by_step=files_by_step or None,
+                agreed_summary_digest=agreed_summary_digest,
+                step_providers=step_providers,
+                max_starts=limits_cfg["max_starts"],
+                max_repair_rounds_per_finding=limits_cfg["max_repair_rounds_per_finding"],
+                max_active_minutes=limits_cfg["max_active_minutes"],
+                billing_mode=limits_cfg["billing_mode"],
+                allow_paid_key=limits_cfg["allow_paid_key"],
+                max_spend_usd=limits_cfg["max_spend_usd"],
+                request_id=request_id,
+                start_again=start_again,
+            )
+        except run_limits.SummaryAgreementRequiredError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": str(exc),
+                    "reason": exc.reason,
+                    "limits_summary": exc.current_summary,
+                },
+            )
+        except (
+            run_limits.UnboundedPaidRunError,
+            run_limits.RunLimitsError,
+            workflows_service.WorkflowPlanError,
+        ) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except (
+            run_limits.RunAlreadyExistsError,
+            workflows_service.WorkflowBusyError,
+        ) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        async def _run_plan_workflow_bg() -> None:
+            try:
+                await workflows_service.execute_prepared_plan_run(
+                    plan_wf_id, run_snap, wf_start
+                )
+            except Exception:
+                logger.exception("Plan workflow execution failed for %s", plan_wf_id)
+            finally:
+                wf_start.finish()
+
+        bg_task = asyncio.create_task(_run_plan_workflow_bg())
+        _spec_background_tasks.add(bg_task)
+        bg_task.add_done_callback(_spec_background_tasks.discard)
+
+        active_steps = (
+            [s for s in run_snap.get("steps", []) if s.get("id") == stage_id]
+            if run_mode == "one_stage_at_a_time" and stage_id
+            else list(run_snap.get("steps", []))
+        )
+        agent_names = [
+            str(s.get("agent_name") or s.get("id") or "stage") for s in active_steps
+        ]
+        answer = {
+            "agents": agent_names,
+            "run_id": run_snap["run_id"],
+            "workflow_id": plan_wf_id,
+            "execution_mode": run_mode,
+            "message": f"Started workflow '{persisted_wf['name']}'. Watch the Agents tab.",
+            "has_unchecked_acs": True,
+        }
+        claim.start.remember(answer)
+        return answer
+    finally:
+        claim.start.finish()
+
+
+def _lookup_remembered_start_answer(key: str, request_id: Optional[str]) -> Optional[dict]:
+    """Read-only lookup of a previously remembered start_records answer for request_id."""
+    if not request_id:
+        return None
+    try:
+        sr_file = start_records.path()
+        if not sr_file.is_file():
+            return None
+        parsed = json.loads(sr_file.read_text(encoding="utf-8"))
+        if not isinstance(parsed, dict):
+            return None
+        requests_map = parsed.get("requests")
+        if not isinstance(requests_map, dict):
+            return None
+        earlier = requests_map.get(request_id)
+        if isinstance(earlier, dict) and earlier.get("key") == key and isinstance(earlier.get("answer"), dict):
+            return earlier["answer"]
+    except Exception:
+        return None
+    return None
+
+
 @router.post("/specs/{spec_path:path}/build")
 async def build_spec(
     spec_path: str,
@@ -4694,6 +6430,7 @@ async def build_spec(
     preview: bool = False,
     request_id: Optional[str] = None,
     start_again: bool = False,
+    body: Optional[SpecBuildRequest] = None,
 ):
     """Build a plan, once.
 
@@ -4703,11 +6440,74 @@ async def build_spec(
     cannot tell how the last start ended it answers ``needs_check``, and only
     ``start_again`` (a person saying so) goes ahead. See services.start_records.
     """
-    if preview:
-        return await _build_spec(spec_path, model, None)
-
     _validate_doc_path(spec_path)
-    claim = start_records.claim(_plan_key(spec_path), request_id=request_id, start_again=start_again)
+    req_body = body if isinstance(body, SpecBuildRequest) else None
+    effective_model = model or (req_body.model if req_body else None)
+    effective_preview = bool(
+        preview or (req_body.preview if req_body and req_body.preview is not None else False)
+    )
+    effective_request_id = request_id or (req_body.request_id if req_body else None)
+    effective_start_again = bool(
+        start_again or (req_body.start_again if req_body and req_body.start_again is not None else False)
+    )
+    expected_revision = req_body.expected_revision if req_body is not None else None
+
+    if not effective_preview and effective_request_id:
+        replayed = _lookup_remembered_start_answer(_plan_key(spec_path), effective_request_id)
+        if replayed is not None:
+            return replayed
+
+    spec_full_path = _effective_repo_root() / os.path.expanduser(spec_path)
+    if not spec_full_path.exists():
+        raise HTTPException(status_code=404, detail=f"Spec not found: {spec_path}")
+
+    spec_text = spec_full_path.read_text(encoding="utf-8", errors="replace")
+    if expected_revision is not None:
+        current_rev = read_spec_revision(spec_text)
+        if int(expected_revision) != int(current_rev):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "This plan changed since you opened it. Refresh to see the latest version.",
+                    "error": "spec_revision_conflict",
+                    "current_revision": current_rev,
+                    "expected_revision": int(expected_revision),
+                },
+            )
+
+    selected_wf_id = (
+        (req_body.workflow_id.strip() if req_body and req_body.workflow_id else "")
+        or read_frontmatter_value(spec_text, "workflow_id").strip()
+        or None
+    )
+    if selected_wf_id:
+        selected_run_mode = (
+            (req_body.run_mode if req_body and req_body.run_mode else None)
+            or read_frontmatter_value(spec_text, "workflow_run_mode").strip()
+            or "one_stage_at_a_time"
+        )
+        return await _dispatch_plan_workflow_build(
+            spec_path=spec_path,
+            spec_text=spec_text,
+            workflow_id=selected_wf_id,
+            run_mode=selected_run_mode,
+            preview=effective_preview,
+            stage_id=req_body.stage_id if req_body else None,
+            agreed_summary_digest=req_body.agreed_summary_digest if req_body else None,
+            raw_limits=req_body.limits if req_body else None,
+            run_id=req_body.run_id if req_body else None,
+            request_id=effective_request_id,
+            start_again=effective_start_again,
+        )
+
+    if effective_preview:
+        return await _build_spec(spec_path, effective_model, None)
+
+    claim = start_records.claim(
+        _plan_key(spec_path),
+        request_id=effective_request_id,
+        start_again=effective_start_again,
+    )
     if claim.kind == "repeat":
         return claim.answer
     if claim.kind == "active":
@@ -4729,7 +6529,7 @@ async def build_spec(
             ),
         }
     try:
-        answer = await _build_spec(spec_path, model, claim.start)
+        answer = await _build_spec(spec_path, effective_model, claim.start)
         claim.start.remember(answer)
         return answer
     finally:
@@ -4739,24 +6539,7 @@ async def build_spec(
 async def _build_spec(
     spec_path: str, model: Optional[str], start: Optional[start_records.Start]
 ) -> dict:
-    """One-click build: decompose if needed, then spawn a builder per open task.
-
-    Loads open tasks from the spec's front matter, asks ostk for the
-    per-task agent configs, then spawns a Builder subagent for each one
-    via POST /api/agents/spawn. The Builder agentfile runs in quick_mode
-    so the mailbox block stays compact and the spawn is fast.
-
-    The resolver runs one ordered cascade (``_resolve_task_configs``)
-    that terminates in either a non-empty list of builder configs or
-    an empty list meaning "the spec has no unchecked acceptance
-    criteria". There is no middle "gave up" state: if ostk is
-    unreachable AND the AC checklist is empty, the spec genuinely has
-    no work to build and the frontend shows an informational card, not
-    an error.
-
-    Returns ``{"agents": [names...], "message": "...",
-    "has_unchecked_acs": bool}``.
-    """
+    """One-click build: decompose if needed, then spawn a builder per open task."""
     preview = start is None  # Nothing starts or changes without a start record.
     _validate_doc_path(spec_path)
     if model is not None and model not in _VALID_BUILD_MODELS:
@@ -4764,304 +6547,237 @@ async def _build_spec(
             status_code=422,
             detail=f"Unknown model '{model}'. Valid options: {sorted(_VALID_BUILD_MODELS)}",
         )
-    # Hard-reject only paths that point at a missing file. A broken or
-    # uninstalled ostk CLI must NOT bubble up as 404 here; that kills
-    # the AC fallback before it has a chance to run. We detect the
-    # missing-file case via a direct fs check instead of relying on
-    # ostk's error text.
-    spec_full_path = _effective_repo_root() / spec_path
+    spec_full_path = _effective_repo_root() / os.path.expanduser(spec_path)
     if not spec_full_path.exists():
         raise HTTPException(
             status_code=404, detail=f"Spec not found: {spec_path}"
         )
 
-    spec_text = spec_full_path.read_text()
+    spec_text = spec_full_path.read_text(encoding="utf-8", errors="replace")
+    spec_repo_path = read_frontmatter_value(spec_text, "repo_path").strip() or None
+    spec_id_fm = read_frontmatter_value(spec_text, "spec_id").strip().upper() or None
 
-    # Read journey_id from frontmatter and cache it for cost attribution (→2534).
-    _build_journey_id = _read_frontmatter_value(spec_text, "journey_id") or ""
-    if _build_journey_id and not preview:
-        _spec_journey_ids[spec_path] = _build_journey_id
+    with _pinned_project_root(spec_repo_path):
+        # Read journey_id from frontmatter and cache it for cost attribution (→2534).
+        _build_journey_id = _read_frontmatter_value(spec_text, "journey_id") or ""
+        if _build_journey_id and not preview:
+            _spec_journey_ids[spec_path] = _build_journey_id
 
-    # Freeze/lock (phase 5): respect an explicit user lock. Informational, not
-    # an error - the user unlocks the spec when they want to build.
-    if (_read_frontmatter_value(spec_text, "frozen").lower() in ("true", "yes", "on")
-            or _read_frontmatter_value(spec_text, "locked").lower() in ("true", "yes", "on")):
-        return {
-            "agents": [],
-            "message": "This spec is locked, so building is paused. Unlock it in the spec to build.",
-            "has_unchecked_acs": False,
-            "locked": True,
-        }
-    # Route non-code produces to a single template agent instead of task decomposition
-    produces = _read_frontmatter_produces(spec_text)
-    artifact_template = _PRODUCES_TEMPLATE.get(produces)
-    if artifact_template:
+        if (_read_frontmatter_value(spec_text, "frozen").lower() in ("true", "yes", "on")
+                or _read_frontmatter_value(spec_text, "locked").lower() in ("true", "yes", "on")):
+            return {
+                "agents": [],
+                "message": "This spec is locked, so building is paused. Unlock it in the spec to build.",
+                "has_unchecked_acs": False,
+                "locked": True,
+            }
+        produces = _read_frontmatter_produces(spec_text)
+        artifact_template = _PRODUCES_TEMPLATE.get(produces)
+        if artifact_template:
+            if preview:
+                return await _preview_build(spec_path, spec_text, artifact_template)
+            return await _build_artifact_agent(spec_path, spec_full_path, artifact_template, start, model)
+        from services.spec_types import get_spec_type
+        _type_entry = get_spec_type(_read_frontmatter_value(spec_text, "type") or None)
+        if "build" not in _type_entry["pipeline_phases"]:
+            return {
+                "agents": [],
+                "message": (
+                    f"This is a {_type_entry['display_name']} spec, a planning doc with no "
+                    "build step. Break it into engineering specs when you are ready to build."
+                ),
+                "has_unchecked_acs": False,
+                "no_build_phase": True,
+            }
+
         if preview:
-            return await _preview_build(spec_path, spec_text, artifact_template)
-        return await _build_artifact_agent(spec_path, spec_full_path, artifact_template, start, model)
-    # Scale to size (phase 5): a spec type with no "build" phase (e.g. a vision
-    # or roadmap) is a planning doc, not something to spawn builders for.
-    from services.spec_types import get_spec_type
-    _type_entry = get_spec_type(_read_frontmatter_value(spec_text, "type") or None)
-    if "build" not in _type_entry["pipeline_phases"]:
-        return {
-            "agents": [],
-            "message": (
-                f"This is a {_type_entry['display_name']} spec, a planning doc with no "
-                "build step. Break it into engineering specs when you are ready to build."
-            ),
-            "has_unchecked_acs": False,
-            "no_build_phase": True,
-        }
+            return await _preview_build(spec_path, spec_text, None)
 
-    # Breakdown-review gate (phase 5): stop here, before anything is created.
-    if preview:
-        return await _preview_build(spec_path, spec_text, None)
+        agent_configs = await _resolve_task_configs(spec_path)
+        requested_model, requested_provider = _resolve_model_and_provider(model)
+        if model and agent_configs:
+            for cfg in agent_configs:
+                cfg["model"] = requested_model
+                if requested_provider:
+                    cfg["provider"] = requested_provider
 
-    agent_configs = await _resolve_task_configs(spec_path)
-    # Builders run a Claude Code subprocess (claude --print), which cannot run
-    # Gemini: passing @gemini silently no-ops with a 142-byte transcript. If a
-    # Gemini build is requested, degrade to a Claude model and tell the user
-    # builds run on Claude (their Gemini preference still applies to chat). (->1933)
-    builds_on_claude_note = ""
-    effective_model = model
-    if effective_model in ("gemini", "@gemini"):
-        effective_model = None
-        builds_on_claude_note = " Builds run on Claude; your Gemini preference still applies to chat."
-    # Override model on every cfg so _spawn_one picks it up.
-    if effective_model and agent_configs:
-        for cfg in agent_configs:
-            cfg["model"] = effective_model
+        if not agent_configs:
+            return dict(_NOTHING_TO_BUILD)
 
-    if not agent_configs:
-        # Cascade returned empty -> the spec has no unchecked ACs.
-        # (Any transient failure mid-cascade either produced a config
-        # list by step 3 or was logged above; there is no "gave up"
-        # middle state.)
-        return dict(_NOTHING_TO_BUILD)
-
-    # Spawn a Builder subagent for each open task. We call the in-process
-    # spawn_agent() directly (same pattern as workflows.py) so we get the
-    # full mailbox block, policy checks, and transcript wiring without
-    # any curl-in-subprocess overhead.
-    #
-    # Speed: spawn all builders in parallel with asyncio.gather so the
-    # total wall time is ~one spawn, not N. Each spawn does a subprocess
-    # fork, a stdin drain, a chat-state purge, and an audit write. Serial
-    # with 3 tasks measured at ~3 to 6 s end to end; parallel lands in
-    #
-    # Progress visibility: we stamp _task_assignments BEFORE awaiting
-    # each spawn, so GET /specs/{path}/tasks already shows the agent
-    # name on the very first poll even while the subprocess is still
-    # warming up. If the spawn then errors, we pop the assignment so
-    # the UI does not attach a broken builder to the row.
-    try:
-        from services.tracing import trace_event as _trace_event
-        _trace_event(
-            "spec_built_start",
-            spec_path=str(spec_path),
-            agent_count=len(agent_configs),
-            journey_id=_build_journey_id or None,
-        )
-    except Exception:
-        pass
-
-    # Record a source=build claim so status flips to in-progress immediately,
-    # before any builder agent closes its task (→1422).
-    try:
-        from datetime import datetime, timezone as _tz
-        _build_task_ids = [
-            str(cfg.get("task_id", "")).lstrip("\u2192")
-            for cfg in agent_configs
-            if cfg.get("task_id")
-        ]
-        _build_claim: dict = {
-            "agent": "build",
-            "source": "build",
-            "started_at": datetime.now(_tz.utc).isoformat(),
-            "task_ids": _build_task_ids,
-        }
-        if spec_path not in _spec_claims:
-            _spec_claims[spec_path] = []
-        _spec_claims[spec_path].append(_build_claim)
-        if _build_task_ids:
-            _origin_id = _resolve_origin_plan_id_for_spec(spec_path, spec_text=spec_text)
-            _record_tasks_origin_plan(_build_task_ids, _origin_id)
-    except Exception:
-        logger.exception("build_spec: failed to record build claim for %s", spec_path)
-
-    import asyncio as _asyncio
-    from models.schemas import AgentSpawn
-
-    async def _spawn_one(cfg: dict) -> tuple[str, Optional[str]]:
-        """Spawn one builder. Returns (name, error_or_none)."""
-        name = cfg.get("name")
-        prompt = cfg.get("prompt", "")
-        task_id = cfg.get("task_id", "")
-        task_title = cfg.get("task_title", "")
-        if not name:
-            return ("", "missing agent name")
-        # Append a clear finish instruction so the agent hits the Tasks
-        # API when it finishes instead of only running ostk locally. The
-        # task row is a per-build artifact (the spec IS the source of
-        # truth for this work), so we delete the row rather than close it.
-        # Closing leaves a "completed" bullet behind on the Tasks page
-        # that the user then has to hand-sweep after every demo run. DELETE
-        # fires the same progress-bar update and keeps the Tasks page
-        # clean of spec-build residue.
-        # Use a task-specific lock so parallel builder spawns for different
-        # tasks never conflict with each other, while preventing the same
-        # task from being spawned twice (same lock key → 409 if still held).
-        from config import get_local_api_base_url as _get_local_api_base_url
-        from services.settings_store import is_review_gate_enabled as _is_rg_enabled
-
-        _rg_on = _is_rg_enabled()
-        spawn_lock = [f"tasks/{task_id}"] if task_id else [f"specs/{spec_path}"]
-        if _rg_on:
-            prompt_with_close = (
-                build_recheck_preamble(spawn_lock)
-                + prompt
-                + "\n\n## When done\n\n"
-                + "Commit all changes on your worktree branch and run tests before finishing. "
-                + "Do NOT delete or close the task yourself; yourOS will review your commit "
-                + "and close the task after merge.\n"
-            )
-        else:
-            prompt_with_close = (
-                build_recheck_preamble(spawn_lock)
-                + prompt
-                + "\n\n## When done\n\n"
-                + f"Delete task {task_id} via `curl -sSk --connect-timeout 3 -m 5 "
-                + f"-X DELETE {_get_local_api_base_url()}/api/tasks/{task_id}` so "
-                + "the spec's progress bar updates and the Tasks page does not "
-                + "keep the spec-build row around after the work is done.\n"
-            )
-        # Build a friendly task label so the Agents page shows what each
-        # builder is working on instead of the opaque agent name.
-        if task_title:
-            friendly_task = f"Build task {task_id}: {task_title}"
-        else:
-            friendly_task = f"Build task {task_id} for spec {spec_path}"
-        # Pick the model: caller-supplied cfg wins, then "sonnet" as
-        # the fallback. The builder agentfile already opts into quick_mode
-        # so the compact mailbox block is applied downstream.
-        #
-        # IMPORTANT: do NOT read ``default_model`` from Settings here.
-        # That setting controls the user's chat provider preference
-        # (e.g. "@gemini" when they chose Gemini in onboarding). Spec
-        # builders spawn a Claude Code subprocess (claude --print ...),
-        # which only accepts Claude models. Passing "@gemini" to claude
-        # makes the subprocess exit instantly with "There's an issue
-        # with the selected model (@gemini)" and a 142-byte transcript,
-        # which is exactly how the Build it demo silently produced no
-        # file edits before this fix. Builders must always run on a
-        # Claude model regardless of chat preference.
-        cfg_model = cfg.get("model")
-        chosen_model = cfg_model or "sonnet"
-        # Never hand a Gemini model to claude --print (142-byte no-op). (->1933)
-        if chosen_model in ("gemini", "@gemini"):
-            chosen_model = "sonnet"
-        body = AgentSpawn(
-            name=name,
-            prompt=prompt_with_close,
-            model=chosen_model,
-            budget=2.0,
-            template="builder",
-            source="spec-build",
-            task=friendly_task,
-            locks=spawn_lock,
-            isolation="worktree" if _rg_on else None,
-            needle_id=str(task_id).lstrip("\u2192") if task_id else None,
-        )
-        # Record assignment up front so the first poll after the HTTP
-        # return already shows the agent-to-task mapping. Also record the
-        # spec path so delete_spec can sweep any leftover builder rows if
-        # the spec is removed before every builder has finished.
-        # Needles use both "→728" and "728" as keys at different layers,
-        # so we store both forms and the origin map keys off the bare id
-        # that ostk.delete_task accepts.
-        norm_tid = str(task_id).lstrip("\u2192") if task_id else ""
-        if norm_tid:
-            _task_assignments[norm_tid] = name
-            _spec_task_origin[norm_tid] = spec_path
-            _save_assignments()
         try:
-            await start.spawn(body)
-            if norm_tid and body.name != name:  # Starting can add a suffix.
-                _task_assignments[norm_tid] = body.name
-                _save_assignments()
-            return (body.name, None)
-        except HTTPException as e:
-            if norm_tid:
-                _task_assignments.pop(norm_tid, None)
-                _spec_task_origin.pop(norm_tid, None)
-            return (name, str(e.detail))
-        except Exception as e:  # noqa: BLE001
-            if norm_tid:
-                _task_assignments.pop(norm_tid, None)
-                _spec_task_origin.pop(norm_tid, None)
-            return (name, str(e))
-
-    # Parallelize every builder spawn. asyncio.gather preserves input
-    # order, so results zip back cleanly into success and failure lists.
-    results = await _asyncio.gather(
-        *(_spawn_one(cfg) for cfg in agent_configs)
-    )
-
-    spawned: list[str] = []
-    failures: list[str] = []
-    for name, err in results:
-        if not name:
-            continue
-        if err is None:
-            spawned.append(name)
-        else:
-            failures.append(f"{name}: {err}")
-
-    count = len(spawned)
-    if count == 0:
-        return {
-            "agents": [],
-            "message": f"Could not spawn any agents. {'; '.join(failures)}",
-        }
-
-    # Flip the spec's frontmatter status to ``building`` so the Specs
-    # page renders an in-flight state instead of the old "ready" badge
-    # while the builder subagents run. Best-effort: a write error does
-    # not block the spawn response, since the sibling
-    # _advance_spec_status_if_all_builder_tasks_closed_async helper
-    # will also reconcile the file once every task closes.
-    try:
-        _set_spec_status(spec_path, "building")
-    except Exception:
-        logger.exception(
-            "build_spec: failed to flip status to building for %s", spec_path
-        )
-
-    message = f"Spawned {count} agent{'s' if count != 1 else ''} to build this spec. Watch the Agents tab."
-    if failures:
-        message += f" {len(failures)} failed: {'; '.join(failures)}"
-    message += builds_on_claude_note
-
-    # Log journey event to the activity feed (→2551)
-    if _build_journey_id:
-        try:
-            from services.tracing import trace_event as _trace_event2
-            _trace_event2(
-                "spec_journey_started",
+            from services.tracing import trace_event as _trace_event
+            _trace_event(
+                "spec_built_start",
                 spec_path=str(spec_path),
-                journey_id=_build_journey_id,
-                agents=spawned,
+                agent_count=len(agent_configs),
+                journey_id=_build_journey_id or None,
             )
         except Exception:
             pass
 
-    return {
-        "agents": spawned,
-        "message": message,
-        "task_ids": [cfg.get("task_id") for cfg in agent_configs if cfg.get("task_id")],
-        "journey_id": _build_journey_id or None,
-    }
+        try:
+            from datetime import datetime, timezone as _tz
+            _build_task_ids = [
+                str(cfg.get("task_id", "")).lstrip("\u2192")
+                for cfg in agent_configs
+                if cfg.get("task_id")
+            ]
+            _build_claim: dict = {
+                "agent": "build",
+                "source": "build",
+                "started_at": datetime.now(_tz.utc).isoformat(),
+                "task_ids": _build_task_ids,
+            }
+            if spec_path not in _spec_claims:
+                _spec_claims[spec_path] = []
+            _spec_claims[spec_path].append(_build_claim)
+            if _build_task_ids:
+                _origin_id = _resolve_origin_plan_id_for_spec(spec_path, spec_text=spec_text)
+                _record_tasks_origin_plan(
+                    _build_task_ids, _origin_id, repo_path=spec_repo_path
+                )
+        except Exception:
+            logger.exception("build_spec: failed to record build claim for %s", spec_path)
+
+        import asyncio as _asyncio
+        from models.schemas import AgentSpawn
+
+        async def _spawn_one(cfg: dict) -> tuple[str, Optional[str]]:
+            """Spawn one builder. Returns (name, error_or_none)."""
+            name = cfg.get("name")
+            prompt = cfg.get("prompt", "")
+            task_id = cfg.get("task_id", "")
+            task_title = cfg.get("task_title", "")
+            if not name:
+                return ("", "missing agent name")
+            from services.settings_store import is_review_gate_enabled as _is_rg_enabled
+
+            _rg_on = _is_rg_enabled()
+            spawn_lock = [f"tasks/{task_id}"] if task_id else [f"specs/{spec_path}"]
+            if _rg_on:
+                prompt_with_close = (
+                    build_recheck_preamble(spawn_lock)
+                    + prompt
+                    + "\n\n## When done\n\n"
+                    + "Commit all changes on your worktree branch and run tests before finishing. "
+                    + "Do not remove or close the task yourself; yourOS will review your commit "
+                    + "and close the task after merge.\n"
+                )
+            else:
+                prompt_with_close = (
+                    build_recheck_preamble(spawn_lock)
+                    + prompt
+                    + "\n\n## When done\n\n"
+                    + "Commit all changes and run tests before finishing. "
+                    + "Do not remove the task yourself; yourOS closes it automatically when your run finishes.\n"
+                )
+            if task_title:
+                friendly_task = f"Build task {task_id}: {task_title}"
+            else:
+                friendly_task = f"Build task {task_id} for spec {spec_path}"
+            cfg_model = cfg.get("model")
+            cfg_provider = cfg.get("provider")
+            if cfg_provider:
+                chosen_model = cfg_model or requested_model
+                chosen_provider = cfg_provider
+            elif cfg_model in ("gemini", "@gemini"):
+                chosen_model, chosen_provider = ("gemini-3.1-pro", "gemini")
+            elif cfg_model == "codex":
+                chosen_model, chosen_provider = ("codex", "codex")
+            else:
+                chosen_model = cfg_model or "sonnet"
+                chosen_provider = requested_provider
+            body = AgentSpawn(
+                name=name,
+                prompt=prompt_with_close,
+                model=chosen_model,
+                provider=chosen_provider,
+                repo_path=spec_repo_path,
+                spec_id=spec_id_fm,
+                budget=2.0,
+                template="builder",
+                source="spec-build",
+                task=friendly_task,
+                locks=spawn_lock,
+                isolation="worktree" if _rg_on else None,
+                needle_id=str(task_id).lstrip("\u2192") if task_id else None,
+            )
+            norm_tid = str(task_id).lstrip("\u2192") if task_id else ""
+            if norm_tid:
+                _task_assignments[norm_tid] = name
+                _spec_task_origin[norm_tid] = spec_path
+                if spec_repo_path:
+                    _task_repo_paths[norm_tid] = spec_repo_path
+                _save_assignments()
+            try:
+                await start.spawn(body)
+                if norm_tid and body.name != name:
+                    _task_assignments[norm_tid] = body.name
+                    _save_assignments()
+                return (body.name, None)
+            except HTTPException as e:
+                if norm_tid:
+                    _task_assignments.pop(norm_tid, None)
+                    _spec_task_origin.pop(norm_tid, None)
+                    _task_repo_paths.pop(norm_tid, None)
+                return (name, str(e.detail))
+            except Exception as e:  # noqa: BLE001
+                if norm_tid:
+                    _task_assignments.pop(norm_tid, None)
+                    _spec_task_origin.pop(norm_tid, None)
+                    _task_repo_paths.pop(norm_tid, None)
+                return (name, str(e))
+
+        results = await _asyncio.gather(
+            *(_spawn_one(cfg) for cfg in agent_configs)
+        )
+
+        spawned: list[str] = []
+        failures: list[str] = []
+        for name, err in results:
+            if not name:
+                continue
+            if err is None:
+                spawned.append(name)
+            else:
+                failures.append(f"{name}: {err}")
+
+        count = len(spawned)
+        if count == 0:
+            return {
+                "agents": [],
+                "message": f"Could not spawn any agents. {'; '.join(failures)}",
+            }
+
+        try:
+            _set_spec_status(spec_path, "building")
+        except Exception:
+            logger.exception(
+                "build_spec: failed to flip status to building for %s", spec_path
+            )
+
+        message = f"Spawned {count} agent{'s' if count != 1 else ''} to build this spec. Watch the Agents tab."
+        if failures:
+            message += f" {len(failures)} failed: {'; '.join(failures)}"
+
+        if _build_journey_id:
+            try:
+                from services.tracing import trace_event as _trace_event2
+                _trace_event2(
+                    "spec_journey_started",
+                    spec_path=str(spec_path),
+                    journey_id=_build_journey_id,
+                    agents=spawned,
+                )
+            except Exception:
+                pass
+
+        return {
+            "agents": spawned,
+            "message": message,
+            "task_ids": [cfg.get("task_id") for cfg in agent_configs if cfg.get("task_id")],
+            "journey_id": _build_journey_id or None,
+        }
 
 
 @router.delete("/specs/orphan-drafts")

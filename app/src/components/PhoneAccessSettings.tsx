@@ -4,6 +4,13 @@ import { apiFetch } from '../lib/remoteCsrf';
 
 export type RemoteDevicePermission = 'view' | 'interact' | 'control';
 
+export type TailscaleConnectionStatus =
+  | 'running'
+  | 'stopped'
+  | 'signed_out'
+  | 'unavailable'
+  | 'unknown';
+
 export interface RemoteAccessStatus {
   enabled: boolean;
   port: number;
@@ -13,6 +20,8 @@ export interface RemoteAccessStatus {
   funnel_enabled?: boolean;
   listening?: boolean;
   listener_error?: string | null;
+  tailscale_status?: string | null;
+  tailscale_state?: string | null;
 }
 
 export interface PairedDevice {
@@ -34,6 +43,78 @@ interface PairingCodeResponse {
   ttl_seconds: number;
   qr_payload?: string | null;
   funnel_public?: boolean;
+  tailscale_status?: string | null;
+  tailscale_state?: string | null;
+}
+
+const TAILSCALE_GUIDANCE: Record<
+  Exclude<TailscaleConnectionStatus, 'running'>,
+  { heading: string; body: string; qrBlockedNote: string }
+> = {
+  stopped: {
+    heading: 'Tailscale is stopped',
+    body: 'Tailscale is installed on this computer, but its connection is stopped. Open Tailscale and connect this computer before showing a pairing QR code. yourOS never changes your network settings automatically.',
+    qrBlockedNote:
+      'Pairing QR code is hidden while Tailscale is stopped. Connect Tailscale on this computer, then press Check Tailscale status.',
+  },
+  signed_out: {
+    heading: 'Tailscale needs sign-in',
+    body: 'Tailscale is installed on this computer, but you need to sign in to your account before showing a pairing QR code. yourOS never changes your network settings automatically.',
+    qrBlockedNote:
+      'Pairing QR code is hidden until you sign in to Tailscale on this computer, then press Check Tailscale status.',
+  },
+  unavailable: {
+    heading: 'Tailscale is not installed',
+    body: 'Install Tailscale on this computer and on your iPhone or iPad, then sign in on both devices before showing a pairing QR code. yourOS never changes your network settings automatically.',
+    qrBlockedNote:
+      'Pairing QR code is hidden because Tailscale is not installed on this computer. Install and sign in to Tailscale, then press Check Tailscale status.',
+  },
+  unknown: {
+    heading: 'Tailscale status could not be confirmed',
+    body: 'yourOS could not check Tailscale right now. Make sure Tailscale is open and signed in on this computer before showing a pairing QR code. yourOS never changes your network settings automatically.',
+    qrBlockedNote:
+      'Pairing QR code is hidden until Tailscale status can be confirmed. Confirm Tailscale is connected, then press Check Tailscale status.',
+  },
+};
+
+export function resolveTailscaleStatus(
+  rawStatus?: string | null,
+  rawState?: string | null,
+): TailscaleConnectionStatus | null {
+  const candidate = (rawStatus ?? rawState ?? '').trim().toLowerCase();
+  if (!candidate) return null;
+  if (
+    candidate === 'running' ||
+    candidate === 'connected' ||
+    candidate === 'ready' ||
+    candidate === 'ok' ||
+    candidate === 'online' ||
+    candidate === 'active'
+  ) {
+    return 'running';
+  }
+  if (candidate === 'stopped') {
+    return 'stopped';
+  }
+  if (
+    candidate === 'signed_out' ||
+    candidate === 'signed-out' ||
+    candidate === 'needs_login' ||
+    candidate === 'needslogin' ||
+    candidate === 'no_state' ||
+    candidate === 'nostate' ||
+    candidate === 'logged_out'
+  ) {
+    return 'signed_out';
+  }
+  if (
+    candidate === 'unavailable' ||
+    candidate === 'not_installed' ||
+    candidate === 'missing'
+  ) {
+    return 'unavailable';
+  }
+  return 'unknown';
 }
 
 const PERMISSION_OPTIONS: { value: RemoteDevicePermission; label: string }[] = [
@@ -176,9 +257,18 @@ export function PhoneAccessSettings() {
     };
   }, [activeCode, isCodeActive]);
 
+  const tailscaleStatus = resolveTailscaleStatus(
+    status.tailscale_status,
+    status.tailscale_state,
+  );
+  const blockedTailscaleGuidance =
+    tailscaleStatus && tailscaleStatus !== 'running'
+      ? TAILSCALE_GUIDANCE[tailscaleStatus]
+      : null;
+
   useEffect(() => {
     const payload = activeCode?.qr_payload?.trim();
-    if (!payload) {
+    if (!payload || blockedTailscaleGuidance) {
       setQrDataUrl(null);
       return;
     }
@@ -197,7 +287,7 @@ export function PhoneAccessSettings() {
     return () => {
       cancelled = true;
     };
-  }, [activeCode?.qr_payload]);
+  }, [activeCode?.qr_payload, blockedTailscaleGuidance]);
 
   const handleToggleEnabled = async () => {
     if (savingConfig) return;
@@ -249,6 +339,14 @@ export function PhoneAccessSettings() {
           body.listener_error !== undefined
             ? body.listener_error
             : prev.listener_error,
+        tailscale_status:
+          body.tailscale_status !== undefined
+            ? body.tailscale_status
+            : prev.tailscale_status,
+        tailscale_state:
+          body.tailscale_state !== undefined
+            ? body.tailscale_state
+            : prev.tailscale_state,
       }));
       if (nextEnabled && savedHost) {
         setHostnameInput(savedHost);
@@ -307,6 +405,14 @@ export function PhoneAccessSettings() {
           body.listener_error !== undefined
             ? body.listener_error
             : prev.listener_error,
+        tailscale_status:
+          body.tailscale_status !== undefined
+            ? body.tailscale_status
+            : prev.tailscale_status,
+        tailscale_state:
+          body.tailscale_state !== undefined
+            ? body.tailscale_state
+            : prev.tailscale_state,
       }));
       setHostnameInput(savedHost);
       setStatusMessage({ kind: 'success', text: 'Tailscale hostname saved.' });
@@ -344,6 +450,22 @@ export function PhoneAccessSettings() {
             : 'Could not generate a pairing code.',
         );
       }
+      if (
+        body.tailscale_status !== undefined ||
+        body.tailscale_state !== undefined
+      ) {
+        setStatus((prev) => ({
+          ...prev,
+          tailscale_status:
+            body.tailscale_status !== undefined
+              ? body.tailscale_status
+              : prev.tailscale_status,
+          tailscale_state:
+            body.tailscale_state !== undefined
+              ? body.tailscale_state
+              : prev.tailscale_state,
+        }));
+      }
       const nextCode: PairingCodeResponse = {
         code: body.code,
         label: body.label ?? (pairingLabel.trim() || 'Phone'),
@@ -353,6 +475,8 @@ export function PhoneAccessSettings() {
         ttl_seconds: body.ttl_seconds ?? 300,
         qr_payload: typeof body.qr_payload === 'string' ? body.qr_payload : null,
         funnel_public: Boolean(body.funnel_public),
+        tailscale_status: body.tailscale_status ?? null,
+        tailscale_state: body.tailscale_state ?? null,
       };
       knownDeviceIdsRef.current = new Set(devices.map((d) => d.device_id));
       setActiveCode(nextCode);
@@ -477,15 +601,19 @@ export function PhoneAccessSettings() {
           aria-label="Enable Phone & iPad Access"
           disabled={loading || savingConfig}
           onClick={() => void handleToggleEnabled()}
-          className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
-            status.enabled ? 'bg-blue-500' : 'bg-slate-200 dark:bg-slate-700'
-          }`}
+          className="min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
         >
           <span
-            className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-sm transition-transform ${
-              status.enabled ? 'translate-x-5' : ''
+            className={`relative inline-block w-11 h-6 rounded-full transition-colors ${
+              status.enabled ? 'bg-blue-500' : 'bg-slate-200 dark:bg-slate-700'
             }`}
-          />
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-sm transition-transform ${
+                status.enabled ? 'translate-x-5' : ''
+              }`}
+            />
+          </span>
         </button>
       </div>
 
@@ -508,6 +636,35 @@ export function PhoneAccessSettings() {
           className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-200"
         >
           Tailscale Funnel is turned on. Turn it off so yourOS stays private to your devices.
+        </div>
+      )}
+
+      {blockedTailscaleGuidance && tailscaleStatus && (
+        <div
+          role="status"
+          data-testid="tailscale-status-banner"
+          data-tailscale-status={tailscaleStatus}
+          className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 p-3.5 space-y-2.5"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-amber-950 dark:text-amber-100">
+                {blockedTailscaleGuidance.heading}
+              </p>
+              <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                {blockedTailscaleGuidance.body}
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="check-tailscale-status"
+              disabled={loading}
+              onClick={() => void loadData()}
+              className="min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 hover:bg-amber-100/60 dark:hover:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-amber-950 dark:text-amber-100 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              Check Tailscale status
+            </button>
+          </div>
         </div>
       )}
 
@@ -541,13 +698,13 @@ export function PhoneAccessSettings() {
             value={hostnameInput}
             onChange={(e) => setHostnameInput(e.target.value)}
             disabled={loading || savingConfig}
-            className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
+            className="min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60"
           />
           <button
             type="button"
             disabled={loading || savingConfig}
             onClick={() => void handleSaveHostname()}
-            className="rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white px-4 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            className="min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white px-4 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
           >
             Save hostname
           </button>
@@ -599,7 +756,7 @@ export function PhoneAccessSettings() {
             type="button"
             disabled={loading || generatingCode}
             onClick={() => void handleGenerateCode()}
-            className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+            className="min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
           >
             {generatingCode ? 'Generating...' : 'Pair a device'}
           </button>
@@ -613,7 +770,7 @@ export function PhoneAccessSettings() {
             aria-label="New device label"
             value={pairingLabel}
             onChange={(e) => setPairingLabel(e.target.value)}
-            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+            className="min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
           />
           <select
             aria-label="New device permission"
@@ -621,7 +778,7 @@ export function PhoneAccessSettings() {
             onChange={(e) =>
               setPairingPermission(e.target.value as RemoteDevicePermission)
             }
-            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-blue-500 focus:outline-none"
+            className="min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-blue-500 focus:outline-none"
           >
             {PERMISSION_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -646,10 +803,20 @@ export function PhoneAccessSettings() {
               </div>
             )}
 
+            {blockedTailscaleGuidance && (
+              <div
+                role="status"
+                data-testid="pairing-qr-blocked-note"
+                className="rounded-lg border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-xs font-medium text-amber-900 dark:text-amber-200"
+              >
+                {blockedTailscaleGuidance.qrBlockedNote}
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div className="space-y-1">
                 <p className="text-xs text-blue-900 dark:text-blue-200 font-medium">
-                  {qrDataUrl
+                  {qrDataUrl && !blockedTailscaleGuidance
                     ? 'Scan this QR code with the yourOS iOS app, or enter the code below:'
                     : 'Enter this code on your phone or iPad:'}
                 </p>
@@ -672,7 +839,7 @@ export function PhoneAccessSettings() {
                 </div>
               </div>
 
-              {qrDataUrl && (
+              {qrDataUrl && !blockedTailscaleGuidance && (
                 <div className="shrink-0 flex justify-center sm:justify-end">
                   <img
                     src={qrDataUrl}
@@ -733,7 +900,7 @@ export function PhoneAccessSettings() {
                           e.target.value as RemoteDevicePermission,
                         )
                       }
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:border-blue-500 focus:outline-none disabled:opacity-50"
+                      className="min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:border-blue-500 focus:outline-none disabled:opacity-50"
                     >
                       {PERMISSION_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -746,7 +913,7 @@ export function PhoneAccessSettings() {
                       type="button"
                       disabled={isBusy}
                       onClick={() => void handleRevokeDevice(device.device_id)}
-                      className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 px-3 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 transition-colors cursor-pointer disabled:opacity-50"
+                      className="min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 px-3 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 transition-colors cursor-pointer disabled:opacity-50"
                     >
                       Revoke
                     </button>

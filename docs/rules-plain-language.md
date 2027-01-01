@@ -241,4 +241,54 @@ These are turned off by default. Each one can be enabled if you want the behavio
 
 ---
 
-*Last updated: May 2026.*
+## Plans, Workflows, and Run Until Done safeguards
+
+These built-in rules govern **Resume Work**, **Reusable Workflows**, and **Run Until Done** so unattended or multi-AI work never starts twice, hides unverified changes, or spends money by surprise.
+
+---
+
+### Start work once, never twice
+**Status:** ON
+
+**What it does:** Records each plan build or workflow step launch to disk before starting an AI worker, and returns the original launch record if Build or Start is pressed twice or retried after a brief disconnect.
+
+**Why it exists:** Double-clicking Build, tapping from both Mac and phone, or reconnecting mid-request used to risk launching duplicate workers on the same task.
+
+**What happens when it fires:** Only one worker starts. If a previous worker's outcome is unclear after a restart, yourOS marks it interrupted and asks you to check before starting anything new.
+
+---
+
+### Keep Finished, Verified, Reviewed, and Approved separate
+**Status:** ON
+
+**What it does:** Tracks four distinct facts on every plan and workflow stage: whether the worker ended normally (Finished), whether automated checks passed on the current version (Verified), whether an independent AI accepted the diff (Reviewed), and whether a person accepted the final result (Approved).
+
+**Why it exists:** An agent finishing its turn does not prove the tests pass, and passing tests do not replace human sign-off. Editing the plan or landing a repair commit automatically clears earlier proof that no longer matches.
+
+**What happens when it fires:** A workflow stage unlocks the next stage only after every check and review required for that stage has passed on the latest code. Work done outside yourOS is shown as Found or Linked until checks actually run.
+
+---
+
+### Enforce file-scope lists across Claude, Codex, and Gemini
+**Status:** ON
+
+**What it does:** Requires code-editing workflow stages to list the files they may touch, runs each editing worker in an isolated copy of your project, and checks afterward for any file modified outside that list.
+
+**Why it exists:** Parallel or multi-stage workers across different AI providers need one consistent rule so stray edits never land in your main folder unnoticed.
+
+**What happens when it fires:** If a stage needs an extra file, it pauses and asks you to add it. If a worker modifies a file outside the agreed list, yourOS flags the stray change afterward and refuses to accept or merge it.
+
+---
+
+### Require upfront limits and $0 default spend for Run Until Done
+**Status:** ON
+
+**What it does:** Requires your agreement on maximum agent starts (10 default), repair rounds (2 default), hard running time (60 minutes default), and a `$0` paid-API spending cap before an unattended run begins. Every worker, retry, handoff, review, and repair shares one counter.
+
+**Why it exists:** Walking away from an automated run is only safe when time, retries, and costs have hard ceilings that no AI or background retry can raise on its own.
+
+**What happens when it fires:** When any limit is reached, or if a chosen AI is unavailable, the run pauses and explains why. Raising a limit always requires a fresh human approval (Touch ID or password on Mac), and Stop shows **Stopping** until every worker process is confirmed shut down while keeping all changes.
+
+---
+
+*Last updated: December 2026.*

@@ -13,7 +13,13 @@ so the UI agrees everywhere. Admin and debug endpoints, plus
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
+from typing import TYPE_CHECKING, Iterable, Optional
+
+if TYPE_CHECKING:
+    from services.task_source_store import TaskSourceStore
 
 _SESSION_TITLE_RE = re.compile(r"^Claude Code session claude-code-", re.IGNORECASE)
 # Tasks created by automation_outputs.auto_create_tasks embed the source
@@ -214,18 +220,210 @@ def is_closed_or_shelved(task: dict) -> bool:
     return task.get("status") in ("closed", "shelved")
 
 
+def is_hidden_internal_task(task: dict) -> bool:
+    """Return True when a task row is a hidden checklist, session, or e2e internal artifact."""
+    return is_e2e_task(task) or is_session_task(task) or is_ac_child_task(task)
+
+
 def is_visible_task(task: dict) -> bool:
-    """Return True when the task belongs in a user-facing list.
+    """Return True when the task belongs in a user-facing open task list.
 
     A task is visible when it is NOT an e2e leftover, NOT a session
-    task, and NOT closed or shelved. This mirrors the default filter
-    applied to the /api/tasks list view so the Dashboard, the briefing
-    action items, and any other surface stay in sync.
+    task, NOT a hidden AC checklist child row, and NOT closed or shelved.
+    This mirrors the default filter applied to the /api/tasks list view
+    so the Dashboard, the briefing action items, and plan task counts
+    stay in sync.
     """
-    if is_e2e_task(task):
-        return False
-    if is_session_task(task):
+    if is_hidden_internal_task(task):
         return False
     if is_closed_or_shelved(task):
         return False
     return True
+
+
+def _read_repo_active_store_tasks(repo_root: Path) -> list[dict]:
+    """Read active store task entries directly from repo_root/.ostk when no tasks list is supplied."""
+    entries_by_id: dict[str, dict] = {}
+    for rel in (Path(".ostk") / "needles" / "issues.jsonl", Path(".ostk") / "issues.jsonl"):
+        p = repo_root / rel
+        if not p.is_file():
+            continue
+        try:
+            for raw_line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                tid = str(entry.get("id") or "").strip()
+                if tid:
+                    entries_by_id[tid] = entry
+        except OSError:
+            continue
+    return list(entries_by_id.values())
+
+
+def _collect_plan_keys(
+    spec_id: Optional[str],
+    spec_path: Optional[str] = None,
+) -> list[str]:
+    keys: list[str] = []
+    for raw in (spec_id, spec_path):
+        cleaned = str(raw or "").strip()
+        if cleaned and cleaned not in keys:
+            keys.append(cleaned)
+    return keys
+
+
+def resolve_plan_linked_task_ids(
+    repo_path: Optional[str | Path],
+    spec_id: Optional[str],
+    *,
+    plan_uid: Optional[str] = None,
+    linked_task_ids: Optional[Iterable[str]] = None,
+    spec_path: Optional[str] = None,
+    source_store: Optional[TaskSourceStore] = None,
+) -> list[str]:
+    """Return normalized task IDs linked to a plan, including saved task_source_store links."""
+    from services.task_source_store import normalize_project_key, task_source_store as default_store
+
+    store = source_store if source_store is not None else default_store
+    proj_key = normalize_project_key(repo_path)
+    plan_keys = _collect_plan_keys(spec_id, spec_path=spec_path)
+    if not plan_keys and not linked_task_ids:
+        return []
+    return store.get_plan_linked_task_ids(
+        plan_keys,
+        repo_path=proj_key,
+        plan_uid=plan_uid,
+        explicit_task_ids=linked_task_ids,
+    )
+
+
+def count_plan_linked_tasks(
+    repo_path: Optional[str | Path],
+    spec_id: Optional[str],
+    tasks: Optional[Iterable[dict]] = None,
+    *,
+    plan_uid: Optional[str] = None,
+    linked_task_ids: Optional[Iterable[str]] = None,
+    spec_path: Optional[str] = None,
+    source_store: Optional[TaskSourceStore] = None,
+) -> dict[str, int | bool | str]:
+    """Count open and finished tasks linked to a plan using the Tasks page visibility rules.
+
+    Hidden internal rows (AC checklist children, auto-filed session rows, and e2e leftovers)
+    are never counted as tasks. Tasks explicitly deleted by a person leave the count, while
+    tasks deleted by an agent keep their finished tombstone and still count toward completed.
+    """
+    from services.task_source_store import (
+        normalize_project_key,
+        normalize_task_id,
+        task_source_store as default_store,
+    )
+
+    store = source_store if source_store is not None else default_store
+    proj_key = normalize_project_key(repo_path)
+    plan_keys = _collect_plan_keys(spec_id, spec_path=spec_path)
+    plan_key_set = set(plan_keys)
+    clean_uid = (
+        plan_uid.strip()
+        if isinstance(plan_uid, str) and plan_uid.strip()
+        else None
+    )
+
+    explicit_ids: list[str] = []
+    for raw_tid in linked_task_ids or []:
+        norm_tid = normalize_task_id(str(raw_tid))
+        if norm_tid and norm_tid not in explicit_ids:
+            explicit_ids.append(norm_tid)
+
+    if not plan_keys and not explicit_ids:
+        return {
+            "total": 0,
+            "completed": 0,
+            "open": 0,
+            "has_linked_tasks": False,
+            "label": "No linked tasks",
+        }
+
+    if tasks is None:
+        raw_tasks: list[dict] = (
+            _read_repo_active_store_tasks(Path(proj_key))
+            if proj_key and Path(proj_key).is_dir()
+            else []
+        )
+    else:
+        raw_tasks = [t for t in tasks if isinstance(t, dict)]
+
+    live_by_id: dict[str, dict] = {}
+    hidden_ids: set[str] = set()
+    dict_linked_ids: set[str] = set()
+    explicit_set = set(explicit_ids)
+
+    for t in raw_tasks:
+        task_repo = t.get("repo_path")
+        if isinstance(task_repo, str) and task_repo.strip():
+            if normalize_project_key(task_repo) != proj_key:
+                continue
+        norm_id = normalize_task_id(str(t.get("id") or ""))
+        if not norm_id:
+            continue
+        if is_hidden_internal_task(t):
+            hidden_ids.add(norm_id)
+            continue
+        live_by_id[norm_id] = t
+
+        row_origin = str(t.get("origin_plan_id") or "").strip()
+        if row_origin and row_origin in plan_key_set:
+            row_uid_raw = t.get("origin_plan_uid")
+            row_uid = (
+                row_uid_raw.strip()
+                if isinstance(row_uid_raw, str) and row_uid_raw.strip()
+                else None
+            )
+            if clean_uid is None or row_uid == clean_uid or (row_uid is None and norm_id in explicit_set):
+                dict_linked_ids.add(norm_id)
+
+    records = store.get_plan_task_records(
+        plan_keys,
+        repo_path=proj_key,
+        plan_uid=clean_uid,
+        explicit_task_ids=explicit_ids,
+    )
+    person_deleted_ids = records["person_deleted_ids"]
+    agent_deleted_ids = records["agent_deleted_ids"]
+    saved_linked_ids = records["linked_ids"]
+
+    candidate_ids = (
+        (explicit_set | saved_linked_ids | agent_deleted_ids | dict_linked_ids)
+        - person_deleted_ids
+        - hidden_ids
+    )
+
+    completed = 0
+    open_count = 0
+    for tid in candidate_ids:
+        live = live_by_id.get(tid)
+        if live is not None:
+            if live.get("status") == "closed":
+                completed += 1
+            else:
+                open_count += 1
+        else:
+            # Missing from live active tasks while linked and not person-deleted
+            # (for example, agent-deleted tombstone or rotated closed history).
+            completed += 1
+
+    total = completed + open_count
+    return {
+        "total": total,
+        "completed": completed,
+        "open": open_count,
+        "has_linked_tasks": total > 0,
+        "label": "No linked tasks" if total == 0 else f"{completed} of {total}",
+    }

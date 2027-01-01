@@ -3548,6 +3548,13 @@ async def schedule_build_queue_startup_drain() -> None:
             from models.schemas import AgentSpawn as _AgentSpawnCls
             entries = _drain_startup_queue()
             for _entry in entries:
+                if (_entry.spawn_kwargs or {}).get("workflow_run_id"):
+                    try:
+                        from services.build_queue import return_to_queue as _return_to_queue
+                        _return_to_queue(_entry)
+                    except Exception:
+                        pass
+                    continue
                 try:
                     _nb = _AgentSpawnCls(**_entry.spawn_kwargs)
                     await spawn_agent(_nb, request=None)
@@ -5841,7 +5848,11 @@ async def _prepare_picked_agent(body: "AgentSpawn") -> None:
     note = ""
     # With nothing typed, the page sends the description. That is not a request.
     asked = "" if body.prompt == template["description"] else body.prompt or ""
-    on_claude = isinstance(default_provider(), ClaudeCodeRuntimeProvider)
+    _picked_req_prov = (getattr(body, "provider", None) or "").strip().lower() or None
+    on_claude = isinstance(
+        default_provider(requested_provider=_picked_req_prov),
+        ClaudeCodeRuntimeProvider,
+    )
     if not on_claude:
         if {"email", "sent"} & set(needs):
             raise HTTPException(501, f"{template['name']} reads your email, so for now it only runs on Claude. "
@@ -6351,6 +6362,79 @@ def _host_has_claude_subscription() -> bool:
     return result
 
 
+def _resolve_spawn_project_root(
+    explicit_repo: Optional[str] = None,
+    fallback_root: Optional[Path] = None,
+) -> Path:
+    """Resolve the target git project root for a spawn, honoring explicit repo_path over active repo."""
+    if explicit_repo and str(explicit_repo).strip():
+        return Path(str(explicit_repo).strip()).expanduser().resolve()
+    from config import PROJECT_ROOT as _cfg_project_root
+    from services.tool_executor import _project_folder
+
+    return _project_folder(fallback_root if fallback_root is not None else _cfg_project_root)
+
+
+def _preresolve_spawn_isolation_and_validate_locks(body: AgentSpawn) -> None:
+    """Run one unified isolation decision and file-scope check ahead of AI provider selection."""
+    from services.spawn_isolation import (
+        decide_isolation as _pre_decide_isolation,
+        validate_locks_for_spawn as _pre_validate_locks,
+    )
+
+    if body.template and not body.isolation:
+        try:
+            from services.agent_templates_store import (
+                _BUILTIN_BY_ID,
+                _name_to_stem,
+                _resolve_alias,
+                agent_templates_store,
+            )
+
+            _listed_tpl = agent_templates_store.get_by_name_or_alias(body.template)
+            if _listed_tpl and _listed_tpl.get("listed"):
+                body.isolation = "none"
+            else:
+                from services.agentfile_parser import (
+                    get_agent_config_by_template as _pre_get_cfg,
+                )
+
+                _alias = _resolve_alias(body.template)
+                if _alias:
+                    _tpl_meta = _BUILTIN_BY_ID.get(_alias, {})
+                    _stem = _name_to_stem(_tpl_meta.get("name", body.template))
+                else:
+                    _stem = _name_to_stem(body.template)
+                _cfg = _pre_get_cfg(_stem)
+                if _cfg is not None and _cfg.isolation == "nono":
+                    body.isolation = _cfg.isolation
+                elif _cfg is not None and _cfg.isolation == "none" and not body.locks:
+                    body.isolation = "none"
+        except Exception:
+            pass
+
+    if body.follow_on and not body.isolation:
+        body.isolation = "none"
+
+    if not body.isolation and getattr(body, "reuse_worktree_path", None) and not body.read_only:
+        body.isolation = "worktree"
+
+    body.isolation = _pre_decide_isolation(
+        description=body.description,
+        prompt=body.prompt,
+        explicit=body.isolation,
+        agent_name=body.name,
+        read_only=bool(body.read_only),
+    )
+    if not getattr(body, "dry_run", False):
+        _ok, _err = _pre_validate_locks(
+            isolation=body.isolation or "none",
+            locks=body.locks,
+        )
+        if not _ok:
+            raise HTTPException(status_code=400, detail=_err)
+
+
 @router.post("/agents/spawn")
 async def spawn_agent(body: AgentSpawn, request: Request = None, response: Response = None):
     # →1895/→2945: the native subprocess path at the bottom of this endpoint
@@ -6359,6 +6443,32 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
     from services.rate_limit import rate_limit_check
     if request is not None:
         rate_limit_check(request, "agents.spawn")
+
+    if (
+        not getattr(body, "dry_run", False)
+        and getattr(body, "workflow_run_id", None)
+        and not getattr(body, "_run_limit_reserved", False)
+    ):
+        from services import run_limits as _rl_mod
+
+        _tracked_run = _rl_mod.get_run(str(body.workflow_run_id))
+        if _tracked_run is not None:
+            _rl_gate = _rl_mod.may_i_start_agent(
+                str(body.workflow_run_id),
+                caller_kind="spawn_agent",
+                agent_name=body.name,
+                provider=str(getattr(body, "provider", None) or "claude"),
+            )
+            if not _rl_gate.get("allowed"):
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "run_limit_blocked",
+                        "reason": _rl_gate.get("reason"),
+                        "message": _rl_gate.get("message"),
+                        "run_id": str(body.workflow_run_id),
+                    },
+                )
 
     # Burst-rate throttle: max MYOS_SPAWN_BURST_LIMIT (default 3) spawns per 30s.
     # Excess spawns queue here until a slot opens (or 429 after 90s).
@@ -6454,10 +6564,21 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
     from services.agent_lineup import LINEUP_IDS as _LINEUP_IDS
     from services.agent_templates_store import _resolve_alias as _resolve_template_id
     _is_picked = bool(body.template) and _resolve_template_id(body.template) in _LINEUP_IDS
-    _use_ostk_run = not _force_custom and not _is_picked and (
-        _req_use_ostk_run
-        or (_env_use_ostk_run and not _is_comprehensive_template)
-        or not (_is_comprehensive_template or (body.prompt or "").strip())
+    _explicit_provider = (getattr(body, "provider", None) or "").strip().lower() or None
+    _explicit_non_claude = _explicit_provider not in (None, "claude")
+
+    # Unified file-scope check ahead of AI choice so Claude, Codex, and Gemini obey the exact same rule.
+    _preresolve_spawn_isolation_and_validate_locks(body)
+
+    _use_ostk_run = (
+        not _force_custom
+        and not _is_picked
+        and not _explicit_non_claude
+        and (
+            _req_use_ostk_run
+            or (_env_use_ostk_run and not _is_comprehensive_template)
+            or not (_is_comprehensive_template or (body.prompt or "").strip())
+        )
     )
     if _use_ostk_run:
         # _ostk_fallback_ok: False when the caller explicitly requested ostk-run (per-request opt-in).
@@ -6599,7 +6720,15 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
                     # The installed app's own folder is never the person's project.
                     from config import PROJECT_ROOT as _ostk_root, get_active_repo_path as _ostk_active_repo
                     from services.app_paths import is_inside_app_bundle as _ostk_in_app
-                    _ostk_cwd: Optional[str] = str(_ostk_active_repo()) if _ostk_in_app(_ostk_root) else None
+                    _ostk_explicit_repo = getattr(body, "repo_path", None) or (
+                        (agent_metadata.get(body.name) or {}).get("repo_path")
+                    )
+                    if _ostk_explicit_repo:
+                        _ostk_cwd: Optional[str] = str(
+                            _resolve_spawn_project_root(_ostk_explicit_repo, _ostk_root)
+                        )
+                    else:
+                        _ostk_cwd = str(_ostk_active_repo()) if _ostk_in_app(_ostk_root) else None
                     # YOUROS_AGENT_NAME routes hook-fired heartbeats to this row.
                     # It was already listed in env_passthrough here but nothing
                     # ever set it, so the passthrough forwarded nothing.
@@ -6607,13 +6736,21 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
                     if body.read_only:
                         _ostk_env["YOUROS_READ_ONLY"] = "1"
                     try:
-                        if body.isolation == "worktree" and not _ostk_dry_run:
+                        if (
+                            body.isolation == "worktree"
+                            or getattr(body, "reuse_worktree_path", None)
+                        ) and not _ostk_dry_run:
                             (
                                 _ostk_cwd,
                                 _ostk_wt_path,
                                 _ostk_wt_branch,
                                 _ostk_wt_env,
-                            ) = await _provision_worktree_isolation(body.name)
+                            ) = await _provision_worktree_isolation(
+                                body.name,
+                                repo_path=_ostk_explicit_repo,
+                                reuse_worktree_path=getattr(body, "reuse_worktree_path", None),
+                                reuse_branch_name=getattr(body, "reuse_branch_name", None),
+                            )
                             _ostk_env.update(_ostk_wt_env)
                         from services.chat_providers import _subscription_chosen as _ostk_on_plan
                         _ostk_key = set() if _ostk_on_plan() else {"ANTHROPIC_API_KEY"}
@@ -6687,7 +6824,11 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
                         pid=(_ostk_result or {}).get("pid"),
                         worktree_path=_ostk_wt_path,
                         worktree_branch=_ostk_wt_branch,
+                        repo_path=_ostk_explicit_repo,
                     )
+                    spawn_meta["requested_provider"] = _explicit_provider
+                    spawn_meta["actual_provider"] = "claude"
+                    spawn_meta.setdefault("runtime", "claude")
                     spawn_meta["plan_key"] = f"{body.name}:{_ostk_uuid4().hex}"
                     agent_metadata[body.name] = spawn_meta
                     if _ostk_claimed_name is not None:
@@ -6740,6 +6881,7 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
         SpawnRequest,
         SpawnResult,
         default_provider,
+        provider_key,
     )
 
     async def _native_spawn_internals(req: SpawnRequest) -> SpawnResult:
@@ -6753,15 +6895,37 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
         body.task = req.task
         body.isolation = req.isolation
         body.token_limit = req.token_limit
-        
+        if req.repo_path is not None:
+            body.repo_path = req.repo_path
+        if req.base_sha is not None:
+            body.base_sha = req.base_sha
+        if req.provider is not None:
+            body.provider = req.provider
+        if req.reuse_worktree_path is not None:
+            body.reuse_worktree_path = req.reuse_worktree_path
+        if req.reuse_branch_name is not None:
+            body.reuse_branch_name = req.reuse_branch_name
+        if req.keep_worktree:
+            body.keep_worktree = True
+        if req.workflow_step_id is not None:
+            body.workflow_step_id = req.workflow_step_id
+        if req.attempt_id is not None:
+            body.attempt_id = req.attempt_id
+
         # Extract from extra dict
         body.description = req.extra.get("description")
         body.task_id = req.extra.get("task_id")
         body.needle_id = req.extra.get("needle_id")
         body.locks = req.extra.get("locks")
-        if "read_only" in req.extra:
-            body.read_only = bool(req.extra.get("read_only"))
-        
+        if "read_only" in req.extra or req.read_only:
+            body.read_only = bool(req.read_only or req.extra.get("read_only"))
+        if req.extra.get("reuse_worktree_path") and not body.reuse_worktree_path:
+            body.reuse_worktree_path = req.extra.get("reuse_worktree_path")
+        if req.extra.get("reuse_branch_name") and not body.reuse_branch_name:
+            body.reuse_branch_name = req.extra.get("reuse_branch_name")
+        if req.extra.get("keep_worktree"):
+            body.keep_worktree = True
+
         legacy_result = await _legacy_bespoke_spawn(body, request, response, _brief_warning)
         _meta_row = agent_metadata.get(legacy_result.get("name", req.name)) or {}
 
@@ -6778,6 +6942,9 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
         )
 
     await _prepare_picked_agent(body)
+    _req_repo_path = getattr(body, "repo_path", None) or (
+        (agent_metadata.get(body.name) or {}).get("repo_path")
+    )
     req = SpawnRequest(
         name=body.name,
         prompt=body.prompt,
@@ -6787,7 +6954,15 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
         task=body.task,
         isolation=body.isolation,
         token_limit=body.token_limit,
-        repo_path=getattr(body, "repo_path", None),
+        repo_path=_req_repo_path,
+        base_sha=getattr(body, "base_sha", None),
+        provider=_explicit_provider,
+        reuse_worktree_path=getattr(body, "reuse_worktree_path", None),
+        reuse_branch_name=getattr(body, "reuse_branch_name", None),
+        keep_worktree=bool(getattr(body, "keep_worktree", False)),
+        read_only=bool(body.read_only),
+        workflow_step_id=getattr(body, "workflow_step_id", None),
+        attempt_id=getattr(body, "attempt_id", None),
         extra={
             "description": body.description,
             "task_id": body.task_id,
@@ -6797,15 +6972,38 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
             "read_only": bool(body.read_only),
             "access": body.access,
             "looked_up": body.looked_up,
-        }
+            "reuse_worktree_path": getattr(body, "reuse_worktree_path", None),
+            "reuse_branch_name": getattr(body, "reuse_branch_name", None),
+            "keep_worktree": bool(getattr(body, "keep_worktree", False)),
+            "workflow_step_id": getattr(body, "workflow_step_id", None),
+            "attempt_id": getattr(body, "attempt_id", None),
+        },
     )
-    provider = default_provider(spawn_fn=_native_spawn_internals)
+    provider = default_provider(
+        spawn_fn=_native_spawn_internals,
+        requested_provider=_explicit_provider,
+    )
+    _actual_provider = provider_key(provider)
     try:
         result = await provider.spawn_subagent(req)
     except SpawnNotSupportedError as exc:
         # The active runtime cannot start agents. Say so in plain language
         # instead of quietly spawning a different vendor.
         raise HTTPException(status_code=501, detail=str(exc))
+
+    _spawned_meta = agent_metadata.get(result.name)
+    if isinstance(_spawned_meta, dict):
+        _spawned_meta["requested_provider"] = _explicit_provider
+        _spawned_meta["actual_provider"] = _actual_provider
+        _spawned_meta.setdefault("runtime", _actual_provider)
+        if getattr(body, "keep_worktree", False) or getattr(body, "reuse_worktree_path", None):
+            _spawned_meta["keep_worktree"] = True
+        if body.workflow_run_id:
+            _spawned_meta["workflow_run_id"] = body.workflow_run_id
+        if getattr(body, "workflow_step_id", None):
+            _spawned_meta["workflow_step_id"] = body.workflow_step_id
+        if getattr(body, "attempt_id", None):
+            _spawned_meta["attempt_id"] = body.attempt_id
 
     # Return the dictionary from _legacy_bespoke_spawn if it was executed.
     if "result" in result.detail:
@@ -6816,6 +7014,9 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
         "name": result.name,
         "pid": result.pid,
         "status": result.status,
+        "runtime": _actual_provider,
+        "worktree_path": result.worktree_path,
+        "branch_name": result.branch_name,
         "transcript": result.transcript_path,
         "brief_warning": result.detail.get("brief_warning"),
     }
@@ -6823,124 +7024,86 @@ async def spawn_agent(body: AgentSpawn, request: Request = None, response: Respo
 
 async def _provision_worktree_isolation(
     name: str,
+    *,
+    repo_path: Optional[str] = None,
+    reuse_worktree_path: Optional[str] = None,
+    reuse_branch_name: Optional[str] = None,
 ) -> "tuple[str, Optional[str], Optional[str], dict]":
-    """Fork a git worktree for an agent spawn and compute its env rails (→2944).
-
-    Extracted verbatim from the bespoke spawn path so the ostk-run default
-    path gets the exact same isolation: the short-cwd trick,
-    OSTK_PROJECT_ROOT/OSTK_ROOT, CLAUDE_PROJECT_DIR, YOUROS_AGENT_NAME,
-    OSTK_SOCKET, the .claude/.mcp.json sync, and the socket/needles
-    symlinks. Returns ``(spawn_cwd, worktree_path, worktree_branch,
-    env_overrides)``; raises HTTPException(500) when the fork fails,
-    exactly like the bespoke path always has.
-    """
+    """Fork or reuse a git worktree for an agent spawn and compute its env rails (→2944)."""
     from config import PROJECT_ROOT
 
+    _target_root = _resolve_spawn_project_root(repo_path, PROJECT_ROOT)
     env_overrides: dict = {}
-    _spawn_cwd = str(PROJECT_ROOT)
+    _spawn_cwd = str(_target_root)
     _worktree_path: Optional[str] = None
     _worktree_branch: Optional[str] = None
-    # Cap the worktree id so the resulting
-    #   <worktrees_root()>/agent-<id>/.ostk/ostk.sock
-    # path stays under macOS sun_path (104).  Long agent names
-    # (Claude Code derives names from the spawn description, so a
-    # verbose description can produce 40+ char names) otherwise
-    # overflow, the ostk MCP server's bind() fails, and the
-    # subagent silently registers only the static tool surface
-    # (no bash/read/fs_ops).  See feedback memory entry
-    # subagent_mcp_must_have_realtime_backup for full context.
     from services.spawn_isolation import (
+        _run_git as _iso_run_git,
+        create_worktree as _create_worktree,
+        short_cwd_for_worktree as _short_cwd_for_worktree,
         short_worktree_id as _short_wt_id,
+        sync_claude_dir_to_worktree as _sync,
         worktree_path_for as _worktree_path_for,
     )
-    _wt_id = _short_wt_id(name)
-    _wt_branch = f"worktree-agent-{_wt_id}"
-    # Resolve through the configurable workspace root (→2963) instead of
-    # hard-wiring .claude/worktrees. Default resolution is byte-for-byte
-    # identical; YOUROS_WORKTREES_DIR moves it. (→2964)
-    _wt_path = _worktree_path_for(name, PROJECT_ROOT)
+
+    if reuse_worktree_path:
+        _wt_path = Path(str(reuse_worktree_path)).expanduser().resolve()
+        if not _wt_path.is_dir():
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "worktree_missing",
+                    "missing_path": str(_wt_path),
+                    "message": f"Worktree folder {_wt_path} is missing on disk.",
+                },
+            )
+        _wt_branch = (reuse_branch_name or "").strip() or None
+        if not _wt_branch:
+            _rc_br, _out_br, _ = await _iso_run_git(
+                "rev-parse", "--abbrev-ref", "HEAD", cwd=str(_wt_path), timeout=5.0
+            )
+            if _rc_br == 0 and _out_br.strip():
+                _wt_branch = _out_br.decode(errors="replace").strip()
+        _wt_ok = True
+        _wt_err = ""
+    else:
+        _wt_id = _short_wt_id(name)
+        _wt_branch = f"worktree-agent-{_wt_id}"
+        _wt_path = _worktree_path_for(name, _target_root)
+        _wt_ok = False
+        _wt_err = ""
+
     try:
-        from services.spawn_isolation import (
-            create_worktree as _create_worktree,
-            short_cwd_for_worktree as _short_cwd_for_worktree,
-            sync_claude_dir_to_worktree as _sync,
-        )
-        _wt_ok, _wt_err = await _create_worktree(
-            project_root=PROJECT_ROOT,
-            agent_name=name,
-            branch=_wt_branch,
-            wt_path=_wt_path,
-        )
+        if not reuse_worktree_path:
+            _wt_ok, _wt_err = await _create_worktree(
+                project_root=_target_root,
+                agent_name=name,
+                branch=_wt_branch,
+                wt_path=_wt_path,
+            )
         if _wt_ok:
-            # Cap cwd so <cwd>/.ostk/ostk.sock fits macOS sun_path (104).
-            # Long agent names + nested .claude/worktrees/agent-<name>/
-            # otherwise blow past the limit, the ostk daemon's bind()
-            # fails, and the MCP server falls back to degraded mode
-            # without bash/read/fs_ops — which silently pushes the
-            # subagent onto native tools and reintroduces the cwd-leak.
             _spawn_cwd = _short_cwd_for_worktree(_wt_path)
-            # Also set OSTK_PROJECT_ROOT and OSTK_ROOT to the short path
-            # so the daemon uses it to compute the socket path instead of
-            # walking up from getcwd() (macOS resolves symlinks in cwd via
-            # getcwd(), defeating the short-cwd approach for socket binding).
-            # The short path is a /tmp symlink that resolves to the real
-            # worktree, so all file I/O still reaches the correct checkout.
-            # CLAUDE_PROJECT_DIR must stay as the real path so Claude Code
-            # hooks and the worktree guard resolve to the correct checkout.
             env_overrides["OSTK_PROJECT_ROOT"] = _spawn_cwd
             env_overrides["OSTK_ROOT"] = _spawn_cwd
-            # CLAUDE_PROJECT_DIR is inherited from the parent env
-            # (the spawn env starts as a copy of os.environ), which points
-            # to the parent repo. Without this override, hooks and
-            # Claude Code itself resolve file paths against the parent
-            # checkout, causing all edits to land there instead of the
-            # worktree. This is the cwd-leak root cause (→932, →916).
             env_overrides["CLAUDE_PROJECT_DIR"] = str(_wt_path)
-            # heartbeat-agent.sh reads YOUROS_AGENT_NAME to route its
-            # hook-fired heartbeats to the correct registered row.
-            # Without this the hook derives a session_id-based name
-            # that never matches the custom-named agent row, leaving
-            # last_heartbeat_at null for the entire run.
             env_overrides["YOUROS_AGENT_NAME"] = name
             _worktree_path = str(_wt_path)
             _worktree_branch = _wt_branch
-            # L2.3 (→902): sync .claude/ into the new worktree so hook
-            # edits do not leak across sessions.
-            await _sync(PROJECT_ROOT / ".claude", _wt_path / ".claude")
-            # Copy .mcp.json so subagents get the ostk MCP server (→952).
-            _mcp_src = PROJECT_ROOT / ".mcp.json"
-            if _mcp_src.exists() and _wt_path.is_dir():
-                import shutil as _shutil
-                _shutil.copy2(_mcp_src, _wt_path / ".mcp.json")
-            # Anchor the ostk MCP root to this worktree. Without .ostk/
-            # here the server traverses up to .claude/worktrees/.ostk/
-            # (the shared parent state) and roots all bash calls to
-            # .claude/worktrees/, where git writes land on parent main
-            # instead of the worktree branch. (→932)
+            if not reuse_worktree_path:
+                await _sync(_target_root / ".claude", _wt_path / ".claude")
+                _mcp_src = _target_root / ".mcp.json"
+                if _mcp_src.exists() and _wt_path.is_dir():
+                    import shutil as _shutil
+                    _shutil.copy2(_mcp_src, _wt_path / ".mcp.json")
             (_wt_path / ".ostk").mkdir(parents=True, exist_ok=True)
-            # Symlink the main daemon socket into the worktree's .ostk/
-            # so ostk kernel serve bridges to the running daemon instead
-            # of spawning a new one. Without this symlink the worktree
-            # kernel starts in standalone mode, fails to initialize, and
-            # only registers static tools (context/search/nudge) while
-            # fs/shell/bash stay missing — leaving the subagent with no
-            # way to write files when the hook blocks native fallbacks.
-            _main_sock = PROJECT_ROOT / ".ostk" / "ostk.sock"
+            _main_sock = _target_root / ".ostk" / "ostk.sock"
             _wt_sock = _wt_path / ".ostk" / "ostk.sock"
-            # Point OSTK_SOCKET directly at the main daemon socket so the
-            # subagent's ostk CLI connects there without any path computation.
-            # agent_loop.rs resolve_socket_path() checks OSTK_SOCKET first,
-            # bypassing the <cwd>/.ostk/ostk.sock fallback that would exceed
-            # macOS sun_path (104) for long worktree names. This is the
-            # primary mitigation for the degraded-MCP mode bug (→1177).
             env_overrides["OSTK_SOCKET"] = str(_main_sock)
             logger.info(
                 "spawn.ostk_socket_env.set name=%s socket=%s",
                 name, _main_sock,
             )
-            # Windows needs extra rights to link a file, and OSTK_SOCKET above
-            # already points the agent at the main daemon, so skip it there.
-            if not process_control.is_windows() and not _wt_sock.exists():  # always symlink, even if daemon not yet running
+            if not process_control.is_windows() and not _wt_sock.exists():
                 try:
                     os.symlink(str(_main_sock), str(_wt_sock))
                     logger.info(
@@ -6952,15 +7115,7 @@ async def _provision_worktree_isolation(
                         "spawn.ostk_sock_symlink.failed name=%s err=%s",
                         name, _sym_exc,
                     )
-            # Symlink needles/ to the main repo's shared needle store
-            # so `ostk work add` from the worktree writes to the same
-            # issues.jsonl the backend reads. Without this symlink, when
-            # the daemon is not running, ostk falls back to direct file
-            # I/O and fails with "issues.lock: No such file or directory"
-            # because .ostk/needles/ does not exist in the worktree.
-            # Needles filed from the worktree then never appear in the UI.
-            # (→1143)
-            _main_needles = PROJECT_ROOT / ".ostk" / "needles"
+            _main_needles = _target_root / ".ostk" / "needles"
             _wt_needles = _wt_path / ".ostk" / "needles"
             if _main_needles.exists() and not _wt_needles.exists():
                 try:
@@ -7097,22 +7252,21 @@ def _compose_spawn_meta(
     # Worktree isolation: record the fork location so /cleanup and
     # the pre-merge gate can find the branch later. Keys are only
     # set when the fork actually succeeded.
-    if body.isolation == "worktree" and worktree_path:
+    _explicit_repo = repo_path or getattr(body, "repo_path", None)
+    if (body.isolation == "worktree" or worktree_path) and worktree_path:
         spawn_meta["worktree_path"] = worktree_path
         spawn_meta["worktree_branch"] = worktree_branch
         if worktree_branch:
             spawn_meta["branch_name"] = worktree_branch
-        spawn_meta["isolation"] = "worktree"
+        spawn_meta["isolation"] = body.isolation or "worktree"
         try:
             import subprocess as _sp_sha
-            from services.spawn_pipeline import resolve_target_repo as _resolve_target_repo
 
-            _resolved_repo = repo_path or str(
-                _resolve_target_repo(getattr(body, "repo_path", None))
-            )
+            _resolved_repo = str(_resolve_spawn_project_root(_explicit_repo))
             spawn_meta["repo_path"] = _resolved_repo
-            if base_sha:
-                spawn_meta["base_sha"] = base_sha
+            _eff_base = base_sha or getattr(body, "base_sha", None)
+            if _eff_base:
+                spawn_meta["base_sha"] = _eff_base
             else:
                 _sha_cwd = worktree_path if Path(worktree_path).is_dir() else _resolved_repo
                 if Path(_sha_cwd).is_dir():
@@ -7129,6 +7283,18 @@ def _compose_spawn_meta(
             pass
     else:
         spawn_meta["isolation"] = body.isolation or "none"
+        if _explicit_repo:
+            spawn_meta["repo_path"] = str(_resolve_spawn_project_root(_explicit_repo))
+    if getattr(body, "keep_worktree", False) or getattr(body, "reuse_worktree_path", None):
+        spawn_meta["keep_worktree"] = True
+    if getattr(body, "workflow_step_id", None):
+        spawn_meta["workflow_step_id"] = body.workflow_step_id
+    if getattr(body, "attempt_id", None):
+        spawn_meta["attempt_id"] = body.attempt_id
+    _req_prov = (getattr(body, "provider", None) or "").strip().lower() or None
+    spawn_meta["requested_provider"] = _req_prov
+    spawn_meta.setdefault("actual_provider", "claude")
+    spawn_meta.setdefault("runtime", "claude")
     # Always stamp a real source so the audit-log "source=audit"
     # placeholder never wins on the list endpoint.
     spawn_meta["source"] = body.source or "api"
@@ -7297,7 +7463,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
     # Without this, create_worktree() refuses to overwrite the branch (data
     # safety guard) and the spawn fails with a 500 -- making the "comprehensive
     # build" button appear broken even though the previous run's work is intact.
-    if body.isolation == "worktree":
+    if body.isolation == "worktree" and not getattr(body, "reuse_worktree_path", None):
         _has_unmerged = False
         _candidate_branch = f"worktree-agent-{body.name}"
         try:
@@ -7305,7 +7471,12 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             from services.spawn_isolation import (
                 branch_has_unmerged_commits as _branch_has_unmerged,
             )
-            _has_unmerged = await _branch_has_unmerged(str(_PR_unmerged), _candidate_branch)
+            _unmerged_repo = _resolve_spawn_project_root(
+                getattr(body, "repo_path", None)
+                or (agent_metadata.get(body.name) or {}).get("repo_path"),
+                _PR_unmerged,
+            )
+            _has_unmerged = await _branch_has_unmerged(str(_unmerged_repo), _candidate_branch)
         except Exception as _sfx_exc:
             logger.debug("spawn.auto_suffix.check_failed err=%s", _sfx_exc)
         if _has_unmerged:
@@ -7466,7 +7637,11 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             logger.warning("spawn.build_queue_check_failed name=%s err=%s", body.name, _bq_exc)
             # Fail-open: on queue error, proceed with normal spawn.
 
-    transcript_path = get_transcripts_dir(PROJECT_ROOT) / f"{body.name}.md"
+    _effective_repo_path = getattr(body, "repo_path", None) or (
+        (agent_metadata.get(body.name) or {}).get("repo_path")
+    )
+    _target_repo_root = _resolve_spawn_project_root(_effective_repo_path, PROJECT_ROOT)
+    transcript_path = get_transcripts_dir(_target_repo_root) / f"{body.name}.md"
     transcript_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Prepend past memory context so the agent picks up where it left off.
@@ -7707,30 +7882,31 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
         # On fork failure, fall back to the main worktree — never fail the
         # spawn for a tooling hiccup.
         # The installed app's own folder is never the person's project.
-        from services.tool_executor import _project_folder
-        _spawn_cwd = str(_project_folder(PROJECT_ROOT))
+        _spawn_cwd = str(_target_repo_root)
         if body.access in _NO_COMMANDS:
             from services.youros_paths import agent_desk
             _spawn_cwd = str(agent_desk())
         _worktree_path: Optional[str] = None
         _worktree_branch: Optional[str] = None
-        if body.isolation == "worktree":
-            # →2944 (rows →1885/→1887): the worktree fork, short-cwd, and env
-            # injection live in _provision_worktree_isolation so the ostk-run
-            # default spawn path shares these exact rails.
+        if body.isolation == "worktree" or getattr(body, "reuse_worktree_path", None):
             (
                 _spawn_cwd,
                 _worktree_path,
                 _worktree_branch,
                 _wt_env_overrides,
-            ) = await _provision_worktree_isolation(body.name)
+            ) = await _provision_worktree_isolation(
+                body.name,
+                repo_path=_effective_repo_path,
+                reuse_worktree_path=getattr(body, "reuse_worktree_path", None),
+                reuse_branch_name=getattr(body, "reuse_branch_name", None),
+            )
             _spawn_env.update(_wt_env_overrides)
         # →1225: Remap absolute main-checkout paths in prompt to worktree paths.
         # Briefs from the parent session may include absolute paths that point
         # to the main checkout. Replacing them ensures fs_ops writes land in
         # the agent's worktree, not on main.
         if _worktree_path and prompt_with_memory:
-            _main_prefix = str(PROJECT_ROOT) + "/"
+            _main_prefix = str(_target_repo_root) + "/"
             _wt_prefix = _worktree_path + "/"
             if _main_prefix in prompt_with_memory:
                 prompt_with_memory = prompt_with_memory.replace(_main_prefix, _wt_prefix)
@@ -7922,6 +8098,16 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                         "spawn.fast_exit name=%s rc=%s stderr=%r",
                         name, rc, bytes(buffered)[:400],
                     )
+                # Release every path lock this spawn acquired BEFORE _set_agent_status
+                # publishes AGENT_COMPLETED so fast review/repair handoffs never race
+                # against a dead builder still holding file reservations.
+                try:
+                    _agent_process_ended(name, p)
+                except Exception as _rel_early_exc:
+                    logger.warning(
+                        "spawn.locks.release_failed name=%s err=%s",
+                        name, _rel_early_exc,
+                    )
                 if rc not in (None, 0):
                     _fail_meta = agent_metadata.get(name)
                     if (
@@ -7954,11 +8140,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                         logger.warning("roadmap.quick_complete name=%s err=%s", name, _qc_exc)
             except Exception:
                 pass
-            # Release every path lock this spawn acquired. Always runs
-            # after the subprocess exits, regardless of return code, so
-            # a failed edit spawn does not orphan its locks. The
-            # registry is the source of truth; ostk lock release fires
-            # as a best-effort side effect. See services/spawn_isolation.
+            # Belt-and-suspenders release in case p.wait() above raised before early release.
             try:
                 _agent_process_ended(name, p)
             except Exception as _rel_exc:
@@ -7966,14 +8148,10 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
                     "spawn.locks.release_failed name=%s err=%s",
                     name, _rel_exc,
                 )
-            # Clean up the git worktree so the next re-spawn of this agent
-            # name gets a clean slate. Without this, `git worktree add -b
-            # worktree-agent-<name>` fails on the second spawn because the
-            # branch / locked worktree still exists, and the handler silently
-            # falls back to the parent checkout where all agents race.
+            # Clean up the git worktree unless keep_worktree is set (shared workflow job folder).
             try:
                 _meta_snap = agent_metadata.get(name) or {}
-                if _meta_snap.get("pid") in (None, p.pid):
+                if _meta_snap.get("pid") in (None, p.pid) and not _meta_snap.get("keep_worktree"):
                     _cleanup_wt_path = _meta_snap.get("worktree_path")
                     _cleanup_wt_branch = _meta_snap.get("worktree_branch")
                     if _cleanup_wt_path and _cleanup_wt_branch:
@@ -8309,6 +8487,7 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             transcript_path=str(transcript_path),
             worktree_path=_worktree_path,
             worktree_branch=_worktree_branch,
+            repo_path=_effective_repo_path,
         )
         spawn_meta["plan_key"] = plan_key
         spawn_meta["stdout_log_path"] = str(stdout_log_path)
@@ -8354,6 +8533,8 @@ async def _legacy_bespoke_spawn(body: AgentSpawn, request: Request, response: Re
             "name": body.name,
             "pid": proc.pid,
             "transcript": str(transcript_path),
+            "worktree_path": _worktree_path,
+            "branch_name": _worktree_branch,
             "build_state": _build_state,
             "brief_warning": _brief_warning.message if _brief_warning else None,
         }
@@ -9912,10 +10093,18 @@ async def finish_agent(
     _is_worktree_agent = bool(meta_snap.get("isolation") == "worktree" or _am_branch)
     _merged_here = False
     _merge_blocked_or_unmerged = False
+    if _is_worktree_agent and (meta_snap.get("workflow_run_id") or meta_snap.get("run_id")):
+        from services.workflows import check_agent_run_final_approval
+
+        # Automatic completion has no approved commit. Keep the whole worktree
+        # until the explicit merge route verifies the exact approved revision.
+        allowed, _ = check_agent_run_final_approval(meta_snap, None)
+        _merge_blocked_or_unmerged = not allowed
 
     if (
         status == "completed"
         and attempt_merge
+        and not _merge_blocked_or_unmerged
         and not already_merged
         and not _rg_enabled
         and meta_snap.get("isolation") == "worktree"

@@ -216,6 +216,7 @@ async def test_gemini_adhoc_spawn_provisions_youros_worktree_streams_transcript_
                     model="gemini-3.1-pro",
                     isolation="worktree",
                     repo_path=str(ext_repo),
+                    extra={"locks": ["api/services/existing_mod.py"]},
                 )
             )
 
@@ -368,7 +369,11 @@ async def test_gemini_agent_only_uses_the_paid_key_with_permission(
         patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", new=start),
     ):
         spawn = GeminiCliRuntimeProvider().spawn_subagent(
-            name="gem-billing", prompt="check status", isolation="worktree", repo_path=str(ext_repo)
+            name="gem-billing",
+            prompt="check status",
+            isolation="worktree",
+            repo_path=str(ext_repo),
+            extra={"locks": ["README.md"]},
         )
         if expected == "refused":
             with pytest.raises(SpawnNotSupportedError) as refused:
@@ -460,6 +465,7 @@ async def test_agent_and_task_runtime_handoff_reuses_worktree_and_records_receip
         "task_id": "→3095",
         "needle_id": "→3095",
         "prompt": "Build part 1 and part 2",
+        "locks": ["feature_part1.py"],
     }
 
     ostk_cli_calls: list[list[str]] = []
@@ -576,6 +582,12 @@ async def test_agent_and_task_runtime_handoff_reuses_worktree_and_records_receip
     assert records[0]["target_runtime"] == "gemini"
     assert records[0]["worktree_path"] == str(wt_path)
     assert records[0]["head_sha"] == prior_commit_sha
+
+    # Let the Gemini handoff watcher complete before reverse handoff back to Claude.
+    for _ in range(50):
+        if agents_mod.agent_metadata[new_agent]["status"] == "completed":
+            break
+        await asyncio.sleep(0.01)
 
     # Now test reverse handoff via POST /api/tasks/{task_id}/handoff-runtime back to Claude!
     captured_claude_exec: dict = {}
@@ -854,6 +866,7 @@ async def test_runtime_handoff_degrades_cleanly_when_external_repo_lacks_ostk_di
             task_id="9999",
             repo_path=str(ext_repo),
             transition_note="Start fresh in external repo without .ostk",
+            locks=["README.md"],
         )
 
     assert out["ok"] is True
@@ -914,6 +927,7 @@ async def test_codex_spawn_provisions_worktree_maps_policy_and_completes(tmp_pat
                     model="gpt-5.4",
                     isolation="worktree",
                     repo_path=str(ext_repo),
+                    extra={"locks": ["api/services/existing_mod.py"]},
                 )
             )
 
@@ -1027,6 +1041,7 @@ async def test_runtime_handoff_to_codex_dispatches_to_codex_runtime_provider(tmp
             task_id="3282",
             repo_path=str(ext_repo),
             transition_note="Continue implementation on Codex",
+            locks=["api/services/existing_mod.py"],
         )
 
     assert out["ok"] is True
@@ -1196,8 +1211,16 @@ async def test_reservation_is_saved_on_the_row_kept_by_the_sweep_and_freed_on_ex
 @pytest.mark.asyncio
 @pytest.mark.parametrize("locks", [None, [], ["*"]])
 async def test_starts_that_reserve_nothing_keep_working(starts, locks):
-    await starts.start("free-one", locks=locks, isolation="worktree")
-    await starts.start("free-two", locks=locks, isolation="worktree")
+    from fastapi import HTTPException
+
+    await starts.start("free-one", locks=locks, isolation="none")
+    await starts.start("free-two", locks=locks, isolation="none")
+    assert len(starts.procs) == 2 and _holders() == {}
+
+    with pytest.raises(HTTPException) as err:
+        await starts.start("worktree-missing-locks", locks=locks, isolation="worktree")
+    assert err.value.status_code == 400
+    assert "locks" in str(err.value.detail).lower()
     assert len(starts.procs) == 2 and _holders() == {}
 
 
@@ -1315,11 +1338,22 @@ async def test_handoff_reuses_the_worktree_while_its_builder_still_holds_the_fil
             return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr="")
         return real_run(cmd, *args, **kwargs)
 
+    # Default Resume/Handoff while builder is live starts nothing and reports the active builder.
+    with patch("services.ostk_handoff.subprocess.run", side_effect=no_ostk):
+        blocked = await execute_runtime_handoff(target_runtime=starts.runtime, agent_name="builder")
+    assert blocked["already_running"] is True
+    assert blocked["active_agent"] == "builder"
+    assert blocked["started"] is False
+    assert len(starts.procs) == 1
+    assert _holders() == {"src/a.py": "builder"}
+
+    # Once builder finishes and frees src/a.py, handoff reuses the worktree and forwards builder's locks.
+    await starts.finish(0)
     with patch("services.ostk_handoff.subprocess.run", side_effect=no_ostk):
         out = await execute_runtime_handoff(target_runtime=starts.runtime, agent_name="builder")
     assert out["worktree_path"] == built["worktree_path"]
     assert len(starts.procs) == 2
-    assert _holders() == {"src/a.py": "builder"}
+    assert _holders() == {"src/a.py": out["to_agent"]}
 
 
 @pytest.mark.asyncio
@@ -1508,6 +1542,7 @@ async def test_claude_handoff_guards_duplicate_start_and_cancel_during_announce(
                     target_runtime="claude",
                     task_id="7711",
                     repo_path=str(ext_repo),
+                    locks=["README.md"],
                 )
         assert dup_err.value.status_code == 409
         assert dup_err.value.detail["error"] == "agent_already_running"
@@ -1544,6 +1579,7 @@ async def test_claude_handoff_guards_duplicate_start_and_cancel_during_announce(
                 target_runtime="claude",
                 task_id="7711",
                 repo_path=str(ext_repo),
+                locks=["README.md"],
             )
 
     assert expected_name in agents_mod.active_agents
@@ -1557,3 +1593,407 @@ async def test_claude_handoff_guards_duplicate_start_and_cancel_during_announce(
     assert expected_name not in agents_mod.active_agents
     assert agents_mod.agent_metadata[expected_name]["status"] == "completed"
     spawn_isolation._reset_spawn_lock_registry_for_tests()
+
+
+# ---------------------------------------------------------------------------
+# Release 1C: Resume Work & Cross-Runtime Handoff Safety
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_resume_handoff_while_first_agent_is_working_starts_nothing(tmp_path):
+    """1C: Resume while the source agent is still live opens that agent and starts nothing."""
+    import routers.agents as agents_mod
+    from services.ostk_handoff import execute_runtime_handoff
+
+    ext_repo = tmp_path / "live_resume_repo"
+    base_sha = _init_git_repo(ext_repo)
+
+    live_gate = asyncio.Event()
+    live_proc = FakeSubprocess(stdout_lines=[], pid=91001, finish_gate=live_gate)
+    agents_mod.active_agents["working-builder"] = live_proc
+    agents_mod.agent_metadata["working-builder"] = {
+        "status": "running",
+        "runtime": "claude",
+        "pid": 91001,
+        "repo_path": str(ext_repo),
+        "worktree_path": str(ext_repo),
+        "branch_name": "main",
+        "base_sha": base_sha,
+        "locks": ["README.md"],
+    }
+
+    spawn_spy = AsyncMock(side_effect=AssertionError("Must not start a second agent while first is live"))
+    with patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", new=spawn_spy):
+        res = await execute_runtime_handoff(
+            target_runtime="gemini",
+            agent_name="working-builder",
+        )
+
+    assert res["already_running"] is True
+    assert res["active_agent"] == "working-builder"
+    assert res["started"] is False
+    spawn_spy.assert_not_awaited()
+    live_gate.set()
+
+
+@pytest.mark.asyncio
+async def test_two_concurrent_resume_presses_start_only_one_agent(tmp_path, monkeypatch):
+    """1C: Two presses at once (Mac and phone together) start only one agent."""
+    import routers.agents as agents_mod
+    from services import spawn_isolation
+    from services.ostk_handoff import execute_runtime_handoff
+    from services.spawn_pipeline import provision_agent_worktree
+
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+    spawn_isolation._reset_spawn_lock_registry_for_tests()
+
+    ext_repo = tmp_path / "double_press_repo"
+    base_sha = _init_git_repo(ext_repo)
+    lease = provision_agent_worktree(ext_repo, "origin-stopped")
+
+    agents_mod.agent_metadata["origin-stopped"] = {
+        "status": "completed",
+        "runtime": "claude",
+        "repo_path": str(ext_repo),
+        "worktree_path": str(lease.worktree_path),
+        "branch_name": lease.branch_name,
+        "base_sha": base_sha,
+        "locks": ["README.md"],
+    }
+
+    gate = asyncio.Event()
+    started_procs: list[FakeSubprocess] = []
+
+    async def _fake_gem_exec(*args, **kwargs):
+        p = FakeSubprocess(stdout_lines=[], pid=92000 + len(started_procs), finish_gate=gate)
+        started_procs.append(p)
+        return p
+
+    real_run = subprocess.run
+
+    def _stub_ostk(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "ostk":
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr="")
+        return real_run(cmd, *args, **kwargs)
+
+    try:
+        with (
+            patch("services.ostk_handoff.subprocess.run", side_effect=_stub_ostk),
+            patch("services.gemini_cli_provider._find_gemini_binary", return_value="/fake/gemini"),
+            patch("services.gemini_cli_provider._gemini_signed_in", return_value=True),
+            patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", side_effect=_fake_gem_exec),
+        ):
+            r1, r2 = await asyncio.gather(
+                execute_runtime_handoff(target_runtime="gemini", agent_name="origin-stopped"),
+                execute_runtime_handoff(target_runtime="gemini", agent_name="origin-stopped"),
+            )
+        results = [r1, r2]
+        started = [r for r in results if r.get("started") is not False and r.get("ok") is True]
+        blocked = [r for r in results if r.get("already_running") is True and r.get("started") is False]
+        assert len(started) == 1
+        assert len(blocked) == 1
+        assert len(started_procs) == 1
+    finally:
+        gate.set()
+        await asyncio.sleep(0.05)
+        spawn_isolation._reset_spawn_lock_registry_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_resume_handoff_preserves_uncommitted_new_and_deleted_files_and_previews_cleanly(
+    tmp_path, monkeypatch
+):
+    """1C: Uncommitted, new, and deleted files stay byte-identical; preview changes nothing on disk; neutral wording + plan/findings/checks included."""
+    import routers.agents as agents_mod
+    from services import spawn_isolation
+    from services.ostk_handoff import build_handoff_preview, execute_runtime_handoff
+    from services.spawn_pipeline import provision_agent_worktree
+
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+    spawn_isolation._reset_spawn_lock_registry_for_tests()
+
+    ext_repo = tmp_path / "dirty_resume_repo"
+    base_sha = _init_git_repo(ext_repo)
+    lease = provision_agent_worktree(ext_repo, "dirty-origin")
+    wt = lease.worktree_path
+
+    # Create modified, untracked (new), and deleted files in the worktree without committing
+    (wt / "README.md").write_text("# Edited in progress\nLine two\n", encoding="utf-8")
+    (wt / "draft_helper.py").write_text("DRAFT = 'keep me'\n", encoding="utf-8")
+    (wt / "api" / "services" / "existing_mod.py").unlink()
+
+    agents_mod.agent_metadata["dirty-origin"] = {
+        "status": "failed",
+        "runtime": "claude",
+        "repo_path": str(ext_repo),
+        "worktree_path": str(wt),
+        "branch_name": lease.branch_name,
+        "base_sha": base_sha,
+        "locks": ["README.md", "draft_helper.py", "api/services/existing_mod.py"],
+        "prompt": "Finish helper refactor",
+    }
+
+    # 1. Preview changes nothing on disk and reports uncommitted files + plan version + findings + checks
+    preview = build_handoff_preview(
+        target_runtime="gemini",
+        agent_name="dirty-origin",
+        spec_revision="rev-7",
+        open_findings=["Missing edge-case validation on empty input"],
+        outstanding_checks=["pytest api/tests/test_helper.py"],
+    )
+    assert preview["spec_revision"] == "rev-7"
+    assert preview["open_findings"] == ["Missing edge-case validation on empty input"]
+    assert preview["outstanding_checks"] == ["pytest api/tests/test_helper.py"]
+    by_path = {item["path"]: item["status"] for item in preview["uncommitted_files"]}
+    assert by_path["README.md"] == "modified"
+    assert by_path["draft_helper.py"] == "untracked"
+    assert by_path["api/services/existing_mod.py"] == "deleted"
+    assert preview["requires_new_ai_consent"] is True
+
+    # Verify preview touched nothing on disk
+    assert (wt / "README.md").read_text(encoding="utf-8") == "# Edited in progress\nLine two\n"
+    assert (wt / "draft_helper.py").read_text(encoding="utf-8") == "DRAFT = 'keep me'\n"
+    assert not (wt / "api" / "services" / "existing_mod.py").exists()
+
+    captured_gem: dict = {}
+    gem_proc = FakeSubprocess(
+        stdout_lines=[_jsonl({"type": "result", "status": "success"})],
+        return_code=0,
+        pid=93111,
+    )
+
+    async def _fake_gem(*args, **kwargs):
+        captured_gem["argv"] = list(args)
+        return gem_proc
+
+    real_run = subprocess.run
+
+    def _stub_ostk(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "ostk":
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr="")
+        return real_run(cmd, *args, **kwargs)
+
+    try:
+        with (
+            patch("services.ostk_handoff.subprocess.run", side_effect=_stub_ostk),
+            patch("services.gemini_cli_provider._find_gemini_binary", return_value="/fake/gemini"),
+            patch("services.gemini_cli_provider._gemini_signed_in", return_value=True),
+            patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", side_effect=_fake_gem),
+        ):
+            out = await execute_runtime_handoff(
+                target_runtime="gemini",
+                agent_name="dirty-origin",
+                spec_revision="rev-7",
+                open_findings=["Missing edge-case validation on empty input"],
+                outstanding_checks=["pytest api/tests/test_helper.py"],
+            )
+        assert out["ok"] is True
+        assert out["started"] is True
+        # Files remain byte-for-byte identical after handoff!
+        assert (wt / "README.md").read_text(encoding="utf-8") == "# Edited in progress\nLine two\n"
+        assert (wt / "draft_helper.py").read_text(encoding="utf-8") == "DRAFT = 'keep me'\n"
+        assert not (wt / "api" / "services" / "existing_mod.py").exists()
+
+        # Verify Locks forwarded to new agent metadata
+        new_meta = agents_mod.agent_metadata[out["to_agent"]]
+        assert new_meta["locks"] == ["README.md", "draft_helper.py", "api/services/existing_mod.py"]
+
+        # Verify prompt includes neutral uncommitted files, spec_revision, open_findings, outstanding_checks, and zero em-dashes
+        argv = captured_gem["argv"]
+        prompt_sent = argv[argv.index("-p") + 1]
+        assert "\u2014" not in prompt_sent
+        assert "README.md" in prompt_sent
+        assert "draft_helper.py" in prompt_sent
+        assert "api/services/existing_mod.py" in prompt_sent
+        assert "rev-7" in prompt_sent
+        assert "Missing edge-case validation on empty input" in prompt_sent
+        assert "pytest api/tests/test_helper.py" in prompt_sent
+    finally:
+        await asyncio.sleep(0.05)
+        spawn_isolation._reset_spawn_lock_registry_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_resume_handoff_missing_folder_starts_nothing_until_confirmed(tmp_path, monkeypatch):
+    """1C: When the recorded worktree folder is missing on disk, nothing starts until confirm_recreate_from_commit=True."""
+    import shutil
+    import routers.agents as agents_mod
+    from services import spawn_isolation
+    from services.ostk_handoff import execute_runtime_handoff
+    from services.spawn_pipeline import provision_agent_worktree
+
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+    spawn_isolation._reset_spawn_lock_registry_for_tests()
+
+    ext_repo = tmp_path / "missing_wt_repo"
+    base_sha = _init_git_repo(ext_repo)
+    lease = provision_agent_worktree(ext_repo, "vanished-origin")
+    wt = lease.worktree_path
+    (wt / "saved_in_commit.py").write_text("SAVED = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(wt), "add", "saved_in_commit.py"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt), "commit", "-m", "feat: saved commit"], check=True, capture_output=True)
+    saved_commit = subprocess.run(
+        ["git", "-C", str(wt), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    # Simulate the folder disappearing on disk while the branch commit still exists in git
+    shutil.rmtree(wt)
+    assert not wt.exists()
+
+    agents_mod.agent_metadata["vanished-origin"] = {
+        "status": "abandoned",
+        "runtime": "claude",
+        "repo_path": str(ext_repo),
+        "worktree_path": str(wt),
+        "branch_name": lease.branch_name,
+        "base_sha": base_sha,
+        "locks": ["saved_in_commit.py"],
+    }
+
+    spawn_spy = AsyncMock(side_effect=AssertionError("Must not start when worktree folder is missing"))
+    with patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", new=spawn_spy):
+        paused = await execute_runtime_handoff(
+            target_runtime="gemini",
+            agent_name="vanished-origin",
+        )
+
+    assert paused["worktree_missing"] is True
+    assert paused["missing_path"] == str(wt)
+    assert paused["last_commit"] == saved_commit
+    assert paused["started"] is False
+    spawn_spy.assert_not_awaited()
+
+    # Once person confirms recreating from commit, handoff recreates worktree from saved_commit and starts!
+    gem_proc = FakeSubprocess(
+        stdout_lines=[_jsonl({"type": "result", "status": "success"})],
+        return_code=0,
+        pid=94222,
+    )
+    real_run = subprocess.run
+
+    def _stub_ostk(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "ostk":
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr="")
+        return real_run(cmd, *args, **kwargs)
+
+    try:
+        with (
+            patch("services.ostk_handoff.subprocess.run", side_effect=_stub_ostk),
+            patch("services.gemini_cli_provider._find_gemini_binary", return_value="/fake/gemini"),
+            patch("services.gemini_cli_provider._gemini_signed_in", return_value=True),
+            patch(
+                "services.gemini_cli_provider.asyncio.create_subprocess_exec",
+                new=AsyncMock(return_value=gem_proc),
+            ),
+        ):
+            resumed = await execute_runtime_handoff(
+                target_runtime="gemini",
+                agent_name="vanished-origin",
+                confirm_recreate_from_commit=True,
+            )
+        assert resumed["ok"] is True
+        assert resumed["started"] is True
+        recreated_wt = Path(resumed["worktree_path"])
+        assert recreated_wt.is_dir()
+        assert (recreated_wt / "saved_in_commit.py").read_text(encoding="utf-8") == "SAVED = 1\n"
+    finally:
+        await asyncio.sleep(0.05)
+        spawn_isolation._reset_spawn_lock_registry_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_resume_handoff_uses_saved_project_over_open_project_and_enforces_new_ai_consent(
+    tmp_path, monkeypatch
+):
+    """1C + 3A: Saved project is used even when another project is open; switching AIs without approved_new_ai_context=True starts nothing."""
+    import routers.agents as agents_mod
+    from services import settings_store as ss_mod, spawn_isolation
+    from services.ostk_handoff import execute_runtime_handoff
+    from services.spawn_pipeline import provision_agent_worktree
+
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+    spawn_isolation._reset_spawn_lock_registry_for_tests()
+
+    project_a = tmp_path / "saved_project_a"
+    project_b = tmp_path / "currently_open_project_b"
+    sha_a = _init_git_repo(project_a)
+    _init_git_repo(project_b)
+    lease_a = provision_agent_worktree(project_a, "proj-a-builder")
+
+    # Another project (Project B) is currently open in Settings AND OSTK_PROJECT_ROOT!
+    monkeypatch.setenv("OSTK_PROJECT_ROOT", str(project_b))
+    monkeypatch.setattr(
+        ss_mod.settings_store,
+        "load",
+        lambda: {"active_repo_path": str(project_b)},
+    )
+
+    agents_mod.agent_metadata["proj-a-builder"] = {
+        "status": "completed",
+        "runtime": "claude",
+        "repo_path": str(project_a),
+        "worktree_path": str(lease_a.worktree_path),
+        "branch_name": lease_a.branch_name,
+        "base_sha": sha_a,
+        "locks": ["README.md"],
+    }
+
+    # 1. Automated switch to a DIFFERENT AI (claude -> gemini) with approved_new_ai_context=False must NOT start!
+    forbid_exec = AsyncMock(side_effect=AssertionError("New AI must never receive project context without approval"))
+    with patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", new=forbid_exec):
+        unapproved = await execute_runtime_handoff(
+            target_runtime="gemini",
+            agent_name="proj-a-builder",
+            approved_new_ai_context=False,
+        )
+    assert unapproved["started"] is False
+    assert unapproved["consent_required"] is True
+    assert unapproved["from_runtime"] == "claude"
+    assert unapproved["target_runtime"] == "gemini"
+    forbid_exec.assert_not_awaited()
+
+    # 2. With approved_new_ai_context=True, it starts in saved Project A (never Project B)!
+    gem_proc = FakeSubprocess(
+        stdout_lines=[_jsonl({"type": "result", "status": "success"})],
+        return_code=0,
+        pid=95333,
+    )
+    real_run = subprocess.run
+
+    def _stub_ostk(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "ostk":
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr="")
+        return real_run(cmd, *args, **kwargs)
+
+    try:
+        with (
+            patch("services.ostk_handoff.subprocess.run", side_effect=_stub_ostk),
+            patch("services.gemini_cli_provider._find_gemini_binary", return_value="/fake/gemini"),
+            patch("services.gemini_cli_provider._gemini_signed_in", return_value=True),
+            patch(
+                "services.gemini_cli_provider.asyncio.create_subprocess_exec",
+                new=AsyncMock(return_value=gem_proc),
+            ),
+        ):
+            approved = await execute_runtime_handoff(
+                target_runtime="gemini",
+                agent_name="proj-a-builder",
+                approved_new_ai_context=True,
+            )
+        assert approved["ok"] is True
+        assert approved["started"] is True
+        assert Path(approved["repo_path"]).resolve() == project_a.resolve()
+        assert Path(approved["worktree_path"]).resolve() == lease_a.worktree_path.resolve()
+    finally:
+        await asyncio.sleep(0.05)
+        spawn_isolation._reset_spawn_lock_registry_for_tests()
+

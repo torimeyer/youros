@@ -192,6 +192,14 @@ def decide_isolation(
         )
         return explicit_norm
 
+    if read_only:
+        logger.info(
+            "spawn.isolation.decided agent=%s isolation=%s reason=read_only",
+            agent_name or "?",
+            ISOLATION_NONE,
+        )
+        return ISOLATION_NONE
+
     tokens = _tokenize(description or "") | _tokenize(prompt or "")
     edit_hits = tokens & CODE_EDIT_VERBS
     research_hits = tokens & RESEARCH_VERBS
@@ -595,7 +603,7 @@ def guard_agent_start(spawn):
     @functools.wraps(spawn)
     async def guarded(self, request=None, /, **fields):
         req = self._coerce_request(request, fields)
-        extra = req.extra or {}
+        extra = req.extra if isinstance(req.extra, dict) else {}
         name = req.name
         if name in _starting_agents:
             raise already_running_error(name)
@@ -605,6 +613,26 @@ def guard_agent_start(spawn):
         try:
             # A handoff has its own name, so it is never held up by its builder.
             await ensure_agent_not_live(name)
+            read_only_flag = bool(getattr(req, "read_only", False) or extra.get("read_only"))
+            reuse_wt_flag = bool(
+                getattr(req, "reuse_worktree_path", None) or extra.get("reuse_worktree_path")
+            )
+            explicit_iso = req.isolation
+            if not explicit_iso and reuse_wt_flag and not read_only_flag:
+                explicit_iso = ISOLATION_WORKTREE
+            req.isolation = decide_isolation(
+                description=extra.get("description"),
+                prompt=req.prompt,
+                explicit=explicit_iso,
+                agent_name=req.name,
+                read_only=read_only_flag,
+            )
+            locks_ok, locks_err = validate_locks_for_spawn(
+                isolation=req.isolation,
+                locks=extra.get("locks"),
+            )
+            if not locks_ok:
+                raise HTTPException(status_code=400, detail=locks_err)
             try:
                 # An earlier run may have ended while we looked. Start clean.
                 release_spawn_locks(spawn_id=name)
@@ -717,6 +745,296 @@ def _reset_spawn_lock_registry_for_tests() -> None:
     """Test-only helper: clear the in-process registry between tests."""
     with _spawn_lock_mutex:
         _spawn_lock_holders.clear()
+
+
+_GIT_SCOPE_STRIP_ENV_KEYS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    }
+)
+
+
+def _file_parts_match_pattern(file_parts: List[str], pat_parts: List[str]) -> bool:
+    """Directional segment matcher: True when ``file_parts`` falls inside ``pat_parts``."""
+    if not pat_parts:
+        # Pattern was a parent folder containing file_parts.
+        return True
+    if pat_parts[0] == "**":
+        if _file_parts_match_pattern(file_parts, pat_parts[1:]):
+            return True
+        return bool(file_parts) and _file_parts_match_pattern(file_parts[1:], pat_parts)
+    if not file_parts:
+        return False
+    return fnmatch.fnmatchcase(file_parts[0], pat_parts[0]) and _file_parts_match_pattern(
+        file_parts[1:], pat_parts[1:]
+    )
+
+
+def _normalize_allowed_patterns(allowed_files: Iterable[str], wt_resolved: Path) -> List[List[str]]:
+    patterns: List[List[str]] = []
+    for raw in allowed_files or ():
+        s = str(raw or "").strip()
+        if not s or s == LOCKS_WILDCARD:
+            continue
+        cand_path = Path(s)
+        if cand_path.is_absolute():
+            try:
+                rel = cand_path.resolve().relative_to(wt_resolved)
+                s = rel.as_posix()
+            except Exception:
+                continue
+        norm = s.replace("\\", "/").strip()
+        while norm.startswith("./"):
+            norm = norm[2:]
+        norm = norm.strip("/")
+        if not norm or norm == LOCKS_WILDCARD:
+            continue
+        parts = [p for p in norm.split("/") if p and p != "."]
+        if parts:
+            patterns.append(parts)
+    return patterns
+
+
+def _is_rel_path_in_scope(rel_path: str, allowed_patterns: List[List[str]]) -> bool:
+    norm = str(rel_path or "").replace("\\", "/").strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.strip("/")
+    if not norm or not allowed_patterns:
+        return False
+    fparts = [p for p in norm.split("/") if p and p != "."]
+    if not fparts:
+        return False
+    return any(_file_parts_match_pattern(fparts, pat) for pat in allowed_patterns)
+
+
+def _is_inside_root(candidate: Path, root: Path) -> bool:
+    return candidate == root or root in candidate.parents
+
+
+def _find_escaping_symlink_target(wt_resolved: Path, rel_path: str) -> Optional[str]:
+    """If ``rel_path`` or one of its parent directories inside ``wt_resolved`` is a
+    symlink pointing outside ``wt_resolved``, return the raw symlink target."""
+    norm = str(rel_path or "").replace("\\", "/").strip("/")
+    if not norm:
+        return None
+    cur = wt_resolved
+    for segment in [p for p in norm.split("/") if p and p != "."]:
+        cur = cur / segment
+        if cur.is_symlink():
+            try:
+                raw_target = os.readlink(cur)
+            except OSError:
+                return "<unreadable-symlink>"
+            joined = Path(raw_target) if os.path.isabs(raw_target) else (cur.parent / raw_target)
+            abs_joined = Path(os.path.abspath(str(joined)))
+            real_joined = Path(os.path.realpath(str(cur)))
+            if not _is_inside_root(abs_joined, wt_resolved) or not _is_inside_root(
+                real_joined, wt_resolved
+            ):
+                return raw_target
+    return None
+
+
+def _parse_nul_name_status(raw_out: str) -> List[Tuple[str, str, Optional[str]]]:
+    """Parse ``git diff --name-status -M -z`` output into ``(code, path, old_path)`` tuples."""
+    if not raw_out:
+        return []
+    tokens = raw_out.split("\0")
+    entries: List[Tuple[str, str, Optional[str]]] = []
+    idx = 0
+    total = len(tokens)
+    while idx < total:
+        status_tok = tokens[idx]
+        idx += 1
+        if not status_tok:
+            continue
+        code = status_tok[0].upper()
+        if code in ("R", "C"):
+            if idx + 1 >= total:
+                break
+            old_path = tokens[idx]
+            new_path = tokens[idx + 1]
+            idx += 2
+            if new_path:
+                entries.append((code, new_path, old_path or None))
+        else:
+            if idx >= total:
+                break
+            path = tokens[idx]
+            idx += 1
+            if path:
+                entries.append((code, path, None))
+    return entries
+
+
+def detect_out_of_scope_changes(
+    worktree_path: Path | str,
+    base_sha: str,
+    allowed_files: list[str],
+) -> dict[str, Any]:
+    """Inspect a worktree against ``base_sha`` and report any change outside ``allowed_files``.
+
+    Uses ``GIT_OPTIONAL_LOCKS=0`` so read-only checks never contend with git locks.
+    Checks modified, added, deleted, untracked, renamed (both old and new paths
+    must match ``allowed_files``), and symlinks whose target escapes ``worktree_path``.
+    """
+    import subprocess as _sp
+
+    wt = Path(worktree_path).expanduser().resolve()
+    if not wt.is_dir():
+        return {
+            "ok": False,
+            "out_of_scope_files": [
+                {
+                    "path": str(worktree_path),
+                    "status": "missing_worktree",
+                    "reason": "worktree_missing",
+                }
+            ],
+            "touched_files": [],
+            "head_sha": "",
+            "has_uncommitted": False,
+        }
+
+    git_env = {k: v for k, v in os.environ.items() if k not in _GIT_SCOPE_STRIP_ENV_KEYS}
+    git_env["GIT_OPTIONAL_LOCKS"] = "0"
+
+    def _git(*args: str) -> _sp.CompletedProcess[str]:
+        return _sp.run(
+            ["git", "-C", str(wt), *args],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+            env=git_env,
+        )
+
+    head_res = _git("rev-parse", "HEAD")
+    head_sha = head_res.stdout.strip() if head_res.returncode == 0 else ""
+
+    status_res = _git("-c", "core.quotePath=false", "status", "--porcelain=v1", "-uall")
+    has_uncommitted = bool(status_res.stdout.strip()) if status_res.returncode == 0 else True
+
+    ref = (base_sha or "").strip() or "HEAD"
+    diff_wt = _git("diff", "--name-status", "-M", "-z", ref)
+    diff_idx = _git("diff", "--cached", "--name-status", "-M", "-z", ref)
+    untracked_res = _git("ls-files", "--others", "--exclude-standard", "-z")
+
+    if diff_wt.returncode != 0:
+        return {
+            "ok": False,
+            "out_of_scope_files": [
+                {
+                    "path": ref,
+                    "status": "git_diff_error",
+                    "reason": (diff_wt.stderr or "git diff failed").strip()[:300],
+                }
+            ],
+            "touched_files": [],
+            "head_sha": head_sha,
+            "has_uncommitted": has_uncommitted,
+        }
+
+    allowed_patterns = _normalize_allowed_patterns(allowed_files, wt)
+    status_names = {
+        "M": "modified",
+        "A": "added",
+        "D": "deleted",
+        "T": "type_changed",
+        "R": "renamed",
+        "C": "copied",
+        "U": "unmerged",
+    }
+
+    combined_entries: List[Tuple[str, str, Optional[str]]] = []
+    seen_entry_keys: set[Tuple[str, str, Optional[str]]] = set()
+    for code, path, old_path in (
+        _parse_nul_name_status(diff_wt.stdout) + _parse_nul_name_status(diff_idx.stdout)
+    ):
+        key = (code, path, old_path)
+        if key not in seen_entry_keys:
+            seen_entry_keys.add(key)
+            combined_entries.append(key)
+
+    known_paths = {p for _, p, _ in combined_entries}
+    if untracked_res.returncode == 0 and untracked_res.stdout:
+        for raw_untracked in untracked_res.stdout.split("\0"):
+            if raw_untracked and raw_untracked not in known_paths:
+                known_paths.add(raw_untracked)
+                combined_entries.append(("?", raw_untracked, None))
+
+    touched_files: List[str] = []
+    touched_seen: set[str] = set()
+
+    def _record_touched(p: Optional[str]) -> None:
+        if p and p not in touched_seen:
+            touched_seen.add(p)
+            touched_files.append(p)
+
+    out_of_scope_files: List[dict[str, Any]] = []
+    flagged_reasons: set[Tuple[str, str]] = set()
+
+    for code, path, old_path in combined_entries:
+        if old_path:
+            _record_touched(old_path)
+        _record_touched(path)
+
+        readable = "untracked" if code == "?" else status_names.get(code, "modified")
+        if code == "R":
+            old_ok = bool(old_path) and _is_rel_path_in_scope(old_path, allowed_patterns)
+            new_ok = _is_rel_path_in_scope(path, allowed_patterns)
+            if not (old_ok and new_ok):
+                rkey = (path, "rename_outside_allowed_scope")
+                if rkey not in flagged_reasons:
+                    flagged_reasons.add(rkey)
+                    out_of_scope_files.append(
+                        {
+                            "path": path,
+                            "old_path": old_path,
+                            "status": "renamed",
+                            "reason": "rename_outside_allowed_scope",
+                        }
+                    )
+        else:
+            if not _is_rel_path_in_scope(path, allowed_patterns):
+                rkey = (path, "outside_allowed_scope")
+                if rkey not in flagged_reasons:
+                    flagged_reasons.add(rkey)
+                    out_of_scope_files.append(
+                        {
+                            "path": path,
+                            "status": readable,
+                            "reason": "outside_allowed_scope",
+                        }
+                    )
+
+        escape_target = _find_escaping_symlink_target(wt, path)
+        if escape_target is not None:
+            skey = (path, "symlink_escapes_worktree")
+            if skey not in flagged_reasons:
+                flagged_reasons.add(skey)
+                out_of_scope_files.append(
+                    {
+                        "path": path,
+                        "status": "symlink",
+                        "target": escape_target,
+                        "reason": "symlink_escapes_worktree",
+                    }
+                )
+
+    return {
+        "ok": len(out_of_scope_files) == 0,
+        "out_of_scope_files": out_of_scope_files,
+        "touched_files": touched_files,
+        "head_sha": head_sha,
+        "has_uncommitted": has_uncommitted,
+    }
 
 
 

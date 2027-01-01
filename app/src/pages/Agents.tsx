@@ -9,7 +9,7 @@ import ConfirmModal from "../components/ConfirmModal";
 import { useConfirm } from "../hooks/useConfirm";
 import { useNowTick } from "../hooks/useNowTick";
 import { api, ApiError, ApiTimeoutError } from "../lib/api";
-import { apiFetch } from "../lib/remoteCsrf";
+import { apiFetch, type RemoteSessionState } from "../lib/remoteCsrf";
 import { isDemoMode, useDemoMode } from "../lib/demoMode";
 import { isNativeIos } from "../lib/serverOrigin";
 import { onAgentsChange, addDismissed, isDismissed, clearDismissed } from "../lib/sidebarBus";
@@ -21,7 +21,20 @@ import { privacyEpoch } from "../lib/privacyEpoch";
 import { useAppStore, type CustomAgentTemplate } from "../stores/app";
 import { AGENT_GROUPS, AGENT_LINEUP, type AgentQuestion } from "../data/agentLineup";
 import { TimePill } from "../lib/timePill";
-import { type AgentInfo, agentTitleParts, isAgentActive, isUserSpawnedAgent, computeAgentGhostState, isTerminalAgentStatus, formatAgentErrorSummary } from "../lib/agentUtils";
+import {
+  type ActiveWorkflowRun,
+  type ActiveWorkflowRunStatus,
+  type AgentInfo,
+  agentTitleParts,
+  isAgentActive,
+  isUserSpawnedAgent,
+  computeAgentGhostState,
+  isTerminalAgentStatus,
+  formatAgentErrorSummary,
+  formatAgentAiMismatchNote,
+  formatLimitRaiseChange,
+  formatProviderLabel,
+} from "../lib/agentUtils";
 import { renderMarkdown } from "../lib/markdown";
 import { hasSpeakerPrefixes, parseTranscript } from "../lib/transcript";
 import { Button, EmptyState, Card, PageHeader, PageExplainer, FilterTabs, LoadingState, ErrorBanner } from "../components/ui";
@@ -42,6 +55,7 @@ import ReviewGate, {
 import { LiveTaskPlan } from "../components/TodoListPanel";
 import HandoffRuntimeModal from "../components/HandoffRuntimeModal";
 import { copyTextSafely, pathBasename } from "../lib/platform";
+import { usePageRefresh } from "../hooks/usePullToRefresh";
 
 type AgentWithTaskMeta = AgentInfo & {
   task_id?: string | null;
@@ -2185,6 +2199,455 @@ type TemplateListItem = Pick<
   "name" | "description" | "icon" | "aliases" | "source" | "capabilities" | "parseError" | "testId" | "onDelete"
 > & { onUse: () => void; group: string };
 
+type RaiseLimitField = "max_active_minutes" | "max_starts" | "max_repair_rounds";
+
+interface RaiseLimitDraft {
+  field: RaiseLimitField;
+  oldValue: number;
+  newValue: number;
+}
+
+function formatWorkflowRunStatusLabel(status: ActiveWorkflowRunStatus): string {
+  switch (status) {
+    case "running":
+      return "Running";
+    case "paused":
+      return "Paused";
+    case "stopping":
+      return "Stopping...";
+    case "stopped":
+      return "Stopped";
+    case "waiting_for_approval":
+      return "Waiting for approval";
+    case "limit_reached":
+      return "Limit reached";
+    case "interrupted":
+      return "Interrupted";
+    case "done":
+      return "Done";
+    default:
+      return status;
+  }
+}
+
+function workflowRunStatusStyle(status: ActiveWorkflowRunStatus): string {
+  switch (status) {
+    case "running":
+      return "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30";
+    case "stopping":
+    case "paused":
+    case "waiting_for_approval":
+    case "limit_reached":
+      return "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30";
+    case "interrupted":
+      return "bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30";
+    case "done":
+      return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30";
+    case "stopped":
+    default:
+      return "bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30";
+  }
+}
+
+function buildDefaultRaiseDraft(
+  run: ActiveWorkflowRun,
+  field: RaiseLimitField = "max_active_minutes",
+): RaiseLimitDraft {
+  if (field === "max_starts") {
+    return {
+      field,
+      oldValue: run.max_starts,
+      newValue: run.max_starts + 5,
+    };
+  }
+  if (field === "max_repair_rounds") {
+    return {
+      field,
+      oldValue: run.max_repair_rounds,
+      newValue: run.max_repair_rounds + 1,
+    };
+  }
+  return {
+    field: "max_active_minutes",
+    oldValue: run.max_active_minutes,
+    newValue: run.max_active_minutes + 30,
+  };
+}
+
+function ActiveWorkflowRunsStrip({
+  runs,
+  isRemote,
+  remotePermission,
+  busyMap,
+  notices,
+  raiseDrafts,
+  onOpenRaiseSummary,
+  onChangeRaiseField,
+  onCancelRaiseSummary,
+  onConfirmRaiseSummary,
+  onPause,
+  onStop,
+  onApproveLimitRaise,
+  onApproveFinal,
+}: {
+  runs: ActiveWorkflowRun[];
+  isRemote: boolean;
+  remotePermission: "view" | "interact" | "control";
+  busyMap: Record<string, string>;
+  notices: Record<string, { kind: "info" | "error"; text: string }>;
+  raiseDrafts: Record<string, RaiseLimitDraft>;
+  onOpenRaiseSummary: (run: ActiveWorkflowRun) => void;
+  onChangeRaiseField: (run: ActiveWorkflowRun, field: RaiseLimitField) => void;
+  onCancelRaiseSummary: (runId: string) => void;
+  onConfirmRaiseSummary: (run: ActiveWorkflowRun, draft: RaiseLimitDraft) => void;
+  onPause: (runId: string) => void;
+  onStop: (runId: string) => void;
+  onApproveLimitRaise: (run: ActiveWorkflowRun) => void;
+  onApproveFinal: (runId: string) => void;
+}) {
+  if (runs.length === 0) return null;
+
+  const isViewPhone = isRemote && remotePermission === "view";
+  const isInteractPhone = isRemote && remotePermission === "interact";
+  const isControlPhone = isRemote && remotePermission === "control";
+  const isLocalMac = !isRemote;
+
+  return (
+    <section
+      data-testid="active-workflow-runs-panel"
+      aria-label="Active workflow runs"
+      className="mb-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/50 p-4 space-y-3"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+          Active Workflow Runs
+        </h2>
+        <span className="text-xs text-slate-500 dark:text-slate-400">
+          {runs.length} {runs.length === 1 ? "run" : "runs"}
+        </span>
+      </div>
+
+      <div className="space-y-3">
+        {runs.map((run) => {
+          const elapsedMinutes = Math.max(0, Math.floor((run.active_elapsed_seconds || 0) / 60));
+          const providerLabel = formatProviderLabel(run.current_provider) || "Not assigned";
+          const stepLabel = run.current_step_name?.trim() || "Starting";
+          const busyAction = busyMap[run.run_id];
+          const isBusy = Boolean(busyAction);
+          const draft = raiseDrafts[run.run_id];
+          const notice = notices[run.run_id];
+          const unconfirmed = Array.isArray(run.unconfirmed_agents)
+            ? run.unconfirmed_agents.filter(Boolean)
+            : [];
+          const canPause =
+            run.status !== "paused" &&
+            run.status !== "stopping" &&
+            run.status !== "stopped" &&
+            run.status !== "done";
+          const canStop =
+            run.status !== "stopping" &&
+            run.status !== "stopped" &&
+            run.status !== "done";
+
+          return (
+            <div
+              key={run.run_id}
+              data-testid={`workflow-run-card-${run.run_id}`}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/80 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white break-words">
+                    {run.spec_title
+                      ? `${run.spec_title} · ${run.workflow_name}`
+                      : run.workflow_name}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 break-words">
+                    Step: <span className="font-medium text-slate-800 dark:text-slate-200">{stepLabel}</span>
+                    {" · "}
+                    AI: <span className="font-medium text-slate-800 dark:text-slate-200">{providerLabel}</span>
+                  </p>
+                </div>
+
+                <span
+                  data-testid={`workflow-run-status-${run.run_id}`}
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${workflowRunStatusStyle(run.status)}`}
+                >
+                  {formatWorkflowRunStatusLabel(run.status)}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+                <span>
+                  Time: <span className="font-semibold">{elapsedMinutes}m of {run.max_active_minutes}m</span>
+                </span>
+                <span>
+                  Starts: <span className="font-semibold">{run.starts_used} of {run.max_starts}</span>
+                </span>
+                <span>
+                  Repairs: <span className="font-semibold">{run.repairs_used} of {run.max_repair_rounds}</span>
+                </span>
+              </div>
+
+              {run.status === "stopping" && unconfirmed.length > 0 && (
+                <p
+                  data-testid={`workflow-run-stopping-agents-${run.run_id}`}
+                  className="rounded-lg border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 break-words"
+                >
+                  Stopping... Still waiting to confirm: {unconfirmed.join(", ")}
+                </p>
+              )}
+
+              {run.pause_reason && run.status !== "stopping" && (
+                <p
+                  data-testid={`workflow-run-pause-reason-${run.run_id}`}
+                  className="rounded-lg border border-amber-200 dark:border-slate-700 bg-amber-50/70 dark:bg-slate-900 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 break-words"
+                >
+                  {run.pause_reason}
+                </p>
+              )}
+
+              {run.pending_limit_raise && (
+                <div
+                  data-testid={`workflow-run-pending-raise-${run.run_id}`}
+                  className="rounded-lg border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-950 dark:text-amber-200 space-y-1"
+                >
+                  <p className="font-medium break-words">
+                    Limit raise requested ({formatLimitRaiseChange(run.pending_limit_raise)})
+                  </p>
+                  <p className="break-words">
+                    Likely extra usage or cost:{" "}
+                    {run.pending_limit_raise.likely_extra_cost?.trim() || "unknown"}
+                  </p>
+                  {isRemote && <p>Approval happens on your Mac</p>}
+                </div>
+              )}
+
+              {notice && (
+                <p
+                  role={notice.kind === "error" ? "alert" : "status"}
+                  className={`rounded-lg px-3 py-2 text-xs font-medium break-words ${
+                    notice.kind === "error"
+                      ? "bg-red-50 dark:bg-red-950/50 text-red-800 dark:text-red-200 border border-red-200 dark:border-red-900"
+                      : "bg-blue-50 dark:bg-blue-950/50 text-blue-900 dark:text-blue-200 border border-blue-200 dark:border-blue-900"
+                  }`}
+                >
+                  {notice.text}
+                </p>
+              )}
+
+              {isViewPhone && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-slate-600 dark:text-slate-300">
+                  <span className="inline-flex items-center min-h-[44px] px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-medium">
+                    Continue on Mac
+                  </span>
+                  {run.pending_final_approval && (
+                    <span className="inline-flex items-center min-h-[44px] px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 font-medium">
+                      Final approval requires your Mac
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {(isInteractPhone || isControlPhone || isLocalMac) && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    data-testid={`pause-workflow-run-${run.run_id}`}
+                    disabled={isBusy || !canPause}
+                    onClick={() => onPause(run.run_id)}
+                    className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {busyAction === "pause" ? "Pausing..." : "Pause"}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid={`stop-workflow-run-${run.run_id}`}
+                    disabled={isBusy || !canStop}
+                    onClick={() => onStop(run.run_id)}
+                    className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg border border-red-300 dark:border-red-800 bg-red-500/10 hover:bg-red-500/20 text-xs font-semibold text-red-700 dark:text-red-300 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {busyAction === "stop" ? "Stopping..." : "Stop"}
+                  </button>
+
+                  {isControlPhone && (
+                    <button
+                      type="button"
+                      data-testid={`ask-raise-limit-${run.run_id}`}
+                      disabled={isBusy}
+                      onClick={() => onOpenRaiseSummary(run)}
+                      className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg border border-blue-400 dark:border-blue-700 bg-blue-500/10 hover:bg-blue-500/20 text-xs font-semibold text-blue-700 dark:text-blue-300 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      Ask to raise limit
+                    </button>
+                  )}
+
+                  {isLocalMac && run.pending_limit_raise && (
+                    <button
+                      type="button"
+                      data-testid={`approve-limit-raise-${run.run_id}`}
+                      disabled={isBusy}
+                      onClick={() => onApproveLimitRaise(run)}
+                      className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {busyAction === "approve-raise" ? "Approving..." : "Approve limit raise"}
+                    </button>
+                  )}
+
+                  {isLocalMac && !run.pending_limit_raise && (
+                    <button
+                      type="button"
+                      data-testid={`raise-limit-${run.run_id}`}
+                      disabled={isBusy}
+                      onClick={() => onOpenRaiseSummary(run)}
+                      className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg border border-blue-400 dark:border-blue-700 bg-blue-500/10 hover:bg-blue-500/20 text-xs font-semibold text-blue-700 dark:text-blue-300 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      Raise limit
+                    </button>
+                  )}
+
+                  {isLocalMac && run.pending_final_approval && (
+                    <button
+                      type="button"
+                      data-testid={`approve-final-result-${run.run_id}`}
+                      disabled={isBusy}
+                      onClick={() => onApproveFinal(run.run_id)}
+                      className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {busyAction === "approve-final" ? "Approving..." : "Approve final result"}
+                    </button>
+                  )}
+
+                  {isRemote && run.pending_final_approval && (
+                    <span
+                      data-testid={`final-approval-mac-only-${run.run_id}`}
+                      className="inline-flex items-center min-h-[44px] px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-medium text-amber-900 dark:text-amber-200"
+                    >
+                      Final approval requires your Mac
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {draft && (isControlPhone || isLocalMac) && (
+                <div
+                  data-testid={`raise-limit-summary-${run.run_id}`}
+                  className="rounded-xl border border-blue-300 dark:border-blue-800 bg-slate-50 dark:bg-slate-900 p-3.5 space-y-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Review limits before raising
+                    </p>
+                    {isRemote && (
+                      <span className="font-medium text-amber-700 dark:text-amber-300">
+                        Approval happens on your Mac
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      htmlFor={`raise-field-${run.run_id}`}
+                      className="text-slate-700 dark:text-slate-300 font-medium"
+                    >
+                      Limit to raise
+                    </label>
+                    <select
+                      id={`raise-field-${run.run_id}`}
+                      value={draft.field}
+                      onChange={(e) =>
+                        onChangeRaiseField(run, e.target.value as RaiseLimitField)
+                      }
+                      className="min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-white"
+                    >
+                      <option value="max_active_minutes">
+                        Longest running time ({run.max_active_minutes}m to {run.max_active_minutes + 30}m)
+                      </option>
+                      <option value="max_starts">
+                        Most agent starts ({run.max_starts} to {run.max_starts + 5})
+                      </option>
+                      <option value="max_repair_rounds">
+                        Most repair rounds ({run.max_repair_rounds} to {run.max_repair_rounds + 1})
+                      </option>
+                    </select>
+                  </div>
+
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700 dark:text-slate-300">
+                    <div>
+                      <dt className="text-slate-500 dark:text-slate-400">Most agent starts</dt>
+                      <dd className="font-medium">
+                        {run.starts_used} of {run.max_starts} used
+                        {draft.field === "max_starts" ? ` (new limit: ${draft.newValue})` : ""}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500 dark:text-slate-400">Most repair rounds</dt>
+                      <dd className="font-medium">
+                        {run.repairs_used} of {run.max_repair_rounds} used
+                        {draft.field === "max_repair_rounds" ? ` (new limit: ${draft.newValue})` : ""}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500 dark:text-slate-400">Longest running time</dt>
+                      <dd className="font-medium">
+                        {elapsedMinutes}m of {run.max_active_minutes}m
+                        {draft.field === "max_active_minutes" ? ` (new limit: ${draft.newValue}m)` : ""}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500 dark:text-slate-400">How it is paid for</dt>
+                      <dd className="font-medium">
+                        {run.billing_mode === "paid_key"
+                          ? `Paid key (up to $${run.max_spend_usd ?? 0})`
+                          : "Your subscription"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500 dark:text-slate-400">Likely extra usage or cost</dt>
+                      <dd className="font-medium">
+                        {run.billing_mode === "paid_key"
+                          ? "unknown"
+                          : "Included in your subscription"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500 dark:text-slate-400">What it may do</dt>
+                      <dd className="font-medium">
+                        Edit its own copy of the project. Never merge, deploy, or publish.
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      data-testid={`cancel-raise-limit-${run.run_id}`}
+                      onClick={() => onCancelRaiseSummary(run.run_id)}
+                      className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`confirm-raise-limit-request-${run.run_id}`}
+                      disabled={isBusy}
+                      onClick={() => onConfirmRaiseSummary(run, draft)}
+                      className="inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isRemote ? "Send request to Mac" : "Confirm limit raise"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export default function Agents() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialResolvedTab = resolveAgentsTabFromParam(searchParams.get("tab"), BASE_TABS) ?? "Active";
@@ -2491,6 +2954,256 @@ export default function Agents() {
 
   // Context pressure per agent (needle 337)
   const [contextPressure, setContextPressure] = useState<Record<string, { available: boolean; pressure_pct?: number }>>({});
+
+  // Active workflow runs supervision & remote phone permission state (Release 3E)
+  const [workflowRuns, setWorkflowRuns] = useState<ActiveWorkflowRun[]>([]);
+  const [remoteSession, setRemoteSession] = useState<{
+    isRemote: boolean;
+    permission: "view" | "interact" | "control";
+  }>(() => ({
+    isRemote: isNativeIos(),
+    permission: isNativeIos() ? "view" : "control",
+  }));
+  const [workflowRunBusy, setWorkflowRunBusy] = useState<Record<string, string>>({});
+  const [workflowRunNotices, setWorkflowRunNotices] = useState<
+    Record<string, { kind: "info" | "error"; text: string }>
+  >({});
+  const [raiseDrafts, setRaiseDrafts] = useState<Record<string, RaiseLimitDraft>>({});
+
+  const fetchRemoteAccessSession = useCallback(async () => {
+    try {
+      const data = await api.get<RemoteSessionState>("/remote-access/session");
+      const isRemote = isNativeIos() || Boolean(data?.is_remote ?? data?.remote);
+      const rawPerm = data?.permission;
+      const permission: "view" | "interact" | "control" =
+        rawPerm === "view" || rawPerm === "interact" || rawPerm === "control"
+          ? rawPerm
+          : isRemote
+            ? "view"
+            : "control";
+      setRemoteSession({ isRemote, permission });
+    } catch {
+      // Default to local Mac on localhost or view-only on native iOS when session route fails.
+    }
+  }, []);
+
+  const fetchWorkflowRuns = useCallback(async (opts?: { force?: boolean }) => {
+    if (!opts?.force && typeof document !== "undefined" && document.hidden) {
+      return;
+    }
+    try {
+      const data = await api.get<{ runs?: ActiveWorkflowRun[] }>("/workflows/active-runs");
+      setWorkflowRuns(Array.isArray(data?.runs) ? data.runs : []);
+    } catch {
+      // Gracefully ignore 404 or transient errors so existing screens never break.
+    }
+  }, []);
+
+  const handlePauseWorkflowRun = async (runId: string) => {
+    if (workflowRunBusy[runId]) return;
+    setWorkflowRunBusy((prev) => ({ ...prev, [runId]: "pause" }));
+    try {
+      await api.post(`/workflows/runs/${encodeURIComponent(runId)}/pause`, {});
+      setWorkflowRuns((prev) =>
+        prev.map((r) => (r.run_id === runId ? { ...r, status: "paused" } : r)),
+      );
+      await fetchWorkflowRuns({ force: true });
+    } catch (err) {
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [runId]: {
+          kind: "error",
+          text: err instanceof ApiError ? err.message : "Could not pause this run. Please try again.",
+        },
+      }));
+    } finally {
+      setWorkflowRunBusy((prev) => {
+        const next = { ...prev };
+        delete next[runId];
+        return next;
+      });
+    }
+  };
+
+  const handleStopWorkflowRun = async (runId: string) => {
+    if (workflowRunBusy[runId]) return;
+    setWorkflowRunBusy((prev) => ({ ...prev, [runId]: "stop" }));
+    // Never mark a run "stopped" before all processes are confirmed gone.
+    setWorkflowRuns((prev) =>
+      prev.map((r) => (r.run_id === runId ? { ...r, status: "stopping" } : r)),
+    );
+    try {
+      await api.post(`/workflows/runs/${encodeURIComponent(runId)}/stop`, {});
+      await fetchWorkflowRuns({ force: true });
+    } catch (err) {
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [runId]: {
+          kind: "error",
+          text: err instanceof ApiError ? err.message : "Could not stop this run. Please try again.",
+        },
+      }));
+      await fetchWorkflowRuns({ force: true });
+    } finally {
+      setWorkflowRunBusy((prev) => {
+        const next = { ...prev };
+        delete next[runId];
+        return next;
+      });
+    }
+  };
+
+  const handleOpenRaiseSummary = (run: ActiveWorkflowRun) => {
+    const defaultField: RaiseLimitField =
+      run.starts_used >= run.max_starts &&
+      Math.floor((run.active_elapsed_seconds || 0) / 60) < run.max_active_minutes
+        ? "max_starts"
+        : "max_active_minutes";
+    setRaiseDrafts((prev) => ({
+      ...prev,
+      [run.run_id]: buildDefaultRaiseDraft(run, defaultField),
+    }));
+  };
+
+  const handleChangeRaiseField = (run: ActiveWorkflowRun, field: RaiseLimitField) => {
+    setRaiseDrafts((prev) => ({
+      ...prev,
+      [run.run_id]: buildDefaultRaiseDraft(run, field),
+    }));
+  };
+
+  const handleCancelRaiseSummary = (runId: string) => {
+    setRaiseDrafts((prev) => {
+      const next = { ...prev };
+      delete next[runId];
+      return next;
+    });
+  };
+
+  const handleConfirmRaiseSummary = async (run: ActiveWorkflowRun, draft: RaiseLimitDraft) => {
+    const runId = run.run_id;
+    if (workflowRunBusy[runId]) return;
+    setWorkflowRunBusy((prev) => ({ ...prev, [runId]: "raise-request" }));
+    try {
+      if (remoteSession.isRemote) {
+        await api.post(`/workflows/runs/${encodeURIComponent(runId)}/raise-limit-request`, {
+          field: draft.field,
+          old_value: draft.oldValue,
+          new_value: draft.newValue,
+        });
+        setWorkflowRunNotices((prev) => ({
+          ...prev,
+          [runId]: {
+            kind: "info",
+            text: "Limit raise request sent. Approval happens on your Mac.",
+          },
+        }));
+      } else {
+        await api.post(`/workflows/runs/${encodeURIComponent(runId)}/approve-limit-raise`, {
+          field: draft.field,
+          old_value: draft.oldValue,
+          new_value: draft.newValue,
+        });
+        setWorkflowRunNotices((prev) => ({
+          ...prev,
+          [runId]: {
+            kind: "info",
+            text: "Limit raised for this run.",
+          },
+        }));
+      }
+      handleCancelRaiseSummary(runId);
+      await fetchWorkflowRuns({ force: true });
+    } catch (err) {
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [runId]: {
+          kind: "error",
+          text:
+            err instanceof ApiError
+              ? err.message
+              : "Could not submit this limit raise. Please try again.",
+        },
+      }));
+    } finally {
+      setWorkflowRunBusy((prev) => {
+        const next = { ...prev };
+        delete next[runId];
+        return next;
+      });
+    }
+  };
+
+  const handleApprovePendingLimitRaise = async (run: ActiveWorkflowRun) => {
+    const raise = run.pending_limit_raise;
+    if (!raise || workflowRunBusy[run.run_id]) return;
+    setWorkflowRunBusy((prev) => ({ ...prev, [run.run_id]: "approve-raise" }));
+    try {
+      await api.post(`/workflows/runs/${encodeURIComponent(run.run_id)}/approve-limit-raise`, {
+        request_id: raise.request_id,
+        field: raise.field,
+        new_value: raise.new_value,
+      });
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [run.run_id]: {
+          kind: "info",
+          text: "Limit raise approved.",
+        },
+      }));
+      await fetchWorkflowRuns({ force: true });
+    } catch (err) {
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [run.run_id]: {
+          kind: "error",
+          text:
+            err instanceof ApiError
+              ? err.message
+              : "Could not approve this limit raise. Please try again.",
+        },
+      }));
+    } finally {
+      setWorkflowRunBusy((prev) => {
+        const next = { ...prev };
+        delete next[run.run_id];
+        return next;
+      });
+    }
+  };
+
+  const handleApproveFinalResult = async (runId: string) => {
+    if (workflowRunBusy[runId]) return;
+    setWorkflowRunBusy((prev) => ({ ...prev, [runId]: "approve-final" }));
+    try {
+      await api.post(`/workflows/runs/${encodeURIComponent(runId)}/approve-final`, {});
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [runId]: {
+          kind: "info",
+          text: "Final result approved.",
+        },
+      }));
+      await fetchWorkflowRuns({ force: true });
+    } catch (err) {
+      setWorkflowRunNotices((prev) => ({
+        ...prev,
+        [runId]: {
+          kind: "error",
+          text:
+            err instanceof ApiError
+              ? err.message
+              : "Could not approve the final result. Please try again.",
+        },
+      }));
+    } finally {
+      setWorkflowRunBusy((prev) => {
+        const next = { ...prev };
+        delete next[runId];
+        return next;
+      });
+    }
+  };
 
   // When an agent is respawned under the same name its spawned_at changes.
   // The backend purges nudges/replies on spawn, but the frontend keeps
@@ -3245,6 +3958,11 @@ export default function Agents() {
     }
   }, []);
 
+  // Phone pull-to-refresh: running agents stay live over the socket, so reload the rest.
+  usePageRefresh(() =>
+    Promise.all([fetchWorkflowRuns({ force: true }), fetchSessionEnrichment(), fetchTodayDigest()]),
+  );
+
   // Release a coordination lock (needle 338)
   const handleReleaseLock = async (lockName: string) => {
     setReleasingLock((prev) => ({ ...prev, [lockName]: true }));
@@ -3333,12 +4051,18 @@ export default function Agents() {
     fetchTemplates();
     fetchPersonaTemplates();
     fetchUserTemplates();
+    void fetchRemoteAccessSession();
+    void fetchWorkflowRuns({ force: true });
 
     // Safety-net poll: the WS fast path (useEffect below) handles live
     // updates; this catches dropped connections and backend-initiated
     // changes that the WS feed misses.
     const interval = setInterval(fetchAgents, 30000);
-    return () => clearInterval(interval);
+    const workflowInterval = setInterval(fetchWorkflowRuns, 30000);
+    return () => {
+      clearInterval(interval);
+      clearInterval(workflowInterval);
+    };
   }, []);
 
   // When the live event feed transitions from disconnected to connected after
@@ -3857,15 +4581,17 @@ export default function Agents() {
               ) : undefined
             }
             primaryAction={
-              <Button
-                variant="primary"
-                size="md"
-                icon="add"
-                onClick={() => setShowNewForm(!showNewForm)}
-                data-testid="spawn-agent-btn"
-              >
-                New Agent
-              </Button>
+              !remoteSession.isRemote || remoteSession.permission === "control" ? (
+                <Button
+                  variant="primary"
+                  size="md"
+                  icon="add"
+                  onClick={() => setShowNewForm(!showNewForm)}
+                  data-testid="spawn-agent-btn"
+                >
+                  New Agent
+                </Button>
+              ) : undefined
             }
           />
 
@@ -3983,6 +4709,23 @@ export default function Agents() {
           </div>
         )}
 
+
+        <ActiveWorkflowRunsStrip
+          runs={workflowRuns}
+          isRemote={remoteSession.isRemote}
+          remotePermission={remoteSession.permission}
+          busyMap={workflowRunBusy}
+          notices={workflowRunNotices}
+          raiseDrafts={raiseDrafts}
+          onOpenRaiseSummary={handleOpenRaiseSummary}
+          onChangeRaiseField={handleChangeRaiseField}
+          onCancelRaiseSummary={handleCancelRaiseSummary}
+          onConfirmRaiseSummary={(run, draft) => void handleConfirmRaiseSummary(run, draft)}
+          onPause={(runId) => void handlePauseWorkflowRun(runId)}
+          onStop={(runId) => void handleStopWorkflowRun(runId)}
+          onApproveLimitRaise={(run) => void handleApprovePendingLimitRaise(run)}
+          onApproveFinal={(runId) => void handleApproveFinalResult(runId)}
+        />
 
         {/* Tab content */}
         {activeTab === "Active" && (() => {
@@ -4187,16 +4930,18 @@ export default function Agents() {
                     <p className="mt-1.5 max-w-md text-sm text-slate-600 dark:text-slate-400">
                       Start a background agent to edit files, run tests, or finish a task while you work elsewhere.
                     </p>
-                    <div className="mt-6">
-                      <Button
-                        variant="primary"
-                        size="md"
-                        icon="add"
-                        onClick={() => setShowNewForm(true)}
-                      >
-                        Start an agent
-                      </Button>
-                    </div>
+                    {(!remoteSession.isRemote || remoteSession.permission === "control") && (
+                      <div className="mt-6">
+                        <Button
+                          variant="primary"
+                          size="md"
+                          icon="add"
+                          onClick={() => setShowNewForm(true)}
+                        >
+                          Start an agent
+                        </Button>
+                      </div>
+                    )}
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-slate-600 dark:text-slate-400">
                       <button
                         type="button"
@@ -4266,6 +5011,23 @@ export default function Agents() {
                           {statusLabel(agent.status)}
                         </span>
                         <AgentStatusBadge badge={agent.badge} />
+                        {(() => {
+                          const mismatchNote = formatAgentAiMismatchNote(agent);
+                          if (!mismatchNote) return null;
+                          return (
+                            <span
+                              data-testid={`agent-ai-mismatch-${agent.name}`}
+                              title={
+                                agent.fallback_reason
+                                  ? `${mismatchNote}: ${agent.fallback_reason}`
+                                  : mismatchNote
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30"
+                            >
+                              {mismatchNote}
+                            </span>
+                          );
+                        })()}
                         {pendingGrants.length > 0 && (
                           <span className="text-xs font-bold px-2 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-[#FBBF24]">
                             {pendingGrants.length} pending
@@ -4380,7 +5142,7 @@ export default function Agents() {
                           <button
                             type="button"
                             data-testid={`handoff-agent-${agent.name}`}
-                            title="Start a new Claude or Gemini agent that picks up this work"
+                            title="Hand off this work to another AI"
                             onClick={() =>
                               setHandoffTarget({
                                 agentName: agent.name,
@@ -4586,7 +5348,7 @@ export default function Agents() {
                             <button
                               type="button"
                               data-testid={`handoff-agent-${agent.name}`}
-                              title="Start a new Claude or Gemini agent that picks up this work"
+                              title="Hand off this work to another AI"
                               onClick={() =>
                                 setHandoffTarget({
                                   agentName: agent.name,
@@ -4804,12 +5566,29 @@ export default function Agents() {
                                 <span className="text-slate-600 dark:text-slate-400 text-xs leading-tight truncate">{agentTitleParts(agent).secondary}</span>
                               )}
                             </span>
-                            <span
+                             <span
                               className={`text-xs font-bold px-2 py-0.5 rounded flex-shrink-0 ${statusColor(agent.status)}`}
                             >
                               {statusLabel(agent.status)}
                             </span>
                             <AgentStatusBadge badge={agent.badge} />
+                            {(() => {
+                              const mismatchNote = formatAgentAiMismatchNote(agent);
+                              if (!mismatchNote) return null;
+                              return (
+                                <span
+                                  data-testid={`agent-ai-mismatch-${agent.name}`}
+                                  title={
+                                    agent.fallback_reason
+                                      ? `${mismatchNote}: ${agent.fallback_reason}`
+                                      : mismatchNote
+                                  }
+                                  className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30"
+                                >
+                                  {mismatchNote}
+                                </span>
+                              );
+                            })()}
                             <RecoveryBadge
                               recoveryCount={agent.recovery_count ?? 0}
                               maxRecoveries={agent.max_recoveries ?? 3}
@@ -4846,7 +5625,7 @@ export default function Agents() {
                             <button
                               type="button"
                               data-testid={`handoff-agent-${agent.name}`}
-                              title="Start a new Claude or Gemini agent that picks up this work"
+                              title="Hand off this work to another AI"
                               onClick={() =>
                                 setHandoffTarget({
                                   agentName: agent.name,

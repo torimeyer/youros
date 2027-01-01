@@ -1,26 +1,63 @@
-"""Workflow router -- multi-agent pipeline endpoints."""
+"""Workflow router - multi-agent pipeline, plan stage, run-limits, and approval endpoints."""
+
+from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
+from pathlib import Path
+import subprocess
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict
 
-from services import recent_deletes
+from services import native_approval, push, recent_deletes, run_limits
 from services.automation_templates import BUILTIN_AUTOMATION_TEMPLATES
+from services.plan_workflow_templates import (
+    PlanWorkflowValidationError,
+    list_plan_workflow_templates,
+    get_plan_workflow_template,
+)
+from services.remote_access import (
+    is_remote_request,
+    redact_plan_payload_for_remote,
+    remote_permission,
+)
+from services.workflow_portability import (
+    SensitiveWorkflowDataError,
+    export_reusable_workflow,
+    instantiate_reusable_workflow_for_project,
+)
 from services.workflows import (
+    ActiveRunVersionChangeConfirmationError,
+    StaleWorkflowRevisionError,
     WorkflowBusyError,
     WorkflowPlanError,
+    archive_workflow,
+    build_workflow_limits_summary,
     check_steps,
     claim_run,
+    create_plan_workflow,
     create_workflow,
     delete_workflow,
+    duplicate_workflow,
+    execute_prepared_plan_run,
+    get_workflow,
+    get_workflow_run,
     get_workflow_runs,
     get_workflow_status,
+    list_active_workflow_runs,
     list_workflows,
+    pause_workflow_run,
+    prepare_plan_workflow_run,
+    plan_template_view,
+    record_run_final_approval,
+    resume_workflow_run,
     run_workflow,
     save_template,
+    stop_workflow_run,
     update_definition,
+    upgrade_active_run_version,
 )
 
 router = APIRouter(tags=["workflows"])
@@ -29,6 +66,75 @@ router = APIRouter(tags=["workflows"])
 # garbage collector cannot destroy an in-flight task mid-run.
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 
+_AGENT_HEADER_NAMES: tuple[str, ...] = (
+    "x-youros-agent",
+    "x-agent-name",
+    "x-ostk-agent",
+    "x-claude-session",
+)
+_FORBIDDEN_ACTORS = frozenset({"agent", "ai", "workflow", "script"})
+
+
+def _track_bg_task(coro: Any) -> asyncio.Task[Any]:
+    task = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task
+
+
+def _reject_ai_or_agent_caller(request: Request, explicit_actor: Optional[str] = None) -> None:
+    """Refuse limit raises, resumes, or approvals initiated by an AI agent, workflow, or script."""
+    for hname in _AGENT_HEADER_NAMES:
+        val = (request.headers.get(hname) or "").strip()
+        if val:
+            raise HTTPException(
+                status_code=403,
+                detail="Only a person can perform this run supervision action; AI agents are not allowed.",
+            )
+    actor_hdr = (request.headers.get("x-youros-actor") or "").strip().lower()
+    if actor_hdr in _FORBIDDEN_ACTORS:
+        raise HTTPException(
+            status_code=403,
+            detail="Only a person can perform this run supervision action.",
+        )
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer yh_"):
+        raise HTTPException(
+            status_code=403,
+            detail="Agent handoff tokens cannot change run limits or approve results.",
+        )
+    if explicit_actor and explicit_actor.strip().lower() in _FORBIDDEN_ACTORS:
+        raise HTTPException(
+            status_code=403,
+            detail="Only a person on the Mac or a paired full-control phone can perform this action.",
+        )
+
+
+def _resolve_human_controller(request: Request, explicit_actor: Optional[str] = None) -> str:
+    _reject_ai_or_agent_caller(request, explicit_actor=explicit_actor)
+    if is_remote_request():
+        if remote_permission() != "control":
+            raise HTTPException(
+                status_code=403,
+                detail="This action requires a paired phone with full control permission or the local Mac.",
+            )
+        return "paired_phone_control"
+    return "local_mac"
+
+
+def _normalize_limit_field(raw_field: str) -> str:
+    cleaned = (raw_field or "").strip()
+    if cleaned == "max_repair_rounds":
+        return "max_repair_rounds_per_finding"
+    return cleaned
+
+
+def _iso_to_epoch(iso_str: str) -> float:
+    cleaned = (iso_str or "").strip()
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    return datetime.fromisoformat(cleaned).astimezone(timezone.utc).timestamp()
+
 
 # ---------------------------------------------------------------------------
 # Request models
@@ -36,39 +142,536 @@ _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 
 
 class WorkflowStep(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     id: str = ""
-    agent_name: str
-    prompt: str
+    agent_name: str = ""
+    name: Optional[str] = None
+    prompt: str = ""
     model: str = "sonnet"
     budget: float = 2.0
     depends_on: list[str] = []
 
 
 class WorkflowCreate(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     name: str
     steps: list[WorkflowStep]
+    expected_revision: Optional[int] = None
+    apply_to_active_run: bool = False
+    confirm_active_change: bool = False
+
+
+class WorkflowRunStartBody(BaseModel):
+    run_id: Optional[str] = None
+    execution_mode: Optional[str] = None
+    approved_stage_id: Optional[str] = None
+    existing_task_ids: Optional[dict[str, str] | list[str]] = None
+    spec_id: Optional[str] = None
+    spec_title: Optional[str] = None
+    spec_revision: str = ""
+    repo_path: Optional[str] = None
+    worktree_path: Optional[str] = None
+    branch_name: Optional[str] = None
+    base_sha: Optional[str] = None
+    files_by_step: Optional[dict[str, list[str]]] = None
+    agreed_summary_digest: Optional[str] = None
+    step_providers: Optional[dict[str, Any] | list[dict[str, Any]]] = None
+    max_starts: int = 10
+    max_repair_rounds_per_finding: Optional[int] = None
+    max_active_minutes: int | float = 60
+    billing_mode: str = "subscription"
+    allow_paid_key: bool = False
+    max_spend_usd: Optional[float] = None
+    can_bound_cost: Optional[bool | dict[str, bool]] = None
+
+
+class UpgradeRunVersionBody(BaseModel):
+    confirm_active_change: bool = False
+
+
+class DuplicateWorkflowBody(BaseModel):
+    name: Optional[str] = None
+
+
+class PauseRunBody(BaseModel):
+    reason: str = "user_paused"
+
+
+class RaiseLimitRequestBody(BaseModel):
+    field: str
+    old_value: Optional[int | float] = None
+    new_value: int | float
+    likely_extra_cost: str = "unknown"
+    requested_by: Optional[str] = None
+
+
+class ApproveLimitRaiseBody(BaseModel):
+    request_id: Optional[str] = None
+    field: Optional[str] = None
+    old_value: Optional[int | float] = None
+    new_value: Optional[int | float] = None
+    receipt_id: Optional[str] = None
+
+
+class ApproveFinalRunBody(BaseModel):
+    head_sha: Optional[str] = None
+    receipt_id: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
-# Endpoints
+# Fixed-prefix endpoints (registered BEFORE /workflows/{workflow_id})
 # ---------------------------------------------------------------------------
 
 
 @router.get("/workflows")
-async def list_all_workflows() -> dict[str, Any]:
-    """Return all saved workflows, newest first."""
-    return {"workflows": list_workflows()}
+async def list_all_workflows(include_archived: bool = False) -> dict[str, Any]:
+    """Return saved workflows, newest first."""
+    return {"workflows": list_workflows(include_archived=include_archived)}
 
 
 @router.get("/workflows/templates")
 async def list_automation_templates() -> dict[str, Any]:
-    """Return the built-in automation templates shown on the Automations page."""
+    """Return the 10 built-in automation templates shown on the Automations page."""
     return {"templates": BUILTIN_AUTOMATION_TEMPLATES}
+
+
+@router.get("/workflows/plan-templates")
+async def get_plan_workflow_templates(
+    include_friends_review: bool = True,
+    max_release_phase: Optional[int] = Query(default=None),
+) -> dict[str, Any]:
+    """Return ready-made workflow templates for Plans (separate from legacy automations)."""
+    items = list_plan_workflow_templates(
+        include_friends_review=include_friends_review,
+        max_release_phase=max_release_phase,
+    )
+    reusable = [
+        w for w in list_workflows()
+        if w.get("is_plan_workflow") and w.get("required_project_inputs") and not w.get("project_inputs")
+    ]
+    return {
+        "templates": items,
+        "workflows": [plan_template_view(w) for w in [*items, *reusable]],
+    }
+
+
+@router.post("/workflows/plan-templates")
+async def save_plan_template(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Save only the reusable definition. Project files and results never carry over."""
+    stages = payload.get("stages")
+    if not isinstance(stages, list) or not stages or not all(isinstance(s, dict) for s in stages):
+        raise HTTPException(422, "Select at least one workflow stage.")
+    base_id = str(payload.get("base_template_id") or "")
+    base = get_plan_workflow_template(base_id) or (get_workflow(base_id) if base_id else None)
+    if base_id and not base:
+        raise HTTPException(422, "The original workflow was not found.")
+    original = {s["id"]: s for s in (base or {}).get("steps", [])}
+    steps = []
+    for stage in stages:
+        sid = str(stage.get("id") or "")
+        step = dict(original.get(sid, stage))
+        if not original:
+            step["requires_human_approval"] = bool(
+                stage.get("required_human_approval") or stage.get("requires_human_approval")
+            )
+            step.setdefault("depends_on", [steps[-1]["id"]] if steps else [])
+        steps.append(step)
+    try:
+        portable = export_reusable_workflow(
+            {**(base or {}), "steps": steps, "name": payload.get("name"),
+             "custom_instructions": payload.get("custom_instructions", "")},
+            acknowledged_warnings=payload.get("acknowledged_warnings") is True,
+        )
+        for step, stage in zip(portable["steps"], stages):
+            provider = stage.get("provider")
+            if provider in ("claude", "gemini", "codex"):
+                step["provider"] = provider
+        saved = create_plan_workflow(portable, base_template=base)
+    except SensitiveWorkflowDataError as exc:
+        raise HTTPException(422, {"message": str(exc), "warnings": exc.warnings}) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return plan_template_view(saved)
+
+
+@router.post("/workflows/plan")
+async def create_plan_workflow_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Strictly validate and persist a plan workflow definition."""
+    try:
+        wf = create_plan_workflow(payload)
+    except (PlanWorkflowValidationError, WorkflowPlanError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"workflow": wf}
+
+
+@router.post("/workflows/export-reusable")
+async def export_reusable_workflow_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Export portable workflow structure without project paths, keys, results, or approvals."""
+    acknowledged = bool(payload.get("acknowledged_warnings", False))
+    target: Optional[dict[str, Any]] = None
+    if isinstance(payload.get("workflow"), dict):
+        target = payload["workflow"]
+    elif isinstance(payload.get("workflow_id"), str) and payload["workflow_id"].strip():
+        target = get_workflow(payload["workflow_id"].strip())
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"Workflow '{payload['workflow_id']}' not found")
+    else:
+        candidate = {k: v for k, v in payload.items() if k != "acknowledged_warnings"}
+        target = candidate
+
+    try:
+        reusable = export_reusable_workflow(target, acknowledged_warnings=acknowledged)
+    except SensitiveWorkflowDataError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": str(exc), "warnings": exc.warnings},
+        ) from exc
+    except (ValueError, WorkflowPlanError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"reusable_workflow": reusable}
+
+
+@router.post("/workflows/instantiate-reusable")
+async def instantiate_reusable_workflow_endpoint(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Bind a saved reusable workflow to fresh target project details."""
+    saved_wf = payload.get("saved_workflow") or payload.get("reusable_workflow")
+    project_inputs = payload.get("project_inputs")
+    save_flag = bool(payload.get("save", True))
+    if not isinstance(saved_wf, dict) or not isinstance(project_inputs, dict):
+        raise HTTPException(
+            status_code=422,
+            detail="Both saved_workflow and project_inputs dictionaries are required.",
+        )
+    try:
+        bound = instantiate_reusable_workflow_for_project(saved_wf, project_inputs)
+        wf = create_plan_workflow(bound) if save_flag else bound
+    except (ValueError, PlanWorkflowValidationError, WorkflowPlanError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"workflow": wf}
+
+
+@router.get("/workflows/active-runs")
+async def get_active_workflow_runs_endpoint() -> dict[str, Any]:
+    """Return active, paused, stopping, and waiting workflow runs for Mac and Phone supervision."""
+    payload = {"runs": list_active_workflow_runs()}
+    return redact_plan_payload_for_remote(payload)
+
+
+@router.get("/workflows/runs/{run_id}")
+async def get_single_workflow_run_endpoint(run_id: str) -> dict[str, Any]:
+    """Return detailed state for one workflow run."""
+    wf_run = get_workflow_run(run_id)
+    lim_run = run_limits.get_run(run_id)
+    if wf_run is None and lim_run is None:
+        raise HTTPException(status_code=404, detail=f"Workflow run '{run_id}' not found")
+    merged = wf_run or lim_run or {}
+    if wf_run is not None and lim_run is not None:
+        merged = {**lim_run, **wf_run, "limits": lim_run.get("limits")}
+    return redact_plan_payload_for_remote({"run": merged})
+
+
+@router.post("/workflows/runs/{run_id}/upgrade-version")
+async def upgrade_run_workflow_version_endpoint(
+    run_id: str,
+    body: UpgradeRunVersionBody,
+) -> dict[str, Any]:
+    """Explicitly move an active run onto the latest workflow version, clearing affected proof."""
+    try:
+        updated = upgrade_active_run_version(
+            run_id,
+            confirm_active_change=body.confirm_active_change,
+        )
+    except ActiveRunVersionChangeConfirmationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"run": updated}
+
+
+@router.post("/workflows/runs/{run_id}/pause")
+async def pause_workflow_run_endpoint(
+    run_id: str,
+    request: Request,
+    body: Optional[PauseRunBody] = Body(default=None),
+) -> dict[str, Any]:
+    """Pause an active run so current agents finish while nothing new starts."""
+    _reject_ai_or_agent_caller(request)
+    reason = body.reason if body is not None else "user_paused"
+    try:
+        paused = pause_workflow_run(run_id, reason=reason)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except run_limits.RunStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"run": paused}
+
+
+@router.post("/workflows/runs/{run_id}/resume")
+async def resume_workflow_run_endpoint(
+    run_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    """Resume a paused run after checking limits and agent state."""
+    actor = _resolve_human_controller(request)
+    try:
+        resumed = resume_workflow_run(run_id, resumed_by=actor)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except run_limits.UnauthorizedLimitRaiseError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except run_limits.RunStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"run": resumed}
+
+
+@router.post("/workflows/runs/{run_id}/stop")
+async def stop_workflow_run_endpoint(
+    run_id: str,
+    request: Request,
+    poll_timeout_seconds: float = Query(default=1.5, ge=0.0, le=10.0),
+) -> dict[str, Any]:
+    """Persist stopping first, terminate OS process trees, and report stopping until every PID is gone."""
+    _reject_ai_or_agent_caller(request)
+    try:
+        stopped = await stop_workflow_run(run_id, poll_timeout_seconds=poll_timeout_seconds)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"run": stopped}
+
+
+@router.post("/workflows/runs/{run_id}/raise-limit-request")
+async def request_run_limit_raise_endpoint(
+    run_id: str,
+    request: Request,
+    body: RaiseLimitRequestBody,
+) -> dict[str, Any]:
+    """Request a limit raise from the local Mac or a paired full-control phone."""
+    actor = _resolve_human_controller(request, explicit_actor=body.requested_by)
+    norm_field = _normalize_limit_field(body.field)
+    try:
+        req_rec = run_limits.request_limit_raise(
+            run_id,
+            field=norm_field,
+            new_value=body.new_value,
+            requested_by=actor,
+            likely_extra_cost=body.likely_extra_cost,
+        )
+    except run_limits.RunNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except run_limits.UnauthorizedLimitRaiseError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except run_limits.InvalidLimitRaiseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except run_limits.RunStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    alert_recorded = push.record_decision_alert_once(
+        f"limit_raise:{run_id}:{req_rec['request_id']}"
+    )
+    return {"request": req_rec, "alert_recorded": alert_recorded}
+
+
+@router.post("/workflows/runs/{run_id}/approve-limit-raise")
+async def approve_run_limit_raise_endpoint(
+    run_id: str,
+    request: Request,
+    body: ApproveLimitRaiseBody,
+) -> dict[str, Any]:
+    """Approve a pending limit raise strictly on the local Mac via Touch ID or password."""
+    _reject_ai_or_agent_caller(request)
+    if is_remote_request():
+        raise HTTPException(
+            status_code=403,
+            detail="Limit raises can only be approved on your Mac.",
+        )
+
+    req_id = (body.request_id or "").strip() if body.request_id else ""
+    if not req_id:
+        if not body.field or body.new_value is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Provide request_id or both field and new_value to raise a limit.",
+            )
+        norm_field = _normalize_limit_field(body.field)
+        try:
+            created_req = run_limits.request_limit_raise(
+                run_id,
+                field=norm_field,
+                new_value=body.new_value,
+                requested_by="local_mac",
+            )
+        except run_limits.RunNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except run_limits.InvalidLimitRaiseError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except run_limits.RunStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        req_id = created_req["request_id"]
+
+    req_rec = run_limits.get_raise_request(req_id)
+    if req_rec is None or req_rec.get("run_id") != run_id:
+        raise HTTPException(status_code=404, detail=f"Raise request '{req_id}' not found for run '{run_id}'.")
+
+    if body.field:
+        expected_f = _normalize_limit_field(body.field)
+        if expected_f != req_rec["field"]:
+            raise HTTPException(status_code=409, detail="Requested field does not match the pending raise request.")
+    if body.new_value is not None and float(body.new_value) != float(req_rec["new_value"]):
+        raise HTTPException(status_code=409, detail="Requested new_value does not match the pending raise request.")
+
+    binding_value = f"{req_rec['request_id']}:{req_rec['field']}:{req_rec['new_value']}"
+
+    if body.receipt_id:
+        consumed = native_approval.consume_strict_approval_receipt(
+            body.receipt_id,
+            action="run.raise_limit",
+            run_id=run_id,
+            binding_value=binding_value,
+        )
+    else:
+        minted = await native_approval.authorize_strict(
+            "run.raise_limit",
+            f"Raise {req_rec['field']} from {req_rec['old_value']} to {req_rec['new_value']}",
+            run_id=run_id,
+            binding_value=binding_value,
+        )
+        consumed = native_approval.consume_strict_approval_receipt(
+            minted["receipt_id"],
+            action="run.raise_limit",
+            run_id=run_id,
+            binding_value=binding_value,
+        )
+
+    verified_receipt = {
+        "verified": True,
+        "strict": True,
+        "source": "native_approval",
+        "receipt_id": consumed["receipt_id"],
+        "action": consumed["action"],
+        "run_id": consumed["run_id"],
+        "binding_value": consumed["binding_value"],
+        "approved_by_device": consumed["approved_by_device"],
+        "expires_at": _iso_to_epoch(consumed["expires_at"]),
+        "consumed": False,
+    }
+
+    try:
+        updated_run = run_limits.apply_approved_limit_raise(
+            run_id,
+            request_id=req_id,
+            approval_receipt=verified_receipt,
+        )
+    except run_limits.RunNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (run_limits.ExpiredLimitRaiseError, run_limits.InvalidLimitRaiseApprovalError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except run_limits.InvalidLimitRaiseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except run_limits.RunStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return {"run": updated_run, "receipt": consumed}
+
+
+def _resolve_live_run_head_sha(wf_run: Optional[dict[str, Any]], explicit_sha: Optional[str]) -> str:
+    live_sha = ""
+    if wf_run is not None:
+        wt_raw = wf_run.get("worktree_path")
+        repo_raw = wf_run.get("repo_path")
+        branch = wf_run.get("branch_name")
+        if wt_raw and Path(str(wt_raw)).is_dir():
+            proc = subprocess.run(
+                ["git", "-C", str(wt_raw), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                live_sha = proc.stdout.strip()
+        elif repo_raw and branch and Path(str(repo_raw)).is_dir():
+            proc = subprocess.run(
+                ["git", "-C", str(repo_raw), "rev-parse", "--verify", f"refs/heads/{branch}"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                live_sha = proc.stdout.strip()
+
+    provided = (explicit_sha or "").strip()
+    if provided and live_sha and provided != live_sha:
+        raise HTTPException(
+            status_code=409,
+            detail="The run's branch commit changed. Review the latest commit before final approval.",
+        )
+    resolved = provided or live_sha or str((wf_run or {}).get("head_sha") or "").strip()
+    if not resolved:
+        raise HTTPException(
+            status_code=400,
+            detail="A commit head_sha is required to approve the final run result.",
+        )
+    return resolved
+
+
+@router.post("/workflows/runs/{run_id}/approve-final")
+async def approve_final_run_result_endpoint(
+    run_id: str,
+    request: Request,
+    body: Optional[ApproveFinalRunBody] = Body(default=None),
+) -> dict[str, Any]:
+    """Approve a run's final result strictly on the local Mac, bound to run_id and head_sha."""
+    _reject_ai_or_agent_caller(request)
+    if is_remote_request():
+        raise HTTPException(
+            status_code=403,
+            detail="Final approval requires the local Mac.",
+        )
+
+    wf_run = get_workflow_run(run_id)
+    lim_run = run_limits.get_run(run_id)
+    if wf_run is None and lim_run is None:
+        raise HTTPException(status_code=404, detail=f"Workflow run '{run_id}' not found")
+
+    head_sha = _resolve_live_run_head_sha(wf_run, body.head_sha if body else None)
+    binding_value = f"{run_id}:{head_sha}"
+
+    if body and body.receipt_id:
+        consumed = native_approval.consume_strict_approval_receipt(
+            body.receipt_id,
+            action="run.final_approval",
+            run_id=run_id,
+            binding_value=binding_value,
+        )
+    else:
+        minted = await native_approval.authorize_strict(
+            "run.final_approval",
+            f"Final result at {head_sha[:12]}",
+            run_id=run_id,
+            binding_value=binding_value,
+        )
+        consumed = native_approval.consume_strict_approval_receipt(
+            minted["receipt_id"],
+            action="run.final_approval",
+            run_id=run_id,
+            binding_value=binding_value,
+        )
+
+    updated = record_run_final_approval(run_id, head_sha=head_sha, receipt=consumed)
+    return {"run": updated, "receipt": consumed}
+
+
+# ---------------------------------------------------------------------------
+# Per-workflow CRUD & execution endpoints
+# ---------------------------------------------------------------------------
 
 
 @router.post("/workflows")
 async def create_new_workflow(body: WorkflowCreate) -> dict[str, Any]:
-    """Save a new workflow definition."""
+    """Save a new legacy workflow definition."""
     steps = [s.model_dump() for s in body.steps]
     try:
         wf = create_workflow(body.name, steps)
@@ -77,29 +680,159 @@ async def create_new_workflow(body: WorkflowCreate) -> dict[str, Any]:
     return {"workflow": wf}
 
 
+@router.get("/workflows/{workflow_id}")
+async def get_one_workflow_endpoint(workflow_id: str) -> dict[str, Any]:
+    """Return a single saved workflow definition."""
+    wf = get_workflow(workflow_id)
+    if wf is None or wf.get("id") != workflow_id:
+        raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
+    return {"workflow": wf}
+
+
+@router.get("/workflows/{workflow_id}/limits-summary")
+async def get_workflow_limits_summary_endpoint(
+    workflow_id: str,
+    max_starts: int = Query(default=10, ge=1),
+    max_repair_rounds_per_finding: Optional[int] = Query(default=None, ge=0),
+    max_active_minutes: float = Query(default=60.0, gt=0.0),
+    billing_mode: str = Query(default="subscription"),
+    allow_paid_key: bool = Query(default=False),
+    max_spend_usd: Optional[float] = Query(default=None),
+    spec_revision: str = Query(default=""),
+) -> dict[str, Any]:
+    """Build and return the pre-run limits summary and canonical digest for a workflow."""
+    try:
+        summary = build_workflow_limits_summary(
+            workflow_id,
+            max_starts=max_starts,
+            max_repair_rounds_per_finding=max_repair_rounds_per_finding,
+            max_active_minutes=int(max_active_minutes) if float(max_active_minutes).is_integer() else max_active_minutes,
+            billing_mode=billing_mode,
+            allow_paid_key=allow_paid_key,
+            max_spend_usd=max_spend_usd,
+            spec_revision=spec_revision,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except run_limits.RunLimitsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"summary": summary}
+
+
+@router.post("/workflows/{workflow_id}/duplicate")
+async def duplicate_workflow_endpoint(
+    workflow_id: str,
+    body: Optional[DuplicateWorkflowBody] = Body(default=None),
+) -> dict[str, Any]:
+    """Create an independent copy of a workflow starting at version 1."""
+    copied = duplicate_workflow(workflow_id, new_name=body.name if body else None)
+    if copied is None:
+        raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
+    return {"workflow": copied}
+
+
+@router.post("/workflows/{workflow_id}/archive")
+async def archive_workflow_endpoint(workflow_id: str) -> dict[str, Any]:
+    """Archive a workflow while preserving all past runs."""
+    try:
+        archived = archive_workflow(workflow_id)
+    except WorkflowBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if archived is None:
+        raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
+    return {"workflow": archived}
+
+
 @router.post("/workflows/{workflow_id}/run")
 async def start_workflow(
-    workflow_id: str, start_again: bool = False, request_id: Optional[str] = None
+    workflow_id: str,
+    request: Request,
+    start_again: bool = False,
+    request_id: Optional[str] = None,
+    body: Optional[WorkflowRunStartBody] = Body(default=None),
 ) -> dict[str, Any]:
-    """Start executing a workflow, unless it is already running (409).
-
-    ``start_again`` is a person saying to go ahead when yourOS cannot tell how
-    the last run ended. It never overrides a run that is still working.
-    ``request_id`` marks one press, so repeating it returns the first answer.
-
-    Steps run in parallel when they have no dependencies. Steps with
-    dependencies wait for those to finish first. This endpoint fires
-    the run in the background and returns immediately with the initial state.
-
-    If the workflow_id matches a built-in template (either by exact id like
-    ``builtin-weekly-review`` or short alias like ``weekly-review``), the
-    template is materialised into a saved workflow on first run so the user
-    can kick it off without manually opening the builder first.
-    """
-    wf = get_workflow_status(workflow_id)
+    """Start executing a legacy automation or a plan workflow stage / until-done run."""
+    full_wf = get_workflow(workflow_id)
+    if full_wf is not None and full_wf.get("id") != workflow_id:
+        full_wf = None
     template = _builtin_template(workflow_id)
-    if wf is None and template is None:
+    if full_wf is None and template is None:
         raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
+
+    is_plan_execution = bool(
+        (full_wf and full_wf.get("is_plan_workflow"))
+        or (
+            body is not None
+            and (
+                body.execution_mode is not None
+                or body.approved_stage_id is not None
+                or body.agreed_summary_digest is not None
+                or body.run_id is not None
+            )
+        )
+    )
+
+    if is_plan_execution and full_wf is not None:
+        actor = _resolve_human_controller(request)
+        b = body or WorkflowRunStartBody()
+        try:
+            wf_snap, run_snap, start = prepare_plan_workflow_run(
+                workflow_id,
+                run_id=b.run_id,
+                execution_mode=b.execution_mode,
+                approved_stage_id=b.approved_stage_id,
+                existing_task_ids=b.existing_task_ids,
+                spec_id=b.spec_id,
+                spec_title=b.spec_title,
+                spec_revision=b.spec_revision,
+                repo_path=b.repo_path,
+                worktree_path=b.worktree_path,
+                branch_name=b.branch_name,
+                base_sha=b.base_sha,
+                files_by_step=b.files_by_step,
+                agreed_summary_digest=b.agreed_summary_digest,
+                step_providers=b.step_providers,
+                max_starts=b.max_starts,
+                max_repair_rounds_per_finding=b.max_repair_rounds_per_finding,
+                max_active_minutes=b.max_active_minutes,
+                billing_mode=b.billing_mode,
+                allow_paid_key=b.allow_paid_key,
+                max_spend_usd=b.max_spend_usd,
+                can_bound_cost=b.can_bound_cost,
+                agreed_by=actor,
+                request_id=request_id,
+                start_again=start_again,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except run_limits.SummaryAgreementRequiredError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": str(exc),
+                    "reason": exc.reason,
+                    "current_summary": exc.current_summary,
+                },
+            ) from exc
+        except run_limits.UnauthorizedLimitRaiseError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except run_limits.UnboundedPaidRunError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except (WorkflowBusyError, run_limits.RunAlreadyExistsError, run_limits.RunStateError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (WorkflowPlanError, run_limits.RunLimitsError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        answer = {
+            "result": f"Workflow '{workflow_id}' started",
+            "workflow": wf_snap,
+            "run": run_snap,
+        }
+        start.remember(answer)
+        _track_bg_task(execute_prepared_plan_run(workflow_id, run_snap, start))
+        return answer
+
+    # Legacy automation / built-in template flow
     if template is not None:
         workflow_id = template["id"]
     try:
@@ -109,15 +842,15 @@ async def start_workflow(
     if claim.answer is not None:
         return claim.answer
     start = claim.start
+    assert start is not None
     try:
-        # Built-in templates are saved again on every run, so any updates to
-        # the template (model, prompts) land on the next launch. Workflows a
-        # person saved keep their own shape.
         if template is not None:
             _save_builtin(template)
         wf = get_workflow_status(workflow_id)
         if wf is None:
             raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
+        if wf.get("archived"):
+            raise HTTPException(status_code=409, detail="This workflow is archived.")
         check_steps(wf["steps"])
     except WorkflowPlanError as exc:
         start.finish()
@@ -128,11 +861,7 @@ async def start_workflow(
 
     answer = {"result": f"Workflow '{workflow_id}' started", "workflow": wf}
     start.remember(answer)
-    # Track the background task so it is never garbage-collected mid-run.
-    task = asyncio.create_task(run_workflow(workflow_id, start))
-    _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
-
+    _track_bg_task(run_workflow(workflow_id, start))
     return answer
 
 
@@ -152,7 +881,6 @@ def _save_builtin(template: dict[str, Any]) -> None:
         {
             **step,
             "id": f"step-{i + 1}",
-            # Named after the step so a run is readable on the Agents page.
             "agent_name": _slug(step["name"]),
             "depends_on": [f"step-{i}"] if i > 0 else [],
         }
@@ -171,11 +899,7 @@ async def workflow_status(workflow_id: str) -> dict[str, Any]:
 
 @router.get("/workflows/{workflow_id}/runs")
 async def workflow_runs(workflow_id: str) -> dict[str, Any]:
-    """Return the run history for a workflow, newest first.
-
-    Each entry contains status, started_at, completed_at, duration_seconds,
-    and a per-step breakdown with agent_name, status, and any error.
-    """
+    """Return the run history for a workflow, newest first."""
     runs = get_workflow_runs(workflow_id)
     if runs is None:
         raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
@@ -184,10 +908,25 @@ async def workflow_runs(workflow_id: str) -> dict[str, Any]:
 
 @router.put("/workflows/{workflow_id}")
 async def update_workflow(workflow_id: str, body: WorkflowCreate) -> dict[str, Any]:
-    """Replace an existing workflow's name and steps."""
+    """Replace an existing workflow's name and steps, bumping version for future runs."""
+    raw_extra = body.model_dump(exclude_none=True)
+    steps_raw = [s.model_dump(exclude_none=True) for s in body.steps]
     try:
-        wf = update_definition(workflow_id, body.name, [s.model_dump() for s in body.steps])
-    except WorkflowPlanError as exc:
+        wf = update_definition(
+            workflow_id,
+            body.name,
+            steps_raw,
+            expected_revision=body.expected_revision,
+            payload_extra=raw_extra,
+            apply_to_active_run=body.apply_to_active_run,
+            confirm_active_change=body.confirm_active_change,
+        )
+    except StaleWorkflowRevisionError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": str(exc), "current": exc.current_state},
+        ) from exc
+    except (PlanWorkflowValidationError, WorkflowPlanError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except WorkflowBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -207,4 +946,3 @@ async def delete_one_workflow(workflow_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found")
     recent_deletes.record_id(f"workflow:{workflow_id}")
     return {"result": f"Workflow '{workflow_id}' deleted"}
-

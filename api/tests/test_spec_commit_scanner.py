@@ -109,7 +109,7 @@ def test_task_ids_in_message_no_match():
 
 
 # ---------------------------------------------------------------------------
-# scan_and_claim — slug matching
+# scan_and_claim: slug matching
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -208,7 +208,7 @@ async def test_scan_and_claim_task_id_match(tmp_path):
     ):
         result = await scs.scan_and_claim(
             repo_path=tmp_path,
-            specs_dir=tmp_path,  # empty dir — no slug matches
+            specs_dir=tmp_path,  # empty dir, no slug matches
             seen_commits=seen,
         )
 
@@ -1208,3 +1208,445 @@ def test_checkpoint_does_not_advance_when_commit_details_cannot_be_read(tmp_path
     commits, checkpoint = scanner._commits_since_checkpoint(repo, "main", base)
     assert [c["message"] for c in commits] == ["Closes S042"]
     assert checkpoint == _git(repo, "rev-parse", "HEAD").strip()
+
+
+# ---------------------------------------------------------------------------
+# Wave 1D: Read-only outside-work discovery (found_not_linked & uncommitted)
+# ---------------------------------------------------------------------------
+
+
+def test_commit_on_branch_without_spec_id_found_not_linked(tmp_path):
+    """Commits on the plan's branch after start without spec_id are found_not_linked and read-only."""
+    from services import spec_commit_scanner as scs
+    from services.repo_identity import resolve_repo_identity
+    from services.spec_receipts import list_receipts, record_receipt
+
+    repo = _init_git_repo(tmp_path / "repo")
+    base_sha = _commit_file(
+        repo,
+        "init.txt",
+        "base",
+        "chore: initial commit",
+        commit_date="2026-06-15T09:00:00Z",
+    )
+
+    specs_dir = tmp_path / "specs"
+    receipts_dir = tmp_path / "receipts"
+    spec_file = _write_spec(
+        specs_dir,
+        "outside-work.md",
+        spec_id="S030",
+        status="in-progress",
+        repo_path=repo,
+        target_branch="main",
+        promoted_at="2026-06-15T10:00:00Z",
+    )
+    original_spec_bytes = spec_file.read_bytes()
+
+    # Create the plan's working branch and an unrelated branch.
+    _git(repo, "checkout", "-b", "feat/unrelated")
+    _commit_file(
+        repo,
+        "other_branch.txt",
+        "unrelated",
+        "feat: work on another branch without spec ID",
+        commit_date="2026-06-15T10:45:00Z",
+    )
+
+    _git(repo, "checkout", "main")
+    wt = tmp_path / "repo-wt-s030"
+    _git(repo, "worktree", "add", "-b", "feat/s030", str(wt))
+
+    # Commit strictly older than plan start must be excluded by since_iso.
+    _commit_file(
+        wt,
+        "older.txt",
+        "pre-plan",
+        "chore: pre-plan branch setup",
+        commit_date="2026-06-15T09:30:00Z",
+    )
+    # Commit mentioning S030 is already matched by ID and must NOT be listed as found_not_linked.
+    _commit_file(
+        wt,
+        "named.txt",
+        "named",
+        "feat: implement part one for S030",
+        commit_date="2026-06-15T10:15:00Z",
+    )
+    # Outside commit on the plan's branch without S030 must be found as found_not_linked.
+    unlinked_sha = _commit_file(
+        wt,
+        "hand_fix.txt",
+        "fixed in terminal",
+        "fix: handle empty state in terminal\n\nHand-edited outside yourOS.",
+        commit_date="2026-06-15T10:30:00Z",
+    )
+
+    found = scs.find_unlinked_branch_commits(
+        repo_path=repo,
+        spec_id="S030",
+        branch_name="feat/s030",
+        since_iso="2026-06-15T10:00:00.500000Z",
+    )
+    assert len(found) == 1
+    item = found[0]
+    assert item["commit_sha"] == unlinked_sha
+    assert item["hash"] == unlinked_sha
+    assert item["summary"] == "fix: handle empty state in terminal"
+    assert "Hand-edited outside yourOS." in item["message"]
+    assert item["branch"] == "feat/s030"
+    assert item["project_id"] == resolve_repo_identity(repo).project_id
+    assert item["status"] == "found_not_linked"
+    assert item["verified"] is False
+
+    # Worktree lookup without explicit branch_name resolves the worktree's branch.
+    found_via_wt = scs.find_unlinked_branch_commits(
+        repo_path=repo,
+        worktree_path=wt,
+        spec_id="S030",
+        base_sha=base_sha,
+        since_iso="2026-06-15T10:00:00Z",
+    )
+    assert [c["commit_sha"] for c in found_via_wt] == [unlinked_sha]
+
+    # Pure base_sha..branch lookup without since_iso includes both non-S030 commits after base_sha.
+    found_from_base = scs.find_unlinked_branch_commits(
+        repo_path=repo,
+        spec_id="S030",
+        branch_name="feat/s030",
+        base_sha=base_sha,
+    )
+    assert len(found_from_base) == 2
+    assert found_from_base[-1]["commit_sha"] == unlinked_sha
+
+    # Once linked (via explicit linked_commit_shas or saved receipts), it leaves found_not_linked.
+    assert (
+        scs.find_unlinked_branch_commits(
+            repo_path=repo,
+            spec_id="S030",
+            branch_name="feat/s030",
+            since_iso="2026-06-15T10:00:00Z",
+            linked_commit_shas={unlinked_sha.upper()},
+        )
+        == []
+    )
+
+    # Read-only guarantee: discovering commits never modifies the plan file or writes receipts.
+    assert spec_file.read_bytes() == original_spec_bytes
+    assert list_receipts("S030", receipts_dir=receipts_dir) == []
+
+    # Recording a receipt in receipts_dir also excludes it when receipts_dir is supplied.
+    record_receipt(
+        "S030",
+        {
+            "spec_id": "S030",
+            "commit_sha": unlinked_sha,
+            "evidence_source": "git_detected",
+            "delivery_event": "progress",
+            "summary": "Linked outside commit",
+        },
+        receipts_dir=receipts_dir,
+    )
+    assert (
+        scs.find_unlinked_branch_commits(
+            repo_path=repo,
+            spec_id="S030",
+            branch_name="feat/s030",
+            since_iso="2026-06-15T10:00:00Z",
+            receipts_dir=receipts_dir,
+        )
+        == []
+    )
+
+
+def test_uncommitted_changes_listed_and_untouched(tmp_path):
+    """Uncommitted workspace changes are reported accurately without touching files or .git/index."""
+    from services import spec_commit_scanner as scs
+
+    repo = _init_git_repo(tmp_path / "repo")
+    _commit_file(repo, "tracked.py", "x = 1\n", "init tracked")
+    _commit_file(repo, "removed.py", "bye = True\n", "add removed")
+    _commit_file(repo, "old_name.py", "rename_me = 1\n", "add old_name")
+
+    # Clean repo on main has no uncommitted changes.
+    clean = scs.inspect_uncommitted_workspace(repo_path=repo, branch_name="main")
+    assert clean == {"has_uncommitted": False, "count": 0, "files": []}
+
+    # Switch to the plan's branch and create all five uncommitted file states.
+    _git(repo, "checkout", "-b", "feat/s030")
+
+    # 1. modified (unstaged edit on tracked file)
+    tracked_file = repo / "tracked.py"
+    tracked_file.write_text("x = 2\n", encoding="utf-8")
+
+    # 2. added (staged new file)
+    added_file = repo / "added.py"
+    added_file.write_text("added = True\n", encoding="utf-8")
+    _git(repo, "add", "added.py")
+
+    # 3. deleted (unstaged deletion of tracked file)
+    removed_file = repo / "removed.py"
+    removed_file.unlink()
+
+    # 4. renamed (staged rename)
+    _git(repo, "mv", "old_name.py", "new_name.py")
+    renamed_file = repo / "new_name.py"
+
+    # 5. untracked (inside a new subdirectory to verify -uall expands nested files)
+    untracked_file = repo / "notes" / "scratch.txt"
+    untracked_file.parent.mkdir(parents=True, exist_ok=True)
+    untracked_file.write_text("draft note\n", encoding="utf-8")
+
+    git_dir = repo / ".git"
+    index_file = git_dir / "index"
+    index_bytes_before = index_file.read_bytes()
+    index_mtime_before = index_file.stat().st_mtime_ns
+    tracked_bytes_before = tracked_file.read_bytes()
+    added_bytes_before = added_file.read_bytes()
+    renamed_bytes_before = renamed_file.read_bytes()
+    untracked_bytes_before = untracked_file.read_bytes()
+
+    # Make .git read-only so any attempt by git status to write .git/index.lock would fail
+    # unless GIT_OPTIONAL_LOCKS=0 is passed.
+    git_dir.chmod(0o555)
+    try:
+        status = scs.inspect_uncommitted_workspace(
+            repo_path=repo,
+            branch_name="feat/s030",
+        )
+    finally:
+        git_dir.chmod(0o755)
+
+    assert status["has_uncommitted"] is True
+    assert status["count"] == 5
+    by_path = {entry["path"]: entry["status"] for entry in status["files"]}
+    assert by_path == {
+        "tracked.py": "modified",
+        "added.py": "added",
+        "removed.py": "deleted",
+        "new_name.py": "renamed",
+        "notes/scratch.txt": "untracked",
+    }
+
+    # Verify index, lock file, and all working tree files are completely untouched.
+    assert not (git_dir / "index.lock").exists()
+    assert index_file.read_bytes() == index_bytes_before
+    assert index_file.stat().st_mtime_ns == index_mtime_before
+    assert tracked_file.read_bytes() == tracked_bytes_before
+    assert added_file.read_bytes() == added_bytes_before
+    assert not removed_file.exists()
+    assert renamed_file.read_bytes() == renamed_bytes_before
+    assert untracked_file.read_bytes() == untracked_bytes_before
+
+    # When querying repo_path for a different branch than the one currently checked out,
+    # uncommitted changes on feat/s030 must not be attributed to feat/other-plan.
+    wrong_branch = scs.inspect_uncommitted_workspace(
+        repo_path=repo,
+        branch_name="feat/other-plan",
+    )
+    assert wrong_branch == {"has_uncommitted": False, "count": 0, "files": []}
+
+
+def test_commit_from_other_project_never_listed(tmp_path):
+    """Commits and uncommitted files from a different project repository are never listed."""
+    from services import spec_commit_scanner as scs
+    from services.repo_identity import resolve_repo_identity
+
+    repo_a = _init_git_repo(tmp_path / "project-a")
+    repo_b = _init_git_repo(tmp_path / "project-b")
+
+    _commit_file(repo_a, "init.txt", "a0", "init a", commit_date="2026-06-15T09:00:00Z")
+    _commit_file(repo_b, "init.txt", "b0", "init b", commit_date="2026-06-15T09:00:00Z")
+
+    _git(repo_a, "checkout", "-b", "feat/shared-branch")
+    _git(repo_b, "checkout", "-b", "feat/shared-branch")
+
+    sha_a = _commit_file(
+        repo_a,
+        "a_work.txt",
+        "project a work",
+        "feat: project A outside commit",
+        commit_date="2026-06-15T11:00:00Z",
+    )
+    sha_b = _commit_file(
+        repo_b,
+        "b_work.txt",
+        "project b work",
+        "feat: project B outside commit",
+        commit_date="2026-06-15T11:05:00Z",
+    )
+    (repo_b / "dirty_b.txt").write_text("dirty in project B\n", encoding="utf-8")
+
+    proj_a_id = resolve_repo_identity(repo_a).project_id
+
+    # Simulate active project switched to Project B globally.
+    with patch("config.PROJECT_ROOT", repo_b):
+        # 1. Querying Project A returns ONLY Project A's commit, never Project B's.
+        found_a = scs.find_unlinked_branch_commits(
+            repo_path=repo_a,
+            spec_id="S050",
+            branch_name="feat/shared-branch",
+            since_iso="2026-06-15T10:00:00Z",
+            expected_project_id=proj_a_id,
+        )
+        assert [c["commit_sha"] for c in found_a] == [sha_a]
+        assert all(c["commit_sha"] != sha_b for c in found_a)
+
+        # 2. Passing Project B's repo_path with Project A's expected_project_id is strictly rejected.
+        assert (
+            scs.find_unlinked_branch_commits(
+                repo_path=repo_b,
+                spec_id="S050",
+                branch_name="feat/shared-branch",
+                since_iso="2026-06-15T10:00:00Z",
+                expected_project_id=proj_a_id,
+            )
+            == []
+        )
+        assert scs.inspect_uncommitted_workspace(
+            repo_path=repo_b,
+            branch_name="feat/shared-branch",
+            expected_project_id=proj_a_id,
+        ) == {"has_uncommitted": False, "count": 0, "files": []}
+
+        # 3. Passing Project B as worktree_path alongside Project A's repo_path is strictly rejected.
+        assert (
+            scs.find_unlinked_branch_commits(
+                repo_path=repo_a,
+                worktree_path=repo_b,
+                spec_id="S050",
+                branch_name="feat/shared-branch",
+                since_iso="2026-06-15T10:00:00Z",
+            )
+            == []
+        )
+        assert scs.inspect_uncommitted_workspace(
+            repo_path=repo_a,
+            worktree_path=repo_b,
+            branch_name="feat/shared-branch",
+        ) == {"has_uncommitted": False, "count": 0, "files": []}
+
+        # 4. A non-git subdirectory nested inside Project B never traverses up into Project B.
+        nested_non_repo = repo_b / "nested" / "not-a-repo"
+        nested_non_repo.mkdir(parents=True, exist_ok=True)
+        assert (
+            scs.find_unlinked_branch_commits(
+                repo_path=nested_non_repo,
+                spec_id="S050",
+                branch_name="feat/shared-branch",
+                since_iso="2026-06-15T10:00:00Z",
+            )
+            == []
+        )
+        assert scs.inspect_uncommitted_workspace(repo_path=nested_non_repo) == {
+            "has_uncommitted": False,
+            "count": 0,
+            "files": [],
+        }
+
+        # 5. Missing repo_path never falls back to active PROJECT_ROOT.
+        assert (
+            scs.find_unlinked_branch_commits(
+                repo_path=None,
+                spec_id="S050",
+                branch_name="feat/shared-branch",
+                since_iso="2026-06-15T10:00:00Z",
+            )
+            == []
+        )
+        assert scs.inspect_uncommitted_workspace(repo_path=None) == {
+            "has_uncommitted": False,
+            "count": 0,
+            "files": [],
+        }
+
+
+@pytest.mark.asyncio
+async def test_discover_outside_work_async_combines_commits_and_uncommitted(tmp_path):
+    """Async outside-work discovery combines found_not_linked and uncommitted off the event loop."""
+    from services import spec_commit_scanner as scs
+    from services.repo_identity import resolve_repo_identity
+
+    repo = _init_git_repo(tmp_path / "repo")
+    base_sha = _commit_file(repo, "a.txt", "0", "init", commit_date="2026-06-15T09:00:00Z")
+    wt = tmp_path / "repo-wt"
+    _git(repo, "worktree", "add", "-b", "feat/s060", str(wt))
+
+    outside_sha = _commit_file(
+        wt,
+        "a.txt",
+        "1",
+        "fix: outside commit without spec reference",
+        commit_date="2026-06-15T10:30:00Z",
+    )
+    (wt / "wip.txt").write_text("in progress\n", encoding="utf-8")
+
+    result = await scs.discover_outside_work_async(
+        repo_path=repo,
+        worktree_path=wt,
+        spec_id="S060",
+        base_sha=base_sha,
+        since_iso="2026-06-15T10:00:00Z",
+    )
+
+    assert result["project_id"] == resolve_repo_identity(repo).project_id
+    assert result["branch"] == "feat/s060"
+    assert [c["commit_sha"] for c in result["found_not_linked"]] == [outside_sha]
+    assert result["uncommitted"] == {
+        "has_uncommitted": True,
+        "count": 1,
+        "files": [{"path": "wip.txt", "status": "untracked"}],
+    }
+
+
+def test_missing_worktree_and_quoted_porcelain_paths_handled_safely(tmp_path):
+    """Deleted worktree still finds branch commits via repo_path without leaking main dirty files."""
+    import shutil
+    from services import spec_commit_scanner as scs
+
+    repo = _init_git_repo(tmp_path / "repo")
+    base_sha = _commit_file(repo, "base.txt", "base\n", "init", commit_date="2026-06-15T09:00:00Z")
+
+    wt = tmp_path / "repo-wt-ephemeral"
+    _git(repo, "worktree", "add", "-b", "feat/s070", str(wt))
+    branch_sha = _commit_file(
+        wt,
+        "feature.txt",
+        "done\n",
+        "feat: outside branch commit before worktree removal",
+        commit_date="2026-06-15T10:20:00Z",
+    )
+
+    # Unicode filename in worktree to exercise git C-quoting in porcelain v1 output.
+    unicode_rel = "notes/caf\u00e9 report.txt"
+    unicode_file = wt / unicode_rel
+    unicode_file.parent.mkdir(parents=True, exist_ok=True)
+    unicode_file.write_text("unicode path\n", encoding="utf-8")
+
+    wt_status = scs.inspect_uncommitted_workspace(repo_path=repo, worktree_path=wt)
+    assert wt_status == {
+        "has_uncommitted": True,
+        "count": 1,
+        "files": [{"path": unicode_rel, "status": "untracked"}],
+    }
+
+    # Dirty main repo checkout and remove the worktree directory from disk.
+    (repo / "main_only_dirty.txt").write_text("main dirty\n", encoding="utf-8")
+    shutil.rmtree(wt)
+
+    # Missing worktree must NOT fall back to main's uncommitted files,
+    # while branch commits on feat/s070 remain discoverable via repo_path.
+    after_removal = scs.discover_outside_work(
+        repo_path=repo,
+        worktree_path=wt,
+        spec_id="S070",
+        branch_name="feat/s070",
+        base_sha=base_sha,
+        since_iso="2026-06-15T10:00:00Z",
+    )
+    assert [c["commit_sha"] for c in after_removal["found_not_linked"]] == [branch_sha]
+    assert after_removal["uncommitted"] == {
+        "has_uncommitted": False,
+        "count": 0,
+        "files": [],
+    }

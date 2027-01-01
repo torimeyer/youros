@@ -744,6 +744,7 @@ async def test_real_agent_startup_rules_worktree_subprocess_and_lock_lifecycle(
     """Step 12: Real POST /api/agents/spawn integration test with a real git worktree and OS subprocess."""
     import asyncio
     import os
+    from pathlib import Path
     import subprocess
     import sys
     from unittest.mock import AsyncMock
@@ -906,3 +907,486 @@ async def test_real_agent_startup_rules_worktree_subprocess_and_lock_lifecycle(
             agent_metadata.pop(n, None)
             active_agents.pop(n, None)
         _reset_registry()
+
+
+# ---------------------------------------------------------------------------
+# Release 2A + 1.0: Unified pre-provider file check, 10 built-in automations,
+# out-of-scope file detector, and shared job worktree + lock release order
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chosen_ai", ["claude", "codex", "gemini"])
+async def test_unified_file_check_refuses_implement_approved_scope_without_locks_across_all_ais(
+    tmp_path, monkeypatch, chosen_ai
+):
+    """Real startup check on 'Implement approved scope' refuses missing locks before launching any AI."""
+    import subprocess
+    from unittest.mock import AsyncMock, patch
+
+    from main import app
+    from routers import agents as agents_mod
+    from routers.agents import active_agents, agent_metadata
+    from services import chatgpt_sign_in, codex_provider, gemini_cli_provider, spawn_isolation, spawn_throttle
+
+    _reset_registry()
+    repo_dir = tmp_path / f"unified_{chosen_ai}"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True, capture_output=True)
+    (repo_dir / "app.py").write_text("X = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo_dir, check=True, capture_output=True)
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "yh"))
+    monkeypatch.setattr(spawn_throttle, "acquire_spawn_slot", AsyncMock(return_value=0))
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+    monkeypatch.setattr(codex_provider, "find_program", lambda: "/fake/codex")
+    monkeypatch.setattr(
+        chatgpt_sign_in,
+        "status",
+        lambda: {"state": "ready", "email": "a@b.c", "waiting": False, "problem": ""},
+    )
+    monkeypatch.setattr(chatgpt_sign_in, "access_token", AsyncMock(return_value="tok"))
+    monkeypatch.setattr(gemini_cli_provider, "_find_gemini_binary", lambda: "/fake/gemini")
+    monkeypatch.setattr(gemini_cli_provider, "_gemini_signed_in", lambda: True)
+
+    launched: list[tuple] = []
+
+    async def _forbid_exec(*args, **kwargs):
+        launched.append(args)
+        raise AssertionError("Subprocess must never start when file list is missing")
+
+    agent_name = f"implement-scope-{chosen_ai}"
+    agent_metadata.pop(agent_name, None)
+    active_agents.pop(agent_name, None)
+    try:
+        with (
+            patch("services.claude_code_provider._find_claude_binary", return_value="/fake/claude"),
+            patch("asyncio.create_subprocess_exec", side_effect=_forbid_exec),
+        ):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                resp = await client.post(
+                    "/api/agents/spawn",
+                    json={
+                        "name": agent_name,
+                        "description": "Implement approved scope",
+                        "prompt": "Implement approved scope from the plan and run checks.",
+                        "provider": chosen_ai,
+                        "repo_path": str(repo_dir),
+                    },
+                )
+        assert resp.status_code == 400, resp.text
+        assert "locks" in resp.text.lower()
+        assert launched == []
+        assert not (repo_dir / ".youros" / "worktrees").exists()
+        assert not (repo_dir / ".claude" / "worktrees").exists()
+    finally:
+        agent_metadata.pop(agent_name, None)
+        active_agents.pop(agent_name, None)
+        _reset_registry()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chosen_ai", ["claude", "codex", "gemini"])
+async def test_all_ten_builtin_automations_pass_real_startup_check_across_all_ais(
+    tmp_path, monkeypatch, chosen_ai
+):
+    """All 10 legacy automations stay at 10 with unchanged IDs/names and pass startup on all 3 AIs."""
+    import subprocess
+    from unittest.mock import AsyncMock, patch
+
+    from main import app
+    from routers.agents import active_agents, agent_metadata
+    from services import (
+        chatgpt_sign_in,
+        codex_provider,
+        gemini_cli_provider,
+        settings_store as settings_store_mod,
+        spawn_isolation,
+        spawn_throttle,
+    )
+    from services.automation_templates import BUILTIN_AUTOMATION_TEMPLATES
+
+    expected_ids = [
+        "builtin-daily-standup",
+        "builtin-weekly-review",
+        "builtin-meeting-prep",
+        "builtin-inbox-triage",
+        "builtin-eod-recap",
+        "builtin-stale-tasks",
+        "builtin-project-status",
+        "builtin-email-followup",
+        "builtin-pre-release",
+        "builtin-sprint-planning",
+    ]
+    assert len(BUILTIN_AUTOMATION_TEMPLATES) == 10
+    assert [t["id"] for t in BUILTIN_AUTOMATION_TEMPLATES] == expected_ids
+
+    _reset_registry()
+    repo_dir = tmp_path / f"auto_repo_{chosen_ai}"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True, capture_output=True)
+    (repo_dir / "README.md").write_text("# Auto\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo_dir, check=True, capture_output=True)
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path / "yh"))
+    monkeypatch.setenv("YOUROS_SPAWN_FORCE_CUSTOM", "1")
+    # Enable Review Gate too so we prove read_only=True keeps legacy automations out of worktrees!
+    monkeypatch.setattr(settings_store_mod, "is_review_gate_enabled", lambda: True)
+    monkeypatch.setattr(spawn_throttle, "acquire_spawn_slot", AsyncMock(return_value=0))
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+    monkeypatch.setattr(codex_provider, "find_program", lambda: "/fake/codex")
+    monkeypatch.setattr(
+        chatgpt_sign_in,
+        "status",
+        lambda: {"state": "ready", "email": "a@b.c", "waiting": False, "problem": ""},
+    )
+    monkeypatch.setattr(chatgpt_sign_in, "access_token", AsyncMock(return_value="tok"))
+    monkeypatch.setattr(gemini_cli_provider, "_find_gemini_binary", lambda: "/fake/gemini")
+    monkeypatch.setattr(gemini_cli_provider, "_gemini_signed_in", lambda: True)
+
+    calls = _install_spawn_doubles(monkeypatch)
+
+    class _StreamDoneProc(_FakeProc):
+        class _Out:
+            async def readline(self) -> bytes:
+                return b""
+
+            async def read(self, _n: int = -1) -> bytes:
+                return b""
+
+        stdout = _Out()
+        stderr = _Out()
+
+    async def _fake_provider_exec(*args, **kwargs):
+        calls["exec"].append((args, kwargs))
+        return _StreamDoneProc()
+
+    created_names: list[str] = []
+    try:
+        with (
+            patch("services.claude_code_provider._find_claude_binary", return_value="/fake/claude"),
+            patch("services.codex_provider.asyncio.create_subprocess_exec", side_effect=_fake_provider_exec),
+            patch("services.gemini_cli_provider.asyncio.create_subprocess_exec", side_effect=_fake_provider_exec),
+        ):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                for tpl in BUILTIN_AUTOMATION_TEMPLATES:
+                    for idx, step in enumerate(tpl["steps"]):
+                        sname = f"{tpl['id']}-{chosen_ai}-{idx}"
+                        created_names.append(sname)
+                        payload = {
+                            "name": sname,
+                            "description": step["name"],
+                            "prompt": step["prompt"],
+                            "provider": chosen_ai,
+                            "repo_path": str(repo_dir),
+                            "read_only": bool(step.get("read_only", False)),
+                            "isolation": step.get("isolation"),
+                        }
+                        resp = await client.post("/api/agents/spawn", json=payload)
+                        assert resp.status_code == 200, (
+                            f"{tpl['id']} step {step['name']!r} failed on {chosen_ai}: {resp.text}"
+                        )
+        assert calls["fork_called"] is False
+        assert not (repo_dir / ".youros" / "worktrees").exists()
+    finally:
+        for sname in created_names:
+            agent_metadata.pop(sname, None)
+            active_agents.pop(sname, None)
+        _reset_registry()
+
+
+def test_detect_out_of_scope_changes_covers_modified_added_deleted_renamed_and_symlinks(tmp_path):
+    """Out-of-scope detector catches modified, added, deleted, renamed (both ends), and escaping symlinks."""
+    import os
+    import subprocess
+    from services.spawn_isolation import detect_out_of_scope_changes
+
+    repo = tmp_path / "scope_repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True, env=env)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True, env=env)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True, env=env)
+
+    (repo / "src").mkdir()
+    (repo / "src" / "sub").mkdir()
+    (repo / "src" / "allowed.py").write_text("ALLOWED = 1\n", encoding="utf-8")
+    (repo / "src" / "sub" / "one.py").write_text("ONE = 1\n", encoding="utf-8")
+    (repo / "src" / "forbidden.py").write_text("FORBIDDEN = 1\n", encoding="utf-8")
+    (repo / "src" / "keep_me.py").write_text("KEEP = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True, env=env)
+    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True, env=env)
+    base_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True, env=env
+    ).stdout.strip()
+
+    allowed = ["src/allowed.py", "src/sub/**"]
+
+    # 1. Clean in-scope edit + in-scope untracked file -> ok=True, has_uncommitted=True
+    (repo / "src" / "allowed.py").write_text("ALLOWED = 2\n", encoding="utf-8")
+    (repo / "src" / "sub" / "new_in_scope.py").write_text("NEW = 1\n", encoding="utf-8")
+    res_ok = detect_out_of_scope_changes(repo, base_sha, allowed)
+    assert res_ok["ok"] is True
+    assert res_ok["out_of_scope_files"] == []
+    assert "src/allowed.py" in res_ok["touched_files"]
+    assert "src/sub/new_in_scope.py" in res_ok["touched_files"]
+    assert res_ok["head_sha"] == base_sha
+    assert res_ok["has_uncommitted"] is True
+
+    # 2. Out-of-scope untracked file -> ok=False
+    (repo / "src" / "sneaky_new.py").write_text("SNEAKY = 1\n", encoding="utf-8")
+    res_new = detect_out_of_scope_changes(repo, base_sha, allowed)
+    assert res_new["ok"] is False
+    assert any(f["path"] == "src/sneaky_new.py" for f in res_new["out_of_scope_files"])
+    (repo / "src" / "sneaky_new.py").unlink()
+
+    # 3. Out-of-scope modified file -> ok=False
+    (repo / "src" / "forbidden.py").write_text("FORBIDDEN = 99\n", encoding="utf-8")
+    res_mod = detect_out_of_scope_changes(repo, base_sha, allowed)
+    assert res_mod["ok"] is False
+    assert any(f["path"] == "src/forbidden.py" for f in res_mod["out_of_scope_files"])
+    (repo / "src" / "forbidden.py").write_text("FORBIDDEN = 1\n", encoding="utf-8")
+
+    # 4. Out-of-scope deleted file -> ok=False
+    (repo / "src" / "keep_me.py").unlink()
+    res_del = detect_out_of_scope_changes(repo, base_sha, allowed)
+    assert res_del["ok"] is False
+    assert any(f["path"] == "src/keep_me.py" for f in res_del["out_of_scope_files"])
+    (repo / "src" / "keep_me.py").write_text("KEEP = 1\n", encoding="utf-8")
+
+    # 5. Renamed file: BOTH old and new paths must match allowed_files!
+    # 5a. In-scope rename (src/sub/one.py -> src/sub/two.py) -> ok=True
+    (repo / "src" / "sub" / "new_in_scope.py").unlink()
+    subprocess.run(["git", "mv", "src/sub/one.py", "src/sub/two.py"], cwd=repo, check=True, env=env)
+    subprocess.run(["git", "add", "src/allowed.py"], cwd=repo, check=True, env=env)
+    subprocess.run(["git", "commit", "-m", "in-scope rename"], cwd=repo, check=True, capture_output=True, env=env)
+    res_ren_ok = detect_out_of_scope_changes(repo, base_sha, allowed)
+    assert res_ren_ok["ok"] is True
+    assert res_ren_ok["has_uncommitted"] is False
+    assert res_ren_ok["head_sha"] != base_sha
+
+    # 5b. Rename from allowed path to out-of-scope path -> ok=False
+    subprocess.run(["git", "mv", "src/sub/two.py", "src/escaped_rename.py"], cwd=repo, check=True, env=env)
+    subprocess.run(["git", "commit", "-m", "bad rename out"], cwd=repo, check=True, capture_output=True, env=env)
+    res_ren_out = detect_out_of_scope_changes(repo, base_sha, allowed)
+    assert res_ren_out["ok"] is False
+    assert any("escaped_rename.py" in f["path"] for f in res_ren_out["out_of_scope_files"])
+
+    # Restore rename and test 5c: rename from out-of-scope path into allowed path -> ok=False
+    subprocess.run(["git", "mv", "src/escaped_rename.py", "src/sub/two.py"], cwd=repo, check=True, env=env)
+    subprocess.run(["git", "mv", "src/forbidden.py", "src/sub/smuggled.py"], cwd=repo, check=True, env=env)
+    subprocess.run(["git", "commit", "-m", "bad rename in"], cwd=repo, check=True, capture_output=True, env=env)
+    res_ren_in = detect_out_of_scope_changes(repo, base_sha, allowed)
+    assert res_ren_in["ok"] is False
+    assert any(
+        f.get("path") == "src/sub/smuggled.py" or f.get("old_path") == "src/forbidden.py"
+        for f in res_ren_in["out_of_scope_files"]
+    )
+
+    # Restore forbidden.py and test 6: symlink at an allowed path escaping worktree -> ok=False
+    subprocess.run(["git", "mv", "src/sub/smuggled.py", "src/forbidden.py"], cwd=repo, check=True, env=env)
+    subprocess.run(["git", "commit", "-m", "restore"], cwd=repo, check=True, capture_output=True, env=env)
+    outside_secret = tmp_path / "outside_secret.txt"
+    outside_secret.write_text("TOP_SECRET\n", encoding="utf-8")
+    evil_link = repo / "src" / "sub" / "link_escape.py"
+    evil_link.symlink_to(outside_secret)
+    res_sym = detect_out_of_scope_changes(repo, base_sha, allowed)
+    assert res_sym["ok"] is False
+    assert any(
+        f["path"] == "src/sub/link_escape.py" and "symlink" in f.get("reason", "")
+        for f in res_sym["out_of_scope_files"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_shared_job_worktree_in_target_repo_preserves_files_and_releases_locks_before_completed(
+    tmp_path, monkeypatch
+):
+    """Implement -> Verify -> Repair share one Project A worktree while Project B is open, and locks release before AGENT_COMPLETED."""
+    import asyncio
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    from unittest.mock import AsyncMock
+
+    import config as config_mod
+    from main import app
+    from routers import agents as agents_mod
+    from routers.agents import active_agents, agent_metadata
+    from services import chat_ack_bot, spawn_isolation, spawn_throttle
+    from services.event_bus import AGENT_COMPLETED, bus as event_bus
+    from services.spawn_isolation import _spawn_lock_holders
+
+    _reset_registry()
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key, raising=False)
+
+    def _make_repo(path):
+        path.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-b", "main"], cwd=path, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=path, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=path, check=True, capture_output=True)
+        (path / "src").mkdir()
+        (path / "src" / "shared.py").write_text("STEP = 0\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=path, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=path, check=True, capture_output=True)
+
+    project_a = tmp_path / "project_a"
+    project_b = tmp_path / "project_b"
+    _make_repo(project_a)
+    _make_repo(project_b)
+
+    # Project B is currently open as PROJECT_ROOT, while the plan targets Project A!
+    yh = tmp_path / "yh_shared"
+    yh.mkdir(parents=True, exist_ok=True)
+    ostk_b = project_b / ".ostk"
+    ostk_b.mkdir(parents=True, exist_ok=True)
+
+    fake_cli = tmp_path / "fake-shared-claude"
+    cwd_log = tmp_path / "cwd_seen.jsonl"
+    fake_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "cwd = pathlib.Path.cwd().resolve()\n"
+        "name = os.environ.get('YOUROS_AGENT_NAME', '')\n"
+        "if name == 'job-implement':\n"
+        "    (cwd / 'src' / 'shared.py').write_text('STEP = 1\\n', encoding='utf-8')\n"
+        "    (cwd / 'src' / 'uncommitted_note.txt').write_text('from implement\\n', encoding='utf-8')\n"
+        "saw_note = (cwd / 'src' / 'uncommitted_note.txt').exists()\n"
+        f"with open({str(cwd_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'name': name, 'cwd': str(cwd), 'saw_note': saw_note}) + '\\n')\n"
+        "sys.stdout.write(json.dumps({'type': 'result', 'result': 'ok'}) + '\\n')\n"
+        "sys.stdout.flush()\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    fake_cli.chmod(0o755)
+
+    monkeypatch.setenv("YOUROS_HOME", str(yh))
+    monkeypatch.setenv("YOUROS_RUNTIME", "claude")
+    monkeypatch.setenv("YOUROS_SPAWN_ALLOW_REAL_IN_TESTS", "1")
+    monkeypatch.setattr(config_mod, "PROJECT_ROOT", project_b)
+    monkeypatch.setattr(agents_mod, "OSTK_DIR", ostk_b)
+    monkeypatch.setattr(agents_mod, "AGENT_STATE_PATH", ostk_b / "agent_state.json")
+    monkeypatch.setattr(agents_mod, "DELETED_AGENTS_PATH", ostk_b / "deleted_agents.json")
+    monkeypatch.setattr(agents_mod, "CLAUDE_BIN", str(fake_cli))
+    monkeypatch.setattr(spawn_throttle, "acquire_spawn_slot", AsyncMock(return_value=0))
+    monkeypatch.setattr(spawn_isolation, "manual_lock_conflicts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_create", lambda *a: None)
+    monkeypatch.setattr(spawn_isolation, "_schedule_ostk_lock_release", lambda *a: None)
+    monkeypatch.setattr(agents_mod.ostk, "_run", AsyncMock(return_value=""))
+
+    locks_at_completed_event: list[dict] = []
+    real_publish = event_bus.publish
+
+    async def _spy_publish(event_type: str, payload: dict) -> None:
+        if event_type == AGENT_COMPLETED and payload.get("name") == "roadmap-job-implement":
+            locks_at_completed_event.append(dict(_spawn_lock_holders))
+        await real_publish(event_type, payload)
+
+    monkeypatch.setattr(event_bus, "publish", _spy_publish)
+
+    names = ("job-implement", "job-verify", "roadmap-job-implement")
+    for n in names:
+        agent_metadata.pop(n, None)
+        active_agents.pop(n, None)
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Roadmap-style quick-completing edit agent verifies _agent_process_ended runs BEFORE AGENT_COMPLETED
+            r_order = await client.post(
+                "/api/agents/spawn",
+                json={
+                    "name": "roadmap-job-implement",
+                    "template": "roadmap",
+                    "prompt": "implement shared file in project A",
+                    "isolation": "worktree",
+                    "keep_worktree": True,
+                    "repo_path": str(project_a),
+                    "locks": ["src/shared.py"],
+                },
+            )
+            assert r_order.status_code == 200, r_order.text
+            for _ in range(100):
+                if "roadmap-job-implement" not in active_agents and locks_at_completed_event:
+                    break
+                await asyncio.sleep(0.02)
+            assert locks_at_completed_event == [{}], (
+                f"Locks must be empty BEFORE AGENT_COMPLETED fires, saw: {locks_at_completed_event}"
+            )
+
+            # 2. Implement step in Project A with keep_worktree=True
+            r_imp = await client.post(
+                "/api/agents/spawn",
+                json={
+                    "name": "job-implement",
+                    "prompt": "implement shared file",
+                    "isolation": "worktree",
+                    "keep_worktree": True,
+                    "repo_path": str(project_a),
+                    "locks": ["src/shared.py"],
+                },
+            )
+            assert r_imp.status_code == 200, r_imp.text
+            for _ in range(100):
+                if "job-implement" not in active_agents and not _spawn_lock_holders:
+                    break
+                await asyncio.sleep(0.02)
+
+            imp_wt = agent_metadata["job-implement"]["worktree_path"]
+            imp_branch = agent_metadata["job-implement"]["worktree_branch"]
+            assert imp_wt is not None
+            assert str(Path(imp_wt).resolve()).startswith(str(project_a.resolve()))
+            assert Path(imp_wt).is_dir(), "keep_worktree=True must preserve the worktree after Implement exits"
+            assert (Path(imp_wt) / "src" / "uncommitted_note.txt").read_text(encoding="utf-8") == "from implement\n"
+
+            # 3. Verify step (read_only=True, isolation='none') reuses the exact same worktree folder and sees uncommitted files!
+            r_ver = await client.post(
+                "/api/agents/spawn",
+                json={
+                    "name": "job-verify",
+                    "prompt": "verify shared file changes",
+                    "read_only": True,
+                    "isolation": "none",
+                    "repo_path": str(project_a),
+                    "reuse_worktree_path": imp_wt,
+                    "reuse_branch_name": imp_branch,
+                    "keep_worktree": True,
+                },
+            )
+            assert r_ver.status_code == 200, r_ver.text
+            for _ in range(100):
+                if "job-verify" not in active_agents:
+                    break
+                await asyncio.sleep(0.02)
+
+            import json as _json
+            seen_rows = [_json.loads(line) for line in cwd_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+            by_name = {r["name"]: r for r in seen_rows}
+            assert by_name["job-implement"]["cwd"] == str(Path(imp_wt).resolve())
+            assert by_name["job-verify"]["cwd"] == str(Path(imp_wt).resolve())
+            assert by_name["job-verify"]["saw_note"] is True
+    finally:
+        for t in list(agents_mod._startup_watchdog_tasks):
+            t.cancel()
+        for n in names:
+            chat_ack_bot.stop(n)
+            agent_metadata.pop(n, None)
+            active_agents.pop(n, None)
+        _reset_registry()
+

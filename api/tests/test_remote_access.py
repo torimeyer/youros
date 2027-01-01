@@ -219,11 +219,60 @@ def _build_test_app(*, remote_listener: bool = False):
     async def _git_push():
         return {"ok": True}
 
-    # Strict Mac-only internal/engine routes
+    # Plan progress, linked tasks, repos, and Release 1E / 3E workflow routes
+    for plan_get_path in (
+        "/api/specs/by-id/spec-1/receipts",
+        "/api/specs/by-id/spec-1/report",
+        "/api/specs/by-id/spec-1/tasks",
+        "/api/specs/user/my-plan.md/tasks",
+        "/api/workflows",
+        "/api/workflows/plan-templates",
+        "/api/workflows/wf-1",
+        "/api/workflows/wf-1/status",
+        "/api/workflows/wf-1/runs",
+        "/api/workflows/runs/run-1",
+        "/api/projects/repos",
+    ):
+        @app.get(plan_get_path)
+        async def _plan_or_wf_get(p=plan_get_path):
+            return {"ok": True, "path": p, "permission": remote_permission()}
+
+    for wf_interact_post in (
+        "/api/workflows/wf-1/pause",
+        "/api/workflows/wf-1/stop",
+        "/api/workflows/runs/run-1/pause",
+        "/api/workflows/runs/run-1/stop",
+    ):
+        @app.post(wf_interact_post)
+        async def _wf_pause_stop(p=wf_interact_post):
+            return {"ok": True, "path": p, "permission": remote_permission()}
+
+    for wf_control_post in (
+        "/api/workflows/wf-1/run",
+        "/api/specs/user/my-plan.md/build",
+        "/api/workflows/wf-1/raise-limit-request",
+        "/api/workflows/runs/run-1/raise-limit-request",
+        "/api/specs/by-id/spec-1/report",
+        "/api/specs/by-id/spec-1/handoff-token",
+        "/api/specs/user/my-plan.md/link-commit",
+    ):
+        @app.post(wf_control_post)
+        async def _wf_control_action(p=wf_control_post):
+            return {"ok": True, "path": p, "permission": remote_permission()}
+
+    # Strict Mac-only internal/engine and approval routes
     @app.get("/api/engine/identity")
     @app.post("/api/engine/adopt-check")
     @app.post("/api/internal/reload-state")
     @app.post("/api/internal/promote-standby")
+    @app.post("/api/workflows/wf-1/approve-limit-raise")
+    @app.post("/api/workflows/runs/run-1/approve-limit-raise")
+    @app.post("/api/workflows/wf-1/approve-final")
+    @app.post("/api/workflows/runs/run-1/approve-final")
+    @app.post("/api/agents/worker-1/merge-and-reap")
+    @app.post("/api/agents/worker-1/review/override")
+    @app.post("/api/agents/worker-1/review/confirm-requirement")
+    @app.post("/api/damaged-files/start-fresh")
     async def _mac_only_internal():
         return {"ok": True}
 
@@ -2411,3 +2460,340 @@ def test_remote_control_device_cannot_call_mcp_install(monkeypatch):
 
     resp = remote_client.post("/api/mcp/install", headers=csrf, json={"name": "Playwright"})
     assert resp.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Release 1E & 3E: Phone access matrix, payload redaction, Tailscale states,
+# and one-alert-per-decision persistence
+# ---------------------------------------------------------------------------
+
+
+def test_phone_access_matrix_release_1e_and_3e():
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    view_client = TestClient(_build_test_app(remote_listener=True))
+    interact_client = TestClient(_build_test_app(remote_listener=True))
+    control_client = TestClient(_build_test_app(remote_listener=True))
+
+    view_dev = _pair_new_device(local_client, view_client, label="View Phone", permission="view")
+    interact_dev = _pair_new_device(
+        local_client, interact_client, label="Interact Phone", permission="interact", enable_remote=False
+    )
+    control_dev = _pair_new_device(
+        local_client, control_client, label="Control Phone", permission="control", enable_remote=False
+    )
+
+    clients = {
+        "view": (view_client, {CSRF_HEADER_NAME: view_dev["csrf_token"]}),
+        "interact": (interact_client, {CSRF_HEADER_NAME: interact_dev["csrf_token"]}),
+        "control": (control_client, {CSRF_HEADER_NAME: control_dev["csrf_token"]}),
+    }
+
+    # 1. See progress & workflow read-only status: Yes for view, interact, and control
+    progress_gets = (
+        "/api/specs/by-id/spec-1/receipts",
+        "/api/specs/by-id/spec-1/report",
+        "/api/specs/by-id/spec-1/tasks",
+        "/api/specs/user/my-plan.md/tasks",
+        "/api/workflows",
+        "/api/workflows/plan-templates",
+        "/api/workflows/wf-1",
+        "/api/workflows/wf-1/status",
+        "/api/workflows/wf-1/runs",
+        "/api/workflows/runs/run-1",
+    )
+    for perm, (client, _csrf) in clients.items():
+        for path in progress_gets:
+            resp = client.get(path)
+            assert resp.status_code == 200, f"{perm} should allow GET {path}"
+
+    # Repo listing remains blocked for view and interact
+    assert view_client.get("/api/projects/repos").status_code == 403
+    assert interact_client.get("/api/projects/repos").status_code == 403
+    assert control_client.get("/api/projects/repos").status_code == 200
+
+    # 2. Pause or stop: No for view, Yes for interact and control
+    pause_stop_posts = (
+        "/api/workflows/wf-1/pause",
+        "/api/workflows/wf-1/stop",
+        "/api/workflows/runs/run-1/pause",
+        "/api/workflows/runs/run-1/stop",
+    )
+    for path in pause_stop_posts:
+        assert view_client.post(path, headers=clients["view"][1]).status_code == 403
+        assert interact_client.post(path, headers=clients["interact"][1]).status_code == 200
+        assert control_client.post(path, headers=clients["control"][1]).status_code == 200
+
+    # 3. Start a run / build & request limit raise: No for view and interact, Yes for control
+    control_only_posts = (
+        "/api/workflows/wf-1/run",
+        "/api/specs/user/my-plan.md/build",
+        "/api/workflows/wf-1/raise-limit-request",
+        "/api/workflows/runs/run-1/raise-limit-request",
+        "/api/agents/spawn",
+    )
+    for path in control_only_posts:
+        assert view_client.post(path, headers=clients["view"][1]).status_code == 403
+        assert interact_client.post(path, headers=clients["interact"][1]).status_code == 403
+        assert control_client.post(path, headers=clients["control"][1]).status_code == 200
+
+    # Outside commit linking / handoff tokens blocked for view and interact
+    for path in (
+        "/api/specs/by-id/spec-1/report",
+        "/api/specs/by-id/spec-1/handoff-token",
+        "/api/specs/user/my-plan.md/link-commit",
+    ):
+        assert view_client.post(path, headers=clients["view"][1]).status_code == 403
+        assert interact_client.post(path, headers=clients["interact"][1]).status_code == 403
+
+    # 4. Mac-only approvals (approve limit raise, final approval, review overrides, start fresh):
+    #    No for ALL phones (including control), Yes on local Mac
+    mac_only_posts = (
+        "/api/workflows/wf-1/approve-limit-raise",
+        "/api/workflows/runs/run-1/approve-limit-raise",
+        "/api/workflows/wf-1/approve-final",
+        "/api/workflows/runs/run-1/approve-final",
+        "/api/agents/worker-1/merge-and-reap",
+        "/api/agents/worker-1/review/override",
+        "/api/agents/worker-1/review/confirm-requirement",
+        "/api/damaged-files/start-fresh",
+    )
+    for path in mac_only_posts:
+        for perm, (client, csrf) in clients.items():
+            resp = client.post(path, headers=csrf)
+            assert resp.status_code == 403, f"{perm} phone must be blocked from Mac-only {path}"
+        assert local_client.post(path).status_code == 200, f"local Mac must reach {path}"
+
+
+def test_redact_plan_payload_for_remote_strips_tokens_and_private_paths():
+    sample = {
+        "spec_id": "spec-42",
+        "repo_path": "/Users/torimeyer/claude/torios",
+        "worktree_path": "/Users/torimeyer/claude/torios/.worktrees/agent-7",
+        "token": "raw-handoff-secret-1",
+        "handoff_token": "yh_secret_token_2",
+        "bearer": "Bearer secret-bearer-3",
+        "active_tokens": [
+            {"token_id": "tok-1", "role": "implement", "expires_at": "2027-01-01T00:00:00Z"}
+        ],
+        "receipts": [
+            {
+                "receipt_id": "rcpt-1",
+                "repo_path": "/Users/torimeyer/claude/torios",
+                "summary": "Tested /Users/torimeyer/claude/torios/api/routers/specs.py with Bearer secret-inline-4",
+                "token": "nested-token-5",
+                "criteria_reported": [
+                    {
+                        "text": "Check output",
+                        "evidence": "Log saved at /Users/torimeyer/private-logs/run.log",
+                    }
+                ],
+            }
+        ],
+    }
+
+    for perm in ("view", "interact"):
+        redacted = ra_svc.redact_plan_payload_for_remote(sample, perm)
+        serialized = json.dumps(redacted)
+        assert "token" not in redacted
+        assert "handoff_token" not in redacted
+        assert "active_tokens" not in redacted
+        assert "bearer" not in redacted
+        assert "token" not in redacted["receipts"][0]
+        for secret in (
+            "raw-handoff-secret-1",
+            "yh_secret_token_2",
+            "secret-bearer-3",
+            "tok-1",
+            "secret-inline-4",
+            "nested-token-5",
+        ):
+            assert secret not in serialized
+        assert "/Users/" not in serialized
+        assert redacted["repo_path"] == "torios"
+        assert redacted["worktree_path"] == "agent-7"
+        assert redacted["receipts"][0]["repo_path"] == "torios"
+        assert "api/routers/specs.py" in redacted["receipts"][0]["summary"]
+
+    # Caller's original dict was not mutated
+    assert sample["repo_path"] == "/Users/torimeyer/claude/torios"
+    assert "active_tokens" in sample
+
+    # Local Mac (permission=None, not remote) and control keep repo_path
+    local_copy = ra_svc.redact_plan_payload_for_remote(sample, None)
+    assert local_copy["repo_path"] == "/Users/torimeyer/claude/torios"
+    ctrl_copy = ra_svc.redact_plan_payload_for_remote(sample, "control")
+    assert ctrl_copy["repo_path"] == "/Users/torimeyer/claude/torios"
+
+    # When called with permission=None inside an active view/interact remote request, it redacts
+    ctx_tok = REMOTE_REQUEST_CTX.set(
+        {"is_remote": True, "device_id": "dev_v", "permission": "view"}
+    )
+    try:
+        auto_redacted = ra_svc.redact_plan_payload_for_remote(sample, None)
+        assert auto_redacted["repo_path"] == "torios"
+        assert "active_tokens" not in auto_redacted
+    finally:
+        REMOTE_REQUEST_CTX.reset(ctx_tok)
+
+
+def test_detect_tailscale_status_distinguishes_states_without_network_changes(monkeypatch):
+    import subprocess as sp
+
+    commands_ran: list[list[str]] = []
+
+    def _run_unavailable(cmd, **kwargs):
+        commands_ran.append(list(cmd))
+        raise FileNotFoundError("No such file or directory: 'tailscale'")
+
+    monkeypatch.setattr(ra_svc.subprocess, "run", _run_unavailable)
+    res_unavail = ra_svc.detect_tailscale_status()
+    assert res_unavail["tailscale_state"] == "unavailable"
+    assert res_unavail["detected_tailscale_host"] == ""
+    assert res_unavail["funnel_enabled"] is False
+
+    def _run_stopped(cmd, **kwargs):
+        commands_ran.append(list(cmd))
+        return sp.CompletedProcess(
+            cmd,
+            0,
+            json.dumps({"BackendState": "Stopped", "Self": {"DNSName": "old.tail.ts.net."}}),
+            "",
+        )
+
+    monkeypatch.setattr(ra_svc.subprocess, "run", _run_stopped)
+    res_stopped = ra_svc.detect_tailscale_status()
+    assert res_stopped["tailscale_state"] == "stopped"
+    assert res_stopped["detected_tailscale_host"] == ""
+    assert res_stopped["funnel_enabled"] is False
+
+    def _run_signed_out(cmd, **kwargs):
+        commands_ran.append(list(cmd))
+        return sp.CompletedProcess(
+            cmd,
+            0,
+            json.dumps({"BackendState": "NeedsLogin", "AuthURL": "https://login.tailscale.com/a/123"}),
+            "",
+        )
+
+    monkeypatch.setattr(ra_svc.subprocess, "run", _run_signed_out)
+    res_signed_out = ra_svc.detect_tailscale_status()
+    assert res_signed_out["tailscale_state"] == "signed_out"
+    assert res_signed_out["detected_tailscale_host"] == ""
+
+    def _run_unknown(cmd, **kwargs):
+        commands_ran.append(list(cmd))
+        return sp.CompletedProcess(cmd, 1, "not-json", "unexpected probe failure")
+
+    monkeypatch.setattr(ra_svc.subprocess, "run", _run_unknown)
+    res_unknown = ra_svc.detect_tailscale_status()
+    assert res_unknown["tailscale_state"] == "unknown"
+    assert res_unknown["detected_tailscale_host"] == ""
+
+    def _run_running(cmd, **kwargs):
+        commands_ran.append(list(cmd))
+        if cmd[:2] == ["tailscale", "status"]:
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                json.dumps({"BackendState": "Running", "Self": {"DNSName": "mac.tail99.ts.net."}}),
+                "",
+            )
+        return sp.CompletedProcess(cmd, 0, "Funnel on\nhttps://mac.tail99.ts.net", "")
+
+    monkeypatch.setattr(ra_svc.subprocess, "run", _run_running)
+    res_running = ra_svc.detect_tailscale_status()
+    assert res_running == {
+        "detected_tailscale_host": "mac.tail99.ts.net",
+        "funnel_enabled": True,
+        "tailscale_state": "running",
+    }
+
+    # Never changes network settings automatically
+    for cmd in commands_ran:
+        assert cmd in (
+            ["tailscale", "status", "--json"],
+            ["tailscale", "funnel", "status"],
+        )
+
+
+def test_one_alert_per_decision_persists_across_restarts_and_urgent_calls(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock, patch
+    from services import push as push_mod
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    monkeypatch.delenv("YOUROS_DISABLE_EXTERNAL_DISPATCH", raising=False)
+
+    assert push_mod.record_decision_alert_once("dec-1") is True
+    assert push_mod.record_decision_alert_once("dec-1") is False
+    alerts_file = tmp_path / "decision_alerts.json"
+    assert alerts_file.exists()
+
+    # Bounded history cap evicts oldest decision IDs
+    monkeypatch.setattr(push_mod, "DECISION_ALERTS_MAX_ENTRIES", 5)
+    for idx in range(7):
+        assert push_mod.record_decision_alert_once(f"cap-{idx}") is True
+    stored = json.loads(alerts_file.read_text(encoding="utf-8"))
+    assert len(stored["decisions"]) == 5
+    assert push_mod.record_decision_alert_once("cap-6") is False
+    assert push_mod.record_decision_alert_once("cap-0") is True
+
+    # PushService send_notification and notify_approval_required honor decision_id across restarts
+    class IsolatedPush(push_mod.PushService):
+        def _ensure_dir(self) -> None:
+            tmp_path.mkdir(parents=True, exist_ok=True)
+
+        def get_vapid_keys(self) -> dict:
+            return {"public": "pub-key", "private": "priv-key"}
+
+        def _subscriptions_path(self) -> Path:
+            return tmp_path / "push_subscriptions.json"
+
+    svc1 = IsolatedPush()
+    svc1.add_subscription(
+        {"endpoint": "https://push.example.com/phone-1", "keys": {"p256dh": "k", "auth": "a"}}
+    )
+
+    mock_webpush = MagicMock()
+    fake_pywebpush = MagicMock(webpush=mock_webpush, WebPushException=Exception)
+
+    with patch.dict("sys.modules", {"pywebpush": fake_pywebpush}):
+        # Urgent send_notification with decision_id sends once, then blocks reconnect/restart repeats
+        assert (
+            svc1.send_notification(
+                title="Run paused at limit",
+                body="Approve extra budget on Mac",
+                urgent=True,
+                decision_id="decision-pause-99",
+            )
+            == 1
+        )
+        assert (
+            svc1.send_notification(
+                title="Run paused at limit",
+                body="Approve extra budget on Mac",
+                urgent=True,
+                decision_id="decision-pause-99",
+            )
+            == 0
+        )
+
+        # Fresh service instance after server restart still suppresses same decision_id
+        svc2 = IsolatedPush()
+        fut_dup = svc2.notify_approval_required(
+            "Approve extra budget on Mac",
+            "appr-99",
+            decision_id="decision-pause-99",
+        )
+        assert fut_dup is None
+        assert mock_webpush.call_count == 1
+
+        # Distinct decision_id delivers once
+        fut_new = svc2.notify_approval_required(
+            "Final approval needed",
+            "appr-100",
+            decision_id="decision-final-100",
+        )
+        assert fut_new is not None
+        assert fut_new.result(timeout=5) == 1
+        assert mock_webpush.call_count == 2
+

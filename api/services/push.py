@@ -16,12 +16,18 @@ import re
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
-from services.atomic_io import SECRET_FILE_MODE, atomic_write_text
-from services.youros_paths import youros_home
+from services.atomic_io import (
+    SECRET_FILE_MODE,
+    atomic_write_json,
+    atomic_write_text,
+    exclusive_file_lock,
+    locked_json_load,
+)
+from services.youros_paths import data_path, youros_home
 
 MYOS_DIR = youros_home()
 VAPID_KEYS_FILE = MYOS_DIR / "vapid_keys.json"
@@ -44,11 +50,61 @@ PUSH_HTTP_TIMEOUT_S = 10
 PUSH_DEDUP_WINDOW_S = 5.0
 _PUSH_DEDUP_MAX_ENTRIES = 256
 _PUSH_EXECUTOR_MAX_WORKERS = 2
+DECISION_ALERTS_MAX_ENTRIES = 1000
 
 logger = logging.getLogger(__name__)
 
 _PUSH_EXECUTOR_LOCK = threading.Lock()
 _PUSH_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_DECISION_ALERTS_LOCK = threading.Lock()
+
+
+def record_decision_alert_once(decision_id: str) -> bool:
+    """Atomically record ``decision_id`` in ``decision_alerts.json`` once.
+
+    Returns ``True`` the first time ``decision_id`` is seen and ``False`` on all
+    subsequent calls (even across reconnects and process restarts) while still
+    within the bounded history cap.
+    """
+    clean_id = (decision_id or "").strip() if isinstance(decision_id, str) else ""
+    if not clean_id:
+        return False
+    store_path = data_path("decision_alerts.json")
+    lock_path = data_path("decision_alerts.json.lock")
+    cap = max(1, int(DECISION_ALERTS_MAX_ENTRIES))
+
+    with _DECISION_ALERTS_LOCK:
+        with exclusive_file_lock(lock_path):
+            raw = locked_json_load(store_path, lambda: {"decisions": []})
+            raw_list = raw.get("decisions") if isinstance(raw, dict) else []
+            if not isinstance(raw_list, list):
+                raw_list = []
+
+            entries: list[dict[str, str]] = []
+            seen_ids: set[str] = set()
+            for item in raw_list:
+                if isinstance(item, dict):
+                    did = str(item.get("decision_id") or "").strip()
+                    ts = str(item.get("recorded_at") or "").strip()
+                elif isinstance(item, str):
+                    did = item.strip()
+                    ts = ""
+                else:
+                    continue
+                if did and did not in seen_ids:
+                    seen_ids.add(did)
+                    entries.append({"decision_id": did, "recorded_at": ts})
+
+            if clean_id in seen_ids:
+                return False
+
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            entries.append({"decision_id": clean_id, "recorded_at": now_iso})
+            if len(entries) > cap:
+                entries = entries[-cap:]
+
+            atomic_write_json(store_path, {"decisions": entries}, mode=SECRET_FILE_MODE)
+            return True
 
 
 def _external_dispatch_disabled() -> bool:
@@ -815,6 +871,7 @@ class PushService:
         generic_preview: Optional[bool] = None,
         now: Optional[datetime] = None,
         settings: Optional[dict] = None,
+        decision_id: Optional[str] = None,
     ) -> int:
         """Send a push notification to all Web Push and APNs subscriptions.
 
@@ -829,6 +886,10 @@ class PushService:
 
         if respect_quiet_hours and not urgent and is_in_quiet_hours(now=now, settings=settings):
             _record_focus_suppressed_push(title=title, body=body, now=now)
+            return 0
+
+        clean_decision_id = (decision_id or "").strip() if isinstance(decision_id, str) else ""
+        if clean_decision_id and not record_decision_alert_once(clean_decision_id):
             return 0
 
         delivered = 0
@@ -933,6 +994,34 @@ class PushService:
 
         return delivered
 
+    def send_notification(
+        self,
+        title: str,
+        body: str,
+        url: Optional[str] = "/",
+        tag: Optional[str] = "yourOS",
+        *,
+        urgent: bool = False,
+        respect_quiet_hours: bool = False,
+        generic_preview: Optional[bool] = None,
+        now: Optional[datetime] = None,
+        settings: Optional[dict] = None,
+        decision_id: Optional[str] = None,
+    ) -> int:
+        """Send a notification across eligible devices, deduplicating per ``decision_id`` when provided."""
+        return self.send_to_all(
+            title=title,
+            body=body,
+            url=url,
+            tag=tag,
+            urgent=urgent,
+            respect_quiet_hours=respect_quiet_hours,
+            generic_preview=generic_preview,
+            now=now,
+            settings=settings,
+            decision_id=decision_id,
+        )
+
     def dispatch_to_all(
         self,
         title: str,
@@ -945,10 +1034,12 @@ class PushService:
         generic_preview: Optional[bool] = None,
         now: Optional[datetime] = None,
         settings: Optional[dict] = None,
+        decision_id: Optional[str] = None,
     ) -> Optional[Future]:
         """Queue a non-blocking background Web Push delivery.
 
-        Enforces quiet hours (unless urgent=True or respect_quiet_hours=False)
+        Enforces quiet hours (unless urgent=True or respect_quiet_hours=False),
+        enforces one alert per persisted ``decision_id`` (even when urgent=True),
         and skips identical non-urgent bursts within PUSH_DEDUP_WINDOW_S.
         Never raises and returns immediately so callers never stall the event loop.
         """
@@ -958,6 +1049,10 @@ class PushService:
 
             if respect_quiet_hours and not urgent and is_in_quiet_hours(now=now, settings=settings):
                 _record_focus_suppressed_push(title=title, body=body, now=now)
+                return None
+
+            clean_decision_id = (decision_id or "").strip() if isinstance(decision_id, str) else ""
+            if clean_decision_id and not record_decision_alert_once(clean_decision_id):
                 return None
 
             effective_tag = tag or "yourOS"
@@ -1002,11 +1097,13 @@ class PushService:
         generic_preview: Optional[bool] = None,
         now: Optional[datetime] = None,
         settings: Optional[dict] = None,
+        decision_id: Optional[str] = None,
     ) -> Optional[Future]:
         """Dispatch an approval-required push notification.
 
         Urgent and immediate by default; callers may opt into respecting quiet
-        hours by passing ``respect_quiet_hours=True``.
+        hours by passing ``respect_quiet_hours=True``. When ``decision_id`` is
+        provided, sends at most one alert per unique decision across restarts.
         """
         title = "Approval needed"
         body = (summary or "").strip() or "An action is waiting for your approval."
@@ -1016,17 +1113,20 @@ class PushService:
         clean_id = (approval_id or "").strip()
         url = "/"
         tag = f"approval:{clean_id}" if clean_id else "approval_needed"
-        return self.dispatch_to_all(
-            title=title,
-            body=body,
-            url=url,
-            tag=tag,
-            urgent=True,
-            respect_quiet_hours=respect_quiet_hours,
-            generic_preview=generic_preview,
-            now=now,
-            settings=settings,
-        )
+        dispatch_kwargs: dict = {
+            "title": title,
+            "body": body,
+            "url": url,
+            "tag": tag,
+            "urgent": True,
+            "respect_quiet_hours": respect_quiet_hours,
+            "generic_preview": generic_preview,
+            "now": now,
+            "settings": settings,
+        }
+        if decision_id is not None:
+            dispatch_kwargs["decision_id"] = decision_id
+        return self.dispatch_to_all(**dispatch_kwargs)
 
     def notify_agent_question(
         self,
@@ -1113,16 +1213,18 @@ def notify_approval_required(
     generic_preview: Optional[bool] = None,
     now: Optional[datetime] = None,
     settings: Optional[dict] = None,
+    decision_id: Optional[str] = None,
 ) -> Optional[Future]:
     """Module-level wrapper for ``push_service.notify_approval_required``."""
-    return push_service.notify_approval_required(
-        summary,
-        approval_id,
-        respect_quiet_hours=respect_quiet_hours,
-        generic_preview=generic_preview,
-        now=now,
-        settings=settings,
-    )
+    kwargs: dict = {
+        "respect_quiet_hours": respect_quiet_hours,
+        "generic_preview": generic_preview,
+        "now": now,
+        "settings": settings,
+    }
+    if decision_id is not None:
+        kwargs["decision_id"] = decision_id
+    return push_service.notify_approval_required(summary, approval_id, **kwargs)
 
 
 def notify_agent_question(

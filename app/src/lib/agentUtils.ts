@@ -103,6 +103,126 @@ export interface AgentInfo {
   artifacts?: string[];
   /** Error text captured when an agent fails or crashes. */
   error?: string | null;
+  /** AI provider requested when the agent or workflow step was started. */
+  requested_provider?: string | null;
+  /** AI provider actually executing the agent when a fallback or override occurred. */
+  actual_provider?: string | null;
+  /** Model originally requested before fallback, if different. */
+  requested_model?: string | null;
+  /** Plain-English reason why the actual provider differs from the requested one. */
+  fallback_reason?: string | null;
+}
+
+/**
+ * Formats a raw runtime provider identifier into a human-friendly AI name.
+ */
+export function formatProviderLabel(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === "claude" ||
+    lower === "claude-code" ||
+    lower === "claude_code" ||
+    lower === "anthropic"
+  ) {
+    return "Claude";
+  }
+  if (
+    lower === "gemini" ||
+    lower === "gemini-cli" ||
+    lower === "gemini_cli" ||
+    lower === "google"
+  ) {
+    return "Gemini";
+  }
+  if (
+    lower === "codex" ||
+    lower === "codex-cli" ||
+    lower === "codex_cli" ||
+    lower === "openai"
+  ) {
+    return "Codex";
+  }
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+/**
+ * Returns a plain-English note when an agent is running on a different AI
+ * provider than the one originally chosen, or null when they match or are absent.
+ */
+export function formatAgentAiMismatchNote(
+  agent: Pick<AgentInfo, "requested_provider" | "actual_provider"> | null | undefined,
+): string | null {
+  if (!agent) return null;
+  const requestedLabel = formatProviderLabel(agent.requested_provider);
+  const actualLabel = formatProviderLabel(agent.actual_provider);
+  if (!requestedLabel || !actualLabel) return null;
+  if (requestedLabel.toLowerCase() === actualLabel.toLowerCase()) return null;
+  return `Running on ${actualLabel} (${requestedLabel} was chosen)`;
+}
+
+export interface PendingLimitRaise {
+  request_id: string;
+  field: string;
+  old_value: number;
+  new_value: number;
+  likely_extra_cost: string;
+  requested_by?: string;
+}
+
+export type ActiveWorkflowRunStatus =
+  | "running"
+  | "paused"
+  | "stopping"
+  | "stopped"
+  | "waiting_for_approval"
+  | "limit_reached"
+  | "interrupted"
+  | "done";
+
+export interface ActiveWorkflowRun {
+  run_id: string;
+  workflow_id: string;
+  workflow_name: string;
+  spec_title?: string;
+  status: ActiveWorkflowRunStatus;
+  current_step_name?: string | null;
+  current_provider?: string | null;
+  active_elapsed_seconds: number;
+  max_active_minutes: number;
+  starts_used: number;
+  max_starts: number;
+  repairs_used: number;
+  max_repair_rounds: number;
+  billing_mode?: "subscription" | "paid_key";
+  max_spend_usd?: number;
+  pause_reason?: string | null;
+  unconfirmed_agents?: string[];
+  pending_limit_raise?: PendingLimitRaise | null;
+  pending_final_approval?: boolean;
+}
+
+/**
+ * Formats a workflow limit-raise change into plain English.
+ */
+export function formatLimitRaiseChange(raise: PendingLimitRaise): string {
+  const field = (raise.field || "").trim();
+  if (field === "max_active_minutes") {
+    return `Running time: ${raise.old_value}m to ${raise.new_value}m`;
+  }
+  if (field === "max_starts") {
+    return `Agent starts: ${raise.old_value} to ${raise.new_value}`;
+  }
+  if (field === "max_repair_rounds") {
+    return `Repair rounds: ${raise.old_value} to ${raise.new_value}`;
+  }
+  if (field === "max_spend_usd") {
+    return `Spending limit: $${raise.old_value} to $${raise.new_value}`;
+  }
+  const label = field.replace(/_/g, " ").trim() || "Limit";
+  const capitalized = label.charAt(0).toUpperCase() + label.slice(1);
+  return `${capitalized}: ${raise.old_value} to ${raise.new_value}`;
 }
 
 /**

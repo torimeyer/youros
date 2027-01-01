@@ -7,7 +7,7 @@ import re
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -16,6 +16,7 @@ from models.schemas import (
     ResolveDuplicateBody, ResolveDuplicatesBulkBody, TaskDeleteAll,
 )
 from services.ostk import _PROJECT_IN_USE, get_effective_root, in_one_project, ostk, OstkError
+from services.repo_identity import canonicalize_repo_path
 from services.labels_store import labels_store, LABEL_COLORS
 from services.task_labels_store import task_labels_store
 from services.task_order_store import task_order_store
@@ -38,6 +39,115 @@ from services.youros_paths import youros_home
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["tasks"])
+
+_PROJECT_SWITCHED_DETAIL = "You switched projects. Refresh and try again."
+
+
+class _RepoScopedBody(BaseModel):
+    repo_path: Optional[str] = None
+
+
+class _TaskCreateBody(TaskCreate):
+    origin_plan_uid: Optional[str] = None
+
+
+class _TaskCloseBody(TaskClose):
+    repo_path: Optional[str] = None
+
+
+class _TaskUpdateBody(TaskUpdate):
+    repo_path: Optional[str] = None
+
+
+class _TaskReorderBody(TaskReorder):
+    repo_path: Optional[str] = None
+
+
+class _TaskLinkBody(TaskLink):
+    repo_path: Optional[str] = None
+
+
+class _TaskDeleteBody(BaseModel):
+    repo_path: Optional[str] = None
+    source: Optional[str] = None
+
+
+class _TaskDeleteAllBody(TaskDeleteAll):
+    repo_path: Optional[str] = None
+    source: Optional[str] = None
+
+
+class _CommitCreateBody(CommitCreate):
+    repo_path: Optional[str] = None
+
+
+class _ResolveDuplicateScopedBody(ResolveDuplicateBody):
+    repo_path: Optional[str] = None
+
+
+class _ResolveDuplicatesBulkScopedBody(ResolveDuplicatesBulkBody):
+    repo_path: Optional[str] = None
+
+
+def _coerce_optional_str(val: object) -> Optional[str]:
+    if isinstance(val, str):
+        cleaned = val.strip()
+        return cleaned or None
+    return None
+
+
+def _current_active_repo_path() -> Path:
+    raw_cwd = getattr(ostk, "cwd", None)
+    if isinstance(raw_cwd, str) and raw_cwd.strip():
+        return Path(raw_cwd.strip())
+    return get_effective_root()
+
+
+def _canonical_comparable_path(raw_path: str | Path) -> Path:
+    text = str(raw_path).strip()
+    if not text or "\x00" in text:
+        raise HTTPException(status_code=400, detail="Invalid repository path.")
+    try:
+        return canonicalize_repo_path(text)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid repository path: {exc}") from exc
+
+
+def _resolve_mutation_repo_path(
+    body_repo_path: object = None,
+    query_repo_path: object = None,
+) -> Optional[str]:
+    b_repo = _coerce_optional_str(body_repo_path)
+    q_repo = _coerce_optional_str(query_repo_path)
+    if b_repo and q_repo:
+        if _canonical_comparable_path(b_repo) != _canonical_comparable_path(q_repo):
+            raise HTTPException(status_code=409, detail=_PROJECT_SWITCHED_DETAIL)
+    return b_repo or q_repo
+
+
+def _require_matching_active_repo(
+    body_repo_path: object = None,
+    query_repo_path: object = None,
+) -> str:
+    requested = _resolve_mutation_repo_path(body_repo_path, query_repo_path)
+    active_canon = _canonical_comparable_path(_current_active_repo_path())
+    if requested is not None:
+        req_canon = _canonical_comparable_path(requested)
+        if req_canon != active_canon:
+            raise HTTPException(status_code=409, detail=_PROJECT_SWITCHED_DETAIL)
+    return str(active_canon)
+
+
+def _can_expose_full_repo_path() -> bool:
+    try:
+        from services.remote_access import REMOTE_REQUEST_CTX
+
+        ctx = REMOTE_REQUEST_CTX.get()
+        if isinstance(ctx, dict) and ctx.get("is_remote"):
+            return ctx.get("permission") == "control"
+    except Exception:
+        pass
+    return True
 
 # Module-level soft imports of agents helpers so tests can patch
 # routers.tasks.get_running_task_ids / get_running_needle_ids directly.
@@ -424,7 +534,13 @@ async def list_tasks(
                 t.setdefault("clear_to_build_checks", [])
         if clear_to_build is not None:
             all_tasks = [t for t in all_tasks if t.get("clear_to_build") is clear_to_build]
-        return {"tasks": all_tasks}
+        payload: dict = {"tasks": all_tasks}
+        if _can_expose_full_repo_path():
+            try:
+                payload["repo_path"] = str(_canonical_comparable_path(_current_active_repo_path()))
+            except HTTPException:
+                pass
+        return payload
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -470,7 +586,7 @@ async def task_counts():
 
     try:
         # →2641: read with status=None, same as the default GET /tasks view
-        # (→2640, 9afe457d). in_progress is not just a router overlay — ostk
+        # (→2640, 9afe457d). in_progress is not just a router layer: ostk
         # stores it directly in issues.jsonl when an agent claims a task, and
         # the service exact-matches the status string, so a status="open"
         # read undercounted every claimed task. The →1694 payload guard
@@ -674,7 +790,7 @@ async def audit_tasks():
 
 
 # ---------------------------------------------------------------------------
-# Wave planning — conflict-safe grouping of open needles
+# Wave planning: conflict-safe grouping of open needles
 # ---------------------------------------------------------------------------
 
 # Tokens that appear in almost every task description and carry no scope signal.
@@ -1336,6 +1452,7 @@ async def _resolve_approved_repo_path(raw_repo_path: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid repository path.")
     try:
         resolved = Path(candidate).expanduser().resolve()
+        resolved_canon = canonicalize_repo_path(resolved)
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid repository path: {exc}") from exc
 
@@ -1348,8 +1465,9 @@ async def _resolve_approved_repo_path(raw_repo_path: str) -> str:
         if not rpath:
             continue
         try:
-            if Path(rpath).expanduser().resolve() == resolved:
-                return str(resolved)
+            disc_resolved = Path(rpath).expanduser().resolve()
+            if disc_resolved == resolved or canonicalize_repo_path(disc_resolved) == resolved_canon:
+                return str(resolved_canon)
         except OSError:
             continue
 
@@ -1360,7 +1478,15 @@ async def _resolve_approved_repo_path(raw_repo_path: str) -> str:
 
 
 @router.post("/tasks")
-async def create_task(body: TaskCreate, include_test_data: bool = False):
+async def create_task(
+    body: _TaskCreateBody,
+    include_test_data: bool = False,
+    repo_path: Optional[str] = None,
+):
+    q_repo = _coerce_optional_str(repo_path)
+    if q_repo is not None:
+        _require_matching_active_repo(body.repo_path, q_repo)
+
     if len(body.title) > 120:
         raise HTTPException(
             status_code=400,
@@ -1440,11 +1566,17 @@ async def create_task(body: TaskCreate, include_test_data: bool = False):
         if isinstance(body.origin_plan_id, str) and body.origin_plan_id.strip()
         else None
     )
+    clean_origin_plan_uid = _coerce_optional_str(getattr(body, "origin_plan_uid", None))
     if new_id and clean_origin_plan_id:
+        set_origin_kwargs: dict = {
+            "repo_path": target_repo_path or getattr(ostk, "cwd", None),
+        }
+        if clean_origin_plan_uid is not None:
+            set_origin_kwargs["plan_uid"] = clean_origin_plan_uid
         task_source_store.set_task_origin_plan(
             new_id,
             clean_origin_plan_id,
-            repo_path=target_repo_path or getattr(ostk, "cwd", None),
+            **set_origin_kwargs,
         )
 
     if new_id and body.pillar:
@@ -1551,7 +1683,13 @@ async def _write_commit_ref(task_id: str, full_hash: str) -> str:
 
 
 @router.patch("/tasks/{task_id}")
-async def update_task(task_id: str, body: TaskUpdate):
+@in_one_project
+async def update_task(
+    task_id: str,
+    body: _TaskUpdateBody,
+    repo_path: Optional[str] = None,
+):
+    _require_matching_active_repo(body.repo_path, repo_path)
     try:
         results: list[str] = []
         if body.title is not None or body.description is not None or body.notes is not None:
@@ -1606,8 +1744,15 @@ async def update_task(task_id: str, body: TaskUpdate):
 
 
 @router.post("/tasks/{task_id}/shelve")
-async def shelve_task(task_id: str):
+@in_one_project
+async def shelve_task(
+    task_id: str,
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Pause a task so it stays on the board but is hidden from the active view."""
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
     try:
         result = await ostk.shelve_task(task_id)
         return {"result": result}
@@ -1616,8 +1761,15 @@ async def shelve_task(task_id: str):
 
 
 @router.post("/tasks/{task_id}/unshelve")
-async def unshelve_task(task_id: str):
+@in_one_project
+async def unshelve_task(
+    task_id: str,
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Resume a previously paused task."""
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
     try:
         result = await ostk.unshelve_task(task_id)
         return {"result": result}
@@ -1626,7 +1778,11 @@ async def unshelve_task(task_id: str):
 
 
 @router.post("/tasks/reorder")
-async def reorder_task(body: TaskReorder):
+@in_one_project
+async def reorder_task(
+    body: _TaskReorderBody,
+    repo_path: Optional[str] = None,
+):
     """Change a task's priority and set its custom sort position within that group.
 
     Body: {task_id, new_priority, position}
@@ -1636,6 +1792,7 @@ async def reorder_task(body: TaskReorder):
     The sort index is global across all tasks but only compared within the same
     priority group, so each group maintains its own relative order.
     """
+    _require_matching_active_repo(body.repo_path, repo_path)
     valid_priorities = {"P0", "P1", "P2", "P3"}
     if body.new_priority not in valid_priorities:
         raise HTTPException(status_code=400, detail=f"Invalid priority '{body.new_priority}'")
@@ -1665,7 +1822,15 @@ async def reorder_task(body: TaskReorder):
 
 @router.delete("/tasks/{task_id}")
 @in_one_project
-async def delete_task(task_id: str):
+async def delete_task(
+    task_id: str,
+    repo_path: Optional[str] = None,
+    source: Optional[str] = None,
+    body: Optional[_TaskDeleteBody] = Body(default=None),
+):
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
+
     # Grab the title first so we can tombstone it. Failure to look up
     from services.review_gate import is_task_awaiting_review_merge
     if is_task_awaiting_review_merge(task_id):
@@ -1702,11 +1867,24 @@ async def delete_task(task_id: str):
     # the same IDs come back with reworded titles.
     recent_deletes.record_id(task_id)
 
-    # Clean up label assignments, thread memberships, sort order, and source for this task
+    effective_repo = getattr(ostk, "cwd", None)
+    effective_source = _coerce_optional_str(source) or (
+        _coerce_optional_str(body_obj.source) if body_obj else None
+    )
+
+    # Clean up label assignments, thread memberships, sort order, and source for this task.
+    # Distinguish person-deleted (source="user") vs agent/system-deleted so an agent deleting
+    # a plan-linked task still counts as finished while a person's delete leaves the count.
     task_labels_store.remove_task(task_id)
     threads_store.remove_task_from_all_threads(task_id)
     task_order_store.remove_task(task_id)
-    task_source_store.remove_task(task_id, repo_path=getattr(ostk, "cwd", None))
+    if effective_source == "user":
+        if hasattr(task_source_store, "record_person_deleted_task"):
+            task_source_store.record_person_deleted_task(task_id, repo_path=effective_repo)
+    else:
+        if hasattr(task_source_store, "record_agent_deleted_task"):
+            task_source_store.record_agent_deleted_task(task_id, repo_path=effective_repo)
+    task_source_store.remove_task(task_id, repo_path=effective_repo)
     pillar_store.remove("tasks", task_id)
     trace_event("task_deleted", task_id=task_id, title=deleted_title)
     return {"result": result}
@@ -1723,6 +1901,7 @@ class TaskClarifySuggestBody(BaseModel):
 class TaskClarifyApplyBody(BaseModel):
     check: str
     fix: str
+    repo_path: Optional[str] = None
 
 
 @router.post("/tasks/{task_id}/clarify/suggest")
@@ -1762,11 +1941,17 @@ async def task_clarify_suggest(task_id: str, body: TaskClarifySuggestBody):
 
 
 @router.post("/tasks/{task_id}/clarify/apply")
-async def task_clarify_apply(task_id: str, body: TaskClarifyApplyBody):
+@in_one_project
+async def task_clarify_apply(
+    task_id: str,
+    body: TaskClarifyApplyBody,
+    repo_path: Optional[str] = None,
+):
     """Append a clarification fix to the task description and re-run readiness.
 
     Returns the fresh checks dict so the frontend can update the modal live.
     """
+    _require_matching_active_repo(body.repo_path, repo_path)
     normalised = task_id if task_id.startswith("→") else f"→{task_id}"
     try:
         tasks = await ostk.list_tasks()
@@ -1801,7 +1986,11 @@ async def task_clarify_apply(task_id: str, body: TaskClarifyApplyBody):
 
 @router.post("/tasks/delete-all")
 @in_one_project
-async def delete_all_tasks(body: TaskDeleteAll = TaskDeleteAll()):
+async def delete_all_tasks(
+    body: _TaskDeleteAllBody = _TaskDeleteAllBody(),
+    repo_path: Optional[str] = None,
+    source: Optional[str] = None,
+):
     """Delete every task matching the optional filter.
 
     Body fields (all optional, defaults to deleting everything):
@@ -1812,9 +2001,12 @@ async def delete_all_tasks(body: TaskDeleteAll = TaskDeleteAll()):
     Returns the count of deleted tasks and their IDs so the frontend can
     confirm the operation. Logs the deletion for the audit trail.
     """
+    body_obj = body if isinstance(body, _TaskDeleteAllBody) else _TaskDeleteAllBody()
+    _require_matching_active_repo(body_obj.repo_path, repo_path)
+    effective_source = _coerce_optional_str(source) or _coerce_optional_str(body_obj.source)
     valid_statuses = {"open", "closed", "all"}
-    if body.status not in valid_statuses:
-        raise HTTPException(status_code=400, detail=f"Invalid status '{body.status}'. Use 'open', 'closed', or 'all'.")
+    if body_obj.status not in valid_statuses:
+        raise HTTPException(status_code=400, detail=f"Invalid status '{body_obj.status}'. Use 'open', 'closed', or 'all'.")
 
     try:
         all_tasks = await ostk.list_tasks()
@@ -1822,27 +2014,28 @@ async def delete_all_tasks(body: TaskDeleteAll = TaskDeleteAll()):
         raise HTTPException(status_code=500, detail=str(e))
 
     # Apply status filter
-    if body.status == "open":
+    if body_obj.status == "open":
         candidates = [t for t in all_tasks if t.get("status") != "closed"]
-    elif body.status == "closed":
+    elif body_obj.status == "closed":
         candidates = [t for t in all_tasks if t.get("status") == "closed"]
     else:
         candidates = list(all_tasks)
 
     # Apply priority filter
-    if body.priority:
-        priority_set = set(body.priority)
+    if body_obj.priority:
+        priority_set = set(body_obj.priority)
         candidates = [t for t in candidates if t.get("priority") in priority_set]
 
     # Apply label filter: only keep tasks that have at least one of the requested labels
-    if body.labels:
-        label_set = set(body.labels)
+    if body_obj.labels:
+        label_set = set(body_obj.labels)
         all_assignments = task_labels_store.get_all_assignments()
         candidates = [
             t for t in candidates
             if label_set & set(all_assignments.get(t.get("id", ""), []))
         ]
 
+    effective_repo = getattr(ostk, "cwd", None)
     deleted_names: list[str] = []
     for task in candidates:
         task_id = task.get("id", "")
@@ -1851,7 +2044,13 @@ async def delete_all_tasks(body: TaskDeleteAll = TaskDeleteAll()):
         try:
             await ostk.delete_task(task_id)
             task_labels_store.remove_task(task_id)
-            task_source_store.remove_task(task_id, repo_path=getattr(ostk, "cwd", None))
+            if effective_source == "user":
+                if hasattr(task_source_store, "record_person_deleted_task"):
+                    task_source_store.record_person_deleted_task(task_id, repo_path=effective_repo)
+            else:
+                if hasattr(task_source_store, "record_agent_deleted_task"):
+                    task_source_store.record_agent_deleted_task(task_id, repo_path=effective_repo)
+            task_source_store.remove_task(task_id, repo_path=effective_repo)
             threads_store.remove_task_from_all_threads(task_id)
             task_order_store.remove_task(task_id)
             # Tombstone by title and by ID so automations cannot resurrect
@@ -1867,7 +2066,7 @@ async def delete_all_tasks(body: TaskDeleteAll = TaskDeleteAll()):
 
     logger.info(
         "delete-all: deleted %d tasks (status=%s priority=%s labels=%s)",
-        len(deleted_names), body.status, body.priority, body.labels,
+        len(deleted_names), body_obj.status, body_obj.priority, body_obj.labels,
     )
     return {"deleted": len(deleted_names), "names": deleted_names}
 
@@ -1879,7 +2078,11 @@ async def _has_labeling_auth() -> bool:
 
 
 @router.post("/tasks/backfill-labels")
-async def backfill_labels():
+@in_one_project
+async def backfill_labels(
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Run auto-labeling on every active task that has no labels yet.
 
     Active = anything not closed. ostk emits both ``open`` and
@@ -1899,6 +2102,9 @@ async def backfill_labels():
     wall time. Regression guard for needle 284.
     """
     import asyncio
+
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
 
     try:
         tasks_raw = await ostk.list_tasks()
@@ -1949,13 +2155,21 @@ async def backfill_labels():
 
 
 @router.post("/tasks/{task_id}/labels/auto")
-async def auto_label_task(task_id: str):
+@in_one_project
+async def auto_label_task(
+    task_id: str,
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Run auto-labeling for a single task and return the assigned labels.
 
     Applies label suggestions based on the task title. Safe to call at any
     time. Returns the full list of label IDs now assigned to the task.
     """
     import asyncio
+
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
 
     # Fetch the task title so the suggester has something to work with.
     try:
@@ -2002,8 +2216,9 @@ _recent_closes: list[float] = []
 @in_one_project
 async def close_task(
     task_id: str,
-    body: TaskClose = TaskClose(),
-    source: Optional[str] = Query(None),
+    body: _TaskCloseBody = _TaskCloseBody(),
+    source: Optional[str] = None,
+    repo_path: Optional[str] = None,
 ):
     """Close a task. ``reason`` is the structured audit tag.
 
@@ -2017,8 +2232,11 @@ async def close_task(
     """
     import time as _time
 
+    body_obj = body if isinstance(body, _TaskCloseBody) else _TaskCloseBody()
+    _require_matching_active_repo(body_obj.repo_path, repo_path)
+
     now = _time.time()
-    user_initiated = source == "user"
+    user_initiated = _coerce_optional_str(source) == "user"
 
     if not user_initiated:
         cutoff = now - _CLOSE_WINDOW_SECONDS
@@ -2042,7 +2260,7 @@ async def close_task(
     normalised_id = f"→{task_id}" if task_id.isdigit() else task_id
 
     allowed_reasons = {"completed", "duplicate", "archived"}
-    raw_reason = (body.reason or "").strip()
+    raw_reason = (body_obj.reason or "").strip()
     structured_reason = raw_reason if raw_reason in allowed_reasons else None
     try:
         result = await ostk.close_task(normalised_id, closed_reason=structured_reason)
@@ -2077,7 +2295,14 @@ async def close_task(
 
 
 @router.post("/tasks/{task_id}/reopen")
-async def reopen_task(task_id: str):
+@in_one_project
+async def reopen_task(
+    task_id: str,
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
     try:
         result = await ostk.reopen_task(task_id)
         return {"result": result}
@@ -2102,6 +2327,26 @@ async def _default_auto_spawn_unblocked(task: dict) -> Optional[str]:
 
     raw_tid = str(task.get("id") or "")
     bare_tid = _normalize_task_id(raw_tid)
+
+    # Keep auto-started unblocked tasks out of work owned by a tracked workflow run.
+    try:
+        from services import run_limits as _rl_mod
+
+        if task.get("workflow_run_id"):
+            return None
+        _task_plan_id = task.get("origin_plan_id") or task_source_store.get_task_origin_plan(
+            bare_tid or raw_tid
+        )
+        if _task_plan_id:
+            for _run_rec in _rl_mod.list_runs():
+                if _run_rec.get("status") not in _rl_mod.TERMINAL_RUN_STATUSES:
+                    if str(_run_rec.get("workflow_id") or "") == str(_task_plan_id) or str(
+                        _run_rec.get("spec_id") or ""
+                    ) == str(_task_plan_id):
+                        return None
+    except Exception:
+        pass
+
     agent_name = f"auto-task-{bare_tid or 'unblocked'}"
     title = str(task.get("title") or f"Task {raw_tid}")
     desc = str(task.get("description") or "")
@@ -2285,6 +2530,7 @@ async def get_task_receipt(
 async def complete_task_verified(
     task_id: str,
     body: CompleteVerifiedBody = CompleteVerifiedBody(),
+    repo_path: Optional[str] = None,
 ):
     """Verify cryptographic receipt before closing a task and auto-spawning unblocked dependents."""
     import asyncio
@@ -2292,8 +2538,12 @@ async def complete_task_verified(
     from services.git_receipts import verify_task_receipt
     from services.review_gate import is_task_awaiting_review_merge
 
+    body_obj = body if isinstance(body, CompleteVerifiedBody) else CompleteVerifiedBody()
+    _require_matching_active_repo(body_obj.repo_path, repo_path)
+    effective_body_repo = _resolve_mutation_repo_path(body_obj.repo_path, repo_path)
+
     token = _PROJECT_IN_USE.set(
-        _PROJECT_IN_USE.get() or body.repo_path or str(get_effective_root())
+        _PROJECT_IN_USE.get() or effective_body_repo or str(_current_active_repo_path())
     )
     try:
         if is_task_awaiting_review_merge(task_id):
@@ -2307,11 +2557,11 @@ async def complete_task_verified(
 
         repo_root, wt_path, resolved_branch, resolved_base, resolved_agent = _resolve_receipt_context(
             task_id=task_id,
-            worktree_path=body.worktree_path,
-            branch_name=body.branch_name,
-            base_sha=body.base_sha,
-            repo_path=body.repo_path,
-            agent_name=body.agent_name,
+            worktree_path=body_obj.worktree_path,
+            branch_name=body_obj.branch_name,
+            base_sha=body_obj.base_sha,
+            repo_path=effective_body_repo,
+            agent_name=body_obj.agent_name,
         )
         receipt = await asyncio.to_thread(
             verify_task_receipt,
@@ -2326,15 +2576,22 @@ async def complete_task_verified(
         if resolved_agent:
             receipt_dict["agent_name"] = resolved_agent
 
-        if not receipt.verified and not body.force:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "verified": False,
-                    "receipt": receipt_dict,
-                    "detail": "Task receipt verification failed",
-                },
+        if not receipt.verified:
+            if not body_obj.force:
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "verified": False,
+                        "receipt": receipt_dict,
+                        "detail": "Task receipt verification failed",
+                    },
+                )
+            from services.native_approval import authorize
+
+            approved_by = await authorize(
+                "review.override", f"force-complete task {task_id}"
             )
+            receipt_dict["approved_by"] = approved_by
 
         normalised_id = f"\u2192{task_id}" if task_id.isdigit() else task_id
         try:
@@ -2364,7 +2621,7 @@ async def complete_task_verified(
             all_tasks = await ostk.list_tasks()
         except Exception:
             all_tasks = []
-        if not all_tasks and body.repo_path:
+        if not all_tasks and effective_body_repo:
             all_tasks = _read_fallback_tasks_from_repo(repo_root)
 
         closed_norm = _norm_receipt_task_id(task_id)
@@ -2415,7 +2672,7 @@ async def complete_task_verified(
 
     spawned_agents: list[str] = []
     spawn_fn = _AUTO_SPAWN_UNBLOCKED_FN
-    if body.auto_spawn and spawn_fn is not None and unblocked_task_objs:
+    if body_obj.auto_spawn and spawn_fn is not None and unblocked_task_objs:
         for utask in unblocked_task_objs:
             try:
                 spawn_res = spawn_fn(utask)
@@ -2446,7 +2703,11 @@ async def complete_task_verified(
 
 @router.post("/tasks/close-by-session/{session_id}")
 @in_one_project
-async def close_task_by_session(session_id: str):
+async def close_task_by_session(
+    session_id: str,
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Close the auto-filed session task linked to ``session_id``.
 
     Called by the SessionEnd hook when a Claude Code session stops.
@@ -2460,6 +2721,8 @@ async def close_task_by_session(session_id: str):
           when the task is already closed (idempotent path).
         - 404 when no mapping exists for this session_id.
     """
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
     if not session_id or not session_id.strip():
         raise HTTPException(status_code=422, detail="session_id is required")
 
@@ -2502,7 +2765,11 @@ async def close_task_by_session(session_id: str):
 
 @router.post("/tasks/cleanup-session-duplicates")
 @in_one_project
-async def cleanup_session_duplicates(max_age_hours: int = 1):
+async def cleanup_session_duplicates(
+    max_age_hours: int = 1,
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Delete stale auto-filed session tasks so they stop piling up.
 
     Sweeps every OPEN task that looks like a SessionStart hook auto-file
@@ -2516,6 +2783,9 @@ async def cleanup_session_duplicates(max_age_hours: int = 1):
     """
     import re as _re
     from datetime import datetime, timezone, timedelta
+
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
 
     _session_re = _re.compile(r"^Claude Code session claude-code-", _re.IGNORECASE)
     _session_in_re = _re.compile(r"^Session in ", _re.IGNORECASE)
@@ -2599,7 +2869,10 @@ async def cleanup_session_duplicates(max_age_hours: int = 1):
 
 @router.post("/tasks/cleanup-test-artifacts")
 @in_one_project
-async def cleanup_test_artifacts():
+async def cleanup_test_artifacts(
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Delete every open task whose title or labels match a smoke-test signature.
 
     Scans every open task and removes any whose title trips the
@@ -2610,6 +2883,8 @@ async def cleanup_test_artifacts():
     Returns the count plus the IDs so the caller can log what was
     removed. Safe to run as often as you like, it is idempotent.
     """
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
     try:
         tasks = await ostk.list_tasks(status="open")
     except OstkError as e:
@@ -2686,7 +2961,11 @@ async def cleanup_test_artifacts():
 
 
 @router.post("/tasks/pull")
-async def pull_next_task():
+@in_one_project
+async def pull_next_task(
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Pull model: claim the next available task atomically.
 
     Uses ostk's pull primitive (work next --claim). The agent declares
@@ -2698,6 +2977,8 @@ async def pull_next_task():
     Agents call this when they are ready for more work instead of being
     pushed tasks by an orchestrator.
     """
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
     try:
         result = await ostk.claim_next_task()
         if not result:
@@ -2708,7 +2989,12 @@ async def pull_next_task():
 
 
 @router.post("/tasks/health/autofix/{issue_type}")
-async def autofix_issue(issue_type: str, body: dict = {}):
+@in_one_project
+async def autofix_issue(
+    issue_type: str,
+    body: dict = {},
+    repo_path: Optional[str] = None,
+):
     """Fix a single health issue by type for a specific task.
 
     Body: {"task_id": "→123"}
@@ -2716,7 +3002,10 @@ async def autofix_issue(issue_type: str, body: dict = {}):
     """
     from services.task_autofix import fix_issue
 
-    task_id = (body.get("task_id") or "").strip()
+    body_dict = body if isinstance(body, dict) else {}
+    _require_matching_active_repo(body_dict.get("repo_path"), repo_path)
+
+    task_id = (body_dict.get("task_id") or "").strip()
     if not task_id:
         raise HTTPException(status_code=422, detail="task_id is required")
 
@@ -2733,13 +3022,20 @@ async def autofix_issue(issue_type: str, body: dict = {}):
 
 
 @router.post("/tasks/health/autofix-all")
-async def autofix_all_issues():
+@in_one_project
+async def autofix_all_issues(
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Fix every current health issue by dispatching per-issue-type handlers.
 
     Re-runs the health check, then dispatches an auto-fix handler for each
     issue. Returns {"fixed": N, "skipped": M, "details": [...]}.
     """
     from services.task_autofix import fix_issue
+
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
 
     try:
         health = await ostk.refine_tasks()
@@ -2795,12 +3091,17 @@ def _normalize_title(title: str) -> str:
 
 
 @router.post("/tasks/duplicates/resolve")
-async def resolve_duplicate(body: ResolveDuplicateBody):
+@in_one_project
+async def resolve_duplicate(
+    body: _ResolveDuplicateScopedBody,
+    repo_path: Optional[str] = None,
+):
     """Close the duplicate (discard_id) and keep keep_id open.
 
     Returns 404 when discard_id is not found among open tasks so the UI can
     surface a helpful message.  Returns ``{resolved: 1}`` on success.
     """
+    _require_matching_active_repo(body.repo_path, repo_path)
     try:
         tasks = await ostk.list_tasks(status="open")
     except OstkError as e:
@@ -2822,13 +3123,18 @@ async def resolve_duplicate(body: ResolveDuplicateBody):
 
 
 @router.post("/tasks/duplicates/resolve-all")
-async def resolve_all_duplicates(body: ResolveDuplicatesBulkBody):
+@in_one_project
+async def resolve_all_duplicates(
+    body: _ResolveDuplicatesBulkScopedBody,
+    repo_path: Optional[str] = None,
+):
     """Close every lower-priority duplicate in the detected duplicate pairs.
 
     Scans for duplicate pairs at the given threshold (default 0.8) and closes
     task_b in each pair (the one with the lower position in the list, i.e. the
     later-created or second task of each pair).  Returns ``{resolved: N}``.
     """
+    _require_matching_active_repo(body.repo_path, repo_path)
     try:
         tasks = await ostk.list_tasks(status="open")
     except OstkError as e:
@@ -2998,12 +3304,18 @@ async def task_trace(task_id: str):
 # ---------------------------------------------------------------------------
 
 @router.post("/tasks/{task_id}/commit")
-async def commit_for_task(task_id: str, body: CommitCreate):
+@in_one_project
+async def commit_for_task(
+    task_id: str,
+    body: _CommitCreateBody,
+    repo_path: Optional[str] = None,
+):
     """Save a code change and link it to a task.
 
     Runs ``ostk commit`` with the --needle flag set to the task ID,
     so the commit shows up in the task's history.
     """
+    _require_matching_active_repo(body.repo_path, repo_path)
     try:
         result = await ostk.commit(
             message=body.message,
@@ -3018,12 +3330,17 @@ async def commit_for_task(task_id: str, body: CommitCreate):
 
 
 @router.post("/commits")
-async def commit_standalone(body: CommitCreate):
+@in_one_project
+async def commit_standalone(
+    body: _CommitCreateBody,
+    repo_path: Optional[str] = None,
+):
     """Save a code change, optionally linked to a task.
 
     When ``needle`` is provided in the body, the commit is attributed
     to that task. Otherwise it is an unlinked commit.
     """
+    _require_matching_active_repo(body.repo_path, repo_path)
     try:
         result = await ostk.commit(
             message=body.message,
@@ -3053,12 +3370,18 @@ async def get_task_dependencies(task_id: str):
 
 
 @router.post("/tasks/{task_id}/link")
-async def link_task(task_id: str, body: TaskLink):
+@in_one_project
+async def link_task(
+    task_id: str,
+    body: _TaskLinkBody,
+    repo_path: Optional[str] = None,
+):
     """Create a dependency between two tasks.
 
     The relation can be 'blocks' (this task blocks the target) or
     'depends-on' (this task needs the target done first).
     """
+    _require_matching_active_repo(body.repo_path, repo_path)
     try:
         result = await ostk.link_tasks(task_id, body.relation, body.target)
         return {"result": result}
@@ -3067,8 +3390,17 @@ async def link_task(task_id: str, body: TaskLink):
 
 
 @router.delete("/tasks/{task_id}/link")
-async def unlink_task(task_id: str, target: str, relation: str = "blocks"):
+@in_one_project
+async def unlink_task(
+    task_id: str,
+    target: str,
+    relation: str = "blocks",
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Remove a dependency between two tasks."""
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
     try:
         result = await ostk.unlink_tasks(task_id, relation, target)
         return {"result": result}
@@ -3247,8 +3579,16 @@ async def update_label(label_id: str, body: dict):
 # ---------------------------------------------------------------------------
 
 @router.post("/tasks/{task_id}/labels/{label_id}")
-async def assign_label_to_task(task_id: str, label_id: str):
+@in_one_project
+async def assign_label_to_task(
+    task_id: str,
+    label_id: str,
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Add a label to a task."""
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
     # Verify the label exists
     if not labels_store.get_label(label_id):
         raise HTTPException(status_code=404, detail="Label not found")
@@ -3257,12 +3597,20 @@ async def assign_label_to_task(task_id: str, label_id: str):
 
 
 @router.delete("/tasks/{task_id}/labels/{label_id}")
-async def remove_label_from_task(task_id: str, label_id: str):
+@in_one_project
+async def remove_label_from_task(
+    task_id: str,
+    label_id: str,
+    repo_path: Optional[str] = None,
+    body: Optional[_RepoScopedBody] = Body(default=None),
+):
     """Remove a label from a task.
 
     If the label was auto-applied, mark it as rejected so the auto-suggester
     will not re-apply it on the next title or description update.
     """
+    body_obj = body if isinstance(body, BaseModel) else None
+    _require_matching_active_repo(body_obj.repo_path if body_obj else None, repo_path)
     was_auto = task_labels_store.is_auto_applied(task_id, label_id)
     label_ids = task_labels_store.remove_label(task_id, label_id, mark_rejected=was_auto)
     return {"label_ids": label_ids}
@@ -3308,23 +3656,65 @@ class _TaskRuntimeHandoffRequest(BaseModel):
     context_pages: Optional[list[str]] = None
 
 
+def _task_has_saved_agent_in_repo(task_id: str, target_canon: Path) -> bool:
+    norm = _norm_receipt_task_id(task_id)
+    if not norm:
+        return False
+    try:
+        from routers import agents as agents_mod
+
+        meta_map = getattr(agents_mod, "agent_metadata", None) or {}
+    except Exception:
+        return False
+    for meta in meta_map.values():
+        if not isinstance(meta, dict):
+            continue
+        meta_tid = _norm_receipt_task_id(meta.get("task_id"))
+        meta_nid = _norm_receipt_task_id(meta.get("needle_id"))
+        meta_nids = {
+            _norm_receipt_task_id(x)
+            for x in (meta.get("needle_ids") or [])
+            if x is not None
+        }
+        if norm != meta_tid and norm != meta_nid and norm not in meta_nids:
+            continue
+        saved_repo = _coerce_optional_str(meta.get("repo_path") or meta.get("repo_root"))
+        if saved_repo:
+            try:
+                if _canonical_comparable_path(saved_repo) == target_canon:
+                    return True
+            except HTTPException:
+                continue
+    return False
+
+
 @router.post("/tasks/{task_id}/handoff-runtime")
 async def handoff_task_runtime_endpoint(
     task_id: str,
     body: _TaskRuntimeHandoffRequest,
+    repo_path: Optional[str] = None,
 ):
     """Hand off a task's active worktree and briefing to a target runtime via ostk handoff (->3095)."""
     from services.ostk_handoff import execute_runtime_handoff
     from services.runtime_provider import SpawnNotSupportedError
 
     effective_tid = body.task_id or task_id
+    requested_repo = _resolve_mutation_repo_path(body.repo_path, repo_path)
+    if requested_repo is not None:
+        req_canon = _canonical_comparable_path(requested_repo)
+        active_canon = _canonical_comparable_path(_current_active_repo_path())
+        if req_canon != active_canon and not _task_has_saved_agent_in_repo(
+            effective_tid, req_canon
+        ):
+            raise HTTPException(status_code=409, detail=_PROJECT_SWITCHED_DETAIL)
+
     try:
         return await execute_runtime_handoff(
             target_runtime=body.target_runtime,
             target_model=body.target_model,
             task_id=effective_tid,
             transition_note=body.transition_note,
-            repo_path=body.repo_path,
+            repo_path=requested_repo,
             context_pages=body.context_pages,
         )
     except LookupError as exc:

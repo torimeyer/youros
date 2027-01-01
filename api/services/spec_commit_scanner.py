@@ -21,13 +21,15 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone as _tz
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from services.atomic_io import atomic_write_json
 from services.ostk import COMPLETED_SPEC_STATUSES
 from services.repo_identity import (
+    RepoIdentity,
     compute_project_id,
     deduplicate_canonical_repos,
+    is_git_repo,
     resolve_repo_identity,
 )
 from services.settings_store import get_spec_completion_policy
@@ -37,7 +39,7 @@ from services.spec_mutations import (
     read_spec_revision,
     upsert_frontmatter_key,
 )
-from services.spec_receipts import record_receipt
+from services.spec_receipts import list_receipts, record_receipt
 from services.youros_paths import youros_home
 
 logger = logging.getLogger(__name__)
@@ -1096,3 +1098,732 @@ async def scan_and_claim(
                 logger.exception("spec_commit_scanner: claim failed for %s commit=%s", sp, h)
 
     return {"commits_scanned": commits_scanned, "claims_recorded": claims_recorded}
+
+
+# ---------------------------------------------------------------------------
+# Read-only outside-work discovery (Wave 1D)
+# ---------------------------------------------------------------------------
+
+_C_ESCAPE_BYTES: dict[str, int] = {
+    "a": 0x07,
+    "b": 0x08,
+    "t": 0x09,
+    "n": 0x0A,
+    "v": 0x0B,
+    "f": 0x0C,
+    "r": 0x0D,
+    '"': 0x22,
+    "\\": 0x5C,
+}
+
+
+@dataclass(frozen=True)
+class _IsolatedWorkspace:
+    project_id: str
+    canonical_repo_path: str
+    git_dir: Path
+    worktree_dir: Optional[Path]
+    worktree_requested: bool
+    worktree_missing: bool
+
+
+def _empty_uncommitted() -> dict[str, Any]:
+    return {"has_uncommitted": False, "count": 0, "files": []}
+
+
+def _run_git_readonly(
+    repo_path: Path,
+    args: list[str],
+    *,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> subprocess.CompletedProcess[str]:
+    """Run git without taking optional locks so .git/index is never written."""
+    cmd = ["git", "-C", str(repo_path), *args]
+    env = os.environ.copy()
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    try:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("spec_commit_scanner: read-only git call failed: %s", exc)
+        return subprocess.CompletedProcess(cmd, returncode=-1, stdout="", stderr=str(exc))
+
+
+def _verify_git_root_identity(
+    raw_path: str | Path,
+    *,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> Optional[tuple[Path, RepoIdentity]]:
+    """Verify raw_path is an actual git repository or worktree root (never a child folder)."""
+    if raw_path is None:
+        return None
+    raw_str = str(raw_path).strip()
+    if not raw_str or "\x00" in raw_str:
+        return None
+    try:
+        resolved = Path(raw_str).expanduser().resolve()
+    except (OSError, ValueError):
+        return None
+    if not resolved.is_dir() or not is_git_repo(resolved):
+        return None
+
+    top_proc = _run_git_readonly(resolved, ["rev-parse", "--show-toplevel"], timeout=timeout)
+    if top_proc.returncode != 0:
+        return None
+    top_raw = (top_proc.stdout or "").strip()
+    if not top_raw:
+        return None
+    try:
+        if Path(top_raw).resolve() != resolved:
+            return None
+    except (OSError, ValueError):
+        return None
+
+    try:
+        identity = resolve_repo_identity(resolved)
+    except Exception:
+        return None
+    return resolved, identity
+
+
+def _resolve_isolated_workspace(
+    repo_path: Optional[str | Path] = None,
+    *,
+    worktree_path: Optional[str | Path] = None,
+    expected_project_id: Optional[str] = None,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> Optional[_IsolatedWorkspace]:
+    """Resolve and enforce strict single-project isolation across repo_path and worktree_path.
+
+    Never falls back to global PROJECT_ROOT or process working directory.
+    """
+    expected_pid = (expected_project_id or "").strip() or None
+    has_repo = repo_path is not None and bool(str(repo_path).strip())
+    has_wt = worktree_path is not None and bool(str(worktree_path).strip())
+
+    if not has_repo and not has_wt:
+        return None
+
+    repo_verified: Optional[tuple[Path, RepoIdentity]] = None
+    if has_repo and repo_path is not None:
+        repo_verified = _verify_git_root_identity(repo_path, timeout=timeout)
+        if repo_verified is None:
+            return None
+        _, repo_identity = repo_verified
+        if expected_pid is not None and repo_identity.project_id != expected_pid:
+            return None
+
+    if has_wt and worktree_path is not None:
+        wt_str = str(worktree_path).strip()
+        if "\x00" in wt_str:
+            return None
+        try:
+            wt_candidate = Path(wt_str).expanduser().resolve()
+        except (OSError, ValueError):
+            return None
+
+        if not wt_candidate.exists():
+            if repo_verified is None:
+                return None
+            repo_resolved, repo_identity = repo_verified
+            return _IsolatedWorkspace(
+                project_id=repo_identity.project_id,
+                canonical_repo_path=repo_identity.canonical_repo_path,
+                git_dir=repo_resolved,
+                worktree_dir=None,
+                worktree_requested=True,
+                worktree_missing=True,
+            )
+
+        wt_verified = _verify_git_root_identity(wt_candidate, timeout=timeout)
+        if wt_verified is None:
+            return None
+        wt_resolved, wt_identity = wt_verified
+        if expected_pid is not None and wt_identity.project_id != expected_pid:
+            return None
+        if repo_verified is not None:
+            _, repo_identity = repo_verified
+            if (
+                wt_identity.project_id != repo_identity.project_id
+                or wt_identity.canonical_repo_path != repo_identity.canonical_repo_path
+            ):
+                return None
+        return _IsolatedWorkspace(
+            project_id=wt_identity.project_id,
+            canonical_repo_path=wt_identity.canonical_repo_path,
+            git_dir=wt_resolved,
+            worktree_dir=wt_resolved,
+            worktree_requested=True,
+            worktree_missing=False,
+        )
+
+    assert repo_verified is not None
+    repo_resolved, repo_identity = repo_verified
+    return _IsolatedWorkspace(
+        project_id=repo_identity.project_id,
+        canonical_repo_path=repo_identity.canonical_repo_path,
+        git_dir=repo_resolved,
+        worktree_dir=None,
+        worktree_requested=False,
+        worktree_missing=False,
+    )
+
+
+def verify_project_repo_isolation(
+    repo_path: Optional[str | Path] = None,
+    *,
+    worktree_path: Optional[str | Path] = None,
+    expected_project_id: Optional[str] = None,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> Optional[RepoIdentity]:
+    """Return verified RepoIdentity when paths belong to one isolated git project, else None."""
+    workspace = _resolve_isolated_workspace(
+        repo_path=repo_path,
+        worktree_path=worktree_path,
+        expected_project_id=expected_project_id,
+        timeout=timeout,
+    )
+    if workspace is None:
+        return None
+    target = workspace.worktree_dir or workspace.git_dir
+    return resolve_repo_identity(target)
+
+
+def _current_checked_out_branch(
+    target_dir: Path,
+    *,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> Optional[str]:
+    proc = _run_git_readonly(
+        target_dir,
+        ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        return None
+    branch = (proc.stdout or "").strip()
+    return branch or None
+
+
+def _unquote_git_path(raw: str) -> str:
+    """Decode C-quoted path strings emitted by git status --porcelain=v1."""
+    if len(raw) < 2 or not (raw.startswith('"') and raw.endswith('"')):
+        return raw
+    inner = raw[1:-1]
+    out = bytearray()
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch != "\\":
+            out.extend(ch.encode("utf-8"))
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            out.append(0x5C)
+            break
+        esc = inner[i]
+        if esc in "01234567":
+            oct_digits = esc
+            i += 1
+            for _ in range(2):
+                if i < n and inner[i] in "01234567":
+                    oct_digits += inner[i]
+                    i += 1
+                else:
+                    break
+            out.append(int(oct_digits, 8) & 0xFF)
+        elif esc in _C_ESCAPE_BYTES:
+            out.append(_C_ESCAPE_BYTES[esc])
+            i += 1
+        else:
+            out.extend(esc.encode("utf-8"))
+            i += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def _extract_porcelain_target_path(raw_path: str, is_rename_or_copy: bool) -> str:
+    if not is_rename_or_copy:
+        return _unquote_git_path(raw_path)
+    if raw_path.startswith('"'):
+        i = 1
+        n = len(raw_path)
+        while i < n:
+            if raw_path[i] == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if raw_path[i] == '"':
+                i += 1
+                break
+            i += 1
+        if raw_path[i : i + 4] == " -> ":
+            return _unquote_git_path(raw_path[i + 4 :])
+    if " -> " in raw_path:
+        return _unquote_git_path(raw_path.split(" -> ", 1)[1])
+    return _unquote_git_path(raw_path)
+
+
+def _parse_porcelain_v1_status(stdout: str) -> list[dict[str, str]]:
+    """Parse git status --porcelain=v1 -uall lines into normalized file records."""
+    files: list[dict[str, str]] = []
+    if not stdout:
+        return files
+    for raw_line in stdout.splitlines():
+        line = raw_line.rstrip("\r\n")
+        if len(line) < 4 or line[2] != " ":
+            continue
+        x = line[0]
+        y = line[1]
+        xy = line[:2]
+        raw_path = line[3:]
+        if xy == "!!":
+            continue
+        if xy == "??":
+            files.append({"path": _unquote_git_path(raw_path), "status": "untracked"})
+            continue
+
+        is_rename_or_copy = x in ("R", "C") or y in ("R", "C")
+        path = _extract_porcelain_target_path(raw_path, is_rename_or_copy)
+
+        if y == "D" or (x == "D" and y in (" ", "D")):
+            status = "deleted"
+        elif x == "R" or y == "R":
+            status = "renamed"
+        elif (x in ("A", "C") and y != "U" and x != "U") or (y in ("A", "C") and x == " "):
+            status = "added"
+        else:
+            status = "modified"
+
+        files.append({"path": path, "status": status})
+    return files
+
+
+def inspect_uncommitted_workspace(
+    repo_path: Optional[str | Path] = None,
+    *,
+    worktree_path: Optional[str | Path] = None,
+    branch_name: Optional[str] = None,
+    expected_project_id: Optional[str] = None,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Read-only inspection of uncommitted files in worktree_path (or repo_path on branch_name).
+
+    Runs ``git status --porcelain=v1 -uall`` with ``GIT_OPTIONAL_LOCKS=0`` so
+    neither ``.git/index`` nor any working tree file is touched.
+    """
+    clean_branch = (branch_name or "").strip() or None
+    if clean_branch is not None and clean_branch.startswith("-"):
+        return _empty_uncommitted()
+
+    workspace = _resolve_isolated_workspace(
+        repo_path=repo_path,
+        worktree_path=worktree_path,
+        expected_project_id=expected_project_id,
+        timeout=timeout,
+    )
+    if workspace is None:
+        return _empty_uncommitted()
+
+    canonical_resolved = Path(workspace.canonical_repo_path)
+    if workspace.worktree_requested:
+        if workspace.worktree_missing or workspace.worktree_dir is None:
+            return _empty_uncommitted()
+        target_dir = workspace.worktree_dir
+    else:
+        target_dir = workspace.git_dir
+
+    if clean_branch is not None:
+        current_branch = _current_checked_out_branch(target_dir, timeout=timeout)
+        is_linked_worktree = target_dir != canonical_resolved
+        if is_linked_worktree:
+            if current_branch is not None and current_branch != clean_branch:
+                return _empty_uncommitted()
+        else:
+            if current_branch != clean_branch:
+                return _empty_uncommitted()
+
+    proc = _run_git_readonly(
+        target_dir,
+        ["status", "--porcelain=v1", "-uall"],
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        return _empty_uncommitted()
+
+    files = _parse_porcelain_v1_status(proc.stdout)
+    return {
+        "has_uncommitted": bool(files),
+        "count": len(files),
+        "files": files,
+    }
+
+
+async def inspect_uncommitted_workspace_async(
+    repo_path: Optional[str | Path] = None,
+    *,
+    worktree_path: Optional[str | Path] = None,
+    branch_name: Optional[str] = None,
+    expected_project_id: Optional[str] = None,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Async thread-offloaded wrapper around inspect_uncommitted_workspace."""
+    return await asyncio.to_thread(
+        inspect_uncommitted_workspace,
+        repo_path,
+        worktree_path=worktree_path,
+        branch_name=branch_name,
+        expected_project_id=expected_project_id,
+        timeout=timeout,
+    )
+
+
+def find_unlinked_branch_commits(
+    repo_path: Optional[str | Path] = None,
+    *,
+    spec_id: Optional[str] = None,
+    worktree_path: Optional[str | Path] = None,
+    branch_name: Optional[str] = None,
+    since_iso: Optional[str] = None,
+    base_sha: Optional[str] = None,
+    expected_project_id: Optional[str] = None,
+    linked_commit_shas: Optional[Iterable[str]] = None,
+    receipts_dir: Optional[Path] = None,
+    max_commits: int = DEFAULT_MAX_COMMITS_PER_REF,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
+    """Find commits on a plan's branch/worktree after plan start that lack spec_id and are unlinked.
+
+    Purely read-only: never mutates spec files, checkpoints, receipts, or git state,
+    and never marks any discovered commit as verified.
+    """
+    clean_branch = (branch_name or "").strip() or None
+    if clean_branch is not None and clean_branch.startswith("-"):
+        return []
+
+    clean_base = (base_sha or "").strip() or None
+    if clean_base is not None and clean_base.startswith("-"):
+        return []
+
+    clean_since = (since_iso or "").strip() or None
+    since_dt: Optional[datetime] = None
+    if clean_since is not None:
+        parsed_since = _parse_iso_datetime(clean_since)
+        if parsed_since is None:
+            return []
+        since_dt = parsed_since.replace(microsecond=0)
+
+    if clean_base is None and since_dt is None:
+        return []
+
+    if max_commits <= 0:
+        return []
+
+    workspace = _resolve_isolated_workspace(
+        repo_path=repo_path,
+        worktree_path=worktree_path,
+        expected_project_id=expected_project_id,
+        timeout=timeout,
+    )
+    if workspace is None:
+        return []
+
+    if clean_branch is not None:
+        full_ref = f"refs/heads/{clean_branch}"
+        verify_proc = _run_git_readonly(
+            workspace.git_dir,
+            ["rev-parse", "--verify", full_ref],
+            timeout=timeout,
+        )
+        if verify_proc.returncode != 0:
+            return []
+        resolved_head = (verify_proc.stdout or "").strip()
+        target_ref = full_ref
+        effective_branch: Optional[str] = clean_branch
+    else:
+        if workspace.worktree_requested and workspace.worktree_missing:
+            return []
+        checkout_dir = workspace.worktree_dir or workspace.git_dir
+        detected_branch = _current_checked_out_branch(checkout_dir, timeout=timeout)
+        if detected_branch is not None:
+            full_ref = f"refs/heads/{detected_branch}"
+            verify_proc = _run_git_readonly(
+                checkout_dir,
+                ["rev-parse", "--verify", full_ref],
+                timeout=timeout,
+            )
+            if verify_proc.returncode != 0:
+                return []
+            resolved_head = (verify_proc.stdout or "").strip()
+            target_ref = full_ref
+            effective_branch = detected_branch
+        else:
+            verify_proc = _run_git_readonly(
+                checkout_dir,
+                ["rev-parse", "--verify", "HEAD"],
+                timeout=timeout,
+            )
+            if verify_proc.returncode != 0:
+                return []
+            resolved_head = (verify_proc.stdout or "").strip()
+            target_ref = "HEAD"
+            effective_branch = None
+
+    if not resolved_head:
+        return []
+
+    raw_commits: list[dict] = []
+    used_base_range = False
+    if clean_base is not None:
+        base_proc = _run_git_readonly(
+            workspace.git_dir,
+            ["rev-parse", "--verify", f"{clean_base}^{{commit}}"],
+            timeout=timeout,
+        )
+        if base_proc.returncode == 0:
+            resolved_base = (base_proc.stdout or "").strip()
+            if resolved_base == resolved_head:
+                return []
+            anc_proc = _run_git_readonly(
+                workspace.git_dir,
+                ["merge-base", "--is-ancestor", resolved_base, target_ref],
+                timeout=timeout,
+            )
+            if anc_proc.returncode == 0:
+                used_base_range = True
+                rev_proc = _run_git_readonly(
+                    workspace.git_dir,
+                    ["rev-list", "--reverse", f"{resolved_base}..{target_ref}"],
+                    timeout=timeout,
+                )
+                if rev_proc.returncode != 0:
+                    return []
+                shas = [line.strip() for line in rev_proc.stdout.splitlines() if line.strip()]
+                if shas:
+                    batch = shas[-max_commits:]
+                    show_proc = _run_git_readonly(
+                        workspace.git_dir,
+                        ["show", "--no-patch", _GIT_LOG_PRETTY, *batch],
+                        timeout=timeout,
+                    )
+                    if show_proc.returncode == 0:
+                        raw_commits = _parse_git_log_output(show_proc.stdout)
+
+    if not used_base_range:
+        if since_dt is None:
+            return []
+        log_proc = _run_git_readonly(
+            workspace.git_dir,
+            [
+                "log",
+                f"--since={since_dt.isoformat()}",
+                f"-n{max_commits}",
+                _GIT_LOG_PRETTY,
+                target_ref,
+            ],
+            timeout=timeout,
+        )
+        if log_proc.returncode != 0:
+            return []
+        raw_commits = list(reversed(_parse_git_log_output(log_proc.stdout)))
+
+    raw_spec_clean = (spec_id or "").strip().upper()
+    spec_id_key = _normalize_spec_id_key(raw_spec_clean) if raw_spec_clean else None
+    exact_spec_re = (
+        re.compile(rf"\b{re.escape(raw_spec_clean)}\b", re.IGNORECASE)
+        if re.fullmatch(r"S\d{1,5}", raw_spec_clean)
+        else None
+    )
+
+    already_linked: set[str] = set()
+    if linked_commit_shas is not None:
+        for item in linked_commit_shas:
+            if item is not None:
+                cleaned_sha = str(item).strip().lower()
+                if cleaned_sha:
+                    already_linked.add(cleaned_sha)
+    elif receipts_dir is not None and raw_spec_clean:
+        try:
+            existing_receipts = list_receipts(raw_spec_clean, receipts_dir=receipts_dir)
+        except Exception:
+            existing_receipts = []
+        for rcpt in existing_receipts:
+            if not isinstance(rcpt, dict):
+                continue
+            if rcpt.get("delivery_event") == "unlinked" or rcpt.get("unlinked") is True:
+                rcpt_sha = str(rcpt.get("commit_sha") or "").strip().lower()
+                if rcpt_sha:
+                    already_linked.discard(rcpt_sha)
+                continue
+            rcpt_sha = str(rcpt.get("commit_sha") or "").strip().lower()
+            if rcpt_sha:
+                already_linked.add(rcpt_sha)
+
+    found_not_linked: list[dict[str, Any]] = []
+    for commit in raw_commits:
+        commit_sha = str(commit.get("hash") or "").strip().lower()
+        if not commit_sha:
+            continue
+        if since_dt is not None:
+            commit_dt = _parse_iso_datetime(commit.get("committed_at"))
+            if commit_dt is None or commit_dt < since_dt:
+                continue
+        if commit_sha in already_linked:
+            continue
+        msg = commit.get("message") or ""
+        if spec_id_key is not None and spec_id_key in _spec_ids_in_message(msg):
+            continue
+        if exact_spec_re is not None and exact_spec_re.search(msg):
+            continue
+        found_not_linked.append(
+            {
+                "commit_sha": commit_sha,
+                "hash": commit_sha,
+                "summary": _commit_summary_line(msg),
+                "message": msg,
+                "author": commit.get("author") or "unknown",
+                "committed_at": commit.get("committed_at") or "",
+                "branch": effective_branch,
+                "project_id": workspace.project_id,
+                "repo_path": workspace.canonical_repo_path,
+                "status": "found_not_linked",
+                "verified": False,
+            }
+        )
+
+    return found_not_linked
+
+
+async def find_unlinked_branch_commits_async(
+    repo_path: Optional[str | Path] = None,
+    *,
+    spec_id: Optional[str] = None,
+    worktree_path: Optional[str | Path] = None,
+    branch_name: Optional[str] = None,
+    since_iso: Optional[str] = None,
+    base_sha: Optional[str] = None,
+    expected_project_id: Optional[str] = None,
+    linked_commit_shas: Optional[Iterable[str]] = None,
+    receipts_dir: Optional[Path] = None,
+    max_commits: int = DEFAULT_MAX_COMMITS_PER_REF,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
+    """Async thread-offloaded wrapper around find_unlinked_branch_commits."""
+    return await asyncio.to_thread(
+        find_unlinked_branch_commits,
+        repo_path,
+        spec_id=spec_id,
+        worktree_path=worktree_path,
+        branch_name=branch_name,
+        since_iso=since_iso,
+        base_sha=base_sha,
+        expected_project_id=expected_project_id,
+        linked_commit_shas=linked_commit_shas,
+        receipts_dir=receipts_dir,
+        max_commits=max_commits,
+        timeout=timeout,
+    )
+
+
+def discover_outside_work(
+    repo_path: Optional[str | Path] = None,
+    *,
+    spec_id: Optional[str] = None,
+    worktree_path: Optional[str | Path] = None,
+    branch_name: Optional[str] = None,
+    since_iso: Optional[str] = None,
+    base_sha: Optional[str] = None,
+    expected_project_id: Optional[str] = None,
+    linked_commit_shas: Optional[Iterable[str]] = None,
+    receipts_dir: Optional[Path] = None,
+    max_commits: int = DEFAULT_MAX_COMMITS_PER_REF,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Discover both unlinked branch commits and uncommitted workspace files for one plan."""
+    workspace = _resolve_isolated_workspace(
+        repo_path=repo_path,
+        worktree_path=worktree_path,
+        expected_project_id=expected_project_id,
+        timeout=timeout,
+    )
+    clean_branch = (branch_name or "").strip() or None
+    if workspace is None or (clean_branch is not None and clean_branch.startswith("-")):
+        return {
+            "project_id": None,
+            "repo_path": None,
+            "worktree_path": None,
+            "branch": None,
+            "found_not_linked": [],
+            "uncommitted": _empty_uncommitted(),
+        }
+
+    resolved_branch = clean_branch
+    if resolved_branch is None and not (workspace.worktree_requested and workspace.worktree_missing):
+        checkout_dir = workspace.worktree_dir or workspace.git_dir
+        resolved_branch = _current_checked_out_branch(checkout_dir, timeout=timeout)
+
+    found_not_linked = find_unlinked_branch_commits(
+        repo_path=repo_path,
+        spec_id=spec_id,
+        worktree_path=worktree_path,
+        branch_name=clean_branch,
+        since_iso=since_iso,
+        base_sha=base_sha,
+        expected_project_id=expected_project_id,
+        linked_commit_shas=linked_commit_shas,
+        receipts_dir=receipts_dir,
+        max_commits=max_commits,
+        timeout=timeout,
+    )
+    uncommitted = inspect_uncommitted_workspace(
+        repo_path=repo_path,
+        worktree_path=worktree_path,
+        branch_name=clean_branch,
+        expected_project_id=expected_project_id,
+        timeout=timeout,
+    )
+    return {
+        "project_id": workspace.project_id,
+        "repo_path": workspace.canonical_repo_path,
+        "worktree_path": str(workspace.worktree_dir) if workspace.worktree_dir is not None else None,
+        "branch": resolved_branch,
+        "found_not_linked": found_not_linked,
+        "uncommitted": uncommitted,
+    }
+
+
+async def discover_outside_work_async(
+    repo_path: Optional[str | Path] = None,
+    *,
+    spec_id: Optional[str] = None,
+    worktree_path: Optional[str | Path] = None,
+    branch_name: Optional[str] = None,
+    since_iso: Optional[str] = None,
+    base_sha: Optional[str] = None,
+    expected_project_id: Optional[str] = None,
+    linked_commit_shas: Optional[Iterable[str]] = None,
+    receipts_dir: Optional[Path] = None,
+    max_commits: int = DEFAULT_MAX_COMMITS_PER_REF,
+    timeout: float = DEFAULT_PER_REPO_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Async thread-offloaded wrapper around discover_outside_work."""
+    return await asyncio.to_thread(
+        discover_outside_work,
+        repo_path,
+        spec_id=spec_id,
+        worktree_path=worktree_path,
+        branch_name=branch_name,
+        since_iso=since_iso,
+        base_sha=base_sha,
+        expected_project_id=expected_project_id,
+        linked_commit_shas=linked_commit_shas,
+        receipts_dir=receipts_dir,
+        max_commits=max_commits,
+        timeout=timeout,
+    )

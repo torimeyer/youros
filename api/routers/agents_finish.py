@@ -122,6 +122,28 @@ async def merge_and_reap_agent_endpoint(
         )
 
     expected_sha: Optional[str] = None
+    # Even with the optional review gate off, final approval belongs to the
+    # exact commit. Include matching branches when a caller supplied a name.
+    from routers.agent_reviews import _git_stdout
+    from services.workflows import check_agent_run_final_approval
+
+    candidates = [
+        row for row in core.agent_metadata.values()
+        if isinstance(row, dict) and (row.get("workflow_run_id") or row.get("run_id"))
+        and (row is meta or (
+            (row.get("branch_name") or row.get("worktree_branch")) == branch_name
+            and canonical_repo_path(row.get("repo_path") or repo_root) == canonical_repo_path(repo_root)
+        ))
+    ]
+    if candidates:
+        expected_sha = await asyncio.to_thread(
+            _git_stdout, repo_root, "rev-parse", "--verify", f"refs/heads/{branch_name}"
+        )
+        for row in candidates:
+            allowed, reason = check_agent_run_final_approval(row, expected_sha)
+            if not allowed:
+                raise HTTPException(status_code=403, detail=reason)
+
     gate_record: Optional[dict] = None
     if gate_on:
         resolved_target = _determine_target_branch(repo_root, branch_name, target_branch)
@@ -153,6 +175,8 @@ async def merge_and_reap_agent_endpoint(
         )
         if not decision.allowed:
             raise HTTPException(status_code=409, detail=decision.reason)
+        if expected_sha and expected_sha != decision.expected_sha:
+            raise HTTPException(409, "The branch changed. Review its current commit first.")
         expected_sha = decision.expected_sha
         gate_record = decision.record
 

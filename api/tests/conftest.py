@@ -115,7 +115,9 @@ os.environ.setdefault("MYOS_REAPER_ENABLED", "0")
 # before "from main import app" so the constant resolves to a safe tmp path rather
 # than the real user home.
 _youros_session_tmp = Path(tempfile.mkdtemp(prefix="pytest_youros_"))
-os.environ.setdefault("YOUROS_HOME", str(_youros_session_tmp))
+# Always override: a shell that exports YOUROS_HOME=~/.youros must not make the
+# suite write test chats into the real chat history.
+os.environ["YOUROS_HOME"] = str(_youros_session_tmp)
 
 from main import app
 

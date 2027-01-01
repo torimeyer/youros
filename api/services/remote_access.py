@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 import hashlib
 import hmac
 import json
@@ -188,6 +189,11 @@ _MAC_ONLY_PATH_PATTERNS = (
     re.compile(r"^/api/internal(?:/.*)?$"),
     re.compile(r"^/api/secrets(?:/.*)?$"),
     re.compile(r"^/api/agents/[^/]+/review/(?:override|confirm-requirement)/?$"),
+    re.compile(r"^/api/agents/[^/]+/merge-and-reap/?$"),
+    re.compile(r"^/api/workflows/(?:runs/)?[^/]+/approve-limit-raise/?$"),
+    re.compile(r"^/api/workflows/(?:runs/)?[^/]+/approve-final/?$"),
+    re.compile(r"^/api/specs/(?:by-id/)?.+/approve-final/?$"),
+    re.compile(r"^/api/damaged-files/start-fresh/?$"),
     re.compile(r"^/api/secret-proxy(?:/.*)?$"),
     re.compile(r"^/api/webhooks(?:/(?!ingest/)[^/]+(?:/test)?)?/?$"),
     re.compile(r"^/api/mcp/install/?$"),
@@ -203,6 +209,15 @@ _VIEW_GET_PATTERNS = (
     re.compile(r"^/api/tasks(?:/[^/]+)?/?$"),
     re.compile(r"^/api/agents(?:/[^/]+)?/?$"),
     re.compile(r"^/api/specs(?:/(?!plans/?$)[^/]+)?/?$"),
+    re.compile(r"^/api/specs/by-id/[^/]+/receipts/?$"),
+    re.compile(r"^/api/specs/by-id/[^/]+/report/?$"),
+    re.compile(r"^/api/specs/by-id/[^/]+/tasks/?$"),
+    re.compile(r"^/api/specs/.+/tasks/?$"),
+    re.compile(r"^/api/workflows/?$"),
+    re.compile(r"^/api/workflows/plan-templates/?$"),
+    re.compile(r"^/api/workflows/[^/]+/?$"),
+    re.compile(r"^/api/workflows/[^/]+/(?:status|runs)/?$"),
+    re.compile(r"^/api/workflows/runs/[^/]+/?$"),
     re.compile(r"^/api/chat/history(?:/.*)?$"),
     re.compile(r"^/api/chat/models/?$"),
     re.compile(r"^/api/notifications/?$"),
@@ -223,6 +238,8 @@ _INTERACT_POST_PATTERNS = (
     re.compile(r"^/api/tasks/[^/]+/reopen/?$"),
     re.compile(r"^/api/tasks/[^/]+/shelve/?$"),
     re.compile(r"^/api/tasks/[^/]+/unshelve/?$"),
+    re.compile(r"^/api/workflows/[^/]+/(?:pause|stop)/?$"),
+    re.compile(r"^/api/workflows/runs/[^/]+/(?:pause|stop)/?$"),
     re.compile(r"^/api/push/subscribe/?$"),
     re.compile(r"^/api/push/unsubscribe/?$"),
     re.compile(r"^/api/push/register-apns/?$"),
@@ -359,7 +376,7 @@ def is_remote_http_route_allowed(method: str, path: str, permission: str) -> boo
     if permission == "interact":
         return False
 
-    # Level 3: control (Full control) — allow all app routes except Mac-only blocklist.
+    # Level 3: control (Full control): allow all app routes except Mac-only blocklist.
     return True
 
 
@@ -377,8 +394,145 @@ def is_remote_ws_route_allowed(path: str, permission: str) -> bool:
         return path in _VIEW_REMOTE_WS_PATHS
     if permission == "interact":
         return path in _INTERACT_REMOTE_WS_PATHS
-    # Level 3: control — allow all /ws/* and /api/ws/* app WebSockets.
+    # Level 3: control: allow all /ws/* and /api/ws/* app WebSockets.
     return path.startswith("/ws/") or path.startswith("/api/ws/")
+
+
+_REDACTED_PLAN_TOKEN_KEYS = frozenset(
+    {
+        "token",
+        "handoff_token",
+        "handoff_tokens",
+        "active_tokens",
+        "active_handoff_tokens",
+        "bearer",
+        "bearer_token",
+        "token_hash",
+        "raw_token",
+        "handoff_key",
+        "handoff_keys",
+        "authorization",
+        "token_id",
+    }
+)
+
+_FOLDER_BASENAME_KEYS = frozenset(
+    {
+        "repo_path",
+        "canonical_repo_path",
+        "active_repo_path",
+        "worktree_path",
+        "worktree_dir",
+        "cwd",
+        "project_path",
+        "root_path",
+    }
+)
+
+_INLINE_BEARER_RE = re.compile(r"(?i)\bBearer\s+\S+")
+_INLINE_HANDOFF_TOKEN_RE = re.compile(r"\byh_[A-Za-z0-9_-]{8,}\b")
+_POSIX_HOME_PREFIX_RE = re.compile(r"/(?:Users|home)/[^/\s\"'`:]+/")
+_POSIX_BARE_HOME_RE = re.compile(r"/(?:Users|home)/[^/\s\"'`:]+")
+_WIN_HOME_PREFIX_RE = re.compile(r"(?i)[A-Za-z]:\\Users\\[^\\\s\"']+\\")
+_WIN_BARE_HOME_RE = re.compile(r"(?i)[A-Za-z]:\\Users\\[^\\\s\"']+")
+_TILDE_HOME_PREFIX_RE = re.compile(r"(?:^|(?<=[\s\"'=(]))~[\\/]")
+_MAC_TEMP_PREFIX_RE = re.compile(r"/(?:private/)?var/folders/[^/\s\"']+/[^/\s\"']+/T/")
+
+
+def _is_host_folder_path(raw: str) -> bool:
+    s = raw.strip()
+    if not s:
+        return False
+    return (
+        s.startswith(("/", "~/", "~\\"))
+        or s == "~"
+        or bool(re.match(r"^[A-Za-z]:[\\/]", s))
+    )
+
+
+def _folder_basename(raw: str) -> str:
+    norm = raw.strip().replace("\\", "/").rstrip("/")
+    if not norm:
+        return ""
+    if _is_host_folder_path(raw):
+        return norm.rsplit("/", 1)[-1] or norm
+    return raw
+
+
+def _collect_host_roots(node: Any, collected: dict[str, str]) -> None:
+    if isinstance(node, dict):
+        for k, v in node.items():
+            key_low = str(k).strip().lower()
+            if key_low in _FOLDER_BASENAME_KEYS and isinstance(v, str) and _is_host_folder_path(v):
+                clean_root = v.strip().replace("\\", "/").rstrip("/")
+                if clean_root and clean_root != "/":
+                    collected[clean_root] = _folder_basename(v)
+            elif isinstance(v, (dict, list, tuple)):
+                _collect_host_roots(v, collected)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            _collect_host_roots(item, collected)
+
+
+def _scrub_plan_string(text: str, roots: list[tuple[str, str]]) -> str:
+    out = _INLINE_BEARER_RE.sub("[REDACTED]", text)
+    out = _INLINE_HANDOFF_TOKEN_RE.sub("[REDACTED]", out)
+    for root, base in roots:
+        if root in out:
+            out = out.replace(root + "/", "")
+            out = out.replace(root, base)
+    out = _MAC_TEMP_PREFIX_RE.sub("", out)
+    out = _POSIX_HOME_PREFIX_RE.sub("", out)
+    out = _POSIX_BARE_HOME_RE.sub("~", out)
+    out = _WIN_HOME_PREFIX_RE.sub("", out)
+    out = _WIN_BARE_HOME_RE.sub("~", out)
+    out = _TILDE_HOME_PREFIX_RE.sub("", out)
+    return out
+
+
+def _redact_plan_node(node: Any, roots: list[tuple[str, str]]) -> Any:
+    if isinstance(node, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in node.items():
+            key_str = str(k)
+            key_low = key_str.strip().lower()
+            if key_low in _REDACTED_PLAN_TOKEN_KEYS:
+                continue
+            if key_low in _FOLDER_BASENAME_KEYS and isinstance(v, str):
+                cleaned[key_str] = _scrub_plan_string(_folder_basename(v), roots)
+            else:
+                cleaned[key_str] = _redact_plan_node(v, roots)
+        return cleaned
+    if isinstance(node, list):
+        return [_redact_plan_node(item, roots) for item in node]
+    if isinstance(node, tuple):
+        return [_redact_plan_node(item, roots) for item in node]
+    if isinstance(node, str):
+        return _scrub_plan_string(node, roots)
+    return copy.deepcopy(node)
+
+
+def redact_plan_payload_for_remote(
+    payload: dict[str, Any], permission: str | None = None
+) -> dict[str, Any]:
+    """Strip handoff tokens and scrub private host folder paths for view/interact phones."""
+    if not isinstance(payload, dict):
+        return copy.deepcopy(payload)
+    effective_perm = (
+        permission
+        if permission is not None
+        else (remote_permission() if is_remote_request() else None)
+    )
+    should_redact = effective_perm in ("view", "interact") or (
+        effective_perm is None and is_remote_request()
+    )
+    if not should_redact:
+        return copy.deepcopy(payload)
+
+    roots_map: dict[str, str] = {}
+    _collect_host_roots(payload, roots_map)
+    ordered_roots = sorted(roots_map.items(), key=lambda pair: len(pair[0]), reverse=True)
+    return _redact_plan_node(payload, ordered_roots)
 
 
 # ---------------------------------------------------------------------------
@@ -553,9 +707,14 @@ def _public_device_view(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def detect_tailscale_status(*, timeout_s: float = 2.0) -> dict[str, Any]:
-    """Best-effort, fail-safe auto-detection of Tailscale MagicDNS host and Funnel state."""
+    """Read-only, fail-safe detection of Tailscale connection state, MagicDNS host, and Funnel.
+
+    Distinguishes ``running``, ``stopped``, ``signed_out``, ``unavailable`` (CLI not installed),
+    and ``unknown`` without ever modifying network or Tailscale settings.
+    """
     detected_host = ""
     funnel_enabled = False
+    tailscale_state = "unknown"
 
     try:
         proc = subprocess.run(
@@ -565,34 +724,84 @@ def detect_tailscale_status(*, timeout_s: float = 2.0) -> dict[str, Any]:
             timeout=timeout_s,
             check=False,
         )
-        if proc.returncode == 0 and proc.stdout:
-            data = json.loads(proc.stdout)
-            self_node = data.get("Self") if isinstance(data, dict) else None
+        raw_out = (proc.stdout or "").strip()
+        raw_err = (proc.stderr or "").strip()
+        combined_low = f"{raw_out}\n{raw_err}".lower()
+
+        parsed_json: dict[str, Any] | None = None
+        if raw_out.startswith("{"):
+            try:
+                loaded = json.loads(raw_out)
+                if isinstance(loaded, dict):
+                    parsed_json = loaded
+            except json.JSONDecodeError:
+                parsed_json = None
+
+        if parsed_json is not None:
+            backend_state = str(parsed_json.get("BackendState") or "").strip()
+            self_node = parsed_json.get("Self")
             dns_name = (
                 self_node.get("DNSName") if isinstance(self_node, dict) else ""
             )
-            if isinstance(dns_name, str) and dns_name.strip():
-                detected_host = dns_name.strip().rstrip(".")
+            clean_dns = (
+                dns_name.strip().rstrip(".")
+                if isinstance(dns_name, str) and dns_name.strip()
+                else ""
+            )
+
+            if backend_state == "Running":
+                tailscale_state = "running"
+                detected_host = clean_dns
+            elif backend_state == "Stopped":
+                tailscale_state = "stopped"
+            elif backend_state in ("NeedsLogin", "NeedsMachineAuth"):
+                tailscale_state = "signed_out"
+            elif not backend_state and proc.returncode == 0 and clean_dns:
+                tailscale_state = "running"
+                detected_host = clean_dns
+            elif parsed_json.get("AuthURL") or "logged out" in combined_low or "not logged in" in combined_low:
+                tailscale_state = "signed_out"
+            elif "stopped" in combined_low or "not running" in combined_low:
+                tailscale_state = "stopped"
+            else:
+                tailscale_state = "unknown"
+        else:
+            if "logged out" in combined_low or "not logged in" in combined_low or "needslogin" in combined_low:
+                tailscale_state = "signed_out"
+            elif (
+                "tailscaled" in combined_low
+                or "is stopped" in combined_low
+                or "not running" in combined_low
+                or "failed to connect" in combined_low
+            ):
+                tailscale_state = "stopped"
+            else:
+                tailscale_state = "unknown"
+    except FileNotFoundError:
+        tailscale_state = "unavailable"
     except Exception as exc:
         logger.debug("Tailscale status detection skipped: %s", exc)
+        tailscale_state = "unknown"
 
-    try:
-        fproc = subprocess.run(
-            ["tailscale", "funnel", "status"],
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
-        combined = f"{fproc.stdout or ''}\n{fproc.stderr or ''}".lower()
-        if fproc.returncode == 0 and "funnel on" in combined:
-            funnel_enabled = True
-    except Exception as exc:
-        logger.debug("Tailscale funnel status detection skipped: %s", exc)
+    if tailscale_state == "running":
+        try:
+            fproc = subprocess.run(
+                ["tailscale", "funnel", "status"],
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            combined = f"{fproc.stdout or ''}\n{fproc.stderr or ''}".lower()
+            if fproc.returncode == 0 and "funnel on" in combined:
+                funnel_enabled = True
+        except Exception as exc:
+            logger.debug("Tailscale funnel status detection skipped: %s", exc)
 
     return {
         "detected_tailscale_host": detected_host,
         "funnel_enabled": funnel_enabled,
+        "tailscale_state": tailscale_state,
     }
 
 

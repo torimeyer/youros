@@ -10,7 +10,12 @@ import { api, ApiError } from "../lib/api";
 import ConfirmModal from "../components/ConfirmModal";
 import { formatRelative } from "../lib/time";
 import { reportError } from '../lib/reportError';
-import { buildSpec } from "../lib/spawn";
+import {
+  buildSpec,
+  isStalePlanBuildError,
+  previewBuildSpec,
+  type BuildStagePreview,
+} from "../lib/spawn";
 import { NeedsClarityChip, type ReadinessCheck } from "../components/NeedsClarityChip";
 import { SpecReview } from "../components/SpecReview";
 import { ClaimSourceChip } from "../components/ClaimSourceChip";
@@ -23,12 +28,13 @@ import SpecWizard from "../components/SpecWizard";
 import ReceiptPanel from "../components/ReceiptPanel";
 import { copyTextSafely, encodeDocUrlPath } from "../lib/platform";
 import { normalizeReviewRecord, type ReviewRecord } from "../components/ReviewGate";
-import SpecDeliveryPanel from "../components/SpecDeliveryPanel";
+import SpecDeliveryPanel, { type SpecNextStep } from "../components/SpecDeliveryPanel";
 import DamagedFilesNotice from "../components/DamagedFilesNotice";
 import { downloadAuthenticatedExport } from "../components/ExportButton";
 import { isDemoMode } from "../lib/demoMode";
 import { privacyEpoch } from "../lib/privacyEpoch";
 import { usePrivacyEpoch } from "../hooks/usePrivacyEpoch";
+import { usePageRefresh } from "../hooks/usePullToRefresh";
 
 // --- Data types ---
 
@@ -102,6 +108,141 @@ interface Spec {
   delivery_state?: string;
   receipt_count?: number;
   active_handoff_tokens_count?: number;
+  type?: string;
+  suggested_workflow_id?: string | null;
+  workflow_id?: string | null;
+  workflow?: PlanWorkflowTemplate | null;
+  workflow_version?: number;
+  workflow_run_mode?: "one_stage_at_a_time" | "until_done";
+  allowed_files?: string[];
+}
+
+interface PlanWorkflowStage {
+  id: string;
+  name: string;
+  role?: string;
+  provider?: string;
+  files?: string[];
+  reviewer?: string;
+  approvals?: string[];
+  required_human_approval?: boolean;
+}
+
+interface PlanWorkflowTemplate {
+  id: string;
+  name: string;
+  version?: number;
+  stages: PlanWorkflowStage[];
+  custom_instructions?: string;
+}
+
+interface PlanWorkflowTemplatesResponse {
+  workflows?: PlanWorkflowTemplate[];
+  templates?: PlanWorkflowTemplate[];
+}
+
+const BUILTIN_PLAN_WORKFLOWS: PlanWorkflowTemplate[] = [
+  {
+    id: "quick_change",
+    name: "Quick change",
+    version: 1,
+    stages: [
+      { id: "implement", name: "Implement", role: "implement", provider: "claude", reviewer: "Independent reviewer", approvals: [] },
+      { id: "test", name: "Test", role: "verify", provider: "claude", reviewer: "None", approvals: [] },
+      { id: "review", name: "Review", role: "review", provider: "codex", reviewer: "Codex", approvals: ["Final acceptance"], required_human_approval: true },
+    ],
+  },
+  {
+    id: "fix_a_bug",
+    name: "Fix a bug",
+    version: 1,
+    stages: [
+      { id: "reproduce", name: "Reproduce", role: "verify", provider: "claude", reviewer: "None", approvals: [] },
+      { id: "diagnose", name: "Diagnose", role: "research", provider: "claude", reviewer: "None", approvals: [] },
+      { id: "fix", name: "Fix", role: "implement", provider: "claude", reviewer: "Independent reviewer", approvals: [] },
+      { id: "regression_test", name: "Regression test", role: "verify", provider: "claude", reviewer: "None", approvals: [] },
+      { id: "review", name: "Review", role: "review", provider: "codex", reviewer: "Codex", approvals: ["Final acceptance"], required_human_approval: true },
+    ],
+  },
+  {
+    id: "feature_development",
+    name: "Feature development",
+    version: 1,
+    stages: [
+      { id: "research", name: "Research", role: "research", provider: "gemini", reviewer: "None", approvals: [] },
+      { id: "plan", name: "Plan", role: "plan", provider: "claude", reviewer: "Human", approvals: ["Approve scope"], required_human_approval: true },
+      { id: "implement", name: "Implement", role: "implement", provider: "claude", reviewer: "Codex", approvals: [] },
+      { id: "verify", name: "Verify", role: "verify", provider: "claude", reviewer: "None", approvals: [] },
+      { id: "review", name: "Review", role: "review", provider: "codex", reviewer: "Codex", approvals: ["Final acceptance"], required_human_approval: true },
+    ],
+  },
+  {
+    id: "research",
+    name: "Research",
+    version: 1,
+    stages: [
+      { id: "investigate", name: "Investigate", role: "research", provider: "gemini", reviewer: "None", approvals: [] },
+      { id: "compare", name: "Compare", role: "research", provider: "claude", reviewer: "None", approvals: [] },
+      { id: "validate", name: "Validate", role: "verify", provider: "codex", reviewer: "Codex", approvals: [] },
+      { id: "recommend", name: "Recommend", role: "plan", provider: "claude", reviewer: "Human", approvals: ["Final acceptance"], required_human_approval: true },
+    ],
+  },
+  {
+    id: "release_readiness",
+    name: "Release readiness",
+    version: 1,
+    stages: [
+      { id: "audit", name: "Audit", role: "research", provider: "codex", reviewer: "Codex", approvals: [] },
+      { id: "test", name: "Test", role: "verify", provider: "claude", reviewer: "None", approvals: [] },
+      { id: "verify", name: "Verify", role: "verify", provider: "claude", reviewer: "None", approvals: [] },
+      { id: "approve", name: "Approve", role: "approve", provider: "claude", reviewer: "Human", approvals: ["Human release approval"], required_human_approval: true },
+    ],
+  },
+];
+
+function formatProviderDisplayName(raw?: string | null): string {
+  const norm = (raw || "").trim().toLowerCase();
+  if (norm === "claude" || norm === "anthropic") return "Claude";
+  if (norm === "codex" || norm === "openai") return "Codex";
+  if (norm === "gemini" || norm === "google") return "Gemini";
+  if (!norm || norm === "settings") return "Settings default";
+  return raw!.trim();
+}
+
+function generateClientRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `build-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function findFlaggedReusePatterns(instructions: string): string[] {
+  if (!instructions.trim()) return [];
+  const flags: string[] = [];
+  if (/(?:\/Users\/|\/home\/|\/private\/|\/var\/folders\/|~\/|[A-Za-z]:\\)/.test(instructions)) {
+    flags.push("Folder path");
+  }
+  if (/https?:\/\/\S+/i.test(instructions)) {
+    flags.push("Web or local address");
+  }
+  if (
+    /\b(?:sk-[A-Za-z0-9_-]+|yos_[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|Bearer\s+\S+)\b/i.test(
+      instructions
+    )
+  ) {
+    flags.push("Possible key or token");
+  }
+  return flags;
+}
+
+function computeLimitsDigest(input: Record<string, unknown>): string {
+  const serialized = JSON.stringify(input);
+  let hash = 2166136261;
+  for (let i = 0; i < serialized.length; i += 1) {
+    hash ^= serialized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `limits-${(hash >>> 0).toString(16)}`;
 }
 
 interface PlanCandidate {
@@ -889,7 +1030,68 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
   const [unclearBuild, setUnclearBuild] = useState<{ path: string; message: string } | null>(null);
   const [promotingPath, setPromotingPath] = useState<string | null>(null);
   const [promoteStatus, setPromoteStatus] = useState<Record<string, { tried: number, error: string | null, ok: boolean }>>({});
-  const [buildResult, setBuildResult] = useState<Record<string, { agents: string[]; message: string; has_unchecked_acs?: boolean; journey_id?: string; built_at?: string }>>({});
+  const [buildResult, setBuildResult] = useState<
+    Record<
+      string,
+      {
+        agents: string[];
+        message: string;
+        has_unchecked_acs?: boolean;
+        journey_id?: string;
+        built_at?: string;
+        requested_provider?: string;
+        actual_provider?: string;
+        provider_switch_reason?: string;
+      }
+    >
+  >({});
+  const pendingBuildRequestIdsRef = useRef<Record<string, string>>({});
+  const [nextStepByPath, setNextStepByPath] = useState<Record<string, SpecNextStep | null>>({});
+  const [remotePermission, setRemotePermission] = useState<string | null>(null);
+  const isReadOnlyPhone =
+    remotePermission === "view" || remotePermission === "interact";
+
+  const [planWorkflows, setPlanWorkflows] = useState<PlanWorkflowTemplate[]>(BUILTIN_PLAN_WORKFLOWS);
+  const [planWorkflowOverrides, setPlanWorkflowOverrides] = useState<
+    Record<
+      string,
+      {
+        workflowId?: string | null;
+        customWorkflow?: PlanWorkflowTemplate | null;
+        runMode?: "one_stage_at_a_time" | "until_done";
+        dismissedSuggestion?: boolean;
+      }
+    >
+  >({});
+  const [expandedWorkflowPaths, setExpandedWorkflowPaths] = useState<Record<string, boolean>>({});
+  const [changingWorkflowPath, setChangingWorkflowPath] = useState<string | null>(null);
+  const [editingWorkflowPath, setEditingWorkflowPath] = useState<string | null>(null);
+  const [stagePreviewModal, setStagePreviewModal] = useState<{
+    specPath: string;
+    specTitle: string;
+    workflow: PlanWorkflowTemplate;
+    preview: BuildStagePreview;
+  } | null>(null);
+  const [limitsSummaryModal, setLimitsSummaryModal] = useState<{
+    specPath: string;
+    specTitle: string;
+    workflow: PlanWorkflowTemplate;
+    maxStarts: number;
+    maxRepairs: number;
+    maxMinutes: number;
+    usePaidKey: boolean;
+    maxSpendUsd: number;
+    agreedDigest: string | null;
+    everAgreed: boolean;
+  } | null>(null);
+  const [saveReuseModal, setSaveReuseModal] = useState<{
+    specPath: string;
+    workflow: PlanWorkflowTemplate;
+    name: string;
+    instructions: string;
+    confirmedFlagged: boolean;
+    saving: boolean;
+  } | null>(null);
   const [journeyModal, setJourneyModal] = useState<{ specPath: string; journeyId: string; specTitle: string } | null>(null);
   const [templates, setTemplates] = useState<SpecTemplate[]>([]);
   const [templateLoading, setTemplateLoading] = useState<string | null>(null);
@@ -921,8 +1123,8 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
   const [showImportMenu, setShowImportMenu] = useState(false);
   const importMenuRef = useRef<HTMLDivElement | null>(null);
   const [openOverflowKey, setOpenOverflowKey] = useState<string | null>(null);
-  const [loadingDocs, setLoadingDocs] = useState(() => readSpecsCache().length === 0);
-  const [loadingInitialPlans, setLoadingInitialPlans] = useState(() => readPlansCache().length === 0);
+  const [loadingDocs, setLoadingDocs] = useState(() => docs.length === 0);
+  const [loadingInitialPlans, setLoadingInitialPlans] = useState(() => externalPlans.length === 0);
   const [planCountsMeta, setPlanCountsMeta] = useState<{
     total_plans?: number;
     total_local_plans?: number;
@@ -1215,6 +1417,9 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
     }
   };
 
+  // Phone pull-to-refresh reloads both plan lists.
+  usePageRefresh(() => Promise.all([fetchDocs(), fetchPlans()]));
+
   // An answer from before the project's name was known was dropped. Ask again.
   const openProject = useAppStore((s) => s.activeRepoPath);
   const askedFor = useRef(openProject);
@@ -1288,6 +1493,32 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
       .get<SpecTemplatesResponse>("/specs/templates")
       .then((res) => setTemplates(res.templates || []))
       .catch(() => setTemplates([]));
+    api
+      .get<PlanWorkflowTemplatesResponse>("/workflows/plan-templates")
+      .then((res) => {
+        const list = Array.isArray(res?.workflows)
+          ? res.workflows
+          : Array.isArray(res?.templates)
+            ? res.templates
+            : [];
+        if (list.length > 0) {
+          const merged = new Map<string, PlanWorkflowTemplate>();
+          for (const item of BUILTIN_PLAN_WORKFLOWS) merged.set(item.id, item);
+          for (const item of list) {
+            if (item && item.id) merged.set(item.id, item);
+          }
+          setPlanWorkflows(Array.from(merged.values()));
+        }
+      })
+      .catch(() => {});
+    api
+      .get<{ is_remote?: boolean; permission?: string }>("/remote-access/session")
+      .then((res) => {
+        if (typeof res?.permission === "string" && res.permission.length > 0) {
+          setRemotePermission(res.permission);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Clicking a template card no longer immediately calls the API. It
@@ -1494,12 +1725,152 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
   // decompose-success toast state remains so the auto-decompose path
   // inside Build could surface a count if we ever wire it through.
 
-  const handleBuild = async (path: string, startAgain = false) => {
+  const resolvePlanWorkflow = (doc?: Spec | null): PlanWorkflowTemplate | null => {
+    if (!doc) return null;
+    const override = planWorkflowOverrides[doc.path];
+    if (override && override.workflowId === null) return null;
+    if (override?.customWorkflow) return override.customWorkflow;
+    const activeId = override?.workflowId ?? doc.workflow?.id ?? doc.workflow_id ?? null;
+    if (doc.workflow && (!override?.workflowId || override.workflowId === doc.workflow.id)) {
+      return doc.workflow;
+    }
+    if (!activeId) return null;
+    return planWorkflows.find((w) => w.id === activeId) ?? null;
+  };
+
+  const resolvePlanRunMode = (doc?: Spec | null): "one_stage_at_a_time" | "until_done" => {
+    if (!doc) return "one_stage_at_a_time";
+    return (
+      planWorkflowOverrides[doc.path]?.runMode ??
+      doc.workflow_run_mode ??
+      "one_stage_at_a_time"
+    );
+  };
+
+  const handleSavePlanWorkflow = async (
+    doc: Spec,
+    nextWorkflowId: string | null,
+    customWorkflow?: PlanWorkflowTemplate | null,
+    nextRunMode?: "one_stage_at_a_time" | "until_done"
+  ) => {
+    if (isReadOnlyPhone) return;
+    const runMode = nextRunMode ?? resolvePlanRunMode(doc);
+    setPlanWorkflowOverrides((prev) => ({
+      ...prev,
+      [doc.path]: {
+        workflowId: nextWorkflowId,
+        customWorkflow: customWorkflow ?? null,
+        runMode,
+        dismissedSuggestion: nextWorkflowId === null,
+      },
+    }));
+    const endpoint = doc.spec_id
+      ? `/specs/by-id/${encodeURIComponent(doc.spec_id)}/workflow`
+      : `/specs/${encodeDocPath(doc.path)}/workflow`;
+    try {
+      await api.patch(endpoint, {
+        workflow_id: nextWorkflowId,
+        run_mode: runMode,
+        ...(customWorkflow ? { workflow: customWorkflow } : {}),
+      });
+    } catch {
+      // Keep local workflow selection usable even on older servers.
+    }
+  };
+
+  const handleDuplicatePlanWorkflow = async (doc: Spec, wf: PlanWorkflowTemplate) => {
+    if (isReadOnlyPhone) return;
+    const copyId = `${wf.id}_copy_${Date.now()}`;
+    const copy: PlanWorkflowTemplate = {
+      id: copyId,
+      name: `${wf.name} (Copy)`,
+      version: 1,
+      custom_instructions: wf.custom_instructions,
+      stages: wf.stages.map((s) => ({
+        ...s,
+        files: s.files ? [...s.files] : undefined,
+        approvals: s.approvals ? [...s.approvals] : undefined,
+      })),
+    };
+    setPlanWorkflows((prev) => [...prev, copy]);
+    await handleSavePlanWorkflow(doc, copy.id, copy);
+    showMessage(`Duplicated workflow as "${copy.name}".`);
+  };
+
+  const handleSaveWorkflowForReuse = async () => {
+    if (!saveReuseModal || saveReuseModal.saving || isReadOnlyPhone) return;
+    const flags = findFlaggedReusePatterns(saveReuseModal.instructions);
+    if (flags.length > 0 && !saveReuseModal.confirmedFlagged) return;
+    setSaveReuseModal((prev) => (prev ? { ...prev, saving: true } : null));
+    try {
+      // Copy ONLY stages, order, roles, and rules. Never copy project paths, keys, results, or past approvals.
+      const cleanStages = saveReuseModal.workflow.stages.map((s) => ({
+        id: s.id,
+        name: s.name,
+        ...(s.role ? { role: s.role } : {}),
+        ...(s.provider ? { provider: s.provider } : {}),
+        ...(s.reviewer ? { reviewer: s.reviewer } : {}),
+        ...(Array.isArray(s.approvals) ? { approvals: [...s.approvals] } : {}),
+        ...(s.required_human_approval ? { required_human_approval: true } : {}),
+      }));
+      const cleanName = saveReuseModal.name.trim() || `${saveReuseModal.workflow.name} (Saved)`;
+      const payload: {
+        name: string;
+        stages: typeof cleanStages;
+        custom_instructions?: string;
+        require_project_details_each_run: boolean;
+      } = {
+        name: cleanName,
+        stages: cleanStages,
+        require_project_details_each_run: true,
+      };
+      if (saveReuseModal.instructions.trim()) {
+        payload.custom_instructions = saveReuseModal.instructions.trim();
+      }
+      const res = await api.post<{ id?: string }>("/workflows/plan-templates", payload);
+      const savedId = res?.id || `saved_${Date.now()}`;
+      setPlanWorkflows((prev) => [
+        ...prev,
+        {
+          id: savedId,
+          name: cleanName,
+          version: 1,
+          stages: cleanStages,
+          custom_instructions: payload.custom_instructions,
+        },
+      ]);
+      setSaveReuseModal(null);
+      showMessage(`Saved "${cleanName}" for reuse across projects.`);
+    } catch {
+      setSaveReuseModal((prev) => (prev ? { ...prev, saving: false } : null));
+      showMessage("Could not save workflow for reuse. Try again.", "error");
+    }
+  };
+
+  const getOrCreateBuildRequestId = (path: string): string => {
+    const existing = pendingBuildRequestIdsRef.current[path];
+    if (existing) return existing;
+    const fresh = generateClientRequestId();
+    pendingBuildRequestIdsRef.current[path] = fresh;
+    return fresh;
+  };
+
+  const clearBuildRequestId = (path: string) => {
+    delete pendingBuildRequestIdsRef.current[path];
+  };
+
+  const executeBuild = async (
+    path: string,
+    extra: {
+      startAgain?: boolean;
+      stageId?: string;
+      runMode?: "one_stage_at_a_time" | "until_done";
+      agreedLimitsDigest?: string;
+      limits?: Record<string, unknown>;
+    } = {}
+  ) => {
+    if (isReadOnlyPhone) return;
     setBuildingSpec(path);
-    // Optimistic: auto-expand the spec card and show a "Starting agents..."
-    // placeholder row immediately so the user sees motion on the exact
-    // card they clicked, not just a disabled button. The real task list
-    // replaces this the moment the first /tasks poll returns (~500 ms).
     if (expandedPath !== path) {
       setExpandedPath(path);
     }
@@ -1507,25 +1878,49 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
       if ((prev[path] || []).length > 0) return prev;
       return {
         ...prev,
-        [path]: [{
-          id: "starting",
-          title: "Starting builder agents...",
-          status: "open" as const,
-          assigned_agent: null,
-        }],
+        [path]: [
+          {
+            id: "starting",
+            title: "Starting builder agents...",
+            status: "open" as const,
+            assigned_agent: null,
+          },
+        ],
       };
     });
+
+    const doc = docs.find((d) => d.path === path);
+    const shouldAttachRevisionAndId = Boolean(
+      doc?.spec_revision !== undefined ||
+        doc?.spec_id ||
+        extra.stageId ||
+        extra.runMode ||
+        extra.agreedLimitsDigest ||
+        extra.limits
+    );
+    const clientRequestId = shouldAttachRevisionAndId
+      ? getOrCreateBuildRequestId(path)
+      : undefined;
+
     try {
-      // Shared helper. Internally POSTs /specs/{path}/build and converts
-      // the kernel's 409 lock_conflict into a {status:'conflict'} result
-      // instead of throwing, so we can surface it as a real error rather
-      // than the generic "backend may not support this" toast.
       const buildStartedAt = new Date().toISOString();
-      const result = startAgain
-        ? await buildSpec(path, undefined, undefined, { startAgain })
-        : await buildSpec(path);
-      if (result.status === 'ok' && (result.already_building || result.needs_check)) {
-        // Nothing new was started, so drop the "Starting..." placeholder.
+      const result = shouldAttachRevisionAndId
+        ? await buildSpec(path, undefined, undefined, {
+            startAgain: extra.startAgain,
+            expectedRevision: doc?.spec_revision,
+            clientRequestId,
+            stageId: extra.stageId,
+            runMode: extra.runMode,
+            agreedLimitsDigest: extra.agreedLimitsDigest,
+            limits: extra.limits,
+          })
+        : extra.startAgain
+          ? await buildSpec(path, undefined, undefined, { startAgain: true })
+          : await buildSpec(path);
+
+      clearBuildRequestId(path);
+
+      if (result.status === "ok" && (result.already_building || result.needs_check)) {
         setLinkedTasks((prev) => {
           const next = { ...prev };
           delete next[path];
@@ -1536,10 +1931,13 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
         else showMessage(result.message);
         return;
       }
-      if (result.status === 'conflict') {
+      if (result.status === "conflict") {
         const names = result.conflicts.map((c) => c.held_by_spawn).filter(Boolean);
-        const who = names.length > 0 ? names.join(', ') : 'another agent';
-        showMessage(`Cannot build: ${who} is editing files this build needs. Wait for it to finish, then try again.`, "error");
+        const who = names.length > 0 ? names.join(", ") : "another agent";
+        showMessage(
+          `Cannot build: ${who} is editing files this build needs. Wait for it to finish, then try again.`,
+          "error"
+        );
         setLinkedTasks((prev) => {
           const next = { ...prev };
           delete next[path];
@@ -1549,7 +1947,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
       }
       await fetchDocs();
       const agents = result.agents;
-      const journeyId = result.status === 'ok' ? result.journey_id : undefined;
+      const journeyId = result.status === "ok" ? result.journey_id : undefined;
       setBuildResult((prev) => ({
         ...prev,
         [path]: {
@@ -1558,39 +1956,25 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
           has_unchecked_acs: result.has_unchecked_acs,
           journey_id: journeyId,
           built_at: buildStartedAt,
+          requested_provider: result.requested_provider,
+          actual_provider: result.actual_provider,
+          provider_switch_reason: result.provider_switch_reason,
         },
       }));
       if (agents.length > 0) {
-        showMessage(`Started ${agents.length} agent${agents.length === 1 ? "" : "s"}. Watch the Agents tab.`);
-        // The Agents page subscribes to the agents bus, so this bump
-        // makes every brand-new builder row light up in the Active tab
-        // within a single frame, well inside the 1-second target.
-        // Without this, the Active list would not refresh until the
-        // Agents page's own 2 s poll tick, which looks sluggish for a
-        // live build step.
+        showMessage(
+          `Started ${agents.length} agent${agents.length === 1 ? "" : "s"}. Watch the Agents tab.`
+        );
         bumpAgents();
-        // Tasks bus: a brand-new task was just created per AC. Nudge
-        // so any open Tasks page refreshes its list immediately.
         bumpTasks();
-        // Auto-switch to the Building tab so the user lands on the
-        // filtered list that contains the spec they just built. The
-        // spec's status flips to "in-progress" on the backend when
-        // agents spawn, so leaving the user on "all" or "drafts"
-        // would hide the card they were just interacting with.
         setPlanTypeFilter("specs");
         setShowHistory(false);
         setStageFilter("in_progress");
-        // Fetch immediately so spinners and agent chips appear without
-        // waiting for the first poll tick. Then fetch once more at
-        // 500 ms to catch builder status changes that the backend
-        // stamps right after spawn returns (assigned_agent, initial
-        // open/closed flip). The 1 s recurring poll takes over after
-        // that.
         fetchLinkedTasks(path);
-        setTimeout(() => { fetchLinkedTasks(path); }, 500);
+        setTimeout(() => {
+          fetchLinkedTasks(path);
+        }, 500);
       } else {
-        // Clear the optimistic "Starting..." placeholder on failure so
-        // the card does not look stuck.
         setLinkedTasks((prev) => {
           const next = { ...prev };
           delete next[path];
@@ -1604,12 +1988,112 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
         delete next[path];
         return next;
       });
-      // 503 carries a plain explanation, such as a damaged file.
-      const detail = err instanceof ApiError && err.status === 503 ? err.response.data?.detail : null;
+      if (isStalePlanBuildError(err)) {
+        clearBuildRequestId(path);
+        await fetchDocs();
+        showMessage(
+          "This plan changed since you opened it. Showing the latest version.",
+          "error"
+        );
+        return;
+      }
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        clearBuildRequestId(path);
+      }
+      const detail =
+        err instanceof ApiError && err.status === 503
+          ? err.response.data?.detail
+          : null;
       showMessage(
-        typeof detail === "string" ? detail : "Could not start build. The backend may not support this yet.",
-        "error",
+        typeof detail === "string"
+          ? detail
+          : "Could not start build. The backend may not support this yet.",
+        "error"
       );
+    } finally {
+      setBuildingSpec(null);
+    }
+  };
+
+  const handleBuild = async (path: string, startAgain = false) => {
+    if (isReadOnlyPhone) return;
+    const doc = docs.find((d) => d.path === path);
+    const activeWorkflow = resolvePlanWorkflow(doc);
+    if (!activeWorkflow || startAgain) {
+      await executeBuild(path, { startAgain });
+      return;
+    }
+
+    const runMode = resolvePlanRunMode(doc);
+    if (runMode === "until_done") {
+      setLimitsSummaryModal({
+        specPath: path,
+        specTitle: doc?.title || path,
+        workflow: activeWorkflow,
+        maxStarts: 10,
+        maxRepairs: 2,
+        maxMinutes: 60,
+        usePaidKey: false,
+        maxSpendUsd: 0,
+        agreedDigest: null,
+        everAgreed: false,
+      });
+      return;
+    }
+
+    // One stage at a time: preview the next stage first before starting anything.
+    setBuildingSpec(path);
+    try {
+      const preview = await previewBuildSpec(path, {
+        workflow_id: activeWorkflow.id,
+        ...(doc?.spec_revision !== undefined ? { expected_revision: doc.spec_revision } : {}),
+      });
+      if (preview?.already_building) {
+        showMessage(preview.message || "This workflow stage is already running.");
+        return;
+      }
+      const fallbackStage = activeWorkflow.stages[0];
+      const normalizedPreview: BuildStagePreview =
+        preview && preview.stage
+          ? preview
+          : {
+              preview: true,
+              stage: fallbackStage
+                ? {
+                    id: fallbackStage.id,
+                    name: fallbackStage.name,
+                    index: 1,
+                    total: activeWorkflow.stages.length,
+                    provider: fallbackStage.provider,
+                    reviewer: fallbackStage.reviewer,
+                    files:
+                      fallbackStage.files && fallbackStage.files.length > 0
+                        ? fallbackStage.files
+                        : doc?.allowed_files || [],
+                    approvals:
+                      fallbackStage.approvals && fallbackStage.approvals.length > 0
+                        ? fallbackStage.approvals
+                        : ["Stops after this stage and waits for your approval"],
+                    estimated_cost: null,
+                  }
+                : undefined,
+            };
+      setStagePreviewModal({
+        specPath: path,
+        specTitle: doc?.title || path,
+        workflow: activeWorkflow,
+        preview: normalizedPreview,
+      });
+    } catch (err) {
+      if (isStalePlanBuildError(err)) {
+        await fetchDocs();
+        showMessage(
+          "This plan changed since you opened it. Showing the latest version.",
+          "error"
+        );
+        return;
+      }
+      showMessage("Could not preview the next workflow stage.", "error");
     } finally {
       setBuildingSpec(null);
     }
@@ -2465,16 +2949,34 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                                   {getRepoBasename(doc.repo_path)}
                                 </span>
                               )}
-                              {(doc.delivery_state === "ready_for_review" ||
-                                doc.delivery_state === "merged") &&
-                                getDocStage(doc) !== "complete" && (
-                                  <span
-                                    className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30 flex-shrink-0"
-                                    data-testid="spec-delivery-state-badge"
-                                  >
-                                    Ready for review
-                                  </span>
-                                )}
+                              {(() => {
+                                const liveNext = nextStepByPath[doc.path];
+                                if (liveNext && liveNext.row <= 10 && liveNext.status_label) {
+                                  return (
+                                    <span
+                                      className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30 flex-shrink-0"
+                                      data-testid="spec-delivery-state-badge"
+                                    >
+                                      {liveNext.status_label}
+                                    </span>
+                                  );
+                                }
+                                if (
+                                  (doc.delivery_state === "ready_for_review" ||
+                                    doc.delivery_state === "merged") &&
+                                  getDocStage(doc) !== "complete"
+                                ) {
+                                  return (
+                                    <span
+                                      className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30 flex-shrink-0"
+                                      data-testid="spec-delivery-state-badge"
+                                    >
+                                      Ready for review
+                                    </span>
+                                  );
+                                }
+                                return null;
+                              })()}
                             </div>
 
                             {doc.status_warning && (
@@ -2506,7 +3008,9 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                               className="hidden md:flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400"
                               data-testid="spec-progress-strip"
                             >
-                              {criteria.length > 0 && criteria.every((c) => c.checked) && (
+                              {criteria.length > 0 &&
+                                criteria.every((c) => c.checked) &&
+                                !(nextStepByPath[doc.path] && nextStepByPath[doc.path]!.row <= 9) && (
                                 <>
                                   <span
                                     className="text-emerald-600 dark:text-emerald-400"
@@ -2796,7 +3300,11 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                           );
                         }
 
-                        if (doc.status === "in-progress" || hasOpenTasks) {
+                        const liveNext = nextStepByPath[doc.path];
+                        if (
+                          (doc.status === "in-progress" || hasOpenTasks) &&
+                          (!liveNext || liveNext.row === 3)
+                        ) {
                           return (
                             <div
                               className="mt-3 flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 px-3 py-2 text-xs text-slate-600 dark:text-slate-400"
@@ -2811,13 +3319,340 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                         return null;
                       })()}
 
-                      {/* Cross-session delivery sync: repo link, handoff prompt, timeline */}
+                      {/* Cross-session delivery sync: unified card, repo link, handoff prompt, timeline */}
                       <SpecDeliveryPanel
                         doc={doc}
                         criteria={criteria}
+                        remotePermission={remotePermission}
                         onUpdated={fetchDocs}
                         onMessage={showMessage}
+                        onOpenAgent={(name) => navigate(`/agents?agent=${encodeURIComponent(name)}`)}
+                        onNextStepChange={(specPath, info) => {
+                          setNextStepByPath((prev) =>
+                            prev[specPath] === info.nextStep
+                              ? prev
+                              : { ...prev, [specPath]: info.nextStep }
+                          );
+                        }}
                       />
+
+                      {/* Reusable Workflow row & Engineering Plan Suggestion (2D, 2E, 3A) */}
+                      {(() => {
+                        const override = planWorkflowOverrides[doc.path];
+                        const activeWorkflow = resolvePlanWorkflow(doc);
+                        const runMode = resolvePlanRunMode(doc);
+                        const showSuggestion =
+                          !activeWorkflow &&
+                          !override?.dismissedSuggestion &&
+                          override?.workflowId !== null &&
+                          (doc.type === "engineering" ||
+                            doc.suggested_workflow_id === "feature_development");
+                        const isWfExpanded = Boolean(expandedWorkflowPaths[doc.path]);
+                        const isChanging = changingWorkflowPath === doc.path;
+                        const isEditing = editingWorkflowPath === doc.path;
+
+                        if (showSuggestion) {
+                          return (
+                            <div
+                              data-testid="workflow-suggestion"
+                              className="mt-3 rounded-xl border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 p-3 space-y-2 text-xs"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <p className="font-semibold text-slate-900 dark:text-slate-100">
+                                    Suggested workflow: Feature development (5 stages)
+                                  </p>
+                                  <p className="text-slate-600 dark:text-slate-400">
+                                    Nothing starts until you choose it and press Build.
+                                  </p>
+                                </div>
+                                {!isReadOnlyPhone && (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      data-testid="accept-suggested-workflow-button"
+                                      onClick={() => void handleSavePlanWorkflow(doc, "feature_development")}
+                                      className="min-h-[44px] px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors"
+                                    >
+                                      Use Feature development
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid="change-suggested-workflow-button"
+                                      onClick={() => setChangingWorkflowPath(isChanging ? null : doc.path)}
+                                      className="min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium transition-colors"
+                                    >
+                                      Change
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid="dismiss-suggested-workflow-button"
+                                      onClick={() => void handleSavePlanWorkflow(doc, null)}
+                                      className="min-h-[44px] px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white font-medium transition-colors"
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                              {isChanging && !isReadOnlyPhone && (
+                                <div className="flex flex-wrap gap-2 pt-2 border-t border-blue-200/60 dark:border-blue-500/20">
+                                  {planWorkflows.map((wf) => (
+                                    <button
+                                      key={wf.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setChangingWorkflowPath(null);
+                                        void handleSavePlanWorkflow(doc, wf.id);
+                                      }}
+                                      className="min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-medium hover:border-blue-500"
+                                    >
+                                      {wf.name} ({wf.stages.length} stages)
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        if (!activeWorkflow) return null;
+
+                        return (
+                          <div
+                            data-testid="plan-workflow-row"
+                            className="mt-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3 space-y-3 text-xs"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                data-testid="plan-workflow-toggle"
+                                aria-expanded={isWfExpanded}
+                                onClick={() =>
+                                  setExpandedWorkflowPaths((prev) => ({
+                                    ...prev,
+                                    [doc.path]: !prev[doc.path],
+                                  }))
+                                }
+                                className="min-h-[44px] inline-flex items-center gap-2 text-left font-medium text-slate-900 dark:text-slate-100"
+                              >
+                                <Icon
+                                  name={isWfExpanded ? "expand_more" : "chevron_right"}
+                                  size={16}
+                                  className="text-slate-500"
+                                />
+                                <span className="font-semibold">Workflow:</span>
+                                <span>{activeWorkflow.name}</span>
+                                <span className="px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px]">
+                                  {activeWorkflow.stages.length}{" "}
+                                  {activeWorkflow.stages.length === 1 ? "stage" : "stages"}
+                                </span>
+                              </button>
+
+                              {!isReadOnlyPhone && (
+                                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                                  <span>Mode</span>
+                                  <select
+                                    data-testid="workflow-run-mode-select"
+                                    value={runMode}
+                                    onChange={(e) =>
+                                      void handleSavePlanWorkflow(
+                                        doc,
+                                        activeWorkflow.id,
+                                        activeWorkflow,
+                                        e.target.value as "one_stage_at_a_time" | "until_done"
+                                      )
+                                    }
+                                    className="min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100"
+                                  >
+                                    <option value="one_stage_at_a_time">One stage at a time</option>
+                                    <option value="until_done">Run until done</option>
+                                  </select>
+                                </label>
+                              )}
+                            </div>
+
+                            {isWfExpanded && (
+                              <div
+                                data-testid="plan-workflow-details"
+                                className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800"
+                              >
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  Each editing stage works in its own project copy. Changes outside the file list cannot be accepted or merged.
+                                </p>
+
+                                <ol className="space-y-2">
+                                  {activeWorkflow.stages.map((stage, idx) => {
+                                    const stageFiles =
+                                      stage.files && stage.files.length > 0
+                                        ? stage.files
+                                        : doc.allowed_files && doc.allowed_files.length > 0
+                                          ? doc.allowed_files
+                                          : [];
+                                    return (
+                                      <li
+                                        key={stage.id}
+                                        data-testid={`workflow-stage-${stage.id}`}
+                                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-2.5 space-y-1"
+                                      >
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                            {idx + 1}. {stage.name}
+                                          </span>
+                                          {isEditing && !isReadOnlyPhone ? (
+                                            <select
+                                              aria-label={`AI for ${stage.name}`}
+                                              data-testid={`workflow-stage-ai-${stage.id}`}
+                                              value={stage.provider || "settings"}
+                                              onChange={(e) => {
+                                                const updated: PlanWorkflowTemplate = {
+                                                  ...activeWorkflow,
+                                                  version: (activeWorkflow.version || 1) + 1,
+                                                  stages: activeWorkflow.stages.map((s) =>
+                                                    s.id === stage.id
+                                                      ? { ...s, provider: e.target.value }
+                                                      : s
+                                                  ),
+                                                };
+                                                void handleSavePlanWorkflow(
+                                                  doc,
+                                                  updated.id,
+                                                  updated
+                                                );
+                                              }}
+                                              className="min-h-[44px] rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-xs"
+                                            >
+                                              <option value="settings">Settings default</option>
+                                              <option value="claude">Claude</option>
+                                              <option value="codex">Codex</option>
+                                              <option value="gemini">Gemini</option>
+                                            </select>
+                                          ) : (
+                                            <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                              AI: {formatProviderDisplayName(stage.provider)}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                                          <span>
+                                            Files:{" "}
+                                            <span className="font-mono">
+                                              {stageFiles.length > 0
+                                                ? stageFiles.join(", ")
+                                                : "From approved plan"}
+                                            </span>
+                                          </span>
+                                          {" · "}
+                                          <span>Reviewer: {stage.reviewer || "None"}</span>
+                                          {" · "}
+                                          <span>
+                                            Approvals:{" "}
+                                            {stage.approvals && stage.approvals.length > 0
+                                              ? stage.approvals.join(", ")
+                                              : "None"}
+                                          </span>
+                                        </div>
+                                      </li>
+                                    );
+                                  })}
+                                </ol>
+
+                                {isEditing && (
+                                  <p
+                                    data-testid="workflow-inline-editor"
+                                    className="text-[11px] text-slate-600 dark:text-slate-400"
+                                  >
+                                    Edits save a new workflow version and affect future runs only. Required human approvals stay locked.
+                                  </p>
+                                )}
+
+                                {isChanging && !isReadOnlyPhone && (
+                                  <div
+                                    data-testid="workflow-change-picker"
+                                    className="flex flex-wrap gap-2 pt-1"
+                                  >
+                                    {planWorkflows.map((wf) => (
+                                      <button
+                                        key={wf.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setChangingWorkflowPath(null);
+                                          void handleSavePlanWorkflow(doc, wf.id);
+                                        }}
+                                        className="min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-medium hover:border-blue-500"
+                                      >
+                                        {wf.name} ({wf.stages.length} stages)
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {!isReadOnlyPhone && (
+                                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    <button
+                                      type="button"
+                                      data-testid="workflow-change-button"
+                                      onClick={() =>
+                                        setChangingWorkflowPath(isChanging ? null : doc.path)
+                                      }
+                                      className="min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-medium"
+                                    >
+                                      Change
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid="workflow-duplicate-button"
+                                      onClick={() =>
+                                        void handleDuplicatePlanWorkflow(doc, activeWorkflow)
+                                      }
+                                      className="min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-medium"
+                                    >
+                                      Duplicate
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid="workflow-edit-button"
+                                      onClick={() =>
+                                        setEditingWorkflowPath(isEditing ? null : doc.path)
+                                      }
+                                      className="min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-medium"
+                                    >
+                                      {isEditing ? "Done editing" : "Edit"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid="workflow-remove-button"
+                                      onClick={() => void handleSavePlanWorkflow(doc, null)}
+                                      className="min-h-[44px] px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/10 text-rose-800 dark:text-rose-300 font-medium"
+                                    >
+                                      Remove
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid="workflow-save-reuse-button"
+                                      onClick={() =>
+                                        setSaveReuseModal({
+                                          specPath: doc.path,
+                                          workflow: activeWorkflow,
+                                          name: `${activeWorkflow.name} (Reusable)`,
+                                          instructions: activeWorkflow.custom_instructions || "",
+                                          confirmedFlagged: false,
+                                          saving: false,
+                                        })
+                                      }
+                                      className="min-h-[44px] px-3 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold"
+                                    >
+                                      Save workflow for reuse
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Path */}
                       <div className="flex items-center gap-2 text-xs text-slate-600 mt-4">
@@ -2836,9 +3671,8 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                         </div>
                       )}
 
-                      {/* Guided next step + action buttons */}
+                      {/* Draft step guidance + action buttons (promoted specs use unified SpecDeliveryPanel card) */}
                       <div className="mt-4 space-y-3">
-                        {/* Step guidance */}
                         {doc.status === "draft" && ((doc.acceptance_criteria?.length ?? 0) > 0 || criteria.length > 0) && (
                           <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-green-500/10 border border-green-500/20">
                             <Icon name="arrow_forward" size={16} className="text-green-600 dark:text-green-400" />
@@ -2858,67 +3692,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                             </p>
                           </div>
                         )}
-                        {(doc.status === "ready" || doc.status === "spec" as string) && (
-                          <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-500/10 border border-blue-500/20">
-                            <Icon name="arrow_forward" size={16} className="text-blue-600 dark:text-blue-400" />
-                            <p className="text-xs text-blue-700 dark:text-blue-300">
-                              <span className="font-bold">Next step:</span> Click "Build it" to turn this spec into tasks and spawn a builder agent for each one.
-                            </p>
-                          </div>
-                        )}
-                        {doc.status === "in-progress" && (
-                          <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-yellow-500/10 border border-yellow-500/20">
-                            <Icon name="arrow_forward" size={16} className="text-yellow-600 dark:text-yellow-400" />
-                            <p className="text-xs text-yellow-700 dark:text-yellow-300">
-                              <span className="font-bold">In progress:</span> Agents are working. The spec flips to Done automatically when every task closes.
-                            </p>
-                          </div>
-                        )}
-                        {/* →2232: fully done banner only when every criterion is
-                            checked. Otherwise the spec is still done (→2234), and the
-                            unchecked criteria are listed as plain information. */}
-                        {doc.status === "complete" && !criteria.some((c) => !c.checked) && (
-                          <div
-                            className="flex items-center gap-2 px-3 py-2 rounded-lg bg-green-500/10 border border-green-500/20"
-                            data-testid="spec-fully-done"
-                          >
-                            <Icon name="check_circle" size={16} className="text-green-600 dark:text-green-400" />
-                            <p className="text-xs text-green-700 dark:text-green-300">
-                              <span className="font-bold">Done.</span> Every task closed and the feature is live.
-                            </p>
-                          </div>
-                        )}
-                        {doc.status === "complete" && criteria.some((c) => !c.checked) && (
-                          <div
-                            className="flex items-start gap-2 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/20"
-                            data-testid="done-unchecked-info"
-                          >
-                            <Icon name="info" size={16} className="text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
-                            <div className="min-w-0">
-                              <p className="text-xs text-amber-700 dark:text-amber-300">
-                                <span className="font-bold">Done, with {criteria.filter((c) => !c.checked).length} unconfirmed {criteria.filter((c) => !c.checked).length === 1 ? "criterion" : "criteria"}.</span> These were never checked off. Nothing is blocked, this is just so you know:
-                              </p>
-                              <ul className="mt-1 space-y-0.5">
-                                {criteria.filter((c) => !c.checked).map((c, i) => (
-                                  <li key={i} className="text-xs text-amber-700 dark:text-amber-300 min-w-0 break-words">
-                                    • {c.text}
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          </div>
-                        )}
 
-                        {/* Action buttons.
-                            One Verify button, positioned consistently
-                            regardless of status. Same label, same
-                            tooltip, same endpoint. Disabled visual
-                            state when a build is currently running. */}
-                        {/* Gate clickability for buttons that would
-                            otherwise produce a predictable error. Each
-                            disabled branch has a tooltip explaining what
-                            the user is waiting on, so the button does not
-                            look broken. */}
                         {(() => {
                           const parsedAc = getAcceptanceCriteria(doc);
                           const hasAc = (doc.acceptance_criteria?.length ?? 0) > 0 || parsedAc.length > 0;
@@ -2931,11 +3705,11 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                           return (
                             <div className="flex flex-col gap-3">
                               <div className="flex flex-wrap gap-2">
-                                {doc.status === "draft" && (
+                                {!isReadOnlyPhone && doc.status === "draft" && (
                                   <button
                                     onClick={(e) => { e.stopPropagation(); handlePromote(doc.path); }}
                                     disabled={loading || promotingPath === doc.path || !canBuild}
-                                    className="bg-green-500/20 text-green-600 dark:text-green-400 text-xs font-bold px-3 py-1.5 rounded-lg hover:bg-green-500/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                                    className="min-h-[44px] bg-green-500/20 text-green-600 dark:text-green-400 text-xs font-bold px-3 py-1.5 rounded-lg hover:bg-green-500/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                                     data-testid="promote-button"
                                     title={canBuild ? "Promote this draft to a spec." : "Waiting for acceptance criteria. This button unlocks once at least one checklist item appears."}
                                   >
@@ -2947,11 +3721,11 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                                     {promotingPath === doc.path ? "Promoting..." : "Promote to Spec"}
                                   </button>
                                 )}
-                                {(doc.status === "ready" || doc.status === "spec" as string) && (
+                                {!isReadOnlyPhone && (doc.status === "ready" || doc.status === "spec" as string) && (
                                   <button
                                     onClick={(e) => { e.stopPropagation(); handleBuild(doc.path); }}
                                     disabled={loading || buildingSpec === doc.path || !canBuild}
-                                    className="bg-blue-500 hover:bg-blue-600 text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                                    className="min-h-[44px] bg-blue-500 hover:bg-blue-600 text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                                     data-testid="build-button"
                                     title="Turns this spec into tasks and starts a builder agent for each one."
                                   >
@@ -2959,11 +3733,11 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                                     {buildingSpec === doc.path ? "Building..." : "Build it"}
                                   </button>
                                 )}
-                                {doc.status === "in-progress" && (
+                                {!isReadOnlyPhone && doc.status === "in-progress" && (
                                   <button
                                     onClick={(e) => { e.stopPropagation(); handleBuild(doc.path); }}
                                     disabled={loading || buildingSpec === doc.path || allClosed || !canBuild}
-                                    className="bg-blue-500 hover:bg-blue-600 text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                                    className="min-h-[44px] bg-blue-500 hover:bg-blue-600 text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                                     data-testid="build-button"
                                     title={allClosed ? "Every task is already closed. The spec is done." : "Turns this spec into tasks and starts a builder agent for each one."}
                                   >
@@ -2971,11 +3745,11 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                                     {buildingSpec === doc.path ? "Building..." : "Build it"}
                                   </button>
                                 )}
-                                {(doc.status === "ready" || doc.status === "spec" as string) && (
+                                {!isReadOnlyPhone && (doc.status === "ready" || doc.status === "spec" as string) && (
                                   <button
                                     onClick={(e) => { e.stopPropagation(); handleUnlock(doc.path); }}
                                     disabled={loading}
-                                    className="border border-slate-600 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                                    className="min-h-[44px] border border-slate-600 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                                     data-testid="unlock-spec-button"
                                     title="Reopen this spec so you can change the acceptance criteria."
                                   >
@@ -2986,7 +3760,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                                 {doc.status === "complete" && (
                                   <button
                                     onClick={(e) => { e.stopPropagation(); handleResumeFromEnd(doc); }}
-                                    className="bg-violet-500/20 text-violet-600 dark:text-violet-400 text-xs font-bold px-3 py-1.5 rounded-lg hover:bg-violet-500/30 transition-colors flex items-center gap-1.5"
+                                    className="min-h-[44px] bg-violet-500/20 text-violet-600 dark:text-violet-400 text-xs font-bold px-3 py-1.5 rounded-lg hover:bg-violet-500/30 transition-colors flex items-center gap-1.5"
                                     data-testid="resume-from-end-button"
                                     title="Open chat pre-filled with the final step's output so you can continue from where the build finished."
                                   >
@@ -3006,7 +3780,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                                       reportError("Failed to export spec YAML", err);
                                     });
                                   }}
-                                  className="border border-slate-600 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
+                                  className="min-h-[44px] border border-slate-600 text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
                                   data-testid="export-spec-button"
                                   title="Download this spec as a YAML file you can share or reimport."
                                 >
@@ -3059,6 +3833,27 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
                               )}
                               {buildResult[doc.path].agents.length} agent{buildResult[doc.path].agents.length === 1 ? "" : "s"} spawned
                             </div>
+                            {buildResult[doc.path].requested_provider &&
+                              buildResult[doc.path].actual_provider &&
+                              buildResult[doc.path].requested_provider!.toLowerCase() !==
+                                buildResult[doc.path].actual_provider!.toLowerCase() && (
+                                <div
+                                  data-testid="build-provider-mismatch"
+                                  className="mb-2 rounded-md border border-amber-400/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200"
+                                >
+                                  Working on{" "}
+                                  <span className="font-semibold">
+                                    {formatProviderDisplayName(buildResult[doc.path].actual_provider)}
+                                  </span>{" "}
+                                  instead of{" "}
+                                  <span className="font-semibold">
+                                    {formatProviderDisplayName(buildResult[doc.path].requested_provider)}
+                                  </span>
+                                  {buildResult[doc.path].provider_switch_reason
+                                    ? `: ${buildResult[doc.path].provider_switch_reason}.`
+                                    : "."}
+                                </div>
+                              )}
                             <div className="mb-2 flex flex-wrap gap-1.5">
                               {buildResult[doc.path].agents.map((name) => (
                                 <span
@@ -3563,6 +4358,554 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
         }}
         onCancel={() => setUnclearBuild(null)}
       />
+
+      {/* Next Stage Preview Modal for One Stage at a Time workflows (2D) */}
+      {stagePreviewModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Preview next stage"
+          data-testid="workflow-stage-preview-modal"
+          onClick={() => setStagePreviewModal(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-md max-h-[85vh] overflow-y-auto p-5 shadow-2xl space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Next stage: {stagePreviewModal.preview.stage?.name || "Stage 1"}
+                </h2>
+                <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                  {stagePreviewModal.workflow.name} · One stage at a time
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setStagePreviewModal(null)}
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+
+            {Array.isArray(stagePreviewModal.preview.stale_items) &&
+              stagePreviewModal.preview.stale_items.length > 0 && (
+                <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
+                  The plan changed since the last stage. Check again:{" "}
+                  {stagePreviewModal.preview.stale_items.join(", ")}
+                </div>
+              )}
+
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2 text-slate-700 dark:text-slate-300">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">AI</span>
+                <span>{formatProviderDisplayName(stagePreviewModal.preview.stage?.provider)}</span>
+              </div>
+              <div>
+                <span className="font-medium">Files this stage may touch:</span>{" "}
+                <span className="font-mono">
+                  {stagePreviewModal.preview.stage?.files &&
+                  stagePreviewModal.preview.stage.files.length > 0
+                    ? stagePreviewModal.preview.stage.files.join(", ")
+                    : "Read-only stage (no code edits)"}
+                </span>
+              </div>
+              <div>
+                <span className="font-medium">Approvals:</span>{" "}
+                {stagePreviewModal.preview.stage?.approvals &&
+                stagePreviewModal.preview.stage.approvals.length > 0
+                  ? stagePreviewModal.preview.stage.approvals.join(", ")
+                  : "Stops after this stage and waits for your yes before the next stage."}
+              </div>
+              <div
+                className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200 dark:border-slate-700"
+                data-testid="stage-preview-cost"
+              >
+                <span className="font-medium">Estimated cost</span>
+                <span>
+                  {stagePreviewModal.preview.stage?.estimated_cost !== null &&
+                  stagePreviewModal.preview.stage?.estimated_cost !== undefined &&
+                  String(stagePreviewModal.preview.stage.estimated_cost).trim() !== ""
+                    ? String(stagePreviewModal.preview.stage.estimated_cost)
+                    : "Cost unknown"}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setStagePreviewModal(null)}
+                className="min-h-[44px] px-3.5 py-2 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-start-stage-button"
+                onClick={() => {
+                  const targetPath = stagePreviewModal.specPath;
+                  const stageId = stagePreviewModal.preview.stage?.id;
+                  setStagePreviewModal(null);
+                  void executeBuild(targetPath, {
+                    stageId,
+                    runMode: "one_stage_at_a_time",
+                  });
+                }}
+                className="min-h-[44px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors"
+              >
+                Start this stage
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Before You Start Limits Summary Modal for Run Until Done (3B) */}
+      {limitsSummaryModal &&
+        (() => {
+          const modalDoc = docs.find((d) => d.path === limitsSummaryModal.specPath);
+          const currentDigest = computeLimitsDigest({
+            specPath: limitsSummaryModal.specPath,
+            specRevision: modalDoc?.spec_revision ?? null,
+            workflowId: limitsSummaryModal.workflow.id,
+            workflowVersion: limitsSummaryModal.workflow.version ?? 1,
+            stages: limitsSummaryModal.workflow.stages.map((s) => ({
+              id: s.id,
+              provider: s.provider || "settings",
+            })),
+            maxStarts: limitsSummaryModal.maxStarts,
+            maxRepairs: limitsSummaryModal.maxRepairs,
+            maxMinutes: limitsSummaryModal.maxMinutes,
+            usePaidKey: limitsSummaryModal.usePaidKey,
+            maxSpendUsd: limitsSummaryModal.usePaidKey ? limitsSummaryModal.maxSpendUsd : 0,
+          });
+          const isAgreed = limitsSummaryModal.agreedDigest === currentDigest;
+          const agreementOutdated =
+            limitsSummaryModal.everAgreed && !isAgreed;
+          const paidKeyValid =
+            !limitsSummaryModal.usePaidKey ||
+            (Number.isFinite(limitsSummaryModal.maxSpendUsd) &&
+              limitsSummaryModal.maxSpendUsd > 0);
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Before you start"
+              data-testid="run-until-done-summary-modal"
+              onClick={() => setLimitsSummaryModal(null)}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+            >
+              <div
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-lg max-h-[88vh] overflow-y-auto p-5 shadow-2xl space-y-4 text-xs"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      Before you start
+                    </h2>
+                    <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+                      Nothing starts until you agree. Limits stay fixed unless a person raises them.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    onClick={() => setLimitsSummaryModal(null)}
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <Icon name="close" size={18} />
+                  </button>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800">
+                  <div className="flex items-start justify-between gap-3 p-2.5">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      What finished means
+                    </span>
+                    <span className="text-right text-slate-900 dark:text-slate-100">
+                      {limitsSummaryModal.workflow.name} checks pass
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 p-2.5">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      Which AI does each step
+                    </span>
+                    <span className="text-right text-slate-900 dark:text-slate-100">
+                      {limitsSummaryModal.workflow.stages
+                        .map((s) => `${s.name}: ${formatProviderDisplayName(s.provider)}`)
+                        .join(", ")}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 p-2.5">
+                    <label
+                      htmlFor="limit-max-starts-input"
+                      className="font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Most agent starts (retries, reviews, handoffs): {limitsSummaryModal.maxStarts}
+                    </label>
+                    <input
+                      id="limit-max-starts-input"
+                      data-testid="limit-max-starts-input"
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={limitsSummaryModal.maxStarts}
+                      onChange={(e) => {
+                        const val = Math.max(1, Number(e.target.value) || 1);
+                        setLimitsSummaryModal((prev) =>
+                          prev ? { ...prev, maxStarts: val } : null
+                        );
+                      }}
+                      className="w-20 min-h-[44px] rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-right font-semibold text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3 p-2.5">
+                    <label
+                      htmlFor="limit-max-repairs-input"
+                      className="font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Most repair rounds per finding: {limitsSummaryModal.maxRepairs}
+                    </label>
+                    <input
+                      id="limit-max-repairs-input"
+                      data-testid="limit-max-repairs-input"
+                      type="number"
+                      min={0}
+                      max={10}
+                      value={limitsSummaryModal.maxRepairs}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        setLimitsSummaryModal((prev) =>
+                          prev ? { ...prev, maxRepairs: val } : null
+                        );
+                      }}
+                      className="w-20 min-h-[44px] rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-right font-semibold text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="flex items-start justify-between gap-3 p-2.5">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      Longest running time
+                    </span>
+                    <span className="text-right text-slate-900 dark:text-slate-100">
+                      {limitsSummaryModal.maxMinutes} minutes hard stop (active agents ended, changes kept)
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 p-2.5">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      How it is paid for
+                    </span>
+                    <span className="text-right text-slate-900 dark:text-slate-100">
+                      Your subscription. Pauses when usage runs out
+                    </span>
+                  </div>
+                  <div className="p-2.5 space-y-2">
+                    <div className="flex items-start justify-between gap-3">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
+                        Most it can spend
+                      </span>
+                      <span className="text-right font-semibold text-slate-900 dark:text-slate-100">
+                        {limitsSummaryModal.usePaidKey
+                          ? `$${limitsSummaryModal.maxSpendUsd} maximum`
+                          : "$0 (paid keys off unless you approve a dollar maximum)"}
+                      </span>
+                    </div>
+                    <label className="flex items-center gap-2 cursor-pointer select-none text-slate-600 dark:text-slate-400">
+                      <input
+                        type="checkbox"
+                        data-testid="limit-allow-paid-key-checkbox"
+                        checked={limitsSummaryModal.usePaidKey}
+                        onChange={(e) =>
+                          setLimitsSummaryModal((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  usePaidKey: e.target.checked,
+                                  maxSpendUsd: e.target.checked ? Math.max(5, prev.maxSpendUsd) : 0,
+                                }
+                              : null
+                          )
+                        }
+                      />
+                      <span>Allow a paid API key with a strict dollar maximum</span>
+                    </label>
+                    {limitsSummaryModal.usePaidKey && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Dollar maximum (USD)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          data-testid="limit-max-spend-input"
+                          value={limitsSummaryModal.maxSpendUsd}
+                          onChange={(e) =>
+                            setLimitsSummaryModal((prev) =>
+                              prev
+                                ? { ...prev, maxSpendUsd: Math.max(0, Number(e.target.value) || 0) }
+                                : null
+                            )
+                          }
+                          className="w-24 min-h-[44px] rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-right"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-start justify-between gap-3 p-2.5">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      What it may do
+                    </span>
+                    <span className="text-right text-slate-900 dark:text-slate-100">
+                      Edit its own copy of the project. Never merge, deploy, or publish
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 p-2.5">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      Where a person must approve
+                    </span>
+                    <span className="text-right text-slate-900 dark:text-slate-100">
+                      The plan before work starts, any sensitive action, and the final result. One never counts as another
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 p-2.5">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      When it asks for help
+                    </span>
+                    <span className="text-right text-slate-900 dark:text-slate-100">
+                      Limit reached, AI unavailable, unclear result, or repairs used up
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 p-2.5">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      What Stop does
+                    </span>
+                    <span className="text-right text-slate-900 dark:text-slate-100">
+                      Ends active agents, starts nothing new, keeps every change
+                    </span>
+                  </div>
+                </div>
+
+                {agreementOutdated && (
+                  <div
+                    data-testid="limits-changed-notice"
+                    className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200"
+                  >
+                    Something changed since you agreed. Review the updated summary and agree again.
+                  </div>
+                )}
+
+                <label className="flex items-start gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    data-testid="agree-limits-checkbox"
+                    checked={isAgreed}
+                    onChange={(e) =>
+                      setLimitsSummaryModal((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              agreedDigest: e.target.checked ? currentDigest : null,
+                              everAgreed: prev.everAgreed || e.target.checked,
+                            }
+                          : null
+                      )
+                    }
+                    className="mt-0.5 rounded"
+                  />
+                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                    I agree to these limits for this run
+                  </span>
+                </label>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setLimitsSummaryModal(null)}
+                    className="min-h-[44px] px-3.5 py-2 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="confirm-run-until-done-button"
+                    disabled={!isAgreed || !paidKeyValid}
+                    onClick={() => {
+                      const targetPath = limitsSummaryModal.specPath;
+                      const limitsPayload = {
+                        max_agent_starts: limitsSummaryModal.maxStarts,
+                        max_repair_rounds: limitsSummaryModal.maxRepairs,
+                        max_minutes: limitsSummaryModal.maxMinutes,
+                        billing_mode: limitsSummaryModal.usePaidKey
+                          ? "paid_key"
+                          : "subscription",
+                        max_spend_usd: limitsSummaryModal.usePaidKey
+                          ? limitsSummaryModal.maxSpendUsd
+                          : 0,
+                        worktree_only: true,
+                        separate_human_approvals: [
+                          "plan_start",
+                          "sensitive_action",
+                          "final_result",
+                        ],
+                      };
+                      setLimitsSummaryModal(null);
+                      void executeBuild(targetPath, {
+                        runMode: "until_done",
+                        agreedLimitsDigest: currentDigest,
+                        limits: limitsPayload,
+                      });
+                    }}
+                    className="min-h-[44px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors disabled:opacity-50"
+                  >
+                    Agree and start run
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+      {/* Save Workflow for Reuse Modal (2E) */}
+      {saveReuseModal &&
+        (() => {
+          const flags = findFlaggedReusePatterns(saveReuseModal.instructions);
+          const blockedByFlags = flags.length > 0 && !saveReuseModal.confirmedFlagged;
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Save workflow for reuse"
+              data-testid="save-workflow-reuse-modal"
+              onClick={() => setSaveReuseModal(null)}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+            >
+              <div
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-md p-5 shadow-2xl space-y-4 text-xs"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      Save workflow for reuse
+                    </h2>
+                    <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+                      Copies only stages, order, roles, and rules. Project folders, test commands, and target branches are asked fresh on each project.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    onClick={() => setSaveReuseModal(null)}
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <Icon name="close" size={18} />
+                  </button>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="workflow-reuse-name-input"
+                    className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Workflow name
+                  </label>
+                  <input
+                    id="workflow-reuse-name-input"
+                    data-testid="workflow-reuse-name-input"
+                    type="text"
+                    value={saveReuseModal.name}
+                    onChange={(e) =>
+                      setSaveReuseModal((prev) =>
+                        prev ? { ...prev, name: e.target.value } : null
+                      )
+                    }
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="workflow-reuse-instructions-input"
+                    className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Reusable instructions (optional)
+                  </label>
+                  <textarea
+                    id="workflow-reuse-instructions-input"
+                    data-testid="workflow-reuse-instructions-input"
+                    rows={3}
+                    value={saveReuseModal.instructions}
+                    onChange={(e) =>
+                      setSaveReuseModal((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              instructions: e.target.value,
+                              confirmedFlagged: false,
+                            }
+                          : null
+                      )
+                    }
+                    placeholder="Project-neutral rules, for example: run unit tests before independent review"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-slate-900 dark:text-white resize-none"
+                  />
+                </div>
+
+                {flags.length > 0 && (
+                  <div
+                    data-testid="workflow-reuse-flagged-warning"
+                    className="rounded-lg border border-amber-400/40 bg-amber-500/10 p-3 space-y-2 text-amber-800 dark:text-amber-200"
+                  >
+                    <p className="font-medium">
+                      Check these details before saving ({flags.join(", ")} detected). Remove project-specific paths or keys so this workflow is safe to reuse anywhere.
+                    </p>
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        data-testid="workflow-reuse-confirm-flagged"
+                        checked={saveReuseModal.confirmedFlagged}
+                        onChange={(e) =>
+                          setSaveReuseModal((prev) =>
+                            prev ? { ...prev, confirmedFlagged: e.target.checked } : null
+                          )
+                        }
+                        className="mt-0.5 rounded"
+                      />
+                      <span>I reviewed the flagged text and confirmed it contains no private paths or keys</span>
+                    </label>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setSaveReuseModal(null)}
+                    className="min-h-[44px] px-3.5 py-2 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="confirm-save-workflow-reuse-button"
+                    disabled={
+                      saveReuseModal.saving ||
+                      !saveReuseModal.name.trim() ||
+                      blockedByFlags
+                    }
+                    onClick={() => void handleSaveWorkflowForReuse()}
+                    className="min-h-[44px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors disabled:opacity-50"
+                  >
+                    {saveReuseModal.saving ? "Saving..." : "Save workflow"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       {/* →2550: Journey Timeline modal */}
       {journeyModal && (

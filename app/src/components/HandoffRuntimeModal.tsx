@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { api } from '../lib/api'
 
 export type RuntimeKind = 'claude' | 'codex' | 'gemini'
@@ -19,15 +19,34 @@ interface OstkContextPagesResponse {
   hot_tokens?: number
 }
 
+export interface SpecResumePreview {
+  already_running?: boolean
+  active_agent?: string
+  worktree_missing?: boolean
+  last_known_commit?: string
+  goal?: string
+  spec_revision?: number
+  open_findings?: string[]
+  outstanding_checks?: string[]
+  commits?: Array<{ sha: string; message: string }>
+  uncommitted_files?: Array<{ path: string; status: string }>
+}
+
 export interface HandoffRuntimeModalProps {
   isOpen: boolean
   onClose: () => void
   agentName?: string
   taskId?: string
+  specId?: string
+  specTitle?: string
+  resumeMode?: 'resume' | 'choose_ai'
+  initialPreview?: SpecResumePreview | null
+  previousRuntime?: RuntimeKind | null
   currentModel?: string
   /** The agent being continued is still working; starting another does not stop it. */
   sourceStillRunning?: boolean
   onHandedOff?: (res: unknown) => void
+  onOpenRunningAgent?: (agentName: string) => void
 }
 
 const CLAUDE_MODELS = [
@@ -50,6 +69,25 @@ const CODEX_MODELS = [
   { value: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
   { value: 'gpt-6.1-sol', label: 'GPT-6.1-Sol' },
 ] as const
+
+function defaultModelForRuntime(kind: RuntimeKind): string {
+  if (kind === 'claude') return 'claude-sonnet-5-5'
+  if (kind === 'codex') return 'gpt-6.3-astra'
+  return 'gemini-3.1-pro'
+}
+
+function displayNameForRuntime(kind: RuntimeKind): string {
+  if (kind === 'claude') return 'Claude'
+  if (kind === 'codex') return 'Codex'
+  return 'Gemini'
+}
+
+function generateRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
 
 export function inferOppositeTarget(currentModel?: string): {
   runtime: RuntimeKind
@@ -80,6 +118,19 @@ export function inferOppositeTarget(currentModel?: string): {
   return { runtime: 'codex', model: 'gpt-6.3-astra' }
 }
 
+function resolveInitialTarget(params: {
+  specId?: string
+  resumeMode?: 'resume' | 'choose_ai'
+  previousRuntime?: RuntimeKind | null
+  currentModel?: string
+}): { runtime: RuntimeKind; model: string } {
+  if (params.specId && params.resumeMode === 'resume') {
+    const rt: RuntimeKind = params.previousRuntime || 'claude'
+    return { runtime: rt, model: defaultModelForRuntime(rt) }
+  }
+  return inferOppositeTarget(params.currentModel || params.previousRuntime || undefined)
+}
+
 function getTierBadgeClasses(tier: string): string {
   const norm = tier.toLowerCase()
   if (norm === 'hot') {
@@ -96,11 +147,17 @@ export function HandoffRuntimeModal({
   onClose,
   agentName,
   taskId,
+  specId,
+  specTitle,
+  resumeMode,
+  initialPreview = null,
+  previousRuntime = null,
   currentModel,
   sourceStillRunning = false,
   onHandedOff,
+  onOpenRunningAgent,
 }: HandoffRuntimeModalProps) {
-  const initial = inferOppositeTarget(currentModel)
+  const initial = resolveInitialTarget({ specId, resumeMode, previousRuntime, currentModel })
   const [targetRuntime, setTargetRuntime] = useState<RuntimeKind>(initial.runtime)
   const [targetModel, setTargetModel] = useState<string>(initial.model)
   const [transitionNote, setTransitionNote] = useState('')
@@ -109,10 +166,14 @@ export function HandoffRuntimeModal({
   const [contextPages, setContextPages] = useState<OstkContextPage[]>([])
   const [selectedPages, setSelectedPages] = useState<Set<string>>(new Set())
   const [busyPageAction, setBusyPageAction] = useState<Record<string, boolean>>({})
+  const [resumePreview, setResumePreview] = useState<SpecResumePreview | null>(initialPreview)
+  const [confirmMissingWorktree, setConfirmMissingWorktree] = useState(false)
+  const [approvedNewAiContext, setApprovedNewAiContext] = useState(false)
+  const requestIdRef = useRef<string>(generateRequestId())
 
   useEffect(() => {
     if (!isOpen) return
-    const next = inferOppositeTarget(currentModel)
+    const next = resolveInitialTarget({ specId, resumeMode, previousRuntime, currentModel })
     setTargetRuntime(next.runtime)
     setTargetModel(next.model)
     setTransitionNote('')
@@ -121,6 +182,10 @@ export function HandoffRuntimeModal({
     setContextPages([])
     setSelectedPages(new Set())
     setBusyPageAction({})
+    setResumePreview(initialPreview ?? null)
+    setConfirmMissingWorktree(false)
+    setApprovedNewAiContext(false)
+    requestIdRef.current = generateRequestId()
 
     let cancelled = false
     if (typeof api.get === 'function') {
@@ -138,11 +203,44 @@ export function HandoffRuntimeModal({
         .catch(() => {
           // Degrade gracefully when ostk context pages are unavailable.
         })
+
+      if (specId && !initialPreview) {
+        Promise.resolve(
+          api.get<SpecResumePreview>(
+            `/specs/by-id/${encodeURIComponent(specId)}/resume-preview?target_runtime=${encodeURIComponent(next.runtime)}`
+          )
+        )
+          .then((data) => {
+            if (cancelled || !data || typeof data !== 'object') return
+            if (data.already_running && data.active_agent) {
+              onOpenRunningAgent?.(data.active_agent)
+              onClose()
+              return
+            }
+            if (Object.keys(data).length > 0) {
+              setResumePreview(data)
+            }
+          })
+          .catch(() => {
+            // Degrade gracefully if older server does not support resume-preview yet.
+          })
+      }
     }
     return () => {
       cancelled = true
     }
-  }, [isOpen, currentModel, agentName, taskId])
+  }, [
+    isOpen,
+    currentModel,
+    agentName,
+    taskId,
+    specId,
+    resumeMode,
+    previousRuntime,
+    initialPreview,
+    onClose,
+    onOpenRunningAgent,
+  ])
 
   useEffect(() => {
     if (!isOpen) return
@@ -167,13 +265,27 @@ export function HandoffRuntimeModal({
 
   const handleRuntimeChange = (nextRuntime: RuntimeKind) => {
     setTargetRuntime(nextRuntime)
-    setTargetModel(
-      nextRuntime === 'claude'
-        ? 'claude-sonnet-5-5'
-        : nextRuntime === 'codex'
-          ? 'gpt-6.3-astra'
-          : 'gemini-3.1-pro'
-    )
+    setTargetModel(defaultModelForRuntime(nextRuntime))
+    setApprovedNewAiContext(false)
+    if (specId && typeof api.get === 'function') {
+      Promise.resolve(
+        api.get<SpecResumePreview>(
+          `/specs/by-id/${encodeURIComponent(specId)}/resume-preview?target_runtime=${encodeURIComponent(nextRuntime)}`
+        )
+      )
+        .then((data) => {
+          if (!data || typeof data !== 'object') return
+          if (data.already_running && data.active_agent) {
+            onOpenRunningAgent?.(data.active_agent)
+            onClose()
+            return
+          }
+          if (Object.keys(data).length > 0) {
+            setResumePreview(data)
+          }
+        })
+        .catch(() => {})
+    }
   }
 
   const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -243,9 +355,19 @@ export function HandoffRuntimeModal({
     }
   }
 
+  const needsDifferentAiApproval = Boolean(
+    specId &&
+      (resumeMode === 'choose_ai' ||
+        (previousRuntime !== null && targetRuntime !== previousRuntime))
+  )
+  const needsMissingWorktreeApproval = Boolean(specId && resumePreview?.worktree_missing)
+  const confirmBlocked =
+    (needsMissingWorktreeApproval && !confirmMissingWorktree) ||
+    (needsDifferentAiApproval && !approvedNewAiContext)
+
   const handleConfirm = async () => {
-    if (submitting) return
-    if (!agentName && !taskId) {
+    if (submitting || confirmBlocked) return
+    if (!agentName && !taskId && !specId) {
       setError('There is no agent or task to continue from.')
       return
     }
@@ -258,7 +380,29 @@ export function HandoffRuntimeModal({
 
     try {
       let res: unknown
-      if (agentName) {
+      if (specId) {
+        const payload: Record<string, unknown> = {
+          preview: false,
+          target_runtime: targetRuntime,
+          target_model: targetModel,
+          request_id: requestIdRef.current,
+          transition_note: note,
+          approved_new_ai_context: true,
+        }
+        if (resumePreview?.worktree_missing) {
+          payload.confirm_recreate_from_commit = confirmMissingWorktree
+        }
+        if (selectedList.length > 0) {
+          payload.context_pages = selectedList
+        }
+        res = await api.post(`/specs/by-id/${encodeURIComponent(specId)}/resume`, payload)
+        const obj = res as { already_running?: boolean; active_agent?: string } | undefined
+        if (obj?.already_running && obj.active_agent) {
+          onOpenRunningAgent?.(obj.active_agent)
+          onClose()
+          return
+        }
+      } else if (agentName) {
         const payload: Record<string, unknown> = {
           target_runtime: targetRuntime,
           target_model: targetModel,
@@ -297,6 +441,9 @@ export function HandoffRuntimeModal({
     }
   }
 
+  const modalTitle =
+    specId && resumeMode === 'resume' ? 'Resume work' : 'Continue with another AI'
+
   return (
     <div
       role="dialog"
@@ -307,7 +454,7 @@ export function HandoffRuntimeModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
     >
       <div
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-md p-6 shadow-2xl space-y-4"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4"
         style={{
           borderColor: 'var(--color-border, var(--theme-border))',
         }}
@@ -319,15 +466,18 @@ export function HandoffRuntimeModal({
               id="handoff-runtime-modal-title"
               className="text-slate-900 dark:text-white font-semibold text-base"
             >
-              Continue with another AI
+              {modalTitle}
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              {agentName
-                ? `Starts a new agent that picks up where ${agentName} left off.`
-                : taskId
-                  ? `Starts a new agent on task ${taskId}.`
-                  : 'Starts a new agent on Claude, Codex, or Gemini.'}{' '}
-              It gets the original request, the earlier agent&apos;s working folder if there still is one, and your note.
+              {specId
+                ? `Continues plan ${specTitle || specId} in the same working folder without losing uncommitted files.`
+                : agentName
+                  ? `Starts a new agent that picks up where ${agentName} left off.`
+                  : taskId
+                    ? `Starts a new agent on task ${taskId}.`
+                    : 'Starts a new agent on Claude, Codex, or Gemini.'}{' '}
+              {!specId &&
+                "It gets the original request, the earlier agent's working folder if there still is one, and your note."}
             </p>
           </div>
           <button
@@ -335,7 +485,7 @@ export function HandoffRuntimeModal({
             onClick={onClose}
             disabled={submitting}
             aria-label="Close"
-            className="text-slate-500 hover:text-slate-800 dark:hover:text-white text-sm transition-colors disabled:opacity-50"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-white text-sm transition-colors disabled:opacity-50"
           >
             ✕
           </button>
@@ -349,6 +499,89 @@ export function HandoffRuntimeModal({
             {agentName} is still running and will not stop on its own. Cancel it first if you don&apos;t want two agents
             changing the same files.
           </p>
+        )}
+
+        {specId && resumePreview?.worktree_missing && (
+          <div
+            data-testid="worktree-missing-warning"
+            className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-200 space-y-2"
+          >
+            <p className="font-medium">
+              The earlier working folder is missing. Nothing will start until you confirm.
+            </p>
+            {resumePreview.last_known_commit && (
+              <p>
+                Last commit found:{' '}
+                <span className="font-mono font-semibold">{resumePreview.last_known_commit}</span>
+              </p>
+            )}
+            <label className="flex items-start gap-2 pt-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                data-testid="confirm-missing-worktree-checkbox"
+                checked={confirmMissingWorktree}
+                disabled={submitting}
+                onChange={(e) => setConfirmMissingWorktree(e.target.checked)}
+                className="mt-0.5 rounded border-amber-400"
+              />
+              <span>
+                Create a fresh working folder from{' '}
+                {resumePreview.last_known_commit || 'the latest commit'} and continue
+              </span>
+            </label>
+          </div>
+        )}
+
+        {specId && (resumePreview || specTitle) && (
+          <div
+            data-testid="resume-context-preview"
+            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 p-3 space-y-1.5 text-xs text-slate-700 dark:text-slate-300"
+          >
+            <div className="flex items-center justify-between gap-2 font-medium text-slate-900 dark:text-slate-100">
+              <span>What {displayNameForRuntime(targetRuntime)} will receive</span>
+              {typeof resumePreview?.spec_revision === 'number' && (
+                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  rev {resumePreview.spec_revision}
+                </span>
+              )}
+            </div>
+            {(resumePreview?.goal || specTitle) && (
+              <p>
+                <span className="font-medium">Goal:</span> {resumePreview?.goal || specTitle}
+              </p>
+            )}
+            {Array.isArray(resumePreview?.open_findings) &&
+              resumePreview.open_findings.length > 0 && (
+                <div>
+                  <span className="font-medium">Open findings:</span>{' '}
+                  {resumePreview.open_findings.join('; ')}
+                </div>
+              )}
+            {Array.isArray(resumePreview?.outstanding_checks) &&
+              resumePreview.outstanding_checks.length > 0 && (
+                <div>
+                  <span className="font-medium">Outstanding checks:</span>{' '}
+                  {resumePreview.outstanding_checks.join('; ')}
+                </div>
+              )}
+            {Array.isArray(resumePreview?.commits) && resumePreview.commits.length > 0 && (
+              <div>
+                <span className="font-medium">Commits ({resumePreview.commits.length}):</span>{' '}
+                {resumePreview.commits.map((c) => c.sha.slice(0, 7)).join(', ')}
+              </div>
+            )}
+            {Array.isArray(resumePreview?.uncommitted_files) &&
+              resumePreview.uncommitted_files.length > 0 && (
+                <div>
+                  <span className="font-medium">
+                    Uncommitted files kept in place ({resumePreview.uncommitted_files.length}):
+                  </span>{' '}
+                  <span className="font-mono text-[11px]">
+                    {resumePreview.uncommitted_files.map((f) => f.path).join(', ')}
+                  </span>
+                </div>
+              )}
+          </div>
         )}
 
         <div className="space-y-3">
@@ -365,7 +598,7 @@ export function HandoffRuntimeModal({
               value={targetRuntime}
               onChange={(e) => handleRuntimeChange(e.target.value as RuntimeKind)}
               disabled={submitting}
-              className="w-full rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[var(--color-accent)]"
+              className="w-full min-h-[44px] rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[var(--color-accent)]"
             >
               <option value="claude">Claude</option>
               <option value="codex">Codex</option>
@@ -386,7 +619,7 @@ export function HandoffRuntimeModal({
               value={targetModel}
               onChange={(e) => setTargetModel(e.target.value)}
               disabled={submitting}
-              className="w-full rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[var(--color-accent)]"
+              className="w-full min-h-[44px] rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[var(--color-accent)]"
             >
               {modelOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -395,6 +628,23 @@ export function HandoffRuntimeModal({
               ))}
             </select>
           </div>
+
+          {needsDifferentAiApproval && (
+            <label className="flex items-start gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 px-3 py-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                data-testid="approve-new-ai-context-checkbox"
+                checked={approvedNewAiContext}
+                disabled={submitting}
+                onChange={(e) => setApprovedNewAiContext(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 dark:border-slate-600"
+              />
+              <span>
+                Send this project&apos;s plan, commits, and open checks to{' '}
+                {displayNameForRuntime(targetRuntime)}
+              </span>
+            </label>
+          )}
 
           {contextPages.length > 0 && (
             <div
@@ -520,7 +770,7 @@ export function HandoffRuntimeModal({
             data-testid="cancel-handoff-btn"
             onClick={onClose}
             disabled={submitting}
-            className="px-4 py-2 text-sm rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors disabled:opacity-50"
+            className="min-h-[44px] px-4 py-2 text-sm rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors disabled:opacity-50"
           >
             Cancel
           </button>
@@ -528,10 +778,14 @@ export function HandoffRuntimeModal({
             type="button"
             data-testid="confirm-handoff-btn"
             onClick={handleConfirm}
-            disabled={submitting}
-            className="px-4 py-2 text-sm font-medium rounded-lg accent-bg hover:opacity-90 !text-white transition-colors disabled:opacity-50"
+            disabled={submitting || confirmBlocked}
+            className="min-h-[44px] px-4 py-2 text-sm font-medium rounded-lg accent-bg hover:opacity-90 !text-white transition-colors disabled:opacity-50"
           >
-            {submitting ? 'Starting...' : 'Start new agent'}
+            {submitting
+              ? 'Starting...'
+              : specId && resumeMode === 'resume'
+                ? 'Resume work'
+                : 'Start new agent'}
           </button>
         </div>
       </div>

@@ -944,3 +944,1442 @@ async def test_repeating_a_run_request_does_not_run_it_twice(client, tmp_workflo
         assert (await c.post(url)).json() == first
         await _finish_background_runs()
     assert started == ["A"]
+
+
+# ---------------------------------------------------------------------------
+# Wave 3A: Release 2B, 2C, 2E, 3A, 3B, 3C, 3D, 3E tests
+# ---------------------------------------------------------------------------
+
+
+def _init_git_repo_with_worktree(tmp_path: Path) -> tuple[Path, Path, str, str]:
+    import subprocess
+
+    def _git(cwd: Path, *args: str) -> str:
+        res = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    repo = tmp_path / "sample_repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "src" / "other.py").write_text("OTHER = 1\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_app.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "initial")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    branch = "worktree-plan-run"
+    wt = tmp_path / "wt_run"
+    _git(repo, "worktree", "add", "-b", branch, str(wt), base_sha)
+    return repo, wt, branch, base_sha
+
+
+@pytest.mark.asyncio
+async def test_four_facts_old_automation_vs_plan_verification_gating(tmp_workflows_file):
+    from services.workflows import (
+        create_plan_workflow,
+        create_workflow,
+        run_plan_workflow,
+        run_workflow,
+    )
+
+    mock_proc = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        active[body.name] = mock_proc
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+        }
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        legacy = create_workflow("Legacy Standup", [{"agent_name": "standup-bot", "prompt": "summarize"}])
+        legacy_done = await run_workflow(legacy["id"])
+        step0 = legacy_done["steps"][0]
+        assert legacy_done["status"] == "done"
+        assert step0["status"] == "done"
+        assert step0["finished"] is True
+        assert step0["verified"] == "not_verified"
+        assert step0["reviewed"] == "not_applicable"
+        assert step0["approved"] == "not_applicable"
+
+        # Plan workflow step whose agent exits 0 but fails verification must block downstream steps.
+        plan_wf = create_plan_workflow(
+            {
+                "name": "Verified Plan",
+                "execution_mode": "one_stage_at_a_time",
+                "steps": [
+                    {
+                        "id": "verify_step",
+                        "name": "Verify",
+                        "agent_name": "plan-verify",
+                        "prompt": "run tests",
+                        "role": "tester",
+                        "check_type": "test_pass",
+                        "depends_on": [],
+                        "edits_files": False,
+                        "creates_task": False,
+                        "requires_verification": True,
+                        "requires_review": False,
+                        "requires_human_approval": False,
+                    },
+                    {
+                        "id": "next_step",
+                        "name": "Summarize",
+                        "agent_name": "plan-next",
+                        "prompt": "summarize verified work",
+                        "role": "researcher",
+                        "check_type": "sources_cited",
+                        "depends_on": ["verify_step"],
+                        "edits_files": False,
+                        "creates_task": False,
+                        "requires_verification": False,
+                        "requires_review": False,
+                        "requires_human_approval": False,
+                    },
+                ],
+            }
+        )
+
+        failed_run = await run_plan_workflow(
+            plan_wf["id"],
+            approved_stage_id="verify_step",
+            verify_fn=lambda step, meta, ctx: (False, "pytest exited 1"),
+        )
+        by_id = {s["id"]: s for s in failed_run["steps"]}
+        assert by_id["verify_step"]["finished"] is True
+        assert by_id["verify_step"]["verified"] == "failed"
+        assert by_id["verify_step"]["status"] == "failed"
+        assert by_id["next_step"]["status"] in ("pending", "skipped")
+
+        # Attempting to advance to next_step when verify_step failed must be refused.
+        from services.workflows import WorkflowPlanError
+        with pytest.raises(WorkflowPlanError):
+            await run_plan_workflow(
+                plan_wf["id"],
+                run_id=failed_run["run_id"],
+                approved_stage_id="next_step",
+            )
+
+
+@pytest.mark.asyncio
+async def test_shared_worktree_out_of_scope_files_and_proof_invalidation(tmp_workflows_file, tmp_path):
+    import subprocess
+    from services.workflows import (
+        create_plan_workflow,
+        invalidate_stale_proofs_on_tree_change,
+        run_plan_workflow,
+    )
+
+    repo, wt, branch, base_sha = _init_git_repo_with_worktree(tmp_path)
+    mock_proc = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+    active: dict = {}
+    metadata: dict = {}
+    seen_spawns: list = []
+
+    plan_wf = create_plan_workflow(
+        {
+            "name": "Scoped Feature",
+            "execution_mode": "one_stage_at_a_time",
+            "steps": [
+                {
+                    "id": "implement",
+                    "name": "Implement",
+                    "agent_name": "scoped-impl",
+                    "prompt": "edit src/app.py",
+                    "role": "implementer",
+                    "check_type": "implementation",
+                    "depends_on": [],
+                    "edits_files": True,
+                    "creates_task": False,
+                    "requires_verification": False,
+                    "requires_review": False,
+                    "requires_human_approval": False,
+                    "files": ["src/app.py"],
+                },
+                {
+                    "id": "verify",
+                    "name": "Verify",
+                    "agent_name": "scoped-verify",
+                    "prompt": "check src/app.py",
+                    "role": "tester",
+                    "check_type": "verification_pass",
+                    "depends_on": ["implement"],
+                    "edits_files": False,
+                    "creates_task": False,
+                    "requires_verification": True,
+                    "requires_review": False,
+                    "requires_human_approval": False,
+                },
+            ],
+        }
+    )
+
+    verify_saw_uncommitted = {"saw": False}
+
+    async def fake_spawn_in_scope(body):
+        seen_spawns.append(body)
+        active[body.name] = mock_proc
+        if body.workflow_step_id == "implement":
+            # Leave an uncommitted edit in src/app.py so Verify sees exact worktree contents.
+            (wt / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+        elif body.workflow_step_id == "verify":
+            wt_to_read = Path(body.reuse_worktree_path)
+            verify_saw_uncommitted["saw"] = (
+                (wt_to_read / "src" / "app.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+            )
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "repo_path": str(repo),
+            "worktree_path": str(wt),
+            "branch_name": branch,
+            "base_sha": base_sha,
+            "locks": list(body.locks or []),
+        }
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn_in_scope), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        r1 = await run_plan_workflow(
+            plan_wf["id"],
+            approved_stage_id="implement",
+            repo_path=str(repo),
+            worktree_path=str(wt),
+            branch_name=branch,
+            base_sha=base_sha,
+        )
+        assert r1["status"] == "waiting_for_stage_approval"
+        assert seen_spawns[0].keep_worktree is True
+        assert seen_spawns[0].locks == ["src/app.py"]
+
+        r2 = await run_plan_workflow(
+            plan_wf["id"],
+            run_id=r1["run_id"],
+            approved_stage_id="verify",
+            verify_fn=lambda step, meta, ctx: True,
+        )
+        assert verify_saw_uncommitted["saw"] is True
+        assert seen_spawns[1].reuse_worktree_path == str(wt)
+        by_id = {s["id"]: s for s in r2["steps"]}
+        assert by_id["verify"]["verified"] == "passed"
+
+    # Proof invalidation when a repair alters uncommitted files or head_sha.
+    (wt / "src" / "app.py").write_text("VALUE = 3\n", encoding="utf-8")
+    invalidated = invalidate_stale_proofs_on_tree_change(r2["steps"], worktree_path=wt, base_sha=base_sha)
+    assert "verify" in invalidated
+    by_id_after = {s["id"]: s for s in r2["steps"]}
+    assert by_id_after["verify"]["verified"] == "not_verified"
+
+    # Out-of-scope edits (modified, added, deleted, renamed, symlink escaping worktree) pause for approval.
+    outside_target = tmp_path / "outside_secret.txt"
+    outside_target.write_text("secret\n", encoding="utf-8")
+
+    async def fake_spawn_out_of_scope(body):
+        active[body.name] = mock_proc
+        (wt / "src" / "other.py").write_text("OTHER = 99\n", encoding="utf-8")
+        (wt / "src" / "added_unlisted.py").write_text("NEW = 1\n", encoding="utf-8")
+        (wt / "tests" / "test_app.py").unlink()
+        (wt / "src" / "escape_link").symlink_to(outside_target)
+        subprocess.run(["git", "-C", str(wt), "mv", "src/app.py", "src/renamed_app.py"], check=True)
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "repo_path": str(repo),
+            "worktree_path": str(wt),
+            "branch_name": branch,
+            "base_sha": base_sha,
+            "locks": list(body.locks or []),
+        }
+        return {"result": "ok"}
+
+    plan_wf2 = create_plan_workflow(
+        {
+            "name": "Out of Scope Check",
+            "execution_mode": "one_stage_at_a_time",
+            "steps": [
+                {
+                    "id": "implement",
+                    "name": "Implement",
+                    "agent_name": "oos-impl",
+                    "prompt": "edit src/app.py",
+                    "role": "implementer",
+                    "check_type": "implementation",
+                    "depends_on": [],
+                    "edits_files": True,
+                    "creates_task": False,
+                    "requires_verification": False,
+                    "requires_review": False,
+                    "requires_human_approval": False,
+                    "files": ["src/app.py"],
+                }
+            ],
+        }
+    )
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn_out_of_scope), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        oos_run = await run_plan_workflow(
+            plan_wf2["id"],
+            approved_stage_id="implement",
+            repo_path=str(repo),
+            worktree_path=str(wt),
+            branch_name=branch,
+            base_sha=base_sha,
+        )
+
+    step_impl = oos_run["steps"][0]
+    assert step_impl["status"] == "waiting_for_file_approval"
+    assert oos_run["status"] in ("waiting_for_file_approval", "waiting_for_approval")
+    flagged_paths = {item["path"] for item in step_impl["out_of_scope_files"]}
+    assert "src/other.py" in flagged_paths
+    assert "src/added_unlisted.py" in flagged_paths
+    assert "tests/test_app.py" in flagged_paths
+    assert "src/renamed_app.py" in flagged_paths
+    assert "src/escape_link" in flagged_paths
+
+
+@pytest.mark.asyncio
+async def test_overlapping_file_steps_serialize_instead_of_running_simultaneously(tmp_workflows_file):
+    import asyncio
+    from services.workflows import create_workflow, run_workflow
+
+    wf = create_workflow(
+        "Overlap Serialization",
+        [
+            {"id": "s1", "agent_name": "a1", "prompt": "edit shared", "files": ["src/shared.py"]},
+            {"id": "s2", "agent_name": "a2", "prompt": "edit wildcard", "files": ["src/*.py"]},
+            {"id": "s3", "agent_name": "a3", "prompt": "edit docs", "files": ["docs/guide.md"]},
+        ],
+    )
+
+    running_overlap = 0
+    max_overlap = 0
+    parallel_with_docs = False
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        nonlocal running_overlap, max_overlap, parallel_with_docs
+        is_src = body.name in ("a1", "a2")
+        if is_src:
+            running_overlap += 1
+            max_overlap = max(max_overlap, running_overlap)
+        if body.name == "a3" and running_overlap >= 1:
+            parallel_with_docs = True
+
+        async def _wait():
+            nonlocal running_overlap
+            await asyncio.sleep(0.03)
+            if body.name == "a3" and running_overlap >= 1:
+                nonlocal parallel_with_docs
+                parallel_with_docs = True
+            if is_src:
+                running_overlap -= 1
+            return 0
+
+        active[body.name] = MagicMock(returncode=0, wait=_wait)
+        metadata[body.name] = {"status": "completed", "spawned_at": "2099-01-01T00:00:00+00:00"}
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        done = await run_workflow(wf["id"])
+
+    assert done["status"] == "done"
+    assert max_overlap == 1
+    assert parallel_with_docs is True
+
+
+@pytest.mark.asyncio
+async def test_step_waits_for_review_and_follows_renamed_repair_agent(tmp_workflows_file, tmp_path):
+    import asyncio
+    import services.review_gate as rg
+    from services.workflows import create_plan_workflow, get_workflow_run, run_plan_workflow
+
+    repo, wt, branch, base_sha = _init_git_repo_with_worktree(tmp_path)
+    reviews_dir = tmp_path / "reviews"
+
+    plan_wf = create_plan_workflow(
+        {
+            "name": "Reviewed Feature",
+            "execution_mode": "one_stage_at_a_time",
+            "steps": [
+                {
+                    "id": "implement",
+                    "name": "Implement",
+                    "agent_name": "rev-builder",
+                    "prompt": "implement change",
+                    "role": "implementer",
+                    "check_type": "implementation",
+                    "depends_on": [],
+                    "edits_files": True,
+                    "creates_task": False,
+                    "requires_verification": False,
+                    "requires_review": True,
+                    "requires_human_approval": False,
+                    "files": ["src/app.py"],
+                }
+            ],
+        }
+    )
+
+    active: dict = {}
+    metadata: dict = {}
+    review_started = asyncio.Event()
+    repair_started = asyncio.Event()
+    review_gate_event = asyncio.Event()
+    repair_done_event = asyncio.Event()
+
+    async def fake_spawn(body):
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "repo_path": str(repo),
+            "worktree_path": str(wt),
+            "branch_name": branch,
+            "worktree_branch": branch,
+            "base_sha": base_sha,
+            "locks": ["src/app.py"],
+        }
+        return {"result": "ok"}
+
+    review_calls: list[str] = []
+
+    async def fake_run_review(agent_name: str, *, force: bool = False):
+        review_calls.append(agent_name)
+        rec = rg.create_or_load_record(repo_path=repo, branch_name=branch)
+        if len(review_calls) == 1:
+            rec["state"] = "reviewing"
+            rg.save_record(rec)
+            review_started.set()
+            await review_gate_event.wait()
+            # Transition to revising under a new repair agent name!
+            repair_name = "rev-builder-to-claude"
+            active[repair_name] = MagicMock(returncode=0, wait=repair_done_event.wait)
+            metadata[repair_name] = {
+                "status": "running",
+                "spawned_at": "2099-01-01T00:00:01+00:00",
+                "repo_path": str(repo),
+                "worktree_path": str(wt),
+                "branch_name": branch,
+                "worktree_branch": branch,
+                "base_sha": base_sha,
+                "locks": ["src/app.py"],
+            }
+            rec["state"] = "revising"
+            rec["revisions_used"] = 1
+            rec["latest_agent"] = repair_name
+            repair_started.set()
+            rg.save_record(rec)
+            return rec
+        rec["state"] = "approved"
+        rec["latest_agent"] = agent_name
+        rg.save_record(rec)
+        return rec
+
+    with patch.object(rg, "reviews_dir", lambda: reviews_dir), \
+         patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata), \
+         patch("routers.agent_reviews.run_review_for_agent", new=fake_run_review):
+        task = asyncio.create_task(
+            run_plan_workflow(
+                plan_wf["id"],
+                approved_stage_id="implement",
+                repo_path=str(repo),
+                worktree_path=str(wt),
+                branch_name=branch,
+                base_sha=base_sha,
+            )
+        )
+        await asyncio.wait_for(review_started.wait(), 5)
+        # Builder finished, review is pending -> step MUST still be waiting, not done!
+        assert not task.done()
+        review_gate_event.set()
+        await asyncio.wait_for(repair_started.wait(), 5)
+        # Repair agent is still running -> step MUST still be waiting!
+        assert not task.done()
+        metadata["rev-builder-to-claude"]["status"] = "completed"
+        repair_done_event.set()
+        finished_run = await task
+
+    assert review_calls == ["rev-builder", "rev-builder-to-claude"]
+    step = finished_run["steps"][0]
+    assert step["status"] == "done"
+    assert step["finished"] is True
+    assert step["reviewed"] == "accepted"
+    attempt_agents = [a["agent_name"] for a in step["attempts"]]
+    assert attempt_agents == ["rev-builder", "rev-builder-to-claude"]
+
+    # Exhausted repairs -> step transitions to waiting_for_person!
+    plan_wf_exhaust = create_plan_workflow(
+        {
+            "name": "Exhausted Repairs",
+            "execution_mode": "one_stage_at_a_time",
+            "steps": [
+                {
+                    "id": "implement",
+                    "name": "Implement",
+                    "agent_name": "exhaust-builder",
+                    "prompt": "implement",
+                    "role": "implementer",
+                    "check_type": "implementation",
+                    "depends_on": [],
+                    "edits_files": True,
+                    "creates_task": False,
+                    "requires_verification": False,
+                    "requires_review": True,
+                    "requires_human_approval": False,
+                    "files": ["src/app.py"],
+                }
+            ],
+        }
+    )
+
+    async def fake_exhausted_review(agent_name: str, *, force: bool = False):
+        rec = rg.create_or_load_record(repo_path=repo, branch_name=branch)
+        rec["state"] = "needs_you"
+        rec["reason"] = "Revision limit reached (2)."
+        rg.save_record(rec)
+        return rec
+
+    with patch.object(rg, "reviews_dir", lambda: reviews_dir), \
+         patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata), \
+         patch("routers.agent_reviews.run_review_for_agent", new=fake_exhausted_review):
+        exhaust_res = await run_plan_workflow(
+            plan_wf_exhaust["id"],
+            approved_stage_id="implement",
+            repo_path=str(repo),
+            worktree_path=str(wt),
+            branch_name=branch,
+            base_sha=base_sha,
+        )
+
+    assert exhaust_res["steps"][0]["status"] == "waiting_for_person"
+    assert exhaust_res["steps"][0]["reviewed"] == "changes_needed"
+    assert exhaust_res["status"] in ("waiting_for_person", "waiting_for_approval")
+    assert get_workflow_run(exhaust_res["run_id"]) is not None
+
+
+@pytest.mark.asyncio
+async def test_friends_review_blind_parallel_same_head_and_three_round_cap(tmp_workflows_file, tmp_path):
+    import asyncio
+    from services.plan_workflow_templates import get_plan_workflow_template
+    from services.workflows import create_plan_workflow, run_friends_review_workflow
+
+    repo, wt, branch, base_sha = _init_git_repo_with_worktree(tmp_path)
+    tpl = get_plan_workflow_template("friends_review")
+    assert tpl is not None
+    tpl["steps"][0]["provider"] = "claude"
+    tpl["steps"][1]["provider"] = "gemini"
+    tpl["steps"][3]["files"] = ["src/app.py"]
+    wf = create_plan_workflow(tpl)
+
+    prompts_by_step: list[tuple[str, str]] = []
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        step_id = body.workflow_step_id or ""
+        prompts_by_step.append((step_id, body.prompt))
+        if step_id == "review_b":
+            # Delay review_b slightly so review_a finishes first; review_b must STILL not see review_a's findings.
+            await asyncio.sleep(0.02)
+        summary = (
+            "FINDING_FROM_REVIEWER_A: null check missing"
+            if step_id == "review_a"
+            else "FINDING_FROM_REVIEWER_B: edge case missing"
+            if step_id == "review_b"
+            else "CONFIRMED_BLOCKING: 1 issue remains"
+        )
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "summary": summary,
+            "repo_path": str(repo),
+            "worktree_path": str(wt),
+            "branch_name": branch,
+            "base_sha": base_sha,
+            "locks": list(body.locks or []),
+        }
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        result = await run_friends_review_workflow(
+            wf["id"],
+            repo_path=str(repo),
+            worktree_path=str(wt),
+            branch_name=branch,
+            base_sha=base_sha,
+            triage_has_blocking_fn=lambda round_num, meta_map: True,
+            verify_fn=lambda step, meta, ctx: True,
+            review_fn=lambda step, meta, ctx: True,
+        )
+
+    # Neither blind reviewer prompt may contain the other's findings!
+    for sid, prompt_text in prompts_by_step:
+        if sid == "review_a":
+            assert "FINDING_FROM_REVIEWER_B" not in prompt_text
+        elif sid == "review_b":
+            assert "FINDING_FROM_REVIEWER_A" not in prompt_text
+        elif sid == "sort_findings":
+            assert "FINDING_FROM_REVIEWER_A" in prompt_text
+            assert "FINDING_FROM_REVIEWER_B" in prompt_text
+
+    # Must stop after 3 rounds and pause for the person!
+    assert result["rounds_completed"] == 3
+    assert result["status"] in ("waiting_for_person", "waiting_for_approval")
+    assert result["pause_reason"] == "max_rounds_reached"
+
+
+@pytest.mark.asyncio
+async def test_start_records_try_ids_late_attempt_ignored_and_optimistic_concurrency_409(
+    client, tmp_workflows_file, tmp_path
+):
+    from types import SimpleNamespace
+    from services import start_records as sr
+    from services.workflows import (
+        StaleWorkflowRevisionError,
+        apply_step_attempt_result,
+        create_plan_workflow,
+        record_step_attempt_start,
+        update_definition,
+    )
+
+    found_agents: dict = {}
+    with patch("routers.agents.agent_metadata", found_agents), \
+         patch("routers.agents.active_agents", {}):
+        claim = sr.claim("workflow:try-test", run_id="run-111")
+        assert claim.kind == "new"
+        start = claim.start
+
+        async def fake_spawn_dead_no_result(body):
+            found_agents[body.name] = {
+                "status": "running",
+                "pid": 2**22 + 7,
+                "spawned_at": sr._now().isoformat(),
+            }
+            return {}
+
+        with patch("routers.agents.spawn_agent", new=fake_spawn_dead_no_result):
+            await start.spawn(
+                SimpleNamespace(name="step-worker"),
+                run_id="run-111",
+                step_id="implement",
+                attempt_id="att-1",
+            )
+
+        # Read-only inspect_start_key creates no new lock file and distinguishes "interrupted"
+        lock_file = sr.path().with_name(f".{sr.path().name}.lock")
+        if lock_file.exists():
+            lock_file.unlink()
+        inspected = sr.inspect_start_key("workflow:try-test", pid_alive_fn=lambda pid: False)
+        assert not lock_file.exists()
+        assert inspected["state"] == "interrupted"
+        assert inspected["interrupted_agents"] == ["step-worker"]
+        assert inspected["agents"][0]["run_id"] == "run-111"
+        assert inspected["agents"][0]["step_id"] == "implement"
+        assert inspected["agents"][0]["attempt_id"] == "att-1"
+
+        # Once agent_metadata has a confirmed terminal result, inspect_start_key reports "finished".
+        found_agents["step-worker"]["status"] = "completed"
+        inspected_done = sr.inspect_start_key("workflow:try-test", pid_alive_fn=lambda pid: False)
+        assert inspected_done["state"] == "finished"
+        start.finish()
+
+    # Late result from an older attempt_id is ignored.
+    wf = create_plan_workflow(
+        {
+            "name": "Try Isolation",
+            "execution_mode": "one_stage_at_a_time",
+            "steps": [
+                {
+                    "id": "implement",
+                    "name": "Implement",
+                    "agent_name": "try-agent",
+                    "prompt": "do work",
+                    "role": "implementer",
+                    "check_type": "implementation",
+                    "depends_on": [],
+                    "edits_files": True,
+                    "creates_task": False,
+                    "requires_verification": False,
+                    "requires_review": False,
+                    "requires_human_approval": False,
+                    "files": ["src/a.py"],
+                }
+            ],
+        }
+    )
+    record_step_attempt_start(wf["id"], "implement", attempt_id="att-old", agent_name="try-agent-1")
+    record_step_attempt_start(wf["id"], "implement", attempt_id="att-new", agent_name="try-agent-2")
+    ignored = apply_step_attempt_result(
+        wf["id"],
+        "implement",
+        attempt_id="att-old",
+        status="failed",
+        error="late failure from att-old",
+    )
+    assert ignored["applied"] is False
+    assert ignored["step"]["current_attempt_id"] == "att-new"
+    assert ignored["step"]["status"] == "running"
+
+    applied = apply_step_attempt_result(
+        wf["id"],
+        "implement",
+        attempt_id="att-new",
+        status="done",
+        head_sha="abc1234",
+    )
+    assert applied["applied"] is True
+    assert applied["step"]["status"] == "done"
+    assert len(applied["step"]["attempts"]) == 2
+
+    # Optimistic concurrency revision check refuses stale writes with HTTP 409 + current state.
+    current_rev = applied["workflow"]["revision"]
+    with pytest.raises(StaleWorkflowRevisionError):
+        update_definition(wf["id"], "Renamed", wf["steps"], expected_revision=current_rev - 1)
+
+    async with client as c:
+        stale_r = await c.put(
+            f"/api/workflows/{wf['id']}",
+            json={
+                "name": "Stale Save",
+                "steps": [{"agent_name": "a", "prompt": "p"}],
+                "expected_revision": current_rev - 1,
+            },
+        )
+        assert stale_r.status_code == 409
+        assert stale_r.json()["detail"]["current"]["revision"] == current_rev
+
+
+@pytest.mark.asyncio
+async def test_startup_recovery_single_engine_lock_interrupted_vs_live_reattach(tmp_workflows_file, tmp_path):
+    import fcntl
+    import os
+    from services import run_limits
+    from services.workflows import (
+        _changing,
+        create_plan_workflow,
+        get_workflow,
+        recover_workflows_on_startup,
+    )
+
+    # 1. Pre-launch, dead-PID, and pre-result-save workflows become "interrupted" and never auto-restart.
+    wf_dead = create_plan_workflow(
+        {
+            "name": "Interrupted On Crash",
+            "execution_mode": "one_stage_at_a_time",
+            "steps": [
+                {
+                    "id": "implement",
+                    "name": "Implement",
+                    "agent_name": "dead-pid-agent",
+                    "prompt": "edit",
+                    "role": "implementer",
+                    "check_type": "implementation",
+                    "depends_on": [],
+                    "edits_files": True,
+                    "creates_task": False,
+                    "requires_verification": True,
+                    "requires_review": False,
+                    "requires_human_approval": False,
+                    "files": ["src/a.py"],
+                }
+            ],
+        }
+    )
+    with _changing() as data:
+        data[wf_dead["id"]]["status"] = "running"
+        data[wf_dead["id"]]["steps"][0]["status"] = "running"
+        data[wf_dead["id"]]["steps"][0]["current_agent_name"] = "dead-pid-agent"
+
+    # 2. Live-PID workflow reattaches the running agent and starts NOTHING new.
+    wf_live = create_plan_workflow(
+        {
+            "name": "Still Working Across Restart",
+            "execution_mode": "one_stage_at_a_time",
+            "steps": [
+                {
+                    "id": "implement",
+                    "name": "Implement",
+                    "agent_name": "live-pid-agent",
+                    "prompt": "edit",
+                    "role": "implementer",
+                    "check_type": "implementation",
+                    "depends_on": [],
+                    "edits_files": True,
+                    "creates_task": False,
+                    "requires_verification": False,
+                    "requires_review": False,
+                    "requires_human_approval": False,
+                    "files": ["src/b.py"],
+                },
+                {
+                    "id": "verify",
+                    "name": "Verify",
+                    "agent_name": "verify-should-not-start",
+                    "prompt": "verify",
+                    "role": "tester",
+                    "check_type": "verification_pass",
+                    "depends_on": ["implement"],
+                    "edits_files": False,
+                    "creates_task": False,
+                    "requires_verification": True,
+                    "requires_review": False,
+                    "requires_human_approval": False,
+                },
+            ],
+        }
+    )
+    summary = run_limits.build_run_limits_summary(workflow_id=wf_live["id"], workflow_version=1)
+    run_limits.create_agreed_run(
+        "run-live-1",
+        agreed_summary_digest=summary["summary_digest"],
+        workflow_id=wf_live["id"],
+        workflow_version=1,
+    )
+    rsv = run_limits.may_i_start_agent(
+        "run-live-1",
+        caller_kind="workflow_step",
+        agent_name="live-pid-agent",
+        provider="claude",
+        pid=os.getpid(),
+    )
+    assert rsv["allowed"] is True
+    with _changing() as data:
+        data[wf_live["id"]]["status"] = "running"
+        data[wf_live["id"]]["current_run_id"] = "run-live-1"
+        data[wf_live["id"]]["steps"][0]["status"] = "running"
+        data[wf_live["id"]]["steps"][0]["current_agent_name"] = "live-pid-agent"
+        data[wf_live["id"]]["active_run"] = {
+            "run_id": "run-live-1",
+            "workflow_id": wf_live["id"],
+            "workflow_version": 1,
+            "status": "running",
+            "execution_mode": "until_done",
+            "steps_snapshot": data[wf_live["id"]]["steps"],
+        }
+
+    # Simulate overlapping engine holding background_work.lock in another process.
+    lock_path = tmp_path / "background_work.lock"
+    spawn_mock = AsyncMock()
+    with patch("routers.agents.spawn_agent", new=spawn_mock):
+        with patch("services.workflows._is_background_lock_held_by_other_process", return_value=True):
+            skipped = await recover_workflows_on_startup()
+            assert skipped["skipped"] is True
+
+        def fake_is_live(name: str) -> bool:
+            return name == "live-pid-agent"
+
+        with patch("services.spawn_isolation._agent_process_is_live", side_effect=fake_is_live):
+            rec_res = await recover_workflows_on_startup()
+
+    spawn_mock.assert_not_awaited()
+    assert rec_res["skipped"] is False
+    dead_after = get_workflow(wf_dead["id"])
+    assert dead_after["status"] == "interrupted"
+    assert dead_after["steps"][0]["status"] == "interrupted"
+
+    live_after = get_workflow(wf_live["id"])
+    assert live_after["steps"][0]["status"] == "running"
+    assert live_after["steps"][0]["reattached_after_restart"] is True
+    assert live_after["steps"][1]["status"] == "pending"
+    lim_after = run_limits.get_run("run-live-1")
+    assert lim_after["status"] == "paused_after_restart_working"
+    assert [w["name"] for w in lim_after["working_agents"]] == ["live-pid-agent"]
+    _ = lock_path
+    _ = fcntl
+
+
+@pytest.mark.asyncio
+async def test_plan_templates_versioning_duplicate_archive_and_portability_endpoints(
+    client, tmp_workflows_file
+):
+    async with client as c:
+        # Legacy automations stay at exact 10.
+        legacy_r = await c.get("/api/workflows/templates")
+        assert legacy_r.status_code == 200
+        assert len(legacy_r.json()["templates"]) == 10
+
+        # Plan templates live at their own endpoint.
+        plan_tpl_r = await c.get("/api/workflows/plan-templates")
+        assert plan_tpl_r.status_code == 200
+        tpls = plan_tpl_r.json()["templates"]
+        tpl_ids = {t["id"] for t in tpls}
+        assert {
+            "quick_change",
+            "fix_a_bug",
+            "feature_development",
+            "research",
+            "release_readiness",
+            "friends_review",
+        } <= tpl_ids
+
+        # Unknown fields or removing base human approval are refused with 422.
+        bad_field_r = await c.post(
+            "/api/workflows/plan",
+            json={"name": "Bad", "unknown_extra": True, "steps": []},
+        )
+        assert bad_field_r.status_code == 422
+
+        feat_tpl = next(t for t in tpls if t["id"] == "feature_development")
+        stripped_approval = json.loads(json.dumps(feat_tpl))
+        stripped_approval["base_template_id"] = "feature_development"
+        for s in stripped_approval["steps"]:
+            s["requires_human_approval"] = False
+            s.pop("approval_kind", None)
+        stripped_approval["requires_human_approval"] = False
+        bad_approval_r = await c.post("/api/workflows/plan", json=stripped_approval)
+        assert bad_approval_r.status_code == 422
+
+        # Create valid Quick change plan workflow.
+        qc_tpl = json.loads(json.dumps(next(t for t in tpls if t["id"] == "quick_change")))
+        qc_tpl["steps"][0]["files"] = ["src/app.py"]
+        qc_tpl["steps"][1]["files"] = ["tests/test_app.py"]
+        created_r = await c.post("/api/workflows/plan", json=qc_tpl)
+        assert created_r.status_code == 200
+        wf = created_r.json()["workflow"]
+        assert wf["version"] == 1
+
+        # Start stage 1 so an active run locks version 1.
+        mock_proc = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        active: dict = {}
+        metadata: dict = {}
+
+        async def fake_spawn(body):
+            active[body.name] = mock_proc
+            metadata[body.name] = {"status": "completed", "spawned_at": "2099-01-01T00:00:00+00:00"}
+            return {"result": "ok"}
+
+        with patch("routers.agents.spawn_agent", new=fake_spawn), \
+             patch("routers.agents.active_agents", active), \
+             patch("routers.agents.agent_metadata", metadata):
+            run_r = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={"approved_stage_id": "implement"},
+            )
+            assert run_r.status_code == 200
+            await _finish_background_runs()
+
+        run_id = run_r.json()["run"]["run_id"]
+        run_state = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+        assert run_state["workflow_version"] == 1
+        assert run_state["steps"][0]["status"] == "done"
+
+        # Editing the workflow bumps version to 2 for future runs without mutating the active run!
+        edited_payload = json.loads(json.dumps(qc_tpl))
+        edited_payload["steps"][0]["prompt"] = "Updated prompt for version 2"
+        put_r = await c.put(f"/api/workflows/{wf['id']}", json=edited_payload)
+        assert put_r.status_code == 200
+        assert put_r.json()["workflow"]["version"] == 2
+
+        still_v1 = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+        assert still_v1["workflow_version"] == 1
+        assert still_v1["steps_snapshot"][0]["prompt"] != "Updated prompt for version 2"
+
+        # Upgrading active run without confirm_active_change=True is refused (409).
+        no_confirm_r = await c.post(
+            f"/api/workflows/runs/{run_id}/upgrade-version",
+            json={"confirm_active_change": False},
+        )
+        assert no_confirm_r.status_code == 409
+
+        # With confirm_active_change=True, active run upgrades to v2 and clears affected step proof!
+        yes_confirm_r = await c.post(
+            f"/api/workflows/runs/{run_id}/upgrade-version",
+            json={"confirm_active_change": True},
+        )
+        assert yes_confirm_r.status_code == 200
+        upgraded_run = yes_confirm_r.json()["run"]
+        assert upgraded_run["workflow_version"] == 2
+        assert upgraded_run["steps"][0]["status"] == "pending"
+        assert upgraded_run["steps"][0]["finished"] is False
+
+        # Duplicate creates an independent copy at version 1 with empty run_history.
+        dup_r = await c.post(f"/api/workflows/{wf['id']}/duplicate")
+        assert dup_r.status_code == 200
+        dup_wf = dup_r.json()["workflow"]
+        assert dup_wf["id"] != wf["id"]
+        assert dup_wf["version"] == 1
+        assert dup_wf.get("run_history", []) == []
+
+        # Archive keeps past runs accessible while blocking new runs.
+        arch_r = await c.post(f"/api/workflows/{dup_wf['id']}/archive")
+        assert arch_r.status_code == 200
+        assert arch_r.json()["workflow"]["archived"] is True
+        runs_after_arch = await c.get(f"/api/workflows/{dup_wf['id']}/runs")
+        assert runs_after_arch.status_code == 200
+
+        # Export reusable flags sensitive paths until acknowledged, then instantiates cleanly.
+        dirty_wf = json.loads(json.dumps(qc_tpl))
+        dirty_wf["custom_instructions"] = "Always check /Users/alice/secret-repo first"
+        exp_blocked = await c.post(
+            "/api/workflows/export-reusable",
+            json={"workflow": dirty_wf, "acknowledged_warnings": False},
+        )
+        assert exp_blocked.status_code == 422
+        assert exp_blocked.json()["detail"]["warnings"]
+
+        exp_ok = await c.post(
+            "/api/workflows/export-reusable",
+            json={"workflow": dirty_wf, "acknowledged_warnings": True},
+        )
+        assert exp_ok.status_code == 200
+        exported = exp_ok.json()["reusable_workflow"]
+        assert "files" not in exported["steps"][0]
+
+        inst_r = await c.post(
+            "/api/workflows/instantiate-reusable",
+            json={
+                "saved_workflow": exported,
+                "project_inputs": {
+                    "test_command": "pytest -q",
+                    "app_folder": "api",
+                    "target_branch": "main",
+                    "pass_criteria": "0 failures",
+                },
+            },
+        )
+        assert inst_r.status_code == 200
+        assert inst_r.json()["workflow"]["project_inputs"]["app_folder"] == "api"
+
+
+@pytest.mark.asyncio
+async def test_one_stage_at_a_time_server_enforced_and_reuses_existing_task(client, tmp_workflows_file):
+    from services.plan_workflow_templates import get_plan_workflow_template
+
+    tpl = get_plan_workflow_template("quick_change")
+    assert tpl is not None
+    tpl["steps"][0]["files"] = ["src/app.py"]
+    tpl["steps"][1]["files"] = ["tests/test_app.py"]
+
+    spawned_steps: list[tuple[str, Optional[str]]] = []
+    created_tasks: list[str] = []
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        spawned_steps.append((body.workflow_step_id, body.task_id))
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {"status": "completed", "spawned_at": "2099-01-01T00:00:00+00:00"}
+        return {"result": "ok"}
+
+    def fake_task_creator(step, wf, run):
+        tid = f"created-task-{step['id']}"
+        created_tasks.append(tid)
+        return tid
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata), \
+         patch("services.workflows._default_create_stage_task", side_effect=fake_task_creator):
+        async with client as c:
+            wf = (await c.post("/api/workflows/plan", json=tpl)).json()["workflow"]
+
+            # Direct start without approved_stage_id is refused.
+            no_approval = await c.post(f"/api/workflows/{wf['id']}/run", json={})
+            assert no_approval.status_code in (409, 422)
+            assert spawned_steps == []
+
+            # Stage 1 runs with existing linked task "task-existing-42" and creates ZERO duplicate tasks!
+            r1 = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={
+                    "approved_stage_id": "implement",
+                    "existing_task_ids": {"implement": "task-existing-42"},
+                },
+            )
+            assert r1.status_code == 200
+            run_id = r1.json()["run"]["run_id"]
+            await _finish_background_runs()
+
+            assert spawned_steps == [("implement", "task-existing-42")]
+            assert created_tasks == []
+
+            run_after_s1 = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            assert run_after_s1["status"] == "waiting_for_stage_approval"
+            assert run_after_s1["steps"][0]["status"] == "done"
+            assert run_after_s1["steps"][1]["status"] == "pending"
+
+            # Direct second call without a new stage approval (or replaying stage 1) CANNOT start stage 2!
+            replay_s1 = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={"run_id": run_id, "approved_stage_id": "implement"},
+            )
+            assert replay_s1.status_code == 409
+            no_s2 = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={"run_id": run_id},
+            )
+            assert no_s2.status_code in (409, 422)
+            assert len(spawned_steps) == 1
+
+
+@pytest.mark.asyncio
+async def test_until_done_limits_60m_hard_stop_confirmed_stop_approvals_and_merge_block(
+    client, tmp_workflows_file, tmp_path, monkeypatch
+):
+    import asyncio
+    import routers.agents as agents_mod
+    import services.native_approval as na_mod
+    from services import run_limits
+    from services.remote_access import REMOTE_REQUEST_CTX
+    from services.workflows import check_and_enforce_run_clock
+
+    monkeypatch.setattr(na_mod, "platform", "darwin")
+    monkeypatch.setattr(na_mod, "_active_console", lambda: True)
+    monkeypatch.setattr(na_mod, "_authenticate", lambda reason: True)
+
+    repo, wt, branch, base_sha = _init_git_repo_with_worktree(tmp_path)
+    (wt / "src" / "app.py").write_text("VALUE = 10\n", encoding="utf-8")
+    import subprocess
+    subprocess.run(["git", "-C", str(wt), "add", "src/app.py"], check=True)
+    subprocess.run(["git", "-C", str(wt), "commit", "-m", "feat: update value"], check=True)
+    head_sha = subprocess.run(
+        ["git", "-C", str(wt), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    plan_payload = {
+        "name": "Until Done Feature",
+        "execution_mode": "one_stage_at_a_time",
+        "requires_human_approval": True,
+        "steps": [
+            {
+                "id": "implement",
+                "name": "Implement",
+                "agent_name": "ud-builder",
+                "prompt": "implement feature",
+                "role": "implementer",
+                "check_type": "implementation",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": True,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+                "files": ["src/app.py"],
+            }
+        ],
+    }
+
+    hold_builder = asyncio.Event()
+    active: dict = {}
+
+    async def fake_spawn(body):
+        proc = MagicMock(pid=424242, returncode=None, wait=hold_builder.wait)
+        active[body.name] = proc
+        agents_mod.agent_metadata[body.name] = {
+            "name": body.name,
+            "status": "running",
+            "pid": 424242,
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "isolation": "worktree",
+            "repo_path": str(repo),
+            "worktree_path": str(wt),
+            "branch_name": branch,
+            "worktree_branch": branch,
+            "base_sha": base_sha,
+            "workflow_run_id": body.workflow_run_id,
+            "locks": ["src/app.py"],
+        }
+        return {"result": "ok", "pid": 424242}
+
+    try:
+        with patch("routers.agents.spawn_agent", new=fake_spawn), \
+             patch("routers.agents.active_agents", active):
+            async with client as c:
+                wf = (await c.post("/api/workflows/plan", json=plan_payload)).json()["workflow"]
+
+                # Missing agreed_summary_digest is refused!
+                no_digest = await c.post(
+                    f"/api/workflows/{wf['id']}/run",
+                    json={"execution_mode": "until_done"},
+                )
+                assert no_digest.status_code == 409
+
+                sum_r = await c.get(f"/api/workflows/{wf['id']}/limits-summary")
+                assert sum_r.status_code == 200
+                summary = sum_r.json()["summary"]
+
+                # Two Start clicks begin only ONE run.
+                s1, s2 = await asyncio.gather(
+                    c.post(
+                        f"/api/workflows/{wf['id']}/run",
+                        json={
+                            "execution_mode": "until_done",
+                            "agreed_summary_digest": summary["summary_digest"],
+                            "repo_path": str(repo),
+                            "worktree_path": str(wt),
+                            "branch_name": branch,
+                            "base_sha": base_sha,
+                        },
+                    ),
+                    c.post(
+                        f"/api/workflows/{wf['id']}/run",
+                        json={
+                            "execution_mode": "until_done",
+                            "agreed_summary_digest": summary["summary_digest"],
+                            "repo_path": str(repo),
+                            "worktree_path": str(wt),
+                            "branch_name": branch,
+                            "base_sha": base_sha,
+                        },
+                    ),
+                )
+                assert sorted([s1.status_code, s2.status_code]) == [200, 409]
+                winner = s1 if s1.status_code == 200 else s2
+                run_id = winner.json()["run"]["run_id"]
+                await asyncio.sleep(0.05)
+
+                # GET /api/workflows/active-runs returns ActiveWorkflowRun shape.
+                ar_r = await c.get("/api/workflows/active-runs")
+                assert ar_r.status_code == 200
+                active_runs = ar_r.json()["runs"]
+                assert any(r["run_id"] == run_id for r in active_runs)
+                ar_entry = next(r for r in active_runs if r["run_id"] == run_id)
+                for required_key in (
+                    "run_id",
+                    "workflow_id",
+                    "workflow_name",
+                    "status",
+                    "current_step_name",
+                    "current_provider",
+                    "active_elapsed_seconds",
+                    "max_active_minutes",
+                    "starts_used",
+                    "max_starts",
+                    "repairs_used",
+                    "max_repair_rounds",
+                    "billing_mode",
+                    "max_spend_usd",
+                    "unconfirmed_agents",
+                    "pending_final_approval",
+                ):
+                    assert required_key in ar_entry
+
+                # Pause and Resume endpoints work and freeze active clock while paused.
+                pause_r = await c.post(f"/api/workflows/runs/{run_id}/pause", json={})
+                assert pause_r.status_code == 200
+                assert pause_r.json()["run"]["status"] == "paused"
+
+                resume_r = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+                assert resume_r.status_code == 200
+                assert resume_r.json()["run"]["status"] == "running"
+
+                # AI/agent header cannot request a limit raise (403).
+                ai_raise = await c.post(
+                    f"/api/workflows/runs/{run_id}/raise-limit-request",
+                    headers={"X-YourOS-Agent": " sneaky-bot "},
+                    json={"field": "max_starts", "new_value": 15},
+                )
+                assert ai_raise.status_code == 403
+
+                # Control phone can request a limit raise and fires one deduplicated alert.
+                tok = REMOTE_REQUEST_CTX.set(
+                    {
+                        "is_remote": True,
+                        "device_id": "dev-phone-1",
+                        "device_label": "Tori iPhone",
+                        "permission": "control",
+                    }
+                )
+                try:
+                    phone_raise = await c.post(
+                        f"/api/workflows/runs/{run_id}/raise-limit-request",
+                        json={"field": "max_starts", "new_value": 15},
+                    )
+                    assert phone_raise.status_code == 200
+                    raise_req = phone_raise.json()["request"]
+
+                    # Control phone CANNOT approve the limit raise (Mac-only -> 403)!
+                    phone_approve = await c.post(
+                        f"/api/workflows/runs/{run_id}/approve-limit-raise",
+                        json={
+                            "request_id": raise_req["request_id"],
+                            "field": "max_starts",
+                            "new_value": 15,
+                        },
+                    )
+                    assert phone_approve.status_code == 403
+                finally:
+                    REMOTE_REQUEST_CTX.reset(tok)
+
+                # Local Mac approves the limit raise using strict native approval (never 5m exception).
+                na_mod._exception = ("review.override", 9999999999.0, 9999999999.0)
+                auth_calls: list[str] = []
+                monkeypatch.setattr(
+                    na_mod,
+                    "_authenticate",
+                    lambda reason: (auth_calls.append(reason) or True),
+                )
+                mac_approve = await c.post(
+                    f"/api/workflows/runs/{run_id}/approve-limit-raise",
+                    json={
+                        "request_id": raise_req["request_id"],
+                        "field": "max_starts",
+                        "new_value": 15,
+                    },
+                )
+                assert mac_approve.status_code == 200
+                assert len(auth_calls) == 1
+                assert run_limits.get_run(run_id)["limits"]["max_starts"] == 15
+
+                # Let builder finish so the run awaits final approval at head_sha.
+                resume_after_raise = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+                assert resume_after_raise.status_code == 200
+                agents_mod.agent_metadata["ud-builder"]["status"] = "completed"
+                active["ud-builder"].returncode = 0
+                hold_builder.set()
+                await _finish_background_runs()
+
+                # Merge-and-reap MUST be refused with HTTP 403 before final approval!
+                merge_blocked = await c.post(
+                    "/api/agents/ud-builder/merge-and-reap",
+                    json={
+                        "repo_path": str(repo),
+                        "branch_name": branch,
+                        "worktree_path": str(wt),
+                        "target_branch": "main",
+                    },
+                )
+                assert merge_blocked.status_code == 403
+
+                # Plan approval receipt cannot stand in for final approval (403)!
+                plan_receipt = await na_mod.authorize_strict(
+                    "plan.approve",
+                    "Approve plan",
+                    run_id=run_id,
+                    binding_value=f"{run_id}:{head_sha}",
+                )
+                wrong_action_r = await c.post(
+                    f"/api/workflows/runs/{run_id}/approve-final",
+                    json={"head_sha": head_sha, "receipt_id": plan_receipt["receipt_id"]},
+                )
+                assert wrong_action_r.status_code == 403
+
+                # Valid Mac-only strict final approval tied to run_id:head_sha succeeds!
+                final_ok = await c.post(
+                    f"/api/workflows/runs/{run_id}/approve-final",
+                    json={"head_sha": head_sha},
+                )
+                assert final_ok.status_code == 200
+                assert final_ok.json()["run"]["final_approval"]["head_sha"] == head_sha
+
+        # Test 60m hard stop & confirmed stop keeping "stopping" while PID is still alive!
+        wf2 = None
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c2:
+            wf2 = (await c2.post("/api/workflows/plan", json=plan_payload)).json()["workflow"]
+            sum2 = (await c2.get(f"/api/workflows/{wf2['id']}/limits-summary")).json()["summary"]
+            hold2 = asyncio.Event()
+
+            async def fake_spawn_2(body):
+                active[body.name] = MagicMock(pid=515151, returncode=None, wait=hold2.wait)
+                agents_mod.agent_metadata[body.name] = {
+                    "name": body.name,
+                    "status": "running",
+                    "pid": 515151,
+                    "spawned_at": "2099-01-01T00:00:00+00:00",
+                    "workflow_run_id": body.workflow_run_id,
+                }
+                return {"result": "ok", "pid": 515151}
+
+            terminated_calls: list[int] = []
+
+            async def fake_term_proc(proc):
+                terminated_calls.append(getattr(proc, "pid", 0))
+                return True
+
+            with patch("routers.agents.spawn_agent", new=fake_spawn_2), \
+                 patch("routers.agents.active_agents", active), \
+                 patch("routers.agents_stopping._terminate_with_sigkill_fallback", new=fake_term_proc):
+                start2 = await c2.post(
+                    f"/api/workflows/{wf2['id']}/run",
+                    json={
+                        "execution_mode": "until_done",
+                        "agreed_summary_digest": sum2["summary_digest"],
+                    },
+                )
+                assert start2.status_code == 200
+                run2_id = start2.json()["run"]["run_id"]
+                await asyncio.sleep(0.05)
+
+                # Advance clock to 58 minutes -> warning alert emitted once; at 60m -> hard stop terminates active agent!
+                base_now = run_limits.get_run(run2_id)["started_at"]
+                warn_res = await check_and_enforce_run_clock(run2_id, now=base_now + 58 * 60)
+                assert warn_res["warning_due"] is True
+                hard_res = await check_and_enforce_run_clock(run2_id, now=base_now + 60 * 60 + 1)
+                assert hard_res["hard_stop_due"] is True
+                assert 515151 in terminated_calls
+                # Worktree file changes are preserved untouched!
+                assert (wt / "src" / "app.py").read_text(encoding="utf-8") == "VALUE = 10\n"
+
+                # Confirmed stop: while _is_pid_alive returns True, status MUST stay "stopping" naming unconfirmed_agents!
+                with patch("routers.agents._is_pid_alive", return_value=True):
+                    stop_alive = await c2.post(
+                        f"/api/workflows/runs/{run2_id}/stop?poll_timeout_seconds=0.05",
+                        json={},
+                    )
+                    assert stop_alive.status_code == 200
+                    assert stop_alive.json()["run"]["status"] == "stopping"
+                    assert "ud-builder" in stop_alive.json()["run"]["unconfirmed_agents"]
+
+                # Once _is_pid_alive confirms PID is gone, status transitions to "stopped"!
+                with patch("routers.agents._is_pid_alive", return_value=False):
+                    stop_dead = await c2.post(
+                        f"/api/workflows/runs/{run2_id}/stop?poll_timeout_seconds=0.05",
+                        json={},
+                    )
+                    assert stop_dead.status_code == 200
+                    assert stop_dead.json()["run"]["status"] == "stopped"
+                    assert stop_dead.json()["run"]["unconfirmed_agents"] == []
+                hold2.set()
+    finally:
+        agents_mod.agent_metadata.pop("ud-builder", None)
+        na_mod._exception = None
+
+
+def test_wave3a_owned_files_have_zero_em_dashes():
+    api_dir = Path(__file__).resolve().parent.parent
+    for rel in (
+        "services/workflows.py",
+        "routers/workflows.py",
+        "services/start_records.py",
+        "routers/agent_reviews.py",
+        "routers/agents_finish.py",
+        "main.py",
+        "tests/test_workflows.py",
+        "tests/test_agent_reviews.py",
+    ):
+        text = (api_dir / rel).read_text(encoding="utf-8")
+        assert "\u2014" not in text, f"Found forbidden em-dash in {rel}"
+

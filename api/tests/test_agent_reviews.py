@@ -386,3 +386,277 @@ def mac_approval(monkeypatch):
     monkeypatch.setattr("services.native_approval.platform", "darwin")
     monkeypatch.setattr("services.native_approval._active_console", lambda: True)
     monkeypatch.setattr("services.native_approval._authenticate", lambda reason: True)
+
+
+@pytest.mark.asyncio
+async def test_codex_review_resolves_chatgpt_signin_on_async_loop_and_forwards_locks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from unittest.mock import AsyncMock
+    import routers.agent_reviews as ar_mod
+    import routers.agents as agents_mod
+    import services.chatgpt_sign_in as cg_mod
+    import services.review_gate as rg
+    import services.settings_store as ss_mod
+    from services.git_receipts import GitReceiptResult
+    from services.review_runner import ReviewRunResult
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    monkeypatch.setattr(ss_mod, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(rg, "reviews_dir", lambda: tmp_path / "reviews")
+
+    ss_mod.settings_store.update(
+        {
+            "review_gate_enabled": True,
+            "review_gate_reviewer": "codex",
+            "review_gate_max_revisions": 2,
+        }
+    )
+
+    repo, wt, branch, head_sha = _make_repo(tmp_path)
+    base_sha = _git(repo, "rev-parse", "main")
+    spec_file = tmp_path / "plan.md"
+    spec_file.write_text("# Plan\n\n- [ ] R1: Keep value updated\n", encoding="utf-8")
+
+    agent_name = "codex-reviewed-builder"
+    agents_mod.agent_metadata[agent_name] = {
+        "name": agent_name,
+        "status": "completed",
+        "runtime": "claude",
+        "model": "sonnet",
+        "isolation": "worktree",
+        "repo_path": str(repo),
+        "worktree_path": str(wt),
+        "branch_name": branch,
+        "worktree_branch": branch,
+        "base_sha": base_sha,
+        "spec_path": str(spec_file),
+        "task": "Update file.txt",
+        "locks": ["file.txt"],
+    }
+
+    monkeypatch.setattr(
+        cg_mod,
+        "status",
+        lambda: {"state": "ready", "email": "tori@example.com", "waiting": False, "problem": ""},
+    )
+    access_token_mock = AsyncMock(return_value="tok_youros_oauth_123")
+    monkeypatch.setattr(cg_mod, "access_token", access_token_mock)
+
+    captured_review_kwargs: dict = {}
+
+    def fake_run_independent_review(**kwargs):
+        captured_review_kwargs.update(kwargs)
+        return ReviewRunResult(
+            outcome="changes_needed",
+            reason="Need fix",
+            requirements=[{"id": "R1", "result": "not_met", "evidence": "file.txt:1"}],
+            findings=[{"blocking": True, "file": "file.txt", "line": 1, "message": "Fix v2"}],
+            merge_base_sha=base_sha,
+            head_sha=head_sha,
+            diff_chars=20,
+            secret_files=[],
+        )
+
+    fake_receipt = GitReceiptResult(
+        verified=True,
+        commits=[{"sha": head_sha, "subject": "update", "timestamp": "2026-12-31T00:00:00Z"}],
+        diff_stat="1 file changed",
+        changed_files=["file.txt"],
+        trace_linked=True,
+        test_runs=[{"cmd": "pytest -q", "exit_code": 0}],
+        missing_reasons=[],
+        repo_root=str(repo),
+        worktree_path=str(wt),
+        branch_name=branch,
+        base_sha=base_sha,
+    )
+
+    handoff_mock = AsyncMock(return_value={"ok": True, "to_agent": "codex-reviewed-builder-to-claude", "pid": 99911})
+
+    try:
+        with patch("services.git_receipts.verify_task_receipt", return_value=fake_receipt), \
+             patch("services.review_runner.run_independent_review", side_effect=fake_run_independent_review), \
+             patch("services.ostk_handoff.execute_runtime_handoff", new=handoff_mock):
+            rec = await ar_mod.run_review_for_agent(agent_name, force=True)
+
+        assert rec is not None
+        assert rec["state"] == "revising"
+        assert rec["latest_agent"] == "codex-reviewed-builder-to-claude"
+        access_token_mock.assert_awaited_once()
+        assert captured_review_kwargs["codex_access_token"] == "tok_youros_oauth_123"
+        assert captured_review_kwargs["codex_account_email"] == "tori@example.com"
+        handoff_mock.assert_awaited_once()
+        assert handoff_mock.await_args.kwargs["locks"] == ["file.txt"]
+    finally:
+        agents_mod.agent_metadata.pop(agent_name, None)
+        agents_mod.agent_metadata.pop("codex-reviewed-builder-to-claude", None)
+
+
+@pytest.mark.asyncio
+async def test_review_and_repair_count_toward_run_limits_and_stop_starts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from unittest.mock import AsyncMock
+    import routers.agent_reviews as ar_mod
+    import routers.agents as agents_mod
+    import services.review_gate as rg
+    import services.settings_store as ss_mod
+    from services import run_limits
+    from services.git_receipts import GitReceiptResult
+    from services.review_runner import ReviewRunResult
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    monkeypatch.setattr(ss_mod, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(rg, "reviews_dir", lambda: tmp_path / "reviews")
+    ss_mod.settings_store.update(
+        {
+            "review_gate_enabled": True,
+            "review_gate_reviewer": "claude",
+            "review_gate_max_revisions": 2,
+        }
+    )
+
+    repo, wt, branch, head_sha = _make_repo(tmp_path)
+    base_sha = _git(repo, "rev-parse", "main")
+    spec_file = tmp_path / "plan.md"
+    spec_file.write_text("# Plan\n\n- [ ] R1: Keep value updated\n", encoding="utf-8")
+
+    summary = run_limits.build_run_limits_summary(
+        workflow_id="wf-1",
+        workflow_version=1,
+        max_starts=2,
+    )
+    run_limits.create_agreed_run(
+        "run-lim-1",
+        agreed_summary_digest=summary["summary_digest"],
+        workflow_id="wf-1",
+        workflow_version=1,
+        max_starts=2,
+    )
+    # Use 1 of 2 starts for the initial builder; 1 start remains for review, leaving 0 for repair!
+    first_gate = run_limits.may_i_start_agent(
+        "run-lim-1",
+        caller_kind="workflow_step",
+        agent_name="lim-builder",
+        provider="claude",
+    )
+    assert first_gate["allowed"] is True
+    run_limits.mark_agent_ended("run-lim-1", reservation_id=first_gate["reservation_id"])
+
+    agent_name = "lim-builder"
+    agents_mod.agent_metadata[agent_name] = {
+        "name": agent_name,
+        "status": "completed",
+        "runtime": "claude",
+        "model": "sonnet",
+        "isolation": "worktree",
+        "repo_path": str(repo),
+        "worktree_path": str(wt),
+        "branch_name": branch,
+        "worktree_branch": branch,
+        "base_sha": base_sha,
+        "spec_path": str(spec_file),
+        "task": "Update file.txt",
+        "workflow_run_id": "run-lim-1",
+        "locks": ["file.txt"],
+    }
+
+    fake_receipt = GitReceiptResult(
+        verified=True,
+        commits=[{"sha": head_sha, "subject": "update", "timestamp": "2026-12-31T00:00:00Z"}],
+        diff_stat="1 file changed",
+        changed_files=["file.txt"],
+        trace_linked=True,
+        test_runs=[{"cmd": "pytest -q", "exit_code": 0}],
+        missing_reasons=[],
+        repo_root=str(repo),
+        worktree_path=str(wt),
+        branch_name=branch,
+        base_sha=base_sha,
+    )
+
+    def fake_review_changes(**kwargs):
+        return ReviewRunResult(
+            outcome="changes_needed",
+            reason="Fix line 1",
+            requirements=[{"id": "R1", "result": "not_met", "evidence": "file.txt:1"}],
+            findings=[{"blocking": True, "file": "file.txt", "line": 1, "message": "Fix line 1"}],
+            merge_base_sha=base_sha,
+            head_sha=head_sha,
+            diff_chars=20,
+            secret_files=[],
+        )
+
+    handoff_mock = AsyncMock(return_value={"ok": True, "to_agent": "lim-builder-to-claude"})
+
+    try:
+        with patch("services.git_receipts.verify_task_receipt", return_value=fake_receipt), \
+             patch("services.review_runner.run_independent_review", side_effect=fake_review_changes) as rev_mock, \
+             patch("services.ostk_handoff.execute_runtime_handoff", new=handoff_mock):
+            rec = await ar_mod.run_review_for_agent(agent_name, force=True)
+
+        # Review consumed start #2, so repair hit max_starts=2 and could NOT start!
+        assert rev_mock.call_count == 1
+        assert run_limits.get_run("run-lim-1")["starts_used"] == 2
+        handoff_mock.assert_not_awaited()
+        assert rec is not None
+        assert rec["state"] == "needs_you"
+
+        # When the run is stopping/stopped, a review call starts NOTHING at all!
+        run_limits.begin_stop_run("run-lim-1", active_agents=[])
+        run_limits.finalize_stop_run("run-lim-1", confirmed_dead=[], unconfirmed_agents=[])
+        with patch("services.git_receipts.verify_task_receipt", return_value=fake_receipt), \
+             patch("services.review_runner.run_independent_review", side_effect=fake_review_changes) as rev_after_stop, \
+             patch("services.ostk_handoff.execute_runtime_handoff", new=handoff_mock):
+            await ar_mod.run_review_for_agent(agent_name, force=True)
+        assert rev_after_stop.call_count == 0
+        handoff_mock.assert_not_awaited()
+    finally:
+        agents_mod.agent_metadata.pop(agent_name, None)
+
+
+def test_review_override_refused_with_403_when_run_lacks_final_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import routers.agents as agents_mod
+    import services.native_approval as na_mod
+    import services.review_gate as rg
+    from main import app
+    from services import run_limits
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    monkeypatch.setattr(rg, "reviews_dir", lambda: tmp_path / "reviews")
+
+    summary = run_limits.build_run_limits_summary(workflow_id="wf-ov", workflow_version=1)
+    run_limits.create_agreed_run(
+        "run-ov-1",
+        agreed_summary_digest=summary["summary_digest"],
+        workflow_id="wf-ov",
+        workflow_version=1,
+    )
+
+    repo, wt, branch, _head_sha = _make_repo(tmp_path)
+    agent_name = "override-blocked-agent"
+    agents_mod.agent_metadata[agent_name] = {
+        "name": agent_name,
+        "status": "completed",
+        "isolation": "worktree",
+        "repo_path": str(repo),
+        "worktree_path": str(wt),
+        "branch_name": branch,
+        "worktree_branch": branch,
+        "workflow_run_id": "run-ov-1",
+    }
+    # Even an active 5-minute review.override exception MUST NOT bypass required final approval!
+    na_mod._exception = ("review.override", 9999999999.0, 9999999999.0)
+    try:
+        client = TestClient(app)
+        res = client.post(
+            f"/api/agents/{agent_name}/review/override",
+            json={"reason": "Try to skip final approval"},
+        )
+        assert res.status_code == 403
+    finally:
+        agents_mod.agent_metadata.pop(agent_name, None)
+        na_mod._exception = None

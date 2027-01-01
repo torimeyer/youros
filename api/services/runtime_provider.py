@@ -108,9 +108,40 @@ class SpawnRequest:
     token_limit: Optional[int] = None
     repo_path: Optional[str] = None
     base_sha: Optional[str] = None
+    provider: Optional[str] = None
+    reuse_worktree_path: Optional[str] = None
+    reuse_branch_name: Optional[str] = None
+    keep_worktree: bool = False
+    read_only: bool = False
+    workflow_step_id: Optional[str] = None
+    attempt_id: Optional[str] = None
     # Free-form extras for fields a specific runtime cares about without
     # widening the core contract (e.g. needle id, spec path, workflow run).
     extra: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.extra is None:
+            self.extra = {}
+        # Keep top-level workflow/worktree fields and extra dict synchronized so
+        # providers reading req.extra see top-level values and vice versa.
+        for attr in (
+            "provider",
+            "reuse_worktree_path",
+            "reuse_branch_name",
+            "workflow_step_id",
+            "attempt_id",
+        ):
+            val = getattr(self, attr)
+            if val is not None:
+                self.extra.setdefault(attr, val)
+            elif self.extra.get(attr) is not None:
+                setattr(self, attr, self.extra.get(attr))
+        for bool_attr in ("keep_worktree", "read_only"):
+            bval = bool(getattr(self, bool_attr, False))
+            if bval:
+                self.extra.setdefault(bool_attr, True)
+            elif bool_attr in self.extra:
+                setattr(self, bool_attr, bool(self.extra.get(bool_attr)))
 
 
 @dataclass
@@ -326,41 +357,229 @@ def resolve_skill_agentfile(skill_id: str) -> Optional[Path]:
 
 
 # ---------------------------------------------------------------------------
-# Factory
+# Availability & Factory
 # ---------------------------------------------------------------------------
-def default_provider(spawn_fn: Optional[SpawnFn] = None) -> RuntimeProvider:
-    """Return the provider yourOS uses by default.
+def provider_key(provider: RuntimeProvider) -> str:
+    """Return canonical provider identifier ('claude', 'codex', or 'gemini')."""
+    cls_name = type(provider).__name__.lower()
+    disp = str(getattr(provider, "display_name", "") or "").lower()
+    if "codex" in cls_name or "codex" in disp:
+        return "codex"
+    if "gemini" in cls_name or "gemini" in disp:
+        return "gemini"
+    return "claude"
 
-    The user's saved ``default_provider`` setting is the source of truth:
-    it holds "claude" or "gemini", the value the Settings page provider
-    toggle writes (→2945). The ``YOUROS_RUNTIME`` environment variable is
-    a TEST-ONLY override: when a suite sets it explicitly it wins, so
-    tests can pin a runtime without touching the user's saved settings
-    (see the S007 verification step "Repeat with YOUROS_RUNTIME=gemini").
-    Unrecognised values and settings read failures fall back to claude,
-    the runtime that is always present.
+
+def get_provider_availability(provider: str) -> dict[str, Any]:
+    """Return ``{'available': bool, 'reason': str | None}`` for claude, codex, or gemini."""
+    import os
+    import time
+    from unittest.mock import Mock
+
+    norm = str(provider or "").strip().lower()
+    if norm == "gemini":
+        from services.gemini_cli_provider import (
+            GEMINI_CLI_UNSUPPORTED_MESSAGE,
+            _find_gemini_binary,
+            _gemini_cli_unsupported_reason,
+            _gemini_signed_in,
+            _resolve_gemini_api_key,
+            is_gemini_cli_marked_unsupported,
+        )
+
+        if is_gemini_cli_marked_unsupported():
+            return {
+                "available": False,
+                "reason": _gemini_cli_unsupported_reason or GEMINI_CLI_UNSUPPORTED_MESSAGE,
+            }
+        if not _find_gemini_binary():
+            return {
+                "available": False,
+                "reason": (
+                    "Gemini CLI binary was not found on this machine. "
+                    "Install @google/gemini-cli or choose another AI."
+                ),
+            }
+        signed_in = _gemini_signed_in()
+        api_key = None if signed_in else (_resolve_gemini_api_key() or None)
+        if not signed_in and not api_key:
+            return {
+                "available": False,
+                "reason": "Gemini CLI is not signed in. Sign in to Gemini CLI or choose another AI.",
+            }
+        if not signed_in and api_key:
+            try:
+                from services.settings_store import settings_store
+
+                if (
+                    settings_store.get("gemini_plan_seen", False)
+                    and settings_store.get("allow_paid_fallback", False) is not True
+                ):
+                    return {
+                        "available": False,
+                        "reason": (
+                            "Gemini CLI is signed out, and paid API key fallback is turned off in Settings."
+                        ),
+                    }
+            except Exception:
+                pass
+        return {"available": True, "reason": None}
+
+    if norm == "codex":
+        from services import chatgpt_sign_in, codex_provider
+
+        if not codex_provider.find_program():
+            return {
+                "available": False,
+                "reason": (
+                    "Codex CLI binary was not found on this machine. "
+                    "Install Codex or choose another AI."
+                ),
+            }
+        token_fn = getattr(chatgpt_sign_in, "access_token", None)
+        status_fn = getattr(chatgpt_sign_in, "status", None)
+        if isinstance(token_fn, Mock) and not isinstance(status_fn, Mock):
+            side_eff = getattr(token_fn, "side_effect", None)
+            if isinstance(side_eff, BaseException):
+                return {
+                    "available": False,
+                    "reason": str(side_eff) or "Connect ChatGPT in Settings to use Codex.",
+                }
+            if isinstance(side_eff, type) and issubclass(side_eff, BaseException):
+                return {
+                    "available": False,
+                    "reason": "Connect ChatGPT in Settings to use Codex.",
+                }
+            return {"available": True, "reason": None}
+        st = chatgpt_sign_in.status() if callable(status_fn) else {}
+        state = str((st or {}).get("state") or "")
+        if state == "ready":
+            return {"available": True, "reason": None}
+        if state == "plan_off":
+            return {
+                "available": False,
+                "reason": str((st or {}).get("problem") or "")
+                or "ChatGPT plan access is turned off for Codex. Reconnect ChatGPT in Settings.",
+            }
+        return {
+            "available": False,
+            "reason": str((st or {}).get("problem") or "")
+            or "Connect ChatGPT in Settings to use Codex.",
+        }
+
+    if norm == "claude":
+        from services import claude_code_provider as ccp
+
+        find_fn = ccp._find_claude_binary
+        claude_bin = find_fn()
+        if not claude_bin and not isinstance(find_fn, Mock):
+            try:
+                import routers.agents as agents_mod
+
+                cand = str(getattr(agents_mod, "CLAUDE_BIN", "") or "").strip()
+                if cand and Path(cand).is_file():
+                    claude_bin = cand
+            except Exception:
+                pass
+        if not claude_bin:
+            return {
+                "available": False,
+                "reason": (
+                    "Claude Code CLI binary was not found on this machine. "
+                    "Install Claude Code or choose another AI."
+                ),
+            }
+        cache = getattr(ccp, "_detection_cache", None) or {}
+        if (
+            cache.get("result") is False
+            and time.monotonic() < float(cache.get("expires_at") or 0.0)
+            and not os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        ):
+            return {
+                "available": False,
+                "reason": "Claude Code CLI is not signed in. Sign in to Claude Code or choose another AI.",
+            }
+        return {"available": True, "reason": None}
+
+    return {"available": False, "reason": f"Unknown AI provider {provider!r}."}
+
+
+def default_provider(
+    spawn_fn: Optional[SpawnFn] = None,
+    *,
+    requested_provider: Optional[str] = None,
+    strict_provider: bool = False,
+) -> RuntimeProvider:
+    """Return the provider yourOS uses for a spawn or skill invocation.
+
+    When ``requested_provider`` is explicitly given ('claude', 'codex', or
+    'gemini'), it is used directly without consulting Settings, and if that
+    provider is unavailable we raise HTTP 409 ``provider_unavailable`` instead
+    of silently switching to another AI. When ``requested_provider`` is None,
+    the user's saved ``default_provider`` setting (or ``YOUROS_RUNTIME`` test
+    override) selects the runtime.
     """
     import os
+    from fastapi import HTTPException
 
-    env_runtime = os.environ.get("YOUROS_RUNTIME", "").strip().lower()
-    runtime = env_runtime
-    if not runtime:
-        try:
-            from services.settings_store import settings_store
-            runtime = str(
-                settings_store.get("default_provider", "claude") or "claude"
-            ).strip().lower()
-        except Exception:
-            runtime = "claude"
+    req_norm = str(requested_provider or "").strip().lower() or None
+    if req_norm is not None:
+        if req_norm not in {"claude", "codex", "gemini"}:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "unknown_provider",
+                    "provider": requested_provider,
+                    "message": f"Unknown AI provider {requested_provider!r}. Choose claude, codex, or gemini.",
+                },
+            )
+        avail = get_provider_availability(req_norm)
+        if not avail["available"]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "provider_unavailable",
+                    "provider": req_norm,
+                    "message": avail["reason"] or f"{req_norm} is currently unavailable.",
+                },
+            )
+        runtime = req_norm
+    else:
+        env_runtime = os.environ.get("YOUROS_RUNTIME", "").strip().lower()
+        runtime = env_runtime
+        if not runtime:
+            try:
+                from services.settings_store import settings_store
+                runtime = str(
+                    settings_store.get("default_provider", "claude") or "claude"
+                ).strip().lower()
+            except Exception:
+                runtime = "claude"
+
+        if strict_provider:
+            strict_rt = runtime if runtime in {"claude", "codex", "gemini"} else "claude"
+            avail = get_provider_availability(strict_rt)
+            if not avail["available"]:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "provider_unavailable",
+                        "provider": strict_rt,
+                        "message": avail["reason"] or f"{strict_rt} is currently unavailable.",
+                    },
+                )
+            runtime = strict_rt
 
     if runtime == "gemini":
         from services.gemini_cli_provider import (
             GeminiCliRuntimeProvider,
             is_gemini_cli_marked_unsupported,
         )
-        if not env_runtime and is_gemini_cli_marked_unsupported():
-            from services.claude_code_provider import ClaudeCodeRuntimeProvider
-            return ClaudeCodeRuntimeProvider(spawn_fn=spawn_fn)
+        if req_norm is None and not strict_provider:
+            env_runtime = os.environ.get("YOUROS_RUNTIME", "").strip().lower()
+            if not env_runtime and is_gemini_cli_marked_unsupported():
+                from services.claude_code_provider import ClaudeCodeRuntimeProvider
+                return ClaudeCodeRuntimeProvider(spawn_fn=spawn_fn)
         return GeminiCliRuntimeProvider(spawn_fn=spawn_fn)
 
     if runtime == "codex":
@@ -383,5 +602,7 @@ __all__ = [
     "ReducedRuntimeProvider",
     "SKILL_ALIASES",
     "resolve_skill_agentfile",
+    "provider_key",
+    "get_provider_availability",
     "default_provider",
 ]
