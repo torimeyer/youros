@@ -16,6 +16,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import Icon from './Icon'
+import BrandMark from './BrandMark'
 import ConfirmModal from './ConfirmModal'
 import RepoSwitcher from './RepoSwitcher'
 import UpdateAvailableButton from './UpdateAvailableButton'
@@ -735,7 +736,10 @@ export function Sidebar() {
         className={`hidden lg:block absolute top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/30 transition-colors z-10 ${sidebarPosition === 'right' ? 'left-0' : 'right-0'}`}
       />
       <div className="px-5 mb-8">
-        <span data-testid="sidebar-os-name" className="text-xl font-black tracking-tight accent-text">{displayOsName}</span>
+        <div className="flex items-center gap-2">
+          <BrandMark variant="bare" className="w-6 h-5 shrink-0" />
+          <span data-testid="sidebar-os-name" className="text-xl font-black tracking-tight accent-text">{displayOsName}</span>
+        </div>
         {TEAM_MODE_VISIBLE && (
           <span
             data-testid="sidebar-mode-badge"

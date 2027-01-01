@@ -5,14 +5,16 @@ import PageShell from '../components/PageShell'
 import type { TimePeriod } from '../components/TimeFilter'
 import { api } from '../lib/api'
 import { reportError } from '../lib/reportError'
-import { PageHeader, PageExplainer, FilterTabs, Button } from '../components/ui'
+import { PageHeader, FilterTabs, Button } from '../components/ui'
 import PlansAndQuotas from './usage/PlansAndQuotas'
 import UsageHistory from './usage/UsageHistory'
 import UsageOverview from './usage/UsageOverview'
 import {
   clearUsageCache,
+  loadCachedPlans,
   loadCachedUsage,
   removeOldUsageCaches,
+  saveCachedPlans,
   saveCachedUsage,
 } from './usage/usageCache'
 import type {
@@ -67,7 +69,7 @@ export default function CostTracking() {
   const [failedKey, setFailedKey] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
 
-  const [plans, setPlans] = useState<UsageProvidersResponse | null>(null)
+  const [plans, setPlans] = useState<UsageProvidersResponse | null>(() => loadCachedPlans())
   const [plansLoading, setPlansLoading] = useState(false)
   const [plansFailed, setPlansFailed] = useState(false)
 
@@ -151,6 +153,7 @@ export default function CostTracking() {
         : await api.get<UsageProvidersResponse>('/usage')
       if (plansRequest.current !== id) return
       setPlans(res)
+      saveCachedPlans(res)
       setPlansFailed(false)
     } catch (e) {
       if (plansRequest.current !== id) return
@@ -274,15 +277,11 @@ export default function CostTracking() {
           </Button>
         }
       />
-      <PageExplainer
-        description="Tokens, requests, and plan limits across your AI tools, read from this computer"
-        className="mb-6"
-      />
       <FilterTabs
         variant="underline"
         semantics="tabs"
         ariaLabel="Usage sections"
-        className="mb-6 sm:mb-8"
+        className="mb-5 sm:mb-6"
         activeId={activeTab}
         onChange={changeTab}
         items={TABS}

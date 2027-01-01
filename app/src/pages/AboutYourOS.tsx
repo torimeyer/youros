@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import PageShell from '../components/PageShell'
+import BrandMark from '../components/BrandMark'
 import { api } from '../lib/api'
 
 interface Section {
@@ -139,7 +140,10 @@ export default function AboutYourOS() {
     <PageShell title="About">
       <main className="pt-24 pb-16 px-8 max-w-3xl mx-auto">
         <div data-testid="about-hero" className="mb-10">
-          <h1 className="text-4xl font-bold text-slate-100 mb-1">yourOS</h1>
+          <div className="flex items-center gap-3 mb-2">
+            <BrandMark variant="tile" className="w-10 h-10 shrink-0" />
+            <h1 className="text-4xl font-bold text-slate-100">yourOS</h1>
+          </div>
           <p className="text-[13px] italic text-slate-500 mb-3">an operating system for how you operate. this is your os.</p>
           <p className="text-lg text-slate-400">
             A workspace that remembers your work and coordinates AI agents on your behalf, all

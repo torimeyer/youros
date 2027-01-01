@@ -504,7 +504,7 @@ export default function UsageOverview({
       />
 
       {/* Top control bar: Time period + Usage scope + Ledger freshness status */}
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <TimeFilter value={period} onChange={onPeriodChange} includeAll />
 
@@ -512,17 +512,17 @@ export default function UsageOverview({
             <div
               role="group"
               aria-label="Usage scope"
-              className="inline-flex items-center gap-1 bg-slate-100/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-1"
+              className="inline-flex items-center gap-1"
             >
               <button
                 type="button"
                 data-testid="scope-filter-all"
                 aria-pressed={scope === 'all'}
                 onClick={() => onScopeChange?.('all')}
-                className={`inline-flex items-center justify-center min-h-[44px] px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                   scope === 'all'
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm font-medium'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-300 dark:border-blue-500/40'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 All local usage
@@ -532,10 +532,10 @@ export default function UsageOverview({
                 data-testid="scope-filter-youros"
                 aria-pressed={scope === 'youros'}
                 onClick={() => onScopeChange?.('youros')}
-                className={`inline-flex items-center justify-center min-h-[44px] px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center justify-center min-h-[44px] px-3.5 py-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                   scope === 'youros'
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm font-medium'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-300 dark:border-blue-500/40'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 yourOS only
@@ -551,11 +551,11 @@ export default function UsageOverview({
           </div>
         </div>
 
-        <div className="text-xs text-slate-600 dark:text-slate-400">
+        <p className="text-xs text-slate-500 dark:text-slate-400">
           {scope === 'all'
             ? 'Includes detected local provider sessions on this computer'
             : 'Only chats and agents started inside yourOS'}
-        </div>
+        </p>
       </div>
 
       {/* Non-blocking or standalone error banner: never hidden behind cached data */}

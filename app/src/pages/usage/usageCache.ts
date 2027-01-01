@@ -1,4 +1,4 @@
-import type { CostData, UsageScope } from './types'
+import type { CostData, UsageProvidersResponse, UsageScope } from './types'
 import { isDemoMode } from '../../lib/demoMode'
 
 /** Last totals per view, so the page paints before the first reply arrives. */
@@ -41,6 +41,25 @@ export function saveCachedUsage(period: string, scope: UsageScope, data: CostDat
       indexing_status: undefined,
     }
     localStorage.setItem(`${PREFIX}${period}_${scope}`, JSON.stringify(trimmed))
+  } catch {
+    // Storage can be full or turned off. The page works without it.
+  }
+}
+
+export function loadCachedPlans(): UsageProvidersResponse | null {
+  if (isDemoMode()) return null
+  try {
+    const raw = localStorage.getItem(`${PREFIX}plans`)
+    return raw ? (JSON.parse(raw) as UsageProvidersResponse) : null
+  } catch {
+    return null
+  }
+}
+
+export function saveCachedPlans(data: UsageProvidersResponse) {
+  if (isDemoMode()) return
+  try {
+    localStorage.setItem(`${PREFIX}plans`, JSON.stringify(data))
   } catch {
     // Storage can be full or turned off. The page works without it.
   }

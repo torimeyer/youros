@@ -15,7 +15,7 @@
  */
 
 // Cache name. Bump the version suffix to bust stale caches on deploy.
-var SHELL_CACHE = 'myos-shell-v3';
+var SHELL_CACHE = 'myos-shell-v4';
 
 // App shell files to cache on install.
 var SHELL_FILES = [

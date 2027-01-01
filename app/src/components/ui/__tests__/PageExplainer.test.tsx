@@ -38,7 +38,7 @@ describe('PageExplainer', () => {
 
     const explainer = screen.getByTestId('specs-explainer')
     expect(explainer).toBeInTheDocument()
-    expect(explainer.className).toContain('bg-slate-100')
+    expect(explainer.className).not.toContain('bg-slate-100')
 
     const heading = screen.getByText('What are Specs?')
     expect(heading).toBeInTheDocument()

@@ -67,6 +67,8 @@ html {
   --theme-border: #cbd5e1;
   --theme-text-muted: #64748b;
   --theme-sidebar-bg: #f1f5f9;
+  --theme-sidebar-border: #cbd5e1;
+  --theme-entry-bg: #f8fafc;
 
   /* Glows */
   --color-glow-blue: rgba(59, 130, 246, 0.08);
@@ -79,13 +81,6 @@ html {
   --color-glow-orange-strong: rgba(249, 115, 22, 0.15);
   --color-glow-purple-strong: rgba(139, 92, 246, 0.15);
   --color-glow-cyan-strong: rgba(6, 182, 212, 0.15);
-
-  /* Shadows */
-  --shadow-blue: 0 0 12px rgba(59, 130, 246, 0.3);
-  --shadow-pink: 0 0 12px rgba(236, 72, 153, 0.3);
-  --shadow-orange: 0 0 12px rgba(249, 115, 22, 0.3);
-  --shadow-purple: 0 0 12px rgba(139, 92, 246, 0.3);
-  --shadow-cyan: 0 0 12px rgba(6, 182, 212, 0.3);
 }
 
 [data-theme="dark"] {
@@ -95,7 +90,9 @@ html {
   --theme-surface-hover: #283550;
   --theme-border: #3d4d6b;
   --theme-text-muted: #b6c4d8;
-  --theme-sidebar-bg: #090c14;
+  --theme-sidebar-bg: #111827;
+  --theme-sidebar-border: rgba(148, 163, 184, 0.16);
+  --theme-entry-bg: #0e1320;
 
   /* Lift muted Tailwind v4 neutral tokens in dark mode so secondary text,
      icons, and opacity-mixed surfaces/borders stay WCAG AA+ across the app
@@ -216,14 +213,14 @@ body {
 /* AI Provider Claude card dot (softer in light mode) */
 [data-theme="light"] .claude-provider-dot { background-color: #6ee7b7; }
 
-/* Signature twilight gradient sidebar surface (distinct from main canvas in both themes) */
+/* Flat sidebar surface distinct from the main canvas in both themes */
 .youros-sidebar-surface {
-  background: linear-gradient(168deg, #12172e 0%, #19132e 45%, #231428 78%, #1e1622 100%);
-  border-color: rgba(139, 92, 246, 0.22);
+  background-color: var(--theme-sidebar-bg);
+  border-color: var(--theme-sidebar-border);
 }
-[data-theme="light"] .youros-sidebar-surface {
-  background: linear-gradient(168deg, #eceffe 0%, #f4eafe 42%, #fbe8f2 74%, #fef1e6 100%);
-  border-color: rgba(139, 92, 246, 0.2);
+
+.youros-entry-surface {
+  background-color: var(--theme-entry-bg);
 }
 
 /* Light mode overrides for Tailwind slate-* classes used in the app */

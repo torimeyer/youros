@@ -1027,7 +1027,7 @@ export default function Dashboard() {
         <div
           key="briefing"
           data-testid="widget-briefing"
-          className="mb-4 sm:mb-6 bg-gradient-to-r from-indigo-500/10 to-purple-500/10 border border-indigo-500/30 rounded-xl p-3.5 sm:p-5"
+          className="mb-4 sm:mb-6 bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700/80 rounded-xl p-3.5 sm:p-5"
         >
           <div data-testid="daily-wrapup-panel" className="flex items-start justify-between gap-2 sm:gap-4">
             <div className="flex items-start gap-3 flex-1 min-w-0">

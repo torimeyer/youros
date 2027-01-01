@@ -16,6 +16,7 @@ import {
 import { scanQrCode } from '../lib/nativeBridge';
 import { enterDemoMode } from '../lib/demoMode';
 import Icon from './Icon';
+import BrandMark from './BrandMark';
 
 export { REMOTE_CSRF_STORAGE_KEY };
 
@@ -323,26 +324,12 @@ export function RemotePairingScreen({
   return (
     <div
       data-testid="remote-pairing-screen"
-      className="min-h-screen bg-gradient-to-br from-sky-50 via-indigo-50/70 to-violet-50 dark:from-slate-950 dark:via-indigo-950/60 dark:to-slate-900 text-slate-900 dark:text-slate-100 flex items-center justify-center p-4"
+      className="min-h-screen youros-entry-surface text-slate-900 dark:text-slate-100 flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-md rounded-2xl border border-indigo-100/90 dark:border-indigo-500/20 bg-white dark:bg-slate-900 shadow-xl shadow-indigo-950/5 dark:shadow-black/40 p-6 sm:p-8 space-y-6">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg shadow-slate-950/5 dark:shadow-black/40 p-6 sm:p-8 space-y-6">
         <div className="space-y-3 text-center">
-          <div
-            aria-hidden="true"
-            className="mx-auto flex h-[52px] w-[52px] items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-500/25"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              className="h-6 w-6"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M10 13a5 5 0 0 0 7.54.54l2.92-2.92a5 5 0 0 0-7.07-7.07L11.72 5.2" />
-              <path d="M14 11a5 5 0 0 0-7.54-.54l-2.92 2.92a5 5 0 0 0 7.07 7.07l1.66-1.66" />
-            </svg>
+          <div className="mx-auto flex justify-center" aria-hidden="true">
+            <BrandMark variant="tile" className="h-[52px] w-[52px]" />
           </div>
           <div className="space-y-1.5">
             <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
@@ -369,7 +356,7 @@ export function RemotePairingScreen({
               data-testid="scan-qr-button"
               disabled={scanning || submitting}
               onClick={() => void handleScanQr()}
-              className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:from-blue-700 active:to-indigo-700 disabled:opacity-50 text-white font-semibold text-sm py-3 px-4 shadow-md shadow-blue-600/20 transition-all cursor-pointer disabled:cursor-not-allowed"
+              className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-pink-600 hover:bg-pink-700 active:bg-pink-800 disabled:opacity-50 text-white font-semibold text-sm py-3 px-4 transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
               <span aria-hidden="true" className="inline-flex items-center">
                 <Icon name="qr_code_scanner" size={20} />
@@ -410,7 +397,7 @@ export function RemotePairingScreen({
                     data-testid="confirm-qr-pair-button"
                     disabled={submitting}
                     onClick={() => void handleConfirmQrPair()}
-                    className="flex-1 min-h-[44px] rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 shadow-sm shadow-blue-600/20 transition-all cursor-pointer disabled:cursor-not-allowed"
+                    className="flex-1 min-h-[44px] rounded-xl bg-pink-600 hover:bg-pink-700 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
                   >
                     {submitting ? 'Pairing...' : 'Pair with this computer'}
                   </button>
@@ -527,7 +514,7 @@ export function RemotePairingScreen({
           <button
             type="submit"
             disabled={!canSubmit}
-            className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:from-blue-700 active:to-indigo-700 disabled:bg-none disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-600 dark:disabled:text-slate-300 text-white font-semibold text-sm py-3 px-4 shadow-sm shadow-blue-600/15 disabled:shadow-none transition-all cursor-pointer disabled:cursor-not-allowed"
+            className="w-full min-h-[44px] rounded-xl bg-pink-600 hover:bg-pink-700 active:bg-pink-800 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-600 dark:disabled:text-slate-300 text-white font-semibold text-sm py-3 px-4 transition-colors cursor-pointer disabled:cursor-not-allowed"
           >
             {submitting ? 'Connecting...' : 'Pair device'}
           </button>

@@ -26,8 +26,8 @@ FONTS = ROOT / "app" / "public" / "fonts"
 WINDOW = (660, 420)
 APP_X, APPS_X, ICON_Y = 180, 480, 205
 
-INK = (59, 7, 100)
-SOFT_INK = (88, 60, 110)
+INK = (15, 23, 42)
+SOFT_INK = (71, 85, 105)
 
 
 def font(px: int, weight: int) -> ImageFont.FreeTypeFont:
@@ -45,7 +45,7 @@ def font(px: int, weight: int) -> ImageFont.FreeTypeFont:
 
 
 def draw_icon() -> None:
-    """Sunrise mark on Apple's rounded-square tile (824 px tile in a 1024 px canvas)."""
+    """Converging Threads mark on Apple's rounded-square tile (824 px tile in a 1024 px canvas)."""
     ss = 2
     canvas, tile, radius = 1024 * ss, 824 * ss, 185 * ss
     inset = (canvas - tile) // 2
@@ -53,7 +53,7 @@ def draw_icon() -> None:
     ImageDraw.Draw(mask).rounded_rectangle(
         [inset, inset, inset + tile - 1, inset + tile - 1], radius=radius, fill=255
     )
-    art = Image.new("RGBA", (canvas, canvas), (15, 17, 21, 255))
+    art = Image.new("RGBA", (canvas, canvas), (14, 19, 32, 255))
     mark = Image.open(MARK).convert("RGBA").resize((tile, tile), Image.Resampling.LANCZOS)
     art.paste(mark, (inset, inset))
     art.putalpha(mask)
@@ -92,22 +92,19 @@ def vertical_gradient(size: tuple[int, int], stops: list[tuple[float, tuple[int,
 
 
 def draw_background() -> None:
-    """Light sunrise wash. Finder draws icon names in black here, so it stays pale."""
+    """Clean flat cool-white DMG background matching getyouros.com Light Mode."""
     s = 4  # draw at 4x, save at 2x and 1x
     w, h = WINDOW[0] * s, WINDOW[1] * s
-    img = vertical_gradient(
-        (w, h), [(0, (250, 245, 255)), (0.55, (255, 244, 236)), (1, (255, 226, 196))]
-    ).convert("RGBA")
-
-    glow = Image.new("RGBA", (w, h), (251, 146, 60, 0))
-    alpha = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(alpha).ellipse(
-        [w // 2 - 250 * s, h - 60 * s, w // 2 + 250 * s, h + 200 * s], fill=120
-    )
-    glow.putalpha(alpha.filter(ImageFilter.GaussianBlur(45 * s)))
-    img = Image.alpha_composite(img, glow)
+    img = Image.new("RGBA", (w, h), (248, 250, 252, 255))
 
     draw = ImageDraw.Draw(img)
+    # Subtle top accent bar in pink -> purple -> blue (3px tall)
+    bar_h = 3 * s
+    third = w // 3
+    draw.rectangle([0, 0, third, bar_h], fill=(236, 72, 153, 255))
+    draw.rectangle([third, 0, third * 2, bar_h], fill=(139, 92, 246, 255))
+    draw.rectangle([third * 2, 0, w, bar_h], fill=(59, 130, 246, 255))
+
     title = font(25 * s, 700)
     note = font(13 * s, 500)
     draw.text((w // 2, 52 * s), "Drag yourOS into Applications", font=title, fill=INK, anchor="mm")

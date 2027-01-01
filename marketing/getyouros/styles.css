@@ -891,8 +891,8 @@ main {
   display: inline-block;
   margin-bottom: 10px;
   font-family: var(--font-mono);
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-size: 0.96rem;
+  font-weight: 700;
   color: var(--accent-purple-text);
 }
 
@@ -2602,10 +2602,10 @@ html[data-theme="light"] .iphone-tab[aria-selected="true"] {
 
 .workflow-step-tag {
   display: inline-block;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   font-family: var(--font-mono);
-  font-size: 0.78rem;
-  font-weight: 600;
+  font-size: 0.96rem;
+  font-weight: 700;
   color: var(--accent-purple-text);
 }
 

@@ -4,7 +4,7 @@ const config: CapacitorConfig = {
   appId: 'com.getyouros.companion',
   appName: 'yourOS',
   webDir: 'dist-ios',
-  backgroundColor: '#0f1117',
+  backgroundColor: '#0e1320',
   ios: {
     path: '../ios',
     scheme: 'App',

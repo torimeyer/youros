@@ -638,15 +638,6 @@ export function PlansAndQuotas({
         />
       )}
 
-      <div>
-        <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-1">
-          Plans and Quotas
-        </h2>
-        <p className="text-sm text-slate-600 dark:text-slate-400">
-          Local plan readiness, daily requests and tokens, and last-reported quota windows. Plan usage is covered by your flat-rate subscriptions and is never shown as dollar charges.
-        </p>
-      </div>
-
       {/* Billing guardrail banner */}
       <div
         data-testid="paid-fallback-banner"

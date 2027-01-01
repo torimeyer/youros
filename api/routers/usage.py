@@ -47,10 +47,13 @@ _session_tokens_cached_until: float = 0.0
 
 
 def reset_session_tokens_cache() -> None:
-    """Clear the 30-second ostk session tokens cache."""
+    """Clear the 30-second ostk session tokens cache and usage response cache."""
     global _session_tokens_cached_val, _session_tokens_cached_until
     _session_tokens_cached_val = None
     _session_tokens_cached_until = 0.0
+    _USAGE_RESPONSE_CACHE["payload"] = None
+    _USAGE_RESPONSE_CACHE["ts"] = 0.0
+    _USAGE_RESPONSE_CACHE["rev"] = -1
 
 
 def _is_model(model: str, prefixes: tuple[str, ...]) -> bool:
@@ -668,11 +671,31 @@ def _fetch_costs(period: str, refresh: bool) -> dict[str, Any]:
     return _get_costs_cached(period)
 
 
+_USAGE_RESPONSE_CACHE: dict[str, Any] = {"ts": 0.0, "rev": -1, "payload": None}
+_USAGE_RESPONSE_TTL_SECONDS = 25.0
+
+
 @router.get("/usage")
 async def get_usage(refresh: bool = Query(False)):
     """Return combined Claude, Gemini, and Codex plan, connection, and quota snapshot state."""
+    from services.usage_ledger import get_usage_ledger
+
     if refresh:
         reset_session_tokens_cache()
+        _USAGE_RESPONSE_CACHE["payload"] = None
+    else:
+        cached = _USAGE_RESPONSE_CACHE.get("payload")
+        if cached is not None:
+            now_check = time.time()
+            try:
+                cur_rev = get_usage_ledger().current_revision()
+            except Exception:
+                cur_rev = -1
+            if (
+                cur_rev == _USAGE_RESPONSE_CACHE.get("rev")
+                and (now_check - float(_USAGE_RESPONSE_CACHE.get("ts", 0.0))) < _USAGE_RESPONSE_TTL_SECONDS
+            ):
+                return cached
 
     all_data, today_data = await asyncio.gather(
         asyncio.to_thread(_fetch_costs, "all", refresh),
@@ -743,7 +766,7 @@ async def get_usage(refresh: bool = Query(False)):
 
     session_tokens = await _session_tokens()
 
-    return {
+    payload = {
         "ledger_revision": all_data.get("ledger_revision", 0),
         "indexed_at": all_data.get("indexed_at", ""),
         "allow_paid_fallback": _read_allow_paid_fallback(),
@@ -819,3 +842,7 @@ async def get_usage(refresh: bool = Query(False)):
             "manage_url": _CODEX_MANAGE_URL,
         },
     }
+    _USAGE_RESPONSE_CACHE["payload"] = payload
+    _USAGE_RESPONSE_CACHE["ts"] = time.time()
+    _USAGE_RESPONSE_CACHE["rev"] = payload["ledger_revision"]
+    return payload

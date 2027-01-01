@@ -406,9 +406,9 @@ describe('TopBar Quick Capture and Chat pill controls', () => {
     const quickCaptureBtn = screen.getByTestId('quick-capture-btn')
     expect(quickCaptureBtn).toBeInTheDocument()
     expect(quickCaptureBtn).toHaveAttribute('aria-label', 'Quick capture')
-    expect(quickCaptureBtn).toHaveTextContent('Capture')
+    expect(quickCaptureBtn).toHaveTextContent('Add')
     const captureLabel = Array.from(quickCaptureBtn.querySelectorAll('span')).find(
-      (el) => el.textContent === 'Capture'
+      (el) => el.textContent === 'Add'
     )
     expect(captureLabel).toBeDefined()
     expect(captureLabel?.className).toContain('hidden')
