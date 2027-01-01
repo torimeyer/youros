@@ -382,3 +382,204 @@ async def test_cleanup_after_a_delete_stays_in_the_same_project(tmp_path, monkey
     )
     await tasks_mod.delete_task("990012")
     assert cleaned == [str(tmp_path / "a")]
+
+
+@pytest.mark.asyncio
+async def test_switching_project_mid_close_task_advances_original_project_spec_only(
+    client, tmp_path, monkeypatch
+):
+    """Switching active_repo_path during close_task still completes Project A's spec and leaves Project B untouched."""
+    from routers import specs as specs_mod
+    from routers import tasks as tasks_mod
+    from services import settings_store as ss_mod
+
+    a, b = tmp_path / "proj-a", tmp_path / "proj-b"
+    rel_spec = "docs/spec/shared-plan.md"
+    for repo in (a, b):
+        (repo / ".git").mkdir(parents=True)
+        needles = repo / ".ostk" / "needles"
+        needles.mkdir(parents=True)
+        (needles / "issues.jsonl").write_text(
+            json.dumps({"id": "\u219277", "title": f"Task in {repo.name}", "status": "open"}) + "\n",
+            encoding="utf-8",
+        )
+        spec_file = repo / rel_spec
+        spec_file.parent.mkdir(parents=True)
+        spec_file.write_text(
+            f"---\ntitle: Shared Plan ({repo.name})\nstatus: building\n---\n\n- [x] Done\n",
+            encoding="utf-8",
+        )
+
+    b_spec_before = (b / rel_spec).read_text(encoding="utf-8")
+    b_issues_before = (b / ".ostk" / "needles" / "issues.jsonl").read_text(encoding="utf-8")
+
+    monkeypatch.setitem(tasks_mod.ostk.__dict__, "cwd", None)
+    monkeypatch.setitem(specs_mod._spec_task_origin, "77", rel_spec)
+    tasks_mod._recent_closes.clear()
+
+    async def fake_ostk_cli_with_switch(*args, **kwargs):
+        store = Path(tasks_mod.ostk.cwd) / ".ostk" / "needles" / "issues.jsonl"
+        if args[:2] == ("work", "close"):
+            tid = args[2]
+            with store.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"id": tid, "status": "closed"}) + "\n")
+            ss_mod.save_settings({"active_repo_path": str(b)})
+            return "ok"
+        if args[:3] == ("work", "list", "--json"):
+            rows = [
+                json.loads(line)
+                for line in store.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            return json.dumps(rows)
+        raise AssertionError(f"unexpected ostk args: {args}")
+
+    monkeypatch.setattr(tasks_mod.ostk, "_run", fake_ostk_cli_with_switch)
+
+    with patch.dict(os.environ, _clean_root_env(), clear=True):
+        ss_mod.save_settings({"active_repo_path": str(a)})
+        resp = await client.post("/api/tasks/77/close?source=user", json={"reason": "completed"})
+
+    assert resp.status_code == 200, resp.text
+    assert "status: complete" in (a / rel_spec).read_text(encoding="utf-8")
+    assert (b / rel_spec).read_text(encoding="utf-8") == b_spec_before
+    assert (b / ".ostk" / "needles" / "issues.jsonl").read_text(encoding="utf-8") == b_issues_before
+
+
+@pytest.mark.asyncio
+async def test_complete_verified_and_close_by_session_pin_project_and_reset_before_auto_spawn(
+    client, tmp_path, monkeypatch
+):
+    """complete_task_verified and close_task_by_session pin _PROJECT_IN_USE across close+spec-advance, resetting before auto-spawn."""
+    from routers import specs as specs_mod
+    from routers import tasks as tasks_mod
+    from services import ostk as ostk_module
+    from services import session_task_map
+    from services import settings_store as ss_mod
+    from services.git_receipts import GitReceiptResult
+
+    a, b = tmp_path / "proj-a", tmp_path / "proj-b"
+    rel_spec = "docs/spec/verified-plan.md"
+    for repo in (a, b):
+        (repo / ".git").mkdir(parents=True)
+        needles = repo / ".ostk" / "needles"
+        needles.mkdir(parents=True)
+        spec_file = repo / rel_spec
+        spec_file.parent.mkdir(parents=True)
+        spec_file.write_text(
+            f"---\ntitle: Verified Plan ({repo.name})\nstatus: building\n---\n\n- [x] Done\n",
+            encoding="utf-8",
+        )
+
+    (a / ".ostk" / "needles" / "issues.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"id": "\u219288", "title": "A primary", "status": "open"}),
+                json.dumps({"id": "\u219289", "title": "A dependent", "status": "open", "blocked_by": ["88"]}),
+                json.dumps({"id": "\u219291", "title": "A session task", "status": "open"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    b_issues_path = b / ".ostk" / "needles" / "issues.jsonl"
+    b_issues_path.write_text(
+        "\n".join(
+            [
+                json.dumps({"id": "\u219288", "title": "B primary", "status": "open"}),
+                json.dumps({"id": "\u219291", "title": "B session task", "status": "open"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    b_spec_before = (b / rel_spec).read_text(encoding="utf-8")
+    b_issues_before = b_issues_path.read_text(encoding="utf-8")
+
+    monkeypatch.setitem(tasks_mod.ostk.__dict__, "cwd", None)
+    monkeypatch.setitem(specs_mod._spec_task_origin, "88", rel_spec)
+
+    fake_receipt = GitReceiptResult(
+        verified=True,
+        commits=[{"sha": "abcdef1234567", "subject": "done"}],
+        diff_stat="1 file changed",
+        changed_files=["a.py"],
+        trace_linked=True,
+        test_runs=[{"command": "pytest", "exit_code": 0}],
+        missing_reasons=[],
+        repo_root=str(a),
+    )
+    monkeypatch.setattr("services.git_receipts.verify_task_receipt", lambda **kw: fake_receipt)
+
+    spawn_context_seen: list[object] = []
+
+    async def fake_auto_spawn(utask: dict):
+        spawn_context_seen.append(ostk_module._PROJECT_IN_USE.get())
+        return "auto-task-89"
+
+    monkeypatch.setattr(tasks_mod, "_AUTO_SPAWN_UNBLOCKED_FN", fake_auto_spawn)
+
+    async def fake_ostk_cli_on_verified(*args, **kwargs):
+        store = Path(tasks_mod.ostk.cwd) / ".ostk" / "needles" / "issues.jsonl"
+        if args[:2] == ("work", "close"):
+            tid = args[2]
+            with store.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"id": tid, "status": "closed"}) + "\n")
+            ss_mod.save_settings({"active_repo_path": str(b)})
+            return "ok"
+        if args[:3] == ("work", "list", "--json"):
+            rows = [
+                json.loads(line)
+                for line in store.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            return json.dumps(rows)
+        raise AssertionError(f"unexpected ostk args: {args}")
+
+    monkeypatch.setattr(tasks_mod.ostk, "_run", fake_ostk_cli_on_verified)
+
+    with patch.dict(os.environ, _clean_root_env(), clear=True):
+        ss_mod.save_settings({"active_repo_path": str(a)})
+        resp = await client.post(
+            "/api/tasks/88/complete-verified",
+            json={"auto_spawn": True},
+        )
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        assert payload["closed"] is True
+        assert payload["unblocked_tasks"] == ["\u219289"]
+        assert payload["spawned_agents"] == ["auto-task-89"]
+        # _PROJECT_IN_USE must be reset before auto-spawn runs.
+        assert spawn_context_seen == [None]
+        assert "status: complete" in (a / rel_spec).read_text(encoding="utf-8")
+        assert (b / rel_spec).read_text(encoding="utf-8") == b_spec_before
+        assert b_issues_path.read_text(encoding="utf-8") == b_issues_before
+
+        # Now verify close_task_by_session also stays pinned to Project A if switched mid-call.
+        ss_mod.save_settings({"active_repo_path": str(a)})
+        monkeypatch.setattr(
+            session_task_map,
+            "get_task_for_session",
+            lambda sid: "\u219291" if sid == "sess-pin-91" else None,
+        )
+        orig_list_tasks = tasks_mod.ostk.list_tasks
+
+        async def list_then_switch(*args, **kwargs):
+            rows = await orig_list_tasks(*args, **kwargs)
+            ss_mod.save_settings({"active_repo_path": str(b)})
+            return rows
+
+        monkeypatch.setattr(tasks_mod.ostk, "list_tasks", list_then_switch)
+        sess_resp = await client.post("/api/tasks/close-by-session/sess-pin-91")
+        assert sess_resp.status_code == 200, sess_resp.text
+        assert sess_resp.json() == {"closed": True, "task_id": "\u219291"}
+
+    a_rows = {
+        json.loads(line)["id"]: json.loads(line)
+        for line in (a / ".ostk" / "needles" / "issues.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    }
+    assert a_rows["\u219288"]["status"] == "closed"
+    assert a_rows["\u219291"]["status"] == "closed"
+    assert b_issues_path.read_text(encoding="utf-8") == b_issues_before
+

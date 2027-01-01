@@ -402,6 +402,9 @@ def get_effective_root() -> Path:
     environment override is present, delegates to config.get_active_repo_path()
     which checks settings.active_repo_path and falls back to PROJECT_ROOT.
     """
+    pinned = _PROJECT_IN_USE.get()
+    if pinned:
+        return Path(pinned)
     root = os.environ.get("OSTK_PROJECT_ROOT") or os.environ.get("OSTK_ROOT")
     if root:
         p = Path(root)

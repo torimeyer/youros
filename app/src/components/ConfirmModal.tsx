@@ -86,7 +86,7 @@ export default function ConfirmModal({
           <button
             data-testid="confirm-modal-cancel"
             onClick={onCancel}
-            className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-600 dark:text-slate-400 hover:text-white text-sm rounded-lg transition-colors"
+            className="min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] px-4 py-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm rounded-lg transition-colors"
           >
             {cancelLabel}
           </button>
@@ -94,7 +94,7 @@ export default function ConfirmModal({
             ref={confirmRef}
             data-testid="confirm-modal-confirm"
             onClick={onConfirm}
-            className={`min-h-[44px] sm:min-h-0 px-4 py-2 text-sm rounded-lg transition-colors ${confirmClass}`}
+            className={`min-h-[44px] sm:min-h-0 pointer-coarse:min-h-[44px] px-4 py-2 text-sm rounded-lg transition-colors ${confirmClass}`}
           >
             {confirmLabel}
           </button>

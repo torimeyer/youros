@@ -15,7 +15,7 @@ from models.schemas import (
     TaskCreate, TaskClose, TaskLink, TaskUpdate, CommitCreate, TaskReorder,
     ResolveDuplicateBody, ResolveDuplicatesBulkBody, TaskDeleteAll,
 )
-from services.ostk import in_one_project, ostk, OstkError
+from services.ostk import _PROJECT_IN_USE, get_effective_root, in_one_project, ostk, OstkError
 from services.labels_store import labels_store, LABEL_COLORS
 from services.task_labels_store import task_labels_store
 from services.task_order_store import task_order_store
@@ -2290,122 +2290,128 @@ async def complete_task_verified(
     import asyncio
     import inspect
     from services.git_receipts import verify_task_receipt
-
     from services.review_gate import is_task_awaiting_review_merge
-    if is_task_awaiting_review_merge(task_id):
-        return JSONResponse(
-            status_code=409,
-            content={
-                "verified": False,
-                "detail": "Task is waiting for independent review and merge before closing.",
-            },
-        )
 
-    repo_root, wt_path, resolved_branch, resolved_base, resolved_agent = _resolve_receipt_context(
-        task_id=task_id,
-        worktree_path=body.worktree_path,
-        branch_name=body.branch_name,
-        base_sha=body.base_sha,
-        repo_path=body.repo_path,
-        agent_name=body.agent_name,
+    token = _PROJECT_IN_USE.set(
+        _PROJECT_IN_USE.get() or body.repo_path or str(get_effective_root())
     )
-    receipt = await asyncio.to_thread(
-        verify_task_receipt,
-        repo_root=repo_root,
-        worktree_path=wt_path,
-        branch_name=resolved_branch,
-        base_sha=resolved_base,
-        task_id=task_id,
-    )
+    try:
+        if is_task_awaiting_review_merge(task_id):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "verified": False,
+                    "detail": "Task is waiting for independent review and merge before closing.",
+                },
+            )
 
-    receipt_dict = receipt.to_dict()
-    if resolved_agent:
-        receipt_dict["agent_name"] = resolved_agent
-
-    if not receipt.verified and not body.force:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "verified": False,
-                "receipt": receipt_dict,
-                "detail": "Task receipt verification failed",
-            },
+        repo_root, wt_path, resolved_branch, resolved_base, resolved_agent = _resolve_receipt_context(
+            task_id=task_id,
+            worktree_path=body.worktree_path,
+            branch_name=body.branch_name,
+            base_sha=body.base_sha,
+            repo_path=body.repo_path,
+            agent_name=body.agent_name,
+        )
+        receipt = await asyncio.to_thread(
+            verify_task_receipt,
+            repo_root=repo_root,
+            worktree_path=wt_path,
+            branch_name=resolved_branch,
+            base_sha=resolved_base,
+            task_id=task_id,
         )
 
-    normalised_id = f"\u2192{task_id}" if task_id.isdigit() else task_id
-    try:
-        await ostk.close_task(normalised_id, closed_reason="completed")
-    except OstkError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        receipt_dict = receipt.to_dict()
+        if resolved_agent:
+            receipt_dict["agent_name"] = resolved_agent
 
-    try:
-        from routers.specs import (
-            _advance_spec_status_if_all_builder_tasks_closed_async,
-        )
-        await _advance_spec_status_if_all_builder_tasks_closed_async(task_id)
-    except Exception:
-        logger.exception(
-            "complete_task_verified: spec-status advance failed for task %s", task_id
-        )
+        if not receipt.verified and not body.force:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "verified": False,
+                    "receipt": receipt_dict,
+                    "detail": "Task receipt verification failed",
+                },
+            )
 
-    trace_event("task_closed", task_id=task_id, reason="completed")
-    await _notifications_events_bus.publish("needle_closed", {"task_id": normalised_id})
-    try:
-        await _event_bus.publish(TASK_CLOSED, {"task_id": normalised_id})
-    except Exception:
-        pass
+        normalised_id = f"\u2192{task_id}" if task_id.isdigit() else task_id
+        try:
+            await ostk.close_task(normalised_id, closed_reason="completed")
+        except OstkError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
-    # Scan remaining open tasks to find tasks unblocked by closing task_id.
-    try:
-        all_tasks = await ostk.list_tasks()
-    except Exception:
-        all_tasks = []
-    if not all_tasks and body.repo_path:
-        all_tasks = _read_fallback_tasks_from_repo(repo_root)
+        try:
+            from routers.specs import (
+                _advance_spec_status_if_all_builder_tasks_closed_async,
+            )
+            await _advance_spec_status_if_all_builder_tasks_closed_async(task_id)
+        except Exception:
+            logger.exception(
+                "complete_task_verified: spec-status advance failed for task %s", task_id
+            )
 
-    closed_norm = _norm_receipt_task_id(task_id)
-    open_norm_ids: set[str] = set()
-    reverse_blocks: dict[str, set[str]] = {}
+        trace_event("task_closed", task_id=task_id, reason="completed")
+        await _notifications_events_bus.publish("needle_closed", {"task_id": normalised_id})
+        try:
+            await _event_bus.publish(TASK_CLOSED, {"task_id": normalised_id})
+        except Exception:
+            pass
 
-    for t in all_tasks:
-        t_norm = _norm_receipt_task_id(t.get("id"))
-        if not t_norm:
-            continue
-        if t_norm != closed_norm and t.get("status") not in ("closed", "shelved"):
-            open_norm_ids.add(t_norm)
-        for target_id in (t.get("blocks") or []):
-            target_norm = _extract_blocker_id_token(target_id)
-            if target_norm:
-                reverse_blocks.setdefault(target_norm, set()).add(t_norm)
+        # Scan remaining open tasks to find tasks unblocked by closing task_id.
+        try:
+            all_tasks = await ostk.list_tasks()
+        except Exception:
+            all_tasks = []
+        if not all_tasks and body.repo_path:
+            all_tasks = _read_fallback_tasks_from_repo(repo_root)
 
-    unblocked_tasks: list[str] = []
-    unblocked_task_objs: list[dict] = []
+        closed_norm = _norm_receipt_task_id(task_id)
+        open_norm_ids: set[str] = set()
+        reverse_blocks: dict[str, set[str]] = {}
 
-    for t in all_tasks:
-        raw_tid = str(t.get("id") or "")
-        t_norm = _norm_receipt_task_id(raw_tid)
-        if not t_norm or t_norm == closed_norm:
-            continue
-        if t.get("status") in ("closed", "shelved", "in_progress"):
-            continue
+        for t in all_tasks:
+            t_norm = _norm_receipt_task_id(t.get("id"))
+            if not t_norm:
+                continue
+            if t_norm != closed_norm and t.get("status") not in ("closed", "shelved"):
+                open_norm_ids.add(t_norm)
+            for target_id in (t.get("blocks") or []):
+                target_norm = _extract_blocker_id_token(target_id)
+                if target_norm:
+                    reverse_blocks.setdefault(target_norm, set()).add(t_norm)
 
-        blockers: set[str] = set(reverse_blocks.get(t_norm, set()))
-        for b in (t.get("blocked_by") or []):
-            tok = _extract_blocker_id_token(b)
-            if tok:
-                blockers.add(tok)
-        for d in (t.get("depends_on") or []):
-            tok = _extract_blocker_id_token(d)
-            if tok:
-                blockers.add(tok)
+        unblocked_tasks: list[str] = []
+        unblocked_task_objs: list[dict] = []
 
-        if closed_norm not in blockers:
-            continue
+        for t in all_tasks:
+            raw_tid = str(t.get("id") or "")
+            t_norm = _norm_receipt_task_id(raw_tid)
+            if not t_norm or t_norm == closed_norm:
+                continue
+            if t.get("status") in ("closed", "shelved", "in_progress"):
+                continue
 
-        remaining_open_blockers = [b for b in blockers if b in open_norm_ids]
-        if not remaining_open_blockers:
-            unblocked_tasks.append(raw_tid)
-            unblocked_task_objs.append(t)
+            blockers: set[str] = set(reverse_blocks.get(t_norm, set()))
+            for b in (t.get("blocked_by") or []):
+                tok = _extract_blocker_id_token(b)
+                if tok:
+                    blockers.add(tok)
+            for d in (t.get("depends_on") or []):
+                tok = _extract_blocker_id_token(d)
+                if tok:
+                    blockers.add(tok)
+
+            if closed_norm not in blockers:
+                continue
+
+            remaining_open_blockers = [b for b in blockers if b in open_norm_ids]
+            if not remaining_open_blockers:
+                unblocked_tasks.append(raw_tid)
+                unblocked_task_objs.append(t)
+    finally:
+        _PROJECT_IN_USE.reset(token)
 
     spawned_agents: list[str] = []
     spawn_fn = _AUTO_SPAWN_UNBLOCKED_FN
@@ -2439,6 +2445,7 @@ async def complete_task_verified(
 
 
 @router.post("/tasks/close-by-session/{session_id}")
+@in_one_project
 async def close_task_by_session(session_id: str):
     """Close the auto-filed session task linked to ``session_id``.
 

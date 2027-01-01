@@ -35,6 +35,7 @@ _ME = uuid.uuid4().hex  # this running copy of yourOS
 _LOCK = threading.RLock()
 _RECORD = {"id", "started_at", "owner", "owner_pid", "owner_began", "phase", "agents"}
 _ENDED = TERMINAL_AGENT_STATUSES | {"timeout"}
+_CONFIRMED_ENDED = frozenset({"completed", "failed", "cancelled", "killed", "rate_limited"})
 
 # A finished request is remembered this long, so a late retry gets its answer.
 _REMEMBER_REQUESTS = timedelta(days=7)
@@ -138,10 +139,12 @@ def _agent_state(launch: dict) -> str:
     pid = (meta or {}).get("pid") or launch.get("pid")
     alive = _is_pid_alive(pid)
     status = (meta or {}).get("status")
-    if status == "completed" or (status in _ENDED and not alive):
+    if isinstance(pid, int) and not isinstance(pid, bool):
+        return "ended" if status == "completed" or not alive else "running"
+    if status in _CONFIRMED_ENDED:
         return "ended"
-    if isinstance(pid, int):
-        return "running" if alive else "ended"
+    if status in _ENDED:
+        return "unclear"
     seen = _parse((meta or {}).get("last_heartbeat_at")) or _parse((meta or {}).get("spawned_at"))
     return "running" if seen and _now() - seen < _CHECK_IN else "unclear"
 
@@ -233,7 +236,17 @@ class Start:
     @staticmethod
     def _may_have_started(exc: BaseException) -> bool:
         """False only for answers that mean the launch was turned down first."""
+        if isinstance(exc, FileNotFoundError):
+            return False
         if isinstance(exc, HTTPException):
+            detail = exc.detail
+            if isinstance(detail, dict) and detail.get("error") in (
+                "worktree_creation_failed",
+                "worktree_creation_exception",
+            ):
+                return False
+            if isinstance(detail, str) and detail.startswith("Claude Code CLI binary not found"):
+                return False
             return exc.status_code >= 500 and exc.status_code not in (501, 503)
         return isinstance(exc, (TimeoutError, asyncio.CancelledError))
 

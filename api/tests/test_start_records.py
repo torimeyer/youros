@@ -268,3 +268,76 @@ async def test_one_step_ending_does_not_free_another_with_the_same_name(agents):
     start.ended(second)
     start.finish()
     assert sr.claim("workflow:x").kind == "unclear"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error,expected_exc,expected_kind",
+    [
+        (
+            HTTPException(500, detail={"error": "worktree_creation_failed", "message": "git worktree add failed"}),
+            HTTPException,
+            "new",
+        ),
+        (
+            HTTPException(500, detail={"error": "worktree_creation_exception", "message": "disk full"}),
+            HTTPException,
+            "new",
+        ),
+        (
+            HTTPException(500, detail="Claude Code CLI binary not found on PATH"),
+            HTTPException,
+            "new",
+        ),
+        (
+            FileNotFoundError("No such file or directory: 'claude'"),
+            FileNotFoundError,
+            "new",
+        ),
+        (
+            HTTPException(500, detail="ostk run failed: timed out"),
+            sr.UnclearLaunch,
+            "unclear",
+        ),
+    ],
+)
+async def test_deterministic_pre_launch_errors_free_the_plan_while_unknown_500_asks(
+    agents, error, expected_exc, expected_kind
+):
+    start = sr.claim("plan:x").start
+    with pytest.raises(expected_exc):
+        await _launch(start, "a", agents, error=error)
+    start.finish()
+    assert sr.claim("plan:x").kind == expected_kind
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["terminated_stale", "abandoned", "completed_timeout", "stopped"])
+async def test_sweep_and_restart_statuses_ask_first_without_a_pid_but_free_dead_pid(agents, status):
+    # Without an OS PID, sweep/restart guesses are not proof of exit: ask first,
+    # both immediately after a restart (abandoned) and past the check-in window.
+    start = sr.claim("plan:no-pid").start
+    await _launch(start, "a", agents, meta={"status": status})
+    start.finish()
+    assert sr.claim("plan:no-pid").kind == "unclear"
+    later = datetime.now(timezone.utc) + timedelta(minutes=16)
+    with patch.object(sr, "_now", lambda: later):
+        assert sr.claim("plan:no-pid").kind == "unclear"
+        assert sr.claim("plan:no-pid", start_again=True).kind == "new"
+
+    # With a dead integer PID, the OS confirmed exit so no prompt is needed.
+    agents.clear()
+    start_pid = sr.claim("plan:dead-pid").start
+    await _launch(start_pid, "b", agents, meta={"status": status, "pid": 999999})
+    start_pid.finish()
+    assert sr.claim("plan:dead-pid").kind == "new"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled", "killed", "rate_limited"])
+async def test_confirmed_terminal_statuses_free_the_plan_without_a_pid(agents, status):
+    start = sr.claim("plan:x").start
+    await _launch(start, "a", agents, meta={"status": status})
+    start.finish()
+    assert sr.claim("plan:x").kind == "new"
+

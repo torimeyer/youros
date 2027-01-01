@@ -4617,3 +4617,46 @@ async def test_damaged_start_records_stop_new_builds_until_a_person_decides(clie
     assert slow_build["started"] == [] and slow_build["tasks"] == 0
     assert damaged_files.start_fresh("start_records.json")
     assert (await client.post(ONCE)).json()["agents"]
+
+
+@pytest.mark.asyncio
+async def test_pre_launch_500s_surface_real_error_and_retry_without_needs_check(client, slow_build):
+    slow_build["raise"] = HTTPException(
+        status_code=500,
+        detail={"error": "worktree_creation_failed", "message": "branch already checked out"},
+    )
+    first = (await client.post(ONCE)).json()
+    assert first["agents"] == []
+    assert not first.get("needs_check")
+    assert "worktree_creation_failed" in first["message"]
+    assert "yourOS could not tell" not in first["message"]
+
+    slow_build["raise"] = HTTPException(
+        status_code=500,
+        detail="Claude Code CLI binary not found in PATH",
+    )
+    second = (await client.post(ONCE)).json()
+    assert second["agents"] == []
+    assert not second.get("needs_check")
+    assert "Claude Code CLI binary not found" in second["message"]
+    assert "yourOS could not tell" not in second["message"]
+
+    # Immediate retry succeeds without needing start_again=true.
+    slow_build["raise"] = None
+    retried = (await client.post(ONCE)).json()
+    assert retried["agents"]
+    assert not retried.get("needs_check")
+    slow_build["finish"]()
+
+    # Unknown 500s still require start_again=true before launching again.
+    slow_build["raise"] = HTTPException(status_code=500, detail="ostk run failed: timed out")
+    unclear = (await client.post(ONCE)).json()
+    assert unclear["agents"] == []
+    assert "yourOS could not tell" in unclear["message"]
+
+    slow_build["raise"] = None
+    asked = (await client.post(ONCE)).json()
+    assert asked["needs_check"] is True and asked["agents"] == []
+    confirmed = (await client.post(f"{ONCE}?start_again=true")).json()
+    assert confirmed["agents"]
+
