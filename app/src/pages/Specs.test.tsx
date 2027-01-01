@@ -4538,7 +4538,7 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
     const reuseModal = await screen.findByTestId('save-workflow-reuse-modal')
     expect(reuseModal).toBeInTheDocument()
     fireEvent.change(screen.getByTestId('workflow-reuse-instructions-input'), {
-      target: { value: 'Check /Users/torimeyer/secret-folder with sk-live-12345' },
+      target: { value: 'Check /Users/alex/secret-folder with sk-live-12345' },
     })
     expect(screen.getByTestId('workflow-reuse-flagged-warning')).toBeInTheDocument()
     expect(screen.getByTestId('confirm-save-workflow-reuse-button')).toBeDisabled()

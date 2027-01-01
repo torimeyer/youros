@@ -1414,9 +1414,9 @@ def test_private_delivery_report_scrubs_all_secrets_and_private_paths():
     secret_sk = "sk-" + "ant-api03-SuperSecretAnthropicKey123456789"
     secret_aiza = "AI" + "zaSyD9876543210SecretGoogleApiKey"
     secret_ghp = "gh" + "p_1234567890abcdefSecretGitHubPat"
-    private_repo = "/Users/torimeyer/claude/torios"
+    private_repo = "/Users/alex/workspace/app"
     private_wt = "/private/var/folders/xx/worktree-s61"
-    private_win = r"C:\Users\torimeyer\repos\torios\app\src\App.tsx"
+    private_win = r"C:\Users\alex\repos\app\app\src\App.tsx"
 
     c1 = _make_criterion("ac_1", "Protect private report exports", checked=True)
     poisoned_receipt = {
@@ -1451,7 +1451,7 @@ def test_private_delivery_report_scrubs_all_secrets_and_private_paths():
     report = spec_receipts.build_private_delivery_report(
         spec_id="S61",
         title=f"Report for {private_repo}",
-        goal=f"Keep {secret_handoff} and /Users/torimeyer/.youros/specs/s61.md out of saved files.",
+        goal=f"Keep {secret_handoff} and /Users/alex/.youros/specs/s61.md out of saved files.",
         spec_status="ready_for_review",
         spec_revision=1,
         head_commit_sha=SAMPLE_SHA,
@@ -1463,7 +1463,7 @@ def test_private_delivery_report_scrubs_all_secrets_and_private_paths():
         reported_test_notes=[
             {
                 "note_id": "n1",
-                "note": f"Ran in /Users/torimeyer/claude/torios with {secret_ghp}",
+                "note": f"Ran in /Users/alex/workspace/app with {secret_ghp}",
                 "handoff_token": secret_handoff,
                 "verification_status": "reported_not_verified",
             }
@@ -1503,7 +1503,7 @@ def test_private_delivery_report_scrubs_all_secrets_and_private_paths():
         secret_ghp,
         "gh" + "p_",
         "/Users/",
-        "torimeyer",
+        "alex",
         "/private/",
         "C:\\",
         "handoff_token",
@@ -1562,10 +1562,10 @@ def test_inspect_plan_start_state_is_pure_readonly_and_private_users_symlink_is_
 
     # Also verify /private/Users/<username> never leaks <username> when repo_path is omitted.
     scrubbed = spec_receipts.scrub_private_report_text(
-        "Checked /private/Users/torimeyer and /root/secret_dir/run.sh",
+        "Checked /private/Users/alex and /root/secret_dir/run.sh",
         project_name="yourOS",
     )
-    assert "torimeyer" not in scrubbed
+    assert "alex" not in scrubbed
     assert "/private/" not in scrubbed
     assert "/root/" not in scrubbed
 

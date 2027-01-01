@@ -2857,7 +2857,7 @@ async def test_remote_phone_workflows_list_and_detail_scrub_private_paths(client
         local_one = await c.get(f"/api/workflows/{wf['id']}")
         assert "/Users/alice/secret-project" in json.dumps(local_one.json())
 
-        # Remote view and interact phones NEVER see /Users/alice.
+        # Remote view and interact phones NEVER see /Users/alice paths.
         for perm in ("view", "interact"):
             tok = REMOTE_REQUEST_CTX.set(
                 {
