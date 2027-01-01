@@ -1,9 +1,11 @@
 ; Safe upgrade and uninstall hooks for yourOS Windows NSIS installer.
 ; Checks /api/menubar/lifecycle-check before stopping the local engine, enters
 ; maintenance mode with the parent NSIS installer PID when idle, pins
-; %USERPROFILE%\.youros\localhost.crt for HTTPS, preserves %USERPROFILE%\.youros
-; user data, and cleans up release \yourOS\* scheduled tasks on uninstall
-; (leaving \yourOS-Dev\* untouched).
+; %USERPROFILE%\.youros\localhost.crt for HTTPS, stops direct child engine and
+; desktop processes so file locks do not break in-place upgrades, preserves
+; %USERPROFILE%\.youros user data, and cleans up release \yourOS\* scheduled
+; tasks, the HKCU Run autostart value, and engine_intentional_stop on uninstall
+; (leaving \yourOS-Dev\* and yourOS-Dev untouched).
 
 !macro YOUROS_WRITE_HOOK_SCRIPT
   InitPluginsDir
@@ -58,6 +60,46 @@
   FileWrite $1 "  }$\r$\n"
   FileWrite $1 "  exit 0$\r$\n"
   FileWrite $1 "}$\r$\n"
+  FileWrite $1 "function Stop-RunningEngineAndDesktop {$\r$\n"
+  FileWrite $1 "  param([int]$$EnginePid)$\r$\n"
+  FileWrite $1 "  if ($$EnginePid -gt 0) {$\r$\n"
+  FileWrite $1 "    if (Get-Process -Id $$EnginePid -ErrorAction SilentlyContinue) {$\r$\n"
+  FileWrite $1 "      Stop-Process -Id $$EnginePid -ErrorAction SilentlyContinue$\r$\n"
+  FileWrite $1 "      for ($$i = 0; $$i -lt 20; $$i++) {$\r$\n"
+  FileWrite $1 "        if (-not (Get-Process -Id $$EnginePid -ErrorAction SilentlyContinue)) { break }$\r$\n"
+  FileWrite $1 "        Start-Sleep -Milliseconds 500$\r$\n"
+  FileWrite $1 "      }$\r$\n"
+  FileWrite $1 "      if (Get-Process -Id $$EnginePid -ErrorAction SilentlyContinue) {$\r$\n"
+  FileWrite $1 "        Stop-Process -Id $$EnginePid -Force -ErrorAction SilentlyContinue$\r$\n"
+  FileWrite $1 "        for ($$i = 0; $$i -lt 6; $$i++) {$\r$\n"
+  FileWrite $1 "          if (-not (Get-Process -Id $$EnginePid -ErrorAction SilentlyContinue)) { break }$\r$\n"
+  FileWrite $1 "          Start-Sleep -Milliseconds 500$\r$\n"
+  FileWrite $1 "        }$\r$\n"
+  FileWrite $1 "      }$\r$\n"
+  FileWrite $1 "      if (Get-Process -Id $$EnginePid -ErrorAction SilentlyContinue) { return $$false }$\r$\n"
+  FileWrite $1 "    }$\r$\n"
+  FileWrite $1 "  }$\r$\n"
+  FileWrite $1 "  $$desktopProcs = @(Get-Process -Name 'youros-desktop' -ErrorAction SilentlyContinue)$\r$\n"
+  FileWrite $1 "  if ($$desktopProcs.Count -gt 0) {$\r$\n"
+  FileWrite $1 "    foreach ($$dp in $$desktopProcs) {$\r$\n"
+  FileWrite $1 "      try { $$dp.CloseMainWindow() | Out-Null } catch {}$\r$\n"
+  FileWrite $1 "    }$\r$\n"
+  FileWrite $1 "    for ($$i = 0; $$i -lt 10; $$i++) {$\r$\n"
+  FileWrite $1 "      if (-not (Get-Process -Name 'youros-desktop' -ErrorAction SilentlyContinue)) { break }$\r$\n"
+  FileWrite $1 "      Start-Sleep -Milliseconds 300$\r$\n"
+  FileWrite $1 "    }$\r$\n"
+  FileWrite $1 "    if (Get-Process -Name 'youros-desktop' -ErrorAction SilentlyContinue) {$\r$\n"
+  FileWrite $1 "      Get-Process -Name 'youros-desktop' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue$\r$\n"
+  FileWrite $1 "      for ($$i = 0; $$i -lt 10; $$i++) {$\r$\n"
+  FileWrite $1 "        if (-not (Get-Process -Name 'youros-desktop' -ErrorAction SilentlyContinue)) { break }$\r$\n"
+  FileWrite $1 "        Start-Sleep -Milliseconds 300$\r$\n"
+  FileWrite $1 "      }$\r$\n"
+  FileWrite $1 "    }$\r$\n"
+  FileWrite $1 "    if (Get-Process -Name 'youros-desktop' -ErrorAction SilentlyContinue) { return $$false }$\r$\n"
+  FileWrite $1 "  }$\r$\n"
+  FileWrite $1 "  return $$true$\r$\n"
+  FileWrite $1 "}$\r$\n"
+  FileWrite $1 "$$liveEnginePid = 0$\r$\n"
   FileWrite $1 "if (Test-Path $$ownerFile) {$\r$\n"
   FileWrite $1 "  try { $$owner = Get-Content -Path $$ownerFile -Raw | ConvertFrom-Json } catch { exit 1 }$\r$\n"
   FileWrite $1 "  $$enginePid = 0$\r$\n"
@@ -76,6 +118,7 @@
   FileWrite $1 "      $$body = @{ operation_id = $$opId; owner_pid = [int]$$parentPid; reason = ('nsis_' + $$Action); force = $$false } | ConvertTo-Json -Compress$\r$\n"
   FileWrite $1 "      try { $$enter = Invoke-LocalEngineJson -Uri ($$base + '/api/menubar/maintenance/enter') -Method 'POST' -Body $$body -Protocol $$proto -PinnedCertPath $$certPath } catch { exit 1 }$\r$\n"
   FileWrite $1 "      if (($$enter.busy -eq $$true) -or ($$enter.ok -ne $$true)) { exit 2 }$\r$\n"
+  FileWrite $1 "      $$liveEnginePid = $$enginePid$\r$\n"
   FileWrite $1 "    }$\r$\n"
   FileWrite $1 "  }$\r$\n"
   FileWrite $1 "}$\r$\n"
@@ -84,6 +127,7 @@
   FileWrite $1 "  foreach ($$tn in @('\yourOS\Watchdog', '\yourOS\Backend')) {$\r$\n"
   FileWrite $1 "    Start-Process -FilePath 'schtasks.exe' -ArgumentList @('/End', '/TN', $$tn) -WindowStyle Hidden -Wait | Out-Null$\r$\n"
   FileWrite $1 "  }$\r$\n"
+  FileWrite $1 "  if (-not (Stop-RunningEngineAndDesktop -EnginePid $$liveEnginePid)) { exit 1 }$\r$\n"
   FileWrite $1 "  exit 0$\r$\n"
   FileWrite $1 "}$\r$\n"
   FileWrite $1 "if ($$Action -eq 'preuninstall') {$\r$\n"
@@ -91,6 +135,10 @@
   FileWrite $1 "    Start-Process -FilePath 'schtasks.exe' -ArgumentList @('/End', '/TN', $$tn) -WindowStyle Hidden -Wait | Out-Null$\r$\n"
   FileWrite $1 "    Start-Process -FilePath 'schtasks.exe' -ArgumentList @('/Delete', '/TN', $$tn, '/F') -WindowStyle Hidden -Wait | Out-Null$\r$\n"
   FileWrite $1 "  }$\r$\n"
+  FileWrite $1 "  if (-not (Stop-RunningEngineAndDesktop -EnginePid $$liveEnginePid)) { exit 1 }$\r$\n"
+  FileWrite $1 "  $$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'$\r$\n"
+  FileWrite $1 "  if (Test-Path $$runKey) { Remove-ItemProperty -Path $$runKey -Name 'yourOS' -ErrorAction SilentlyContinue }$\r$\n"
+  FileWrite $1 "  if (Test-Path $$stopMarker) { Remove-Item -Path $$stopMarker -Force -ErrorAction SilentlyContinue }$\r$\n"
   FileWrite $1 "  exit 0$\r$\n"
   FileWrite $1 "}$\r$\n"
   FileWrite $1 "exit 1$\r$\n"

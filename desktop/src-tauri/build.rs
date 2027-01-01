@@ -11,6 +11,10 @@ fn main() {
                 "export_diagnostic_report",
                 "get_migration_status",
                 "repair_bundled_runtime",
+                "register_background_service",
+                "migrate_terminal_engine",
+                "revert_to_terminal_engine",
+                "check_for_desktop_updates",
             ]),
         ),
     )

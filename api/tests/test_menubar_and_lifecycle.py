@@ -1509,6 +1509,44 @@ def test_workflows_reviews_and_handoff_blocked_during_maintenance_mode(
             assert runner_exc.value.status_code == 503
             assert runner_exc.value.detail == el.MAINTENANCE_MODE_HTTP_DETAIL
             mock_subproc.assert_not_called()
+
+        # 5. Plan build endpoint returns HTTP 503 before preparing or starting a workflow run.
+        from routers.specs import router as specs_router
+        from services import workflows as workflows_service
+
+        specs_app = FastAPI()
+        specs_app.include_router(specs_router, prefix="/api")
+        specs_client = TestClient(specs_app)
+
+        with patch.object(
+            workflows_service, "prepare_plan_workflow_run", side_effect=AssertionError("must not run")
+        ):
+            build_resp = specs_client.post("/api/specs/docs/spec/demo-plan.md/build")
+        assert build_resp.status_code == 503
+        assert build_resp.json()["detail"] == el.MAINTENANCE_MODE_HTTP_DETAIL
+
+        # 6. Recurring tasks skip spawning while maintenance mode is active.
+        from services import recurring_tasks
+        from services.ostk import ostk
+
+        fake_due = [
+            {
+                "id": "rule-maint-1",
+                "task_template": {"title": "Nightly sweep", "priority": "P1"},
+            }
+        ]
+        with (
+            patch.object(recurring_tasks.recurring_tasks_store, "due_rules", return_value=fake_due),
+            patch.object(
+                recurring_tasks.recurring_tasks_store,
+                "mark_spawned",
+                side_effect=AssertionError("must not mark spawned"),
+            ),
+            patch.object(ostk, "add_task", new_callable=AsyncMock) as mock_add_task,
+        ):
+            spawned = asyncio.run(recurring_tasks.spawn_due_tasks())
+        assert spawned == []
+        mock_add_task.assert_not_awaited()
     finally:
         el.leave_maintenance_mode("op-block-all-work")
 

@@ -1,0 +1,1577 @@
+name: Desktop Release (Linux and Windows)
+
+# Production and release-candidate workflow for the Tauri v2 Linux (.deb, .AppImage)
+# and Windows (NSIS .exe) desktop apps. Linux and Windows jobs are independent so
+# Phase 4 (Linux) can ship even when Windows signing secrets are not yet configured.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (for example v0.2.0; defaults to v<app/package.json version>)"
+        required: false
+        default: ""
+        type: string
+      publish_github_release:
+        description: "Attach built installers and checksums to the GitHub Release"
+        required: false
+        default: false
+        type: boolean
+      enable_windows_signing:
+        description: "Sign Windows binaries and NSIS installer with Microsoft Artifact Signing"
+        required: false
+        default: false
+        type: boolean
+      platforms:
+        description: "Desktop platforms to build"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - linux
+          - windows
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+env:
+  OSTK_VERSION: v7.7.7
+  PYTHONUTF8: "1"
+
+jobs:
+  linux-release:
+    name: Linux Desktop Release (.deb and .AppImage)
+    if: github.event_name == 'push' || inputs.platforms == 'both' || inputs.platforms == 'linux'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag, version, and publish mode
+        id: meta
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_PUBLISH: ${{ inputs.publish_github_release }}
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+          YOUROS_OSTK_REDISTRIBUTION_APPROVED: ${{ vars.YOUROS_OSTK_REDISTRIBUTION_APPROVED }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_PUBLISH="true"
+          else
+            if [ -n "${INPUT_RELEASE_TAG}" ]; then
+              TAG="${INPUT_RELEASE_TAG}"
+            else
+              PKG_VER="$(python3 -c 'import json; print(json.load(open("app/package.json", encoding="utf-8"))["version"].strip())')"
+              TAG="v${PKG_VER}"
+            fi
+            if [ "${INPUT_PUBLISH}" = "true" ]; then
+              SHOULD_PUBLISH="true"
+            else
+              SHOULD_PUBLISH="false"
+            fi
+          fi
+          case "${TAG}" in
+            v*) APP_VERSION="${TAG#v}" ;;
+            *)
+              APP_VERSION="${TAG}"
+              TAG="v${TAG}"
+              ;;
+          esac
+          if echo "${APP_VERSION}" | grep -q '-'; then
+            CHANNEL="prerelease"
+          else
+            CHANNEL="stable"
+          fi
+
+          if [ "${SHOULD_PUBLISH}" = "true" ]; then
+            if [ -z "${RELEASE_SIGNING_PRIVATE_KEY}" ]; then
+              echo "Refusing Linux release publication: RELEASE_SIGNING_PRIVATE_KEY secret is required when publishing." >&2
+              exit 1
+            fi
+          fi
+
+          if [ "${SHOULD_PUBLISH}" = "true" ] || [ "${YOUROS_OSTK_REDISTRIBUTION_APPROVED:-}" = "1" ]; then
+            BUNDLE_MODE="public-release"
+          else
+            BUNDLE_MODE="internal"
+            echo "Dry-run Linux build without YOUROS_OSTK_REDISTRIBUTION_APPROVED=1; using bundle_mode=internal."
+          fi
+
+          if [ "${GITHUB_EVENT_NAME}" != "push" ] && [ "${SHOULD_PUBLISH}" = "true" ]; then
+            git fetch --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}" >/dev/null 2>&1 || true
+            if git rev-parse -q --verify "refs/tags/${TAG}^{commit}" >/dev/null 2>&1; then
+              TAG_COMMIT="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+              HEAD_COMMIT="$(git rev-parse HEAD)"
+              if [ "${TAG_COMMIT}" != "${HEAD_COMMIT}" ]; then
+                echo "Refusing manual publish: tag ${TAG} points to ${TAG_COMMIT}, but checked-out HEAD is ${HEAD_COMMIT}." >&2
+                exit 1
+              fi
+              echo "Verified tag ${TAG} matches HEAD (${HEAD_COMMIT})."
+            else
+              echo "Tag ${TAG} does not exist yet; GitHub Release creation will target HEAD ($(git rev-parse HEAD))."
+            fi
+          fi
+
+          echo "release_tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "app_version=${APP_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "channel=${CHANNEL}" >> "${GITHUB_OUTPUT}"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "${GITHUB_OUTPUT}"
+          echo "bundle_mode=${BUNDLE_MODE}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved Linux release: tag=${TAG}, version=${APP_VERSION}, channel=${CHANNEL}, mode=${BUNDLE_MODE}, publish=${SHOULD_PUBLISH}"
+
+      - name: Install Tauri v2 Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            dpkg-dev
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Download pinned Linux ostk binary and verify SHA-256
+        id: ostk
+        run: |
+          set -euo pipefail
+          VER="${OSTK_VERSION}"
+          VER_NUM="${VER#v}"
+          ARCHIVE="ostk-${VER_NUM}-x86_64-unknown-linux-musl.tar.gz"
+          BASE_URL="https://github.com/os-tack/ostk.ai/releases/download/${VER}"
+          ARCHIVE_URL="${BASE_URL}/${ARCHIVE}"
+          STAGE_DIR="${RUNNER_TEMP}/ostk-linux"
+          mkdir -p "${STAGE_DIR}/extracted"
+
+          curl -fsSL --connect-timeout 10 -m 60 "${ARCHIVE_URL}" -o "${STAGE_DIR}/${ARCHIVE}"
+          curl -fsSL --connect-timeout 10 -m 30 "${ARCHIVE_URL}.sha256" -o "${STAGE_DIR}/${ARCHIVE}.sha256"
+
+          EXPECTED_SHA="$(awk '{print tolower($1)}' "${STAGE_DIR}/${ARCHIVE}.sha256" | head -n 1)"
+          ACTUAL_SHA="$(sha256sum "${STAGE_DIR}/${ARCHIVE}" | awk '{print tolower($1)}')"
+          if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
+            echo "ostk archive SHA-256 mismatch: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+
+          tar -xzf "${STAGE_DIR}/${ARCHIVE}" -C "${STAGE_DIR}/extracted"
+          BIN_PATH="$(find "${STAGE_DIR}/extracted" -type f -name ostk | head -n 1)"
+          if [ -z "${BIN_PATH}" ]; then
+            echo "ostk binary was not found inside ${ARCHIVE}" >&2
+            exit 1
+          fi
+          chmod 755 "${BIN_PATH}"
+          BIN_SHA="$(sha256sum "${BIN_PATH}" | awk '{print tolower($1)}')"
+
+          echo "bin_path=${BIN_PATH}" >> "${GITHUB_OUTPUT}"
+          echo "bin_sha256=${BIN_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "Verified Linux ostk ${VER} (bin=${BIN_SHA}, archive=${ACTUAL_SHA})"
+
+      - name: Install frontend dependencies and build app/dist
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Linux owner approval helper (release)
+        working-directory: desktop/src-tauri
+        run: cargo build --release --bin youros-approval-helper
+
+      - name: Assemble Linux desktop runtime bundle
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          BUNDLE_MODE: ${{ steps.meta.outputs.bundle_mode }}
+          OSTK_BIN: ${{ steps.ostk.outputs.bin_path }}
+          OSTK_BIN_SHA256: ${{ steps.ostk.outputs.bin_sha256 }}
+          YOUROS_OSTK_REDISTRIBUTION_APPROVED: ${{ vars.YOUROS_OSTK_REDISTRIBUTION_APPROVED }}
+        run: |
+          set -euo pipefail
+          python scripts/assemble-desktop-runtime.py \
+            --platform linux \
+            --mode "${BUNDLE_MODE}" \
+            --ostk-mode bundle \
+            --version "${APP_VERSION}" \
+            --out desktop/src-tauri/resources/bundle \
+            --approval-helper desktop/src-tauri/target/release/youros-approval-helper \
+            --ostk-bin "${OSTK_BIN}" \
+            --ostk-sha256 "${OSTK_BIN_SHA256}" \
+            --skip-frontend-build
+
+      - name: Verify Linux desktop bundle integrity
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          BUNDLE_MODE: ${{ steps.meta.outputs.bundle_mode }}
+        run: |
+          set -euo pipefail
+          python scripts/verify-desktop-bundle.py \
+            --bundle-dir desktop/src-tauri/resources/bundle \
+            --platform linux \
+            --mode "${BUNDLE_MODE}" \
+            --ostk-mode bundle \
+            --expected-version "${APP_VERSION}" \
+            --require-approval-helper
+
+      - name: Run Rust desktop shell unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Run clean-environment bundled engine smoke test
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="$(cd desktop/src-tauri/resources/bundle && pwd)"
+          if [ -x "${BUNDLE_DIR}/runtime/python/bin/python3" ]; then
+            BUNDLED_PY="${BUNDLE_DIR}/runtime/python/bin/python3"
+          elif [ -x "${BUNDLE_DIR}/runtime/python/bin/python" ]; then
+            BUNDLED_PY="${BUNDLE_DIR}/runtime/python/bin/python"
+          else
+            echo "Bundled Python executable not found under ${BUNDLE_DIR}/runtime/python" >&2
+            exit 1
+          fi
+
+          SMOKE_SCRIPT="${RUNNER_TEMP}/desktop_bundle_smoke.py"
+          cat <<'PY' > "${SMOKE_SCRIPT}"
+          import hashlib
+          import hmac
+          import json
+          import os
+          import secrets
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import urllib.request
+          from pathlib import Path
+
+          bundle_dir = Path(sys.argv[1]).resolve()
+          runtime_python_dir = (bundle_dir / "runtime" / "python").resolve()
+          bundled_python = Path(sys.executable).resolve()
+          if not str(bundled_python).startswith(str(runtime_python_dir)):
+              raise SystemExit(f"Smoke test must run with bundled Python under {runtime_python_dir}, got {bundled_python}")
+
+          port = 18765
+          base_url = f"http://127.0.0.1:{port}"
+          api_dir = bundle_dir / "api"
+          site_packages = bundle_dir / "runtime" / "site-packages"
+          dist_dir = bundle_dir / "dist"
+          assets_dir = bundle_dir / "assets"
+          bin_dir = bundle_dir / "runtime" / "bin"
+
+          with tempfile.TemporaryDirectory(prefix="youros-linux-release-smoke-") as tmp_dir:
+              home_dir = Path(tmp_dir) / "youros_home"
+              home_dir.mkdir(parents=True, exist_ok=True)
+              stdout_log = Path(tmp_dir) / "engine.out.log"
+              stderr_log = Path(tmp_dir) / "engine.err.log"
+
+              clean_path_parts = ["/usr/bin", "/bin"]
+              if bin_dir.is_dir():
+                  clean_path_parts.insert(0, str(bin_dir))
+
+              clean_env = {
+                  "PATH": os.pathsep.join(clean_path_parts),
+                  "HOME": tmp_dir,
+                  "TMPDIR": tmp_dir,
+                  "LANG": "C.UTF-8",
+                  "LC_ALL": "C.UTF-8",
+                  "PYTHONUTF8": "1",
+                  "PYTHONNOUSERSITE": "1",
+                  "PYTHONDONTWRITEBYTECODE": "1",
+                  "PYTHONPATH": os.pathsep.join([str(site_packages), str(api_dir)]),
+                  "YOUROS_BUNDLE_MODE": "1",
+                  "YOUROS_APP_INSTALL_DIR": str(bundle_dir),
+                  "YOUROS_HOME": str(home_dir),
+                  "YOUROS_DATA_DIR": str(home_dir),
+                  "YOUROS_DIST_DIR": str(dist_dir),
+                  "YOUROS_APP_ASSETS_DIR": str(assets_dir),
+                  "YOUROS_HOST": "127.0.0.1",
+                  "YOUROS_PORT": str(port),
+                  "PORT": str(port),
+                  "YOUROS_MOCK_LLM": "1",
+              }
+              if bin_dir.is_dir():
+                  clean_env["YOUROS_BIN_DIR"] = str(bin_dir)
+
+              with stdout_log.open("wb") as out_f, stderr_log.open("wb") as err_f:
+                  proc = subprocess.Popen(
+                      [str(bundled_python), "-X", "utf8", str(api_dir / "run_server.py"), "--host", "127.0.0.1", "--port", str(port)],
+                      cwd=str(api_dir),
+                      env=clean_env,
+                      stdout=out_f,
+                      stderr=err_f,
+                  )
+                  try:
+                      health = None
+                      for _ in range(60):
+                          if proc.poll() is not None:
+                              break
+                          try:
+                              with urllib.request.urlopen(f"{base_url}/api/health", timeout=3) as resp:
+                                  if resp.status == 200:
+                                      health = json.loads(resp.read().decode("utf-8"))
+                                      break
+                          except Exception:
+                              pass
+                          time.sleep(1)
+                      if health is None:
+                          raise RuntimeError("Bundled engine did not become healthy on /api/health")
+
+                      checks = health.get("checks", {})
+                      if checks.get("data_dir") is not True:
+                          raise RuntimeError(f"Expected /api/health checks.data_dir=True, got: {health}")
+                      if checks.get("ostk") is not True:
+                          raise RuntimeError(f"Expected /api/health checks.ostk=True in bundle mode, got: {health}")
+
+                      with urllib.request.urlopen(f"{base_url}/api/engine/identity", timeout=5) as resp:
+                          identity = json.loads(resp.read().decode("utf-8"))
+
+                      if identity.get("service") != "youros-engine":
+                          raise RuntimeError(f"Unexpected service identity: {identity}")
+                      if int(identity.get("port", 0)) != port:
+                          raise RuntimeError(f"Unexpected identity port: {identity}")
+                      if not identity.get("instance_id") or int(identity.get("pid", 0)) <= 0:
+                          raise RuntimeError(f"Missing instance_id or pid in identity: {identity}")
+                      if not identity.get("owner_record_present"):
+                          raise RuntimeError(f"Expected owner_record_present=True in identity: {identity}")
+
+                      secret_path = home_dir / "engine_auth_secret"
+                      if not secret_path.is_file():
+                          raise RuntimeError(f"Missing persisted auth secret at {secret_path}")
+                      secret = secret_path.read_text(encoding="utf-8").strip()
+
+                      nonce = secrets.token_hex(32)
+                      req = urllib.request.Request(
+                          f"{base_url}/api/engine/verify-challenge",
+                          data=json.dumps({"nonce": nonce}).encode("utf-8"),
+                          headers={"Content-Type": "application/json"},
+                          method="POST",
+                      )
+                      with urllib.request.urlopen(req, timeout=5) as resp:
+                          challenge = json.loads(resp.read().decode("utf-8"))
+
+                      expected_hmac = hmac.new(
+                          secret.encode("utf-8"),
+                          f"{nonce}:{identity['instance_id']}:{port}".encode("utf-8"),
+                          hashlib.sha256,
+                      ).hexdigest()
+                      if not hmac.compare_digest(str(challenge.get("hmac_sha256", "")), expected_hmac):
+                          raise RuntimeError("HMAC challenge verification failed")
+                      if challenge.get("service") != "youros-engine":
+                          raise RuntimeError(f"Unexpected challenge service: {challenge}")
+                      if challenge.get("instance_id") != identity["instance_id"] or int(challenge.get("pid", 0)) != int(identity["pid"]):
+                          raise RuntimeError(f"Challenge metadata disagreed with identity: {challenge} vs {identity}")
+
+                      owner_path = home_dir / "engine_owner.json"
+                      if not owner_path.is_file():
+                          raise RuntimeError(f"Missing persisted engine_owner.json at {owner_path}")
+                      owner = json.loads(owner_path.read_text(encoding="utf-8"))
+                      for field in ("service", "instance_id", "pid", "port", "protocol"):
+                          if owner.get(field) != identity.get(field):
+                              raise RuntimeError(
+                                  f"Persisted engine_owner.json disagreed on {field}: {owner.get(field)!r} vs {identity.get(field)!r}"
+                              )
+
+                      print("Linux clean-environment bundled engine smoke test passed.")
+                  except Exception:
+                      import re
+                      out_f.flush()
+                      err_f.flush()
+                      secret_pat = re.compile(
+                          r"(?i)(bearer\s+[A-Za-z0-9._\-]+|(?:api[_-]?key|secret|token|password)\s*[:=]\s*\S+|sk-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z_\-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+                      )
+                      redacted_out = secret_pat.sub("[REDACTED]", stdout_log.read_text(encoding="utf-8", errors="replace")[-4000:])
+                      redacted_err = secret_pat.sub("[REDACTED]", stderr_log.read_text(encoding="utf-8", errors="replace")[-4000:])
+                      print("=== engine.out.log (redacted) ===", file=sys.stderr)
+                      print(redacted_out, file=sys.stderr)
+                      print("=== engine.err.log (redacted) ===", file=sys.stderr)
+                      print(redacted_err, file=sys.stderr)
+                      raise
+                  finally:
+                      if proc.poll() is None:
+                          proc.terminate()
+                          try:
+                              proc.wait(timeout=10)
+                          except subprocess.TimeoutExpired:
+                              proc.kill()
+                              proc.wait(timeout=5)
+          PY
+
+          "${BUNDLED_PY}" -I "${SMOKE_SCRIPT}" "${BUNDLE_DIR}"
+
+      - name: Re-verify Linux desktop bundle integrity after smoke test
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          BUNDLE_MODE: ${{ steps.meta.outputs.bundle_mode }}
+        run: |
+          set -euo pipefail
+          python scripts/verify-desktop-bundle.py \
+            --bundle-dir desktop/src-tauri/resources/bundle \
+            --platform linux \
+            --mode "${BUNDLE_MODE}" \
+            --ostk-mode bundle \
+            --expected-version "${APP_VERSION}" \
+            --require-approval-helper
+
+      - name: Build Linux Tauri v2 .deb and .AppImage packages
+        working-directory: desktop
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          CONFIG_PATH="${RUNNER_TEMP}/tauri-version-override.json"
+          python -c 'import json, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_text(json.dumps({"version": os.environ["APP_VERSION"]}), encoding="utf-8")' "${CONFIG_PATH}"
+          BUNDLE_DIR="${PWD}/src-tauri/resources/bundle"
+          EXTRA_LIB_DIRS=("${BUNDLE_DIR}/runtime/python/lib")
+          for libdir in "${BUNDLE_DIR}/runtime/site-packages/"*.libs; do
+            if [ -d "${libdir}" ]; then
+              EXTRA_LIB_DIRS+=("${libdir}")
+            fi
+          done
+          JOINED_LIBS="$(IFS=:; echo "${EXTRA_LIB_DIRS[*]}")"
+          export LD_LIBRARY_PATH="${JOINED_LIBS}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          npx --yes @tauri-apps/cli@2 build --verbose --bundles deb,appimage --config "${CONFIG_PATH}"
+
+      - name: Verify .deb dependencies, Polkit policy, and maintainer scripts
+        run: |
+          set -euo pipefail
+          DEB_FILE="$(find desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' | head -n 1)"
+          if [ -z "${DEB_FILE}" ]; then
+            echo "No .deb package was produced." >&2
+            exit 1
+          fi
+
+          echo "Inspecting .deb contents: ${DEB_FILE}"
+          DEB_DEPENDS="$(dpkg-deb -f "${DEB_FILE}" Depends)"
+          echo "Package Depends: ${DEB_DEPENDS}"
+          for required_dep in libwebkit2gtk-4.1-0 libgtk-3-0; do
+            if ! printf '%s\n' "${DEB_DEPENDS}" | grep -F -- "${required_dep}" >/dev/null; then
+              echo "Missing required Debian dependency '${required_dep}' in ${DEB_FILE} (Depends: ${DEB_DEPENDS})" >&2
+              exit 1
+            fi
+          done
+          DEB_LISTING_FILE="${RUNNER_TEMP}/deb-contents.txt"
+          dpkg-deb -c "${DEB_FILE}" > "${DEB_LISTING_FILE}"
+          POLICY_LINE="$(grep -F '/usr/share/polkit-1/actions/com.youros.desktop.policy' "${DEB_LISTING_FILE}" || true)"
+          if [ -z "${POLICY_LINE}" ]; then
+            echo "Missing /usr/share/polkit-1/actions/com.youros.desktop.policy inside ${DEB_FILE}" >&2
+            exit 1
+          fi
+          POLICY_OWNER="$(printf '%s\n' "${POLICY_LINE}" | awk '{print $2}' | head -n 1)"
+          if [ "${POLICY_OWNER}" != "root/root" ]; then
+            echo "Polkit policy must be root/root owned inside ${DEB_FILE}, got: ${POLICY_LINE}" >&2
+            exit 1
+          fi
+
+          DATA_DIR="${RUNNER_TEMP}/deb-data"
+          rm -rf "${DATA_DIR}"
+          dpkg-deb -x "${DEB_FILE}" "${DATA_DIR}"
+          POLICY_FILE="${DATA_DIR}/usr/share/polkit-1/actions/com.youros.desktop.policy"
+          if [ ! -f "${POLICY_FILE}" ]; then
+            echo "Extracted Polkit policy file missing at ${POLICY_FILE}" >&2
+            exit 1
+          fi
+          for required_xml in \
+            'id="com.youros.desktop.owner-approval"' \
+            '<allow_active>auth_self</allow_active>' \
+            '<allow_inactive>no</allow_inactive>' \
+            '<allow_any>no</allow_any>'; do
+            if ! grep -F -- "${required_xml}" "${POLICY_FILE}" >/dev/null; then
+              echo "Polkit policy is missing required element: ${required_xml}" >&2
+              exit 1
+            fi
+          done
+
+          CTRL_DIR="${RUNNER_TEMP}/deb-control"
+          rm -rf "${CTRL_DIR}"
+          dpkg-deb -e "${DEB_FILE}" "${CTRL_DIR}"
+          for script_name in prerm postinst; do
+            SCRIPT_PATH="${CTRL_DIR}/${script_name}"
+            if [ ! -s "${SCRIPT_PATH}" ]; then
+              echo "Missing or empty maintainer script '${script_name}' inside ${DEB_FILE}" >&2
+              exit 1
+            fi
+            if [ ! -x "${SCRIPT_PATH}" ]; then
+              echo "Maintainer script '${script_name}' inside ${DEB_FILE} is not executable." >&2
+              exit 1
+            fi
+          done
+          if ! grep -F -- 'engine_owner.json' "${CTRL_DIR}/prerm" >/dev/null; then
+            echo "Maintainer script 'prerm' is missing expected active-engine idle check." >&2
+            exit 1
+          fi
+          if ! grep -F -- 'youros-engine.service' "${CTRL_DIR}/postinst" >/dev/null; then
+            echo "Maintainer script 'postinst' is missing expected systemd user service restart logic." >&2
+            exit 1
+          fi
+          echo "Verified .deb Polkit policy (root/root, auth_self, no inactive/any), executable prerm, and executable postinst."
+
+      - name: Generate Linux checksums, Ed25519 signature, and license summary
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          RELEASE_CHANNEL: ${{ steps.meta.outputs.channel }}
+          SHOULD_PUBLISH: ${{ steps.meta.outputs.should_publish }}
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+          RELEASE_SIGNING_KEY_ID: ${{ secrets.RELEASE_SIGNING_KEY_ID }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="${GITHUB_WORKSPACE}/release-out/linux"
+          rm -rf "${OUT_DIR}"
+          mkdir -p "${OUT_DIR}"
+
+          cp desktop/src-tauri/target/release/bundle/deb/*.deb "${OUT_DIR}/"
+          cp desktop/src-tauri/target/release/bundle/appimage/*.AppImage "${OUT_DIR}/"
+
+          python3 - <<'PY' "${OUT_DIR}" "desktop/src-tauri/resources/bundle/runtime/site-packages" "desktop/src-tauri/Cargo.toml" "${OSTK_VERSION}"
+          import importlib.metadata
+          import json
+          import pathlib
+          import subprocess
+          import sys
+
+          out_dir = pathlib.Path(sys.argv[1])
+          site_packages = pathlib.Path(sys.argv[2])
+          cargo_toml = pathlib.Path(sys.argv[3])
+          ostk_version = sys.argv[4]
+
+          lines = ["# yourOS Linux Desktop Third-Party License Summary", ""]
+          lines.append("## Bundled ostk Binary")
+          lines.append(f"- ostk {ostk_version}: Official release binary from https://github.com/os-tack/ostk.ai (redistributed under repository redistribution approval)")
+          lines.append("")
+          lines.append("## Bundled Python Packages")
+          py_entries = []
+          for dist in importlib.metadata.distributions(path=[str(site_packages)]):
+              name = dist.metadata.get("Name") or dist.name or "unknown"
+              version = dist.version or "unknown"
+              lic = (
+                  dist.metadata.get("License-Expression")
+                  or dist.metadata.get("License")
+                  or "See package metadata"
+              )
+              lic_first = " ".join(str(lic).splitlines()[:1]).strip()[:120]
+              py_entries.append((name.lower(), f"- {name} {version}: {lic_first}"))
+          for _, entry in sorted(set(py_entries)):
+              lines.append(entry)
+
+          lines.append("")
+          lines.append("## Rust Crates (cargo metadata)")
+          rust_entries = []
+          meta_out = subprocess.check_output(
+              ["cargo", "metadata", "--manifest-path", str(cargo_toml), "--format-version", "1", "--locked"],
+              text=True,
+          )
+          meta = json.loads(meta_out)
+          for pkg in meta.get("packages", []):
+              name = pkg.get("name") or "unknown"
+              version = pkg.get("version") or "unknown"
+              lic = pkg.get("license") or pkg.get("license_file") or "See crate manifest"
+              rust_entries.append((name.lower(), f"- {name} {version}: {lic}"))
+          for _, entry in sorted(set(rust_entries)):
+              lines.append(entry)
+
+          (out_dir / "LICENSES-linux.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+
+          (
+            cd "${OUT_DIR}"
+            {
+              echo "# youros-release-tag: ${RELEASE_TAG}"
+              echo "# youros-release-channel: ${RELEASE_CHANNEL}"
+              echo "# youros-release-platform: linux"
+              sha256sum *.deb *.AppImage LICENSES-linux.txt
+            } > SHA256SUMS-linux.txt
+          )
+
+          if [ -n "${RELEASE_SIGNING_PRIVATE_KEY}" ]; then
+            uv run --with cryptography python - <<'PY' "${OUT_DIR}/SHA256SUMS-linux.txt" "${OUT_DIR}/SHA256SUMS-linux.txt.sig"
+          import base64
+          import json
+          import os
+          import pathlib
+          import sys
+          from cryptography.hazmat.primitives import serialization
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+          sums_path = pathlib.Path(sys.argv[1])
+          sig_path = pathlib.Path(sys.argv[2])
+          raw_key = os.environ["RELEASE_SIGNING_PRIVATE_KEY"].strip()
+          key_id = os.environ.get("RELEASE_SIGNING_KEY_ID", "").strip() or "youros-release-2026"
+          tag = os.environ["RELEASE_TAG"].strip()
+          channel = os.environ["RELEASE_CHANNEL"].strip()
+
+          if "BEGIN PRIVATE KEY" in raw_key:
+              priv = serialization.load_pem_private_key(raw_key.encode("utf-8"), password=None)
+          else:
+              try:
+                  key_bytes = bytes.fromhex(raw_key)
+              except ValueError:
+                  key_bytes = base64.b64decode(raw_key)
+              if len(key_bytes) == 64:
+                  key_bytes = key_bytes[:32]
+              priv = Ed25519PrivateKey.from_private_bytes(key_bytes)
+
+          signature_hex = priv.sign(sums_path.read_bytes()).hex()
+          envelope = {
+              "key_id": key_id,
+              "signature_hex": signature_hex,
+              "expected_tag": tag,
+              "actual_tag": tag,
+              "allowed_channel": channel,
+          }
+          sig_path.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
+          print(f"Signed {sums_path.name} (binding tag={tag}, channel={channel}, checksums) with Ed25519 key_id={key_id}")
+          PY
+          elif [ "${SHOULD_PUBLISH}" = "true" ]; then
+            echo "Refusing Linux release publication: RELEASE_SIGNING_PRIVATE_KEY is required to produce SHA256SUMS-linux.txt.sig." >&2
+            exit 1
+          else
+            echo "Dry-run build without RELEASE_SIGNING_PRIVATE_KEY; skipping SHA256SUMS-linux.txt.sig."
+          fi
+
+      - name: Attest Linux release build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-out/linux/*.deb
+            release-out/linux/*.AppImage
+            release-out/linux/SHA256SUMS-linux.txt
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: youros-linux-release-${{ steps.meta.outputs.release_tag }}
+          path: release-out/linux/*
+          if-no-files-found: error
+
+      - name: Publish Linux artifacts to GitHub Release
+        if: steps.meta.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          RELEASE_CHANNEL: ${{ steps.meta.outputs.channel }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "release-out/linux/SHA256SUMS-linux.txt.sig" ]; then
+            echo "Refusing Linux release publication: missing SHA256SUMS-linux.txt.sig." >&2
+            exit 1
+          fi
+          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            PRERELEASE_FLAG=""
+            if [ "${RELEASE_CHANNEL}" = "prerelease" ]; then
+              PRERELEASE_FLAG="--prerelease"
+            fi
+            if ! gh release create "${RELEASE_TAG}" \
+              --target "${GITHUB_SHA}" \
+              --title "yourOS ${RELEASE_TAG}" \
+              --generate-notes \
+              ${PRERELEASE_FLAG}; then
+              gh release view "${RELEASE_TAG}" >/dev/null 2>&1 || {
+                echo "Failed to create or locate GitHub Release ${RELEASE_TAG}." >&2
+                exit 1
+              }
+            fi
+          fi
+          gh release upload "${RELEASE_TAG}" release-out/linux/* --clobber
+
+  windows-release:
+    name: Windows Desktop Release (NSIS .exe)
+    if: github.event_name == 'push' || inputs.platforms == 'both' || inputs.platforms == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 50
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag, version, signing, and publish mode
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_PUBLISH: ${{ inputs.publish_github_release }}
+          INPUT_ENABLE_SIGNING: ${{ inputs.enable_windows_signing }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:GITHUB_EVENT_NAME -eq "push") {
+            $tag = $env:GITHUB_REF_NAME
+            $hasAzureTenant = -not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID)
+            if ($hasAzureTenant) {
+              $signingEnabled = "true"
+              $shouldPublish = "true"
+            } else {
+              $signingEnabled = "false"
+              $shouldPublish = "false"
+              Write-Host "Windows signing secrets are not configured; skipping Windows GitHub Release publication (Linux remains independently releasable)."
+            }
+          } else {
+            if (-not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) {
+              $tag = $env:INPUT_RELEASE_TAG.Trim()
+            } else {
+              $pkg = Get-Content -Path "app/package.json" -Raw | ConvertFrom-Json
+              $tag = "v$($pkg.version.Trim())"
+            }
+            $signingEnabled = if ($env:INPUT_ENABLE_SIGNING -eq "true") { "true" } else { "false" }
+            $shouldPublish = if ($env:INPUT_PUBLISH -eq "true") { "true" } else { "false" }
+            if ($shouldPublish -eq "true" -and $signingEnabled -ne "true") {
+              throw "Refusing Windows release publication: enable_windows_signing must be true before publishing Windows installers."
+            }
+          }
+
+          if ($tag.StartsWith("v")) {
+            $appVersion = $tag.Substring(1)
+          } else {
+            $appVersion = $tag
+            $tag = "v$tag"
+          }
+          $channel = if ($appVersion.Contains("-")) { "prerelease" } else { "stable" }
+
+          if ($signingEnabled -eq "true") {
+            $missing = @()
+            foreach ($secretName in @(
+              "AZURE_TENANT_ID",
+              "AZURE_CLIENT_ID",
+              "AZURE_CLIENT_SECRET",
+              "AZURE_SIGNING_ENDPOINT",
+              "AZURE_SIGNING_ACCOUNT",
+              "AZURE_SIGNING_CERT_PROFILE",
+              "WINDOWS_SIGNING_PUBLISHER"
+            )) {
+              if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($secretName))) {
+                $missing += $secretName
+              }
+            }
+            if ($missing.Count -gt 0) {
+              throw "Windows signing is enabled, but required secrets are missing: $($missing -join ', ')."
+            }
+            $bundleMode = "public-release"
+          } else {
+            $bundleMode = "internal"
+          }
+
+          if ($shouldPublish -eq "true") {
+            if ([string]::IsNullOrWhiteSpace($env:RELEASE_SIGNING_PRIVATE_KEY)) {
+              throw "Refusing Windows release publication: RELEASE_SIGNING_PRIVATE_KEY secret is required when publishing."
+            }
+          }
+
+          if ($env:GITHUB_EVENT_NAME -ne "push" -and $shouldPublish -eq "true") {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}" 2>$null | Out-Null
+            $tagCommit = (& git rev-parse -q --verify "refs/tags/${tag}^{commit}" 2>$null)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($tagCommit)) {
+              $tagCommit = $tagCommit.Trim()
+              $headCommit = (& git rev-parse HEAD).Trim()
+              if ($tagCommit -ne $headCommit) {
+                throw "Refusing manual publish: tag $tag points to $tagCommit, but checked-out HEAD is $headCommit."
+              }
+              Write-Host "Verified tag $tag matches HEAD ($headCommit)."
+            } else {
+              $headCommit = (& git rev-parse HEAD).Trim()
+              Write-Host "Tag $tag does not exist yet; GitHub Release creation will target HEAD ($headCommit)."
+            }
+          }
+
+          "release_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "app_version=$appVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "should_publish=$shouldPublish" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "signing_enabled=$signingEnabled" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "bundle_mode=$bundleMode" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved Windows release: tag=$tag, version=$appVersion, channel=$channel, signing=$signingEnabled, mode=$bundleMode, publish=$shouldPublish"
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Download pinned Windows ostk binary and verify SHA-256
+        id: ostk
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:OSTK_VERSION
+          $verNum = $ver.TrimStart("v")
+          $archiveName = "ostk-$verNum-x86_64-pc-windows-msvc.zip"
+          $baseUrl = "https://github.com/os-tack/ostk.ai/releases/download/$ver"
+          $archiveUrl = "$baseUrl/$archiveName"
+          $stageDir = Join-Path $env:RUNNER_TEMP "ostk-win"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          $archivePath = Join-Path $stageDir $archiveName
+          $shaPath = Join-Path $stageDir "$archiveName.sha256"
+
+          Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath
+          Invoke-WebRequest -Uri "$archiveUrl.sha256" -OutFile $shaPath
+
+          $expectedSha = ((Get-Content -Path $shaPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $actualSha = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            throw "ostk archive SHA-256 mismatch: expected $expectedSha, got $actualSha"
+          }
+
+          $extractDir = Join-Path $stageDir "extracted"
+          Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
+          $binFile = Get-ChildItem -Path $extractDir -Recurse -Filter "ostk.exe" | Select-Object -First 1
+          if (-not $binFile) {
+            throw "ostk.exe was not found inside $archiveName"
+          }
+          $binSha = (Get-FileHash -Path $binFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          "bin_path=$($binFile.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "bin_sha256=$binSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Verified Windows ostk $ver (bin=$binSha, archive=$actualSha)"
+
+      - name: Install frontend dependencies and build app/dist
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      # Step 1 of 9: Compile youros-approval-helper.exe (release)
+      - name: "Step 1: Compile Windows owner approval helper (release)"
+        working-directory: desktop/src-tauri
+        run: cargo build --release --bin youros-approval-helper
+
+      # Step 2 of 9: Sign youros-approval-helper.exe via Microsoft Artifact Signing and verify Authenticode signature
+      - name: "Step 2a: Sign youros-approval-helper.exe with Microsoft Artifact Signing"
+        if: steps.meta.outputs.signing_enabled == 'true'
+        uses: azure/artifact-signing-action@v1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          files-folder: desktop/src-tauri/target/release
+          files-folder-filter: youros-approval-helper.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: "Step 2b: Verify Authenticode signature on youros-approval-helper.exe"
+        id: helper_sig
+        shell: pwsh
+        env:
+          SIGNING_ENABLED: ${{ steps.meta.outputs.signing_enabled }}
+          WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $helperPath = (Resolve-Path "desktop/src-tauri/target/release/youros-approval-helper.exe").Path
+          if ($env:SIGNING_ENABLED -eq "true") {
+            if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PUBLISHER)) {
+              throw "WINDOWS_SIGNING_PUBLISHER secret is required when Windows signing is enabled."
+            }
+            $expectedPublisher = $env:WINDOWS_SIGNING_PUBLISHER.Trim()
+            $sig = Get-AuthenticodeSignature -FilePath $helperPath
+            if ($sig.Status -ne "Valid") {
+              throw "youros-approval-helper.exe Authenticode verification failed: status=$($sig.Status), message=$($sig.StatusMessage)"
+            }
+            $subject = $sig.SignerCertificate.Subject
+            if ($subject -notlike "*$expectedPublisher*") {
+              throw "Signer subject '$subject' does not match configured WINDOWS_SIGNING_PUBLISHER '$expectedPublisher'."
+            }
+            "publisher=$expectedPublisher" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Verified Authenticode signature on youros-approval-helper.exe (publisher=$expectedPublisher, subject=$subject)"
+          } else {
+            "publisher=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Dry-run unsigned build: skipping Authenticode verification on youros-approval-helper.exe."
+          }
+
+      # Step 3 of 9: Compute SHA-256 of the signed (or unsigned dry-run) helper
+      - name: "Step 3: Compute SHA-256 of youros-approval-helper.exe"
+        id: helper_hash
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $helperPath = (Resolve-Path "desktop/src-tauri/target/release/youros-approval-helper.exe").Path
+          $sha = (Get-FileHash -Path $helperPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Computed approval helper SHA-256: $sha"
+
+      # Step 4 of 9: Assemble desktop runtime bundle (recording signed helper digest) and verify bundle
+      - name: "Step 4a: Assemble Windows desktop runtime bundle"
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          BUNDLE_MODE: ${{ steps.meta.outputs.bundle_mode }}
+          OSTK_BIN: ${{ steps.ostk.outputs.bin_path }}
+          OSTK_BIN_SHA256: ${{ steps.ostk.outputs.bin_sha256 }}
+          HELPER_PUBLISHER: ${{ steps.helper_sig.outputs.publisher }}
+          YOUROS_OSTK_REDISTRIBUTION_APPROVED: ${{ vars.YOUROS_OSTK_REDISTRIBUTION_APPROVED }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $argsList = @(
+            "scripts/assemble-desktop-runtime.py",
+            "--platform", "windows",
+            "--mode", $env:BUNDLE_MODE,
+            "--ostk-mode", "bundle",
+            "--version", $env:APP_VERSION,
+            "--out", "desktop/src-tauri/resources/bundle",
+            "--approval-helper", "desktop/src-tauri/target/release/youros-approval-helper.exe",
+            "--ostk-bin", $env:OSTK_BIN,
+            "--ostk-sha256", $env:OSTK_BIN_SHA256,
+            "--skip-frontend-build"
+          )
+          if (-not [string]::IsNullOrWhiteSpace($env:HELPER_PUBLISHER)) {
+            $argsList += @("--approval-helper-publisher", $env:HELPER_PUBLISHER)
+          }
+          python @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Step 4b: Verify Windows desktop bundle integrity"
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          BUNDLE_MODE: ${{ steps.meta.outputs.bundle_mode }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          python scripts/verify-desktop-bundle.py `
+            --bundle-dir desktop/src-tauri/resources/bundle `
+            --platform windows `
+            --mode $env:BUNDLE_MODE `
+            --ostk-mode bundle `
+            --expected-version $env:APP_VERSION `
+            --require-approval-helper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Rust desktop shell unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Run clean-environment bundled engine smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bundleDir = (Resolve-Path "desktop/src-tauri/resources/bundle").Path
+          $pyCandidates = @(
+            (Join-Path $bundleDir "runtime\python\python.exe"),
+            (Join-Path $bundleDir "runtime\python\Scripts\python.exe")
+          )
+          $bundledPy = $pyCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $bundledPy) {
+            throw "Bundled Python executable not found under $bundleDir\runtime\python"
+          }
+
+          $smokeScript = Join-Path $env:RUNNER_TEMP "desktop_bundle_smoke.py"
+          @'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import secrets
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import urllib.request
+          from pathlib import Path
+
+          bundle_dir = Path(sys.argv[1]).resolve()
+          runtime_python_dir = (bundle_dir / "runtime" / "python").resolve()
+          bundled_python = Path(sys.executable).resolve()
+          if not str(bundled_python).lower().startswith(str(runtime_python_dir).lower()):
+              raise SystemExit(f"Smoke test must run with bundled Python under {runtime_python_dir}, got {bundled_python}")
+
+          port = 18765
+          base_url = f"http://127.0.0.1:{port}"
+          api_dir = bundle_dir / "api"
+          site_packages = bundle_dir / "runtime" / "site-packages"
+          dist_dir = bundle_dir / "dist"
+          assets_dir = bundle_dir / "assets"
+          bin_dir = bundle_dir / "runtime" / "bin"
+
+          with tempfile.TemporaryDirectory(prefix="youros-win-release-smoke-") as tmp_dir:
+              home_dir = Path(tmp_dir) / "youros_home"
+              home_dir.mkdir(parents=True, exist_ok=True)
+              stdout_log = Path(tmp_dir) / "engine.out.log"
+              stderr_log = Path(tmp_dir) / "engine.err.log"
+
+              system_root = os.environ.get("SystemRoot", r"C:\Windows")
+              clean_path_parts = [str(Path(system_root) / "System32"), system_root]
+              if bin_dir.is_dir():
+                  clean_path_parts.insert(0, str(bin_dir))
+
+              clean_env = {
+                  "PATH": os.pathsep.join(clean_path_parts),
+                  "SystemRoot": system_root,
+                  "COMSPEC": os.environ.get("COMSPEC", str(Path(system_root) / "System32" / "cmd.exe")),
+                  "TEMP": tmp_dir,
+                  "TMP": tmp_dir,
+                  "USERPROFILE": tmp_dir,
+                  "HOME": tmp_dir,
+                  "PYTHONUTF8": "1",
+                  "PYTHONNOUSERSITE": "1",
+                  "PYTHONDONTWRITEBYTECODE": "1",
+                  "PYTHONPATH": os.pathsep.join([str(site_packages), str(api_dir)]),
+                  "YOUROS_BUNDLE_MODE": "1",
+                  "YOUROS_APP_INSTALL_DIR": str(bundle_dir),
+                  "YOUROS_HOME": str(home_dir),
+                  "YOUROS_DATA_DIR": str(home_dir),
+                  "YOUROS_DIST_DIR": str(dist_dir),
+                  "YOUROS_APP_ASSETS_DIR": str(assets_dir),
+                  "YOUROS_HOST": "127.0.0.1",
+                  "YOUROS_PORT": str(port),
+                  "PORT": str(port),
+                  "YOUROS_MOCK_LLM": "1",
+              }
+              if bin_dir.is_dir():
+                  clean_env["YOUROS_BIN_DIR"] = str(bin_dir)
+
+              with stdout_log.open("wb") as out_f, stderr_log.open("wb") as err_f:
+                  proc = subprocess.Popen(
+                      [str(bundled_python), "-X", "utf8", str(api_dir / "run_server.py"), "--host", "127.0.0.1", "--port", str(port)],
+                      cwd=str(api_dir),
+                      env=clean_env,
+                      stdout=out_f,
+                      stderr=err_f,
+                  )
+                  try:
+                      health = None
+                      for _ in range(60):
+                          if proc.poll() is not None:
+                              break
+                          try:
+                              with urllib.request.urlopen(f"{base_url}/api/health", timeout=3) as resp:
+                                  if resp.status == 200:
+                                      health = json.loads(resp.read().decode("utf-8"))
+                                      break
+                          except Exception:
+                              pass
+                          time.sleep(1)
+                      if health is None:
+                          raise RuntimeError("Bundled engine did not become healthy on /api/health")
+
+                      checks = health.get("checks", {})
+                      if checks.get("data_dir") is not True:
+                          raise RuntimeError(f"Expected /api/health checks.data_dir=True, got: {health}")
+                      if checks.get("ostk") is not True:
+                          raise RuntimeError(f"Expected /api/health checks.ostk=True in bundle mode, got: {health}")
+
+                      with urllib.request.urlopen(f"{base_url}/api/engine/identity", timeout=5) as resp:
+                          identity = json.loads(resp.read().decode("utf-8"))
+
+                      if identity.get("service") != "youros-engine":
+                          raise RuntimeError(f"Unexpected service identity: {identity}")
+                      if int(identity.get("port", 0)) != port:
+                          raise RuntimeError(f"Unexpected identity port: {identity}")
+                      if not identity.get("instance_id") or int(identity.get("pid", 0)) <= 0:
+                          raise RuntimeError(f"Missing instance_id or pid in identity: {identity}")
+                      if not identity.get("owner_record_present"):
+                          raise RuntimeError(f"Expected owner_record_present=True in identity: {identity}")
+
+                      secret_path = home_dir / "engine_auth_secret"
+                      if not secret_path.is_file():
+                          raise RuntimeError(f"Missing persisted auth secret at {secret_path}")
+                      secret = secret_path.read_text(encoding="utf-8").strip()
+
+                      nonce = secrets.token_hex(32)
+                      req = urllib.request.Request(
+                          f"{base_url}/api/engine/verify-challenge",
+                          data=json.dumps({"nonce": nonce}).encode("utf-8"),
+                          headers={"Content-Type": "application/json"},
+                          method="POST",
+                      )
+                      with urllib.request.urlopen(req, timeout=5) as resp:
+                          challenge = json.loads(resp.read().decode("utf-8"))
+
+                      expected_hmac = hmac.new(
+                          secret.encode("utf-8"),
+                          f"{nonce}:{identity['instance_id']}:{port}".encode("utf-8"),
+                          hashlib.sha256,
+                      ).hexdigest()
+                      if not hmac.compare_digest(str(challenge.get("hmac_sha256", "")), expected_hmac):
+                          raise RuntimeError("HMAC challenge verification failed")
+                      if challenge.get("service") != "youros-engine":
+                          raise RuntimeError(f"Unexpected challenge service: {challenge}")
+                      if challenge.get("instance_id") != identity["instance_id"] or int(challenge.get("pid", 0)) != int(identity["pid"]):
+                          raise RuntimeError(f"Challenge metadata disagreed with identity: {challenge} vs {identity}")
+
+                      owner_path = home_dir / "engine_owner.json"
+                      if not owner_path.is_file():
+                          raise RuntimeError(f"Missing persisted engine_owner.json at {owner_path}")
+                      owner = json.loads(owner_path.read_text(encoding="utf-8"))
+                      for field in ("service", "instance_id", "pid", "port", "protocol"):
+                          if owner.get(field) != identity.get(field):
+                              raise RuntimeError(
+                                  f"Persisted engine_owner.json disagreed on {field}: {owner.get(field)!r} vs {identity.get(field)!r}"
+                              )
+
+                      print("Windows clean-environment bundled engine smoke test passed.")
+                  except Exception:
+                      import re
+                      out_f.flush()
+                      err_f.flush()
+                      secret_pat = re.compile(
+                          r"(?i)(bearer\s+[A-Za-z0-9._\-]+|(?:api[_-]?key|secret|token|password)\s*[:=]\s*\S+|sk-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z_\-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+                      )
+                      redacted_out = secret_pat.sub("[REDACTED]", stdout_log.read_text(encoding="utf-8", errors="replace")[-4000:])
+                      redacted_err = secret_pat.sub("[REDACTED]", stderr_log.read_text(encoding="utf-8", errors="replace")[-4000:])
+                      print("=== engine.out.log (redacted) ===", file=sys.stderr)
+                      print(redacted_out, file=sys.stderr)
+                      print("=== engine.err.log (redacted) ===", file=sys.stderr)
+                      print(redacted_err, file=sys.stderr)
+                      raise
+                  finally:
+                      if proc.poll() is None:
+                          proc.terminate()
+                          try:
+                              proc.wait(timeout=10)
+                          except subprocess.TimeoutExpired:
+                              proc.kill()
+                              proc.wait(timeout=5)
+          '@ | Set-Content -Path $smokeScript -Encoding utf8
+
+          & $bundledPy -I $smokeScript $bundleDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Step 4c: Re-verify Windows desktop bundle integrity after smoke test"
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          BUNDLE_MODE: ${{ steps.meta.outputs.bundle_mode }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          python scripts/verify-desktop-bundle.py `
+            --bundle-dir desktop/src-tauri/resources/bundle `
+            --platform windows `
+            --mode $env:BUNDLE_MODE `
+            --ostk-mode bundle `
+            --expected-version $env:APP_VERSION `
+            --require-approval-helper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Step 5 of 9: Build youros-desktop.exe, sign it before NSIS packaging, then build NSIS installer
+      - name: "Step 5a: Compile youros-desktop.exe (no-bundle)"
+        working-directory: desktop
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $configPath = Join-Path $env:RUNNER_TEMP "tauri-version-override.json"
+          @{ version = $env:APP_VERSION } | ConvertTo-Json -Compress | Set-Content -Path $configPath -Encoding utf8
+          npx --yes @tauri-apps/cli@2 build --no-bundle --config $configPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Step 5b: Sign youros-desktop.exe before NSIS packaging"
+        if: steps.meta.outputs.signing_enabled == 'true'
+        uses: azure/artifact-signing-action@v1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          files-folder: desktop/src-tauri/target/release
+          files-folder-filter: youros-desktop.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: "Step 5c: Package Windows Tauri v2 NSIS installer (packaging-only bundle)"
+        working-directory: desktop
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $configPath = Join-Path $env:RUNNER_TEMP "tauri-version-override.json"
+          @{ version = $env:APP_VERSION } | ConvertTo-Json -Compress | Set-Content -Path $configPath -Encoding utf8
+          npx --yes @tauri-apps/cli@2 bundle --bundles nsis --config $configPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Step 6 of 9: Sign final NSIS .exe installer
+      - name: "Step 6: Sign final Windows NSIS installer"
+        if: steps.meta.outputs.signing_enabled == 'true'
+        uses: azure/artifact-signing-action@v1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          files-folder: desktop/src-tauri/target/release/bundle/nsis
+          files-folder-filter: "*.exe"
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      # Step 7 of 9: Silently install finished NSIS package and verify installed payload integrity and signatures
+      - name: "Step 7: Verify installed NSIS payload, digest parity, and Authenticode signatures"
+        shell: pwsh
+        env:
+          SIGNING_ENABLED: ${{ steps.meta.outputs.signing_enabled }}
+          EXPECTED_HELPER_SHA: ${{ steps.helper_hash.outputs.sha256 }}
+          WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem -Path "desktop/src-tauri/target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "No NSIS .exe installer found under desktop/src-tauri/target/release/bundle/nsis"
+          }
+
+          $installProc = Start-Process -FilePath $installer.FullName -ArgumentList "/S" -Wait -PassThru
+          if ($installProc.ExitCode -ne 0) {
+            throw "Silent NSIS installation failed with exit code $($installProc.ExitCode)."
+          }
+
+          $installCandidates = @(
+            (Join-Path $env:LOCALAPPDATA "yourOS"),
+            (Join-Path $env:ProgramFiles "yourOS")
+          )
+          $installRoot = $installCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $installRoot) {
+            throw "Installed yourOS directory not found under $($installCandidates -join ' or ')."
+          }
+          Write-Host "Located silently installed payload at: $installRoot"
+
+          $installedManifestFile = Get-ChildItem -Path $installRoot -Recurse -Filter "bundle-manifest.json" | Select-Object -First 1
+          if (-not $installedManifestFile) {
+            throw "Installed bundle-manifest.json not found under $installRoot"
+          }
+          $installedManifest = Get-Content -Path $installedManifestFile.FullName -Raw | ConvertFrom-Json
+          if ($installedManifest.approval_helper_sha256.ToLowerInvariant() -ne $env:EXPECTED_HELPER_SHA.ToLowerInvariant()) {
+            throw "Installed bundle-manifest.json approval_helper_sha256 ($($installedManifest.approval_helper_sha256)) does not match Step 3 digest ($($env:EXPECTED_HELPER_SHA))."
+          }
+
+          $installedHelperPath = Join-Path $installedManifestFile.DirectoryName $installedManifest.approval_helper_relpath
+          if (-not (Test-Path $installedHelperPath)) {
+            throw "Installed approval helper not found at $installedHelperPath"
+          }
+          $installedHelperSha = (Get-FileHash -Path $installedHelperPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($installedHelperSha -ne $installedManifest.approval_helper_sha256.ToLowerInvariant()) {
+            throw "Installed approval helper SHA-256 ($installedHelperSha) does not match installed bundle-manifest.json ($($installedManifest.approval_helper_sha256))."
+          }
+
+          $installedDesktopExe = Get-ChildItem -Path $installRoot -Filter "youros-desktop.exe" -Recurse | Select-Object -First 1
+          if (-not $installedDesktopExe) {
+            $installedDesktopExe = Get-ChildItem -Path $installRoot -Filter "yourOS.exe" -Recurse | Select-Object -First 1
+          }
+          if (-not $installedDesktopExe) {
+            throw "Installed desktop executable not found under $installRoot"
+          }
+
+          if ($env:SIGNING_ENABLED -eq "true") {
+            if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PUBLISHER)) {
+              throw "WINDOWS_SIGNING_PUBLISHER secret is required to verify signed Windows payloads."
+            }
+            $expectedPublisher = $env:WINDOWS_SIGNING_PUBLISHER.Trim()
+            if ($installedManifest.approval_helper_publisher -ne $expectedPublisher) {
+              throw "Installed bundle-manifest.json approval_helper_publisher ('$($installedManifest.approval_helper_publisher)') does not match WINDOWS_SIGNING_PUBLISHER ('$expectedPublisher')."
+            }
+            foreach ($target in @(
+              $installer.FullName,
+              $installedDesktopExe.FullName,
+              (Resolve-Path $installedHelperPath).Path
+            )) {
+              $sig = Get-AuthenticodeSignature -FilePath $target
+              if ($sig.Status -ne "Valid") {
+                throw "Authenticode verification failed for ${target}: status=$($sig.Status), message=$($sig.StatusMessage)"
+              }
+              $subject = $sig.SignerCertificate.Subject
+              if ($subject -notlike "*$expectedPublisher*") {
+                throw "Signer subject '$subject' on $target does not match WINDOWS_SIGNING_PUBLISHER '$expectedPublisher'."
+              }
+              Write-Host "Verified valid Authenticode signature and publisher on ${target}: $subject"
+            }
+          } else {
+            Write-Host "Dry-run unsigned build: verified silently installed NSIS payload and approval helper SHA-256 parity ($installedHelperSha)."
+          }
+
+          $installedBundleDir = $installedManifestFile.DirectoryName
+          $installedPyCandidates = @(
+            (Join-Path $installedBundleDir "runtime\python\python.exe"),
+            (Join-Path $installedBundleDir "runtime\python\Scripts\python.exe")
+          )
+          $installedBundledPy = $installedPyCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $installedBundledPy) {
+            throw "Installed bundled Python executable not found under $installedBundleDir\runtime\python"
+          }
+          $runtimeCheckScript = Join-Path $env:RUNNER_TEMP "verify_installed_approval_helper.py"
+          @'
+          import sys
+          from pathlib import Path
+
+          site_packages = Path(sys.argv[1]).resolve()
+          api_dir = Path(sys.argv[2]).resolve()
+          expected_helper = Path(sys.argv[3]).resolve()
+          expected_sha = sys.argv[4].strip().lower()
+
+          sys.path.insert(0, str(api_dir))
+          sys.path.insert(0, str(site_packages))
+
+          from services.native_approval import resolve_bundled_helper
+
+          resolved = resolve_bundled_helper()
+          if resolved is None:
+              raise SystemExit("resolve_bundled_helper() returned None against installed Windows bundle")
+          helper_path, helper_sha = resolved
+          if helper_path.resolve() != expected_helper:
+              raise SystemExit(f"resolve_bundled_helper() resolved {helper_path}, expected {expected_helper}")
+          if helper_sha.lower() != expected_sha:
+              raise SystemExit(f"resolve_bundled_helper() SHA {helper_sha} does not match expected {expected_sha}")
+          print(f"Verified runtime resolve_bundled_helper() against installed Windows bundle: {helper_path} ({helper_sha})")
+          '@ | Set-Content -Path $runtimeCheckScript -Encoding utf8
+
+          $prevInstallDir = $env:YOUROS_APP_INSTALL_DIR
+          $prevBundleMode = $env:YOUROS_BUNDLE_MODE
+          $prevHelperPub = $env:YOUROS_APPROVAL_HELPER_PUBLISHER
+          $prevAuthPub = $env:YOUROS_AUTHENTICODE_PUBLISHER
+          $prevReqSigned = $env:YOUROS_REQUIRE_SIGNED_HELPER
+          try {
+            $env:YOUROS_APP_INSTALL_DIR = $installedBundleDir
+            $env:YOUROS_BUNDLE_MODE = "1"
+            if ($env:SIGNING_ENABLED -eq "true") {
+              $env:YOUROS_APPROVAL_HELPER_PUBLISHER = $env:WINDOWS_SIGNING_PUBLISHER.Trim()
+              $env:YOUROS_REQUIRE_SIGNED_HELPER = "1"
+            } else {
+              Remove-Item Env:YOUROS_APPROVAL_HELPER_PUBLISHER -ErrorAction SilentlyContinue
+              Remove-Item Env:YOUROS_AUTHENTICODE_PUBLISHER -ErrorAction SilentlyContinue
+              Remove-Item Env:YOUROS_REQUIRE_SIGNED_HELPER -ErrorAction SilentlyContinue
+            }
+            & $installedBundledPy -I $runtimeCheckScript (Join-Path $installedBundleDir "runtime\site-packages") (Join-Path $installedBundleDir "api") (Resolve-Path $installedHelperPath).Path $installedHelperSha
+            if ($LASTEXITCODE -ne 0) {
+              throw "Installed bundled Python resolve_bundled_helper() check failed with exit code $LASTEXITCODE."
+            }
+          } finally {
+            $env:YOUROS_APP_INSTALL_DIR = $prevInstallDir
+            $env:YOUROS_BUNDLE_MODE = $prevBundleMode
+            $env:YOUROS_APPROVAL_HELPER_PUBLISHER = $prevHelperPub
+            $env:YOUROS_AUTHENTICODE_PUBLISHER = $prevAuthPub
+            $env:YOUROS_REQUIRE_SIGNED_HELPER = $prevReqSigned
+          }
+
+          $uninstaller = Join-Path $installRoot "uninstall.exe"
+          if (Test-Path $uninstaller) {
+            Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait | Out-Null
+          }
+
+      # Step 8 of 9: Generate SHA256SUMS-windows.txt, Ed25519 signature, license summary, and provenance
+      - name: "Step 8a: Generate Windows checksums, Ed25519 signature, and license summary"
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          RELEASE_CHANNEL: ${{ steps.meta.outputs.channel }}
+          SHOULD_PUBLISH: ${{ steps.meta.outputs.should_publish }}
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+          RELEASE_SIGNING_KEY_ID: ${{ secrets.RELEASE_SIGNING_KEY_ID }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path $env:GITHUB_WORKSPACE "release-out\windows"
+          if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          Copy-Item -Path "desktop/src-tauri/target/release/bundle/nsis/*.exe" -Destination $outDir
+
+          $licScript = Join-Path $env:RUNNER_TEMP "gen_win_licenses.py"
+          @'
+          import importlib.metadata
+          import json
+          import pathlib
+          import subprocess
+          import sys
+
+          out_dir = pathlib.Path(sys.argv[1])
+          site_packages = pathlib.Path(sys.argv[2])
+          cargo_toml = pathlib.Path(sys.argv[3])
+          ostk_version = sys.argv[4]
+
+          lines = ["# yourOS Windows Desktop Third-Party License Summary", ""]
+          lines.append("## Bundled ostk Binary")
+          lines.append(f"- ostk {ostk_version}: Official release binary from https://github.com/os-tack/ostk.ai (redistributed under repository redistribution approval)")
+          lines.append("")
+          lines.append("## Bundled Python Packages")
+          py_entries = []
+          for dist in importlib.metadata.distributions(path=[str(site_packages)]):
+              name = dist.metadata.get("Name") or dist.name or "unknown"
+              version = dist.version or "unknown"
+              lic = (
+                  dist.metadata.get("License-Expression")
+                  or dist.metadata.get("License")
+                  or "See package metadata"
+              )
+              lic_first = " ".join(str(lic).splitlines()[:1]).strip()[:120]
+              py_entries.append((name.lower(), f"- {name} {version}: {lic_first}"))
+          for _, entry in sorted(set(py_entries)):
+              lines.append(entry)
+
+          lines.append("")
+          lines.append("## Rust Crates (cargo metadata)")
+          rust_entries = []
+          meta_out = subprocess.check_output(
+              ["cargo", "metadata", "--manifest-path", str(cargo_toml), "--format-version", "1", "--locked"],
+              text=True,
+          )
+          meta = json.loads(meta_out)
+          for pkg in meta.get("packages", []):
+              name = pkg.get("name") or "unknown"
+              version = pkg.get("version") or "unknown"
+              lic = pkg.get("license") or pkg.get("license_file") or "See crate manifest"
+              rust_entries.append((name.lower(), f"- {name} {version}: {lic}"))
+          for _, entry in sorted(set(rust_entries)):
+              lines.append(entry)
+
+          (out_dir / "LICENSES-windows.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          '@ | Set-Content -Path $licScript -Encoding utf8
+          python $licScript $outDir "desktop/src-tauri/resources/bundle/runtime/site-packages" "desktop/src-tauri/Cargo.toml" $env:OSTK_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $sumLines = @(
+            "# youros-release-tag: $($env:RELEASE_TAG)",
+            "# youros-release-channel: $($env:RELEASE_CHANNEL)",
+            "# youros-release-platform: windows"
+          )
+          foreach ($f in (Get-ChildItem -Path $outDir -File | Sort-Object Name)) {
+            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumLines += "$h  $($f.Name)"
+          }
+          $sumsPath = Join-Path $outDir "SHA256SUMS-windows.txt"
+          [System.IO.File]::WriteAllText($sumsPath, ($sumLines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+
+          if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_SIGNING_PRIVATE_KEY)) {
+            $signScript = Join-Path $env:RUNNER_TEMP "sign_win_sums.py"
+            @'
+          import base64
+          import json
+          import os
+          import pathlib
+          import sys
+          from cryptography.hazmat.primitives import serialization
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+          sums_path = pathlib.Path(sys.argv[1])
+          sig_path = pathlib.Path(sys.argv[2])
+          raw_key = os.environ["RELEASE_SIGNING_PRIVATE_KEY"].strip()
+          key_id = os.environ.get("RELEASE_SIGNING_KEY_ID", "").strip() or "youros-release-2026"
+          tag = os.environ["RELEASE_TAG"].strip()
+          channel = os.environ["RELEASE_CHANNEL"].strip()
+
+          if "BEGIN PRIVATE KEY" in raw_key:
+              priv = serialization.load_pem_private_key(raw_key.encode("utf-8"), password=None)
+          else:
+              try:
+                  key_bytes = bytes.fromhex(raw_key)
+              except ValueError:
+                  key_bytes = base64.b64decode(raw_key)
+              if len(key_bytes) == 64:
+                  key_bytes = key_bytes[:32]
+              priv = Ed25519PrivateKey.from_private_bytes(key_bytes)
+
+          signature_hex = priv.sign(sums_path.read_bytes()).hex()
+          envelope = {
+              "key_id": key_id,
+              "signature_hex": signature_hex,
+              "expected_tag": tag,
+              "actual_tag": tag,
+              "allowed_channel": channel,
+          }
+          sig_path.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
+          print(f"Signed {sums_path.name} (binding tag={tag}, channel={channel}, checksums) with Ed25519 key_id={key_id}")
+          '@ | Set-Content -Path $signScript -Encoding utf8
+            uv run --with cryptography python $signScript $sumsPath (Join-Path $outDir "SHA256SUMS-windows.txt.sig")
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($env:SHOULD_PUBLISH -eq "true") {
+            throw "Refusing Windows release publication: RELEASE_SIGNING_PRIVATE_KEY is required to produce SHA256SUMS-windows.txt.sig."
+          } else {
+            Write-Host "Dry-run build without RELEASE_SIGNING_PRIVATE_KEY; skipping SHA256SUMS-windows.txt.sig."
+          }
+
+      - name: "Step 8b: Attest Windows release build provenance"
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-out/windows/*.exe
+            release-out/windows/SHA256SUMS-windows.txt
+
+      # Step 9 of 9: Upload artifacts and attach to GitHub Release when publishing
+      - name: "Step 9a: Upload Windows release artifacts"
+        uses: actions/upload-artifact@v4
+        with:
+          name: youros-windows-release-${{ steps.meta.outputs.release_tag }}
+          path: release-out/windows/*
+          if-no-files-found: error
+
+      - name: "Step 9b: Publish Windows artifacts to GitHub Release"
+        if: steps.meta.outputs.should_publish == 'true' && steps.meta.outputs.signing_enabled == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          RELEASE_CHANNEL: ${{ steps.meta.outputs.channel }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "release-out/windows/SHA256SUMS-windows.txt.sig")) {
+            throw "Refusing Windows release publication: missing SHA256SUMS-windows.txt.sig."
+          }
+          $PSNativeCommandUseErrorActionPreference = $false
+          & gh release view $env:RELEASE_TAG 2>$null | Out-Null
+          $exists = ($LASTEXITCODE -eq 0)
+          if (-not $exists) {
+            $createArgs = @(
+              "release", "create", $env:RELEASE_TAG,
+              "--target", $env:GITHUB_SHA,
+              "--title", "yourOS $($env:RELEASE_TAG)",
+              "--generate-notes"
+            )
+            if ($env:RELEASE_CHANNEL -eq "prerelease") {
+              $createArgs += "--prerelease"
+            }
+            & gh @createArgs
+            if ($LASTEXITCODE -ne 0) {
+              & gh release view $env:RELEASE_TAG 2>$null | Out-Null
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to create or locate GitHub Release $($env:RELEASE_TAG)."
+              }
+              Write-Host "Release $($env:RELEASE_TAG) was created by a parallel job; continuing to upload."
+            }
+          }
+          $files = Get-ChildItem -Path "release-out/windows" -File | ForEach-Object { $_.FullName }
+          & gh release upload $env:RELEASE_TAG @files --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

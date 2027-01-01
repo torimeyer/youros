@@ -44,6 +44,34 @@ run_as_user() {
   fi
 }
 
+resolve_python_bin() {
+  local cand
+  for cand in \
+    /usr/lib/yourOS/bundle/runtime/python/bin/python3.13 \
+    /usr/lib/yourOS/bundle/runtime/python/bin/python3 \
+    /usr/lib/yourOS/bundle/runtime/python/bin/python \
+    /usr/lib/youros/bundle/runtime/python/bin/python3.13 \
+    /usr/lib/youros/bundle/runtime/python/bin/python3 \
+    /usr/lib/youros/bundle/runtime/python/bin/python \
+    /usr/lib/youros-desktop/bundle/runtime/python/bin/python3.13 \
+    /usr/lib/youros-desktop/bundle/runtime/python/bin/python3 \
+    /usr/lib/youros-desktop/bundle/runtime/python/bin/python \
+    /usr/share/yourOS/bundle/runtime/python/bin/python3.13 \
+    /usr/share/yourOS/bundle/runtime/python/bin/python3 \
+    /usr/share/youros/bundle/runtime/python/bin/python3.13 \
+    /usr/share/youros/bundle/runtime/python/bin/python3; do
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  if command -v python3 >/dev/null 2>&1; then
+    command -v python3
+    return 0
+  fi
+  return 1
+}
+
 for TARGET_USER in "${TARGET_USERS[@]}"; do
   USER_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6 || true)"
   if [ -z "$USER_HOME" ] || [ ! -d "$USER_HOME" ]; then
@@ -52,14 +80,16 @@ for TARGET_USER in "${TARGET_USERS[@]}"; do
 
   YOUROS_HOME="$USER_HOME/.youros"
   OWNER_FILE="$YOUROS_HOME/engine_owner.json"
+  LIVE_ENGINE_PID=""
   if [ -f "$OWNER_FILE" ]; then
-    if ! command -v python3 >/dev/null 2>&1; then
-      echo "yourOS package ${ACTION} paused: python3 is required to verify that the running local engine is idle." >&2
+    PYTHON_BIN="$(resolve_python_bin || true)"
+    if [ -z "$PYTHON_BIN" ]; then
+      echo "yourOS package ${ACTION} paused: neither the bundled Python runtime nor host python3 was found to verify that the running local engine is idle." >&2
       exit 1
     fi
 
     CHECK_EXIT=0
-    python3 - "$OWNER_FILE" "$YOUROS_HOME" "$ACTION" "$PARENT_PID" <<'PY' || CHECK_EXIT=$?
+    LIVE_ENGINE_PID="$("$PYTHON_BIN" -I - "$OWNER_FILE" "$YOUROS_HOME" "$ACTION" "$PARENT_PID" <<'PY'
 import json
 import os
 import ssl
@@ -177,16 +207,28 @@ if enter_data.get("busy") is True or enter_data.get("ok") is not True:
             "yourOS package operation paused: active work started before maintenance mode took effect.\n"
         )
     sys.exit(1)
+
+print(pid)
 PY
+)" || CHECK_EXIT=$?
     if [ "$CHECK_EXIT" -ne 0 ]; then
       exit 1
     fi
+    LIVE_ENGINE_PID="$(printf '%s' "$LIVE_ENGINE_PID" | tr -d '[:space:]')"
+    case "$LIVE_ENGINE_PID" in
+      ''|*[!0-9]*) LIVE_ENGINE_PID="" ;;
+    esac
   fi
 
   # Write engine_intentional_stop and stop youros-engine.service cleanly if active.
   # User data in ~/.youros is never removed.
   USER_UID="$(id -u "$TARGET_USER" 2>/dev/null || true)"
+  HAS_USER_SYSTEMD=0
   if [ -n "$USER_UID" ] && [ -S "/run/user/$USER_UID/bus" ] && command -v systemctl >/dev/null 2>&1; then
+    HAS_USER_SYSTEMD=1
+  fi
+
+  if [ "$HAS_USER_SYSTEMD" -eq 1 ]; then
     if run_as_user "$TARGET_USER" "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user is-active --quiet youros-engine.service" 2>/dev/null; then
       if [ -d "$YOUROS_HOME" ]; then
         run_as_user "$TARGET_USER" "printf '%s\n' 'deb_${ACTION}' > '$YOUROS_HOME/engine_intentional_stop'" 2>/dev/null || true
@@ -198,6 +240,60 @@ PY
         echo "yourOS package ${ACTION} paused: failed to stop youros-engine.service cleanly for ${TARGET_USER}." >&2
         exit 1
       fi
+    fi
+  fi
+
+  # If the verified live engine PID is still running (for example, started as a direct
+  # desktop child process rather than via systemd), stop it cleanly with SIGTERM.
+  if [ -n "$LIVE_ENGINE_PID" ] && kill -0 "$LIVE_ENGINE_PID" 2>/dev/null; then
+    if [ -d "$YOUROS_HOME" ] && [ ! -f "$YOUROS_HOME/engine_intentional_stop" ]; then
+      run_as_user "$TARGET_USER" "printf '%s\n' 'deb_${ACTION}' > '$YOUROS_HOME/engine_intentional_stop'" 2>/dev/null || true
+    fi
+    kill -TERM "$LIVE_ENGINE_PID" 2>/dev/null || true
+    ENGINE_STOPPED=0
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+      if ! kill -0 "$LIVE_ENGINE_PID" 2>/dev/null; then
+        ENGINE_STOPPED=1
+        break
+      fi
+      sleep 0.5
+    done
+    if [ "$ENGINE_STOPPED" -ne 1 ]; then
+      echo "yourOS package ${ACTION} paused: running engine (PID ${LIVE_ENGINE_PID}) did not stop after SIGTERM." >&2
+      exit 1
+    fi
+  fi
+
+  # Gracefully stop any open youros-desktop processes owned by the target user
+  # before clearing engine_intentional_stop on remove/purge so an open shell
+  # cannot relaunch the engine mid-removal or keep old binaries loaded on upgrade.
+  if [ "$ACTION" = "remove" ] || [ "$ACTION" = "purge" ] || [ "$ACTION" = "upgrade" ]; then
+    if command -v pkill >/dev/null 2>&1; then
+      if pkill -TERM -u "${TARGET_USER}" -x youros-desktop 2>/dev/null; then
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          if ! pkill -0 -u "${TARGET_USER}" -x youros-desktop 2>/dev/null; then
+            break
+          fi
+          sleep 0.5
+        done
+      fi
+    fi
+  fi
+
+  # On package removal/purge (not upgrade), remove release user service and autostart
+  # registrations and clear engine_intentional_stop inside preserved ~/.youros.
+  if [ "$ACTION" = "remove" ] || [ "$ACTION" = "purge" ]; then
+    UNIT_FILE="$USER_HOME/.config/systemd/user/youros-engine.service"
+    AUTOSTART_FILE="$USER_HOME/.config/autostart/youros.desktop"
+    if [ "$HAS_USER_SYSTEMD" -eq 1 ]; then
+      run_as_user "$TARGET_USER" "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user disable youros-engine.service" 2>/dev/null || true
+    fi
+    rm -f "$UNIT_FILE" "$AUTOSTART_FILE" 2>/dev/null || true
+    if [ "$HAS_USER_SYSTEMD" -eq 1 ]; then
+      run_as_user "$TARGET_USER" "XDG_RUNTIME_DIR=/run/user/$USER_UID systemctl --user daemon-reload" 2>/dev/null || true
+    fi
+    if [ -d "$YOUROS_HOME" ]; then
+      rm -f "$YOUROS_HOME/engine_intentional_stop" "$YOUROS_HOME/.deb_upgrade_restart_engine" 2>/dev/null || true
     fi
   fi
 done

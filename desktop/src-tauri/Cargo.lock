@@ -4738,6 +4738,7 @@ name = "youros-desktop"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "gio",
  "hex",
  "hmac",
  "libc",
@@ -4754,6 +4755,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "url",
+ "webkit2gtk",
  "windows",
  "windows-future",
 ]

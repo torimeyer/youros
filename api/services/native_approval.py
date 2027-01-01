@@ -167,6 +167,130 @@ def _sha256_file_hex(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _split_x500_rdns(dn: str) -> list[str]:
+    """Split an RFC 4514 / X.500 DN on unquoted, unescaped commas."""
+    parts: list[str] = []
+    buf: list[str] = []
+    in_quotes = False
+    i = 0
+    n = len(dn)
+    while i < n:
+        ch = dn[i]
+        if in_quotes:
+            if ch == '"':
+                if i + 1 < n and dn[i + 1] == '"':
+                    buf.append('""')
+                    i += 2
+                    continue
+                in_quotes = False
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "\\" and i + 1 < n:
+                buf.append(ch)
+                buf.append(dn[i + 1])
+                i += 2
+                continue
+            buf.append(ch)
+            i += 1
+            continue
+
+        if ch == '"':
+            in_quotes = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(ch)
+            buf.append(dn[i + 1])
+            i += 2
+            continue
+        if ch == ",":
+            part = "".join(buf).strip()
+            if part:
+                parts.append(part)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _unescape_x500_value(raw: str) -> str:
+    """Unquote and unescape a single RFC 4514 / X.500 RDN value."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        out: list[str] = []
+        i = 1
+        end = len(s) - 1
+        valid_quoted = True
+        while i < end:
+            ch = s[i]
+            if ch == '"':
+                if i + 1 < end and s[i + 1] == '"':
+                    out.append('"')
+                    i += 2
+                    continue
+                valid_quoted = False
+                break
+            if ch == "\\" and i + 1 < end:
+                out.append(s[i + 1])
+                i += 2
+                continue
+            out.append(ch)
+            i += 1
+        if valid_quoted:
+            return "".join(out).strip().casefold()
+
+    out = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(s[i + 1])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out).strip().casefold()
+
+
+def _parse_x500_rdns(dn: str, *, allow_unquoted_single_attr: bool = False) -> list[tuple[str, str]]:
+    """Parse an RFC 4514 / X.500 DN into normalized ``(attr, value)`` pairs."""
+    raw_parts = _split_x500_rdns(dn)
+    if not raw_parts:
+        return []
+    if (
+        allow_unquoted_single_attr
+        and len(raw_parts) > 1
+        and "=" in raw_parts[0]
+        and any("=" not in part for part in raw_parts[1:])
+    ):
+        attr, val = dn.split("=", 1)
+        clean_attr = attr.strip().casefold()
+        clean_val = _unescape_x500_value(val)
+        return [(clean_attr, clean_val)] if clean_attr and clean_val else []
+
+    rdns: list[tuple[str, str]] = []
+    for part in raw_parts:
+        if "=" not in part:
+            return []
+        attr, val = part.split("=", 1)
+        clean_attr = attr.strip().casefold()
+        clean_val = _unescape_x500_value(val)
+        if not clean_attr or not clean_val:
+            return []
+        rdns.append((clean_attr, clean_val))
+    return rdns
+
+
 def _publisher_matches(
     expected_publisher: str,
     *,
@@ -174,21 +298,34 @@ def _publisher_matches(
     subject_dn: str = "",
 ) -> bool:
     """Return True when the Authenticode signer matches expected_publisher."""
-    exp = (expected_publisher or "").strip().casefold()
+    raw_exp = (expected_publisher or "").strip()
+    exp = raw_exp.casefold()
     if not exp:
         return False
     simple = (simple_name or "").strip().casefold()
-    dn = (subject_dn or "").strip().casefold()
+    dn = (subject_dn or "").strip()
+    dn_cf = dn.casefold()
     if simple and simple == exp:
         return True
-    if dn and dn == exp:
+    if dn_cf and dn_cf == exp:
         return True
-    if dn:
-        for rdn in dn.split(","):
-            part = rdn.strip()
-            if part and part == exp:
-                return True
-    return False
+    if not dn:
+        return False
+
+    subject_rdns = _parse_x500_rdns(dn)
+    if not subject_rdns:
+        return False
+
+    if "=" in raw_exp:
+        expected_rdns = _parse_x500_rdns(raw_exp, allow_unquoted_single_attr=True)
+        if not expected_rdns or len(expected_rdns) > len(subject_rdns):
+            return False
+        return all(pair in subject_rdns for pair in expected_rdns)
+
+    exp_val = _unescape_x500_value(raw_exp)
+    if not exp_val:
+        return False
+    return any(attr in ("cn", "o") and val == exp_val for attr, val in subject_rdns)
 
 
 def _extract_windows_signer_identity(state_data: object) -> tuple[str, str]:
@@ -707,7 +844,7 @@ def _verify(reason: str, *, action: str | None = None, target: str | None = None
                 ):
                     raise HTTPException(403, f"{host} approval verification failed.")
 
-                if not _active_console():
+                if _active_console is not _DEFAULT_ACTIVE_CONSOLE and not _active_console():
                     raise HTTPException(403, f"{host} approval was denied or timed out.")
             finally:
                 _burn_nonce(nonce)

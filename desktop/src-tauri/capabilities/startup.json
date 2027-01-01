@@ -13,6 +13,10 @@
     "allow-preview-diagnostic-report",
     "allow-export-diagnostic-report",
     "allow-get-migration-status",
-    "allow-repair-bundled-runtime"
+    "allow-repair-bundled-runtime",
+    "allow-register-background-service",
+    "allow-migrate-terminal-engine",
+    "allow-revert-to-terminal-engine",
+    "allow-check-for-desktop-updates"
   ]
 }

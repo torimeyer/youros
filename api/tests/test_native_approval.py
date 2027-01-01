@@ -696,15 +696,33 @@ async def test_cross_platform_helper_fail_closed_cases(monkeypatch, tmp_path, pl
         await a.authorize("secret.save", "key")
     assert exc.value.status_code == 403
 
-    # 3. Locked after prompt -> 403
-    session_calls = {"n": 0}
-
+    # 3. Locked after prompt -> 403 (helper returns EXIT_LOCKED=2 from --approve)
     def helper_locked_after(helper_path, args, payload=None, *, timeout=20.0):
         if args == ["--check-session"]:
-            session_calls["n"] += 1
-            if session_calls["n"] == 1:
-                return (0, {"supported": True, "unlocked": True})
-            return (2, {"supported": True, "unlocked": False})
+            return (0, {"supported": True, "unlocked": True})
+        return (
+            2,
+            {
+                "action": payload["action"],
+                "target_hash": payload["target_hash"],
+                "nonce": payload["nonce"],
+                "outcome": "denied",
+            },
+        )
+
+    monkeypatch.setattr(a, "_run_helper_json", helper_locked_after)
+    with pytest.raises(HTTPException) as exc:
+        await a.authorize("secret.save", "key")
+    assert exc.value.status_code == 403
+
+    # 3b. Monkeypatched _active_console turning False after prompt -> still 403
+    console_calls = {"n": 0}
+
+    def console_locks_after():
+        console_calls["n"] += 1
+        return console_calls["n"] == 1
+
+    def helper_approve_ok(helper_path, args, payload=None, *, timeout=20.0):
         return (
             0,
             {
@@ -715,10 +733,13 @@ async def test_cross_platform_helper_fail_closed_cases(monkeypatch, tmp_path, pl
             },
         )
 
-    monkeypatch.setattr(a, "_run_helper_json", helper_locked_after)
-    with pytest.raises(HTTPException) as exc:
-        await a.authorize("secret.save", "key")
-    assert exc.value.status_code == 403
+    with monkeypatch.context() as m:
+        m.setattr(a, "_active_console", console_locks_after)
+        m.setattr(a, "_run_helper_json", helper_approve_ok)
+        with pytest.raises(HTTPException) as exc:
+            await a.authorize("secret.save", "key")
+        assert exc.value.status_code == 403
+        assert console_calls["n"] == 2
 
     # 4. Tampered nonce / action / target_hash -> 403
     def helper_tampered(helper_path, args, payload=None, *, timeout=20.0):
@@ -1007,3 +1028,72 @@ def test_run_limits_rejects_missing_approved_by_device_and_accepts_win_linux(tmp
         },
     )
     assert updated["last_limit_raise"]["approved_by_device"] == "local_windows"
+
+
+def test_publisher_matches_quoted_and_escaped_x500_rdns():
+    from services import native_approval as a
+
+    quoted_dn = 'CN="YourOS, LLC", O="YourOS, LLC", C=US'
+    assert a._publisher_matches("YourOS, LLC", subject_dn=quoted_dn) is True
+    assert a._publisher_matches('CN="YourOS, LLC"', subject_dn=quoted_dn) is True
+    assert a._publisher_matches("CN=YourOS, LLC", subject_dn=quoted_dn) is True
+    assert a._publisher_matches('O="YourOS, LLC"', subject_dn=quoted_dn) is True
+    assert a._publisher_matches('CN="YourOS, LLC", O="YourOS, LLC"', subject_dn=quoted_dn) is True
+    assert a._publisher_matches(quoted_dn, subject_dn=quoted_dn) is True
+
+    # Prefix and substring collisions must be rejected.
+    assert a._publisher_matches("YourOS", subject_dn=quoted_dn) is False
+    assert a._publisher_matches("CN=YourOS", subject_dn=quoted_dn) is False
+    assert a._publisher_matches("LLC", subject_dn=quoted_dn) is False
+    assert a._publisher_matches("US", subject_dn=quoted_dn) is False
+    assert a._publisher_matches("YourOS, LLC, Inc.", subject_dn=quoted_dn) is False
+    assert a._publisher_matches('CN="YourOS, LLC", O="Other Corp"', subject_dn=quoted_dn) is False
+
+    # RFC 4514 backslash-escaped commas and X.500 doubled quotes.
+    escaped_dn = r"CN=YourOS\, LLC, O=YourOS\, LLC, C=US"
+    assert a._publisher_matches("YourOS, LLC", subject_dn=escaped_dn) is True
+    assert a._publisher_matches(r"CN=YourOS\, LLC", subject_dn=escaped_dn) is True
+    assert a._publisher_matches("YourOS", subject_dn=escaped_dn) is False
+
+    doubled_quote_dn = 'CN="YourOS ""Main"", LLC", O="YourOS, LLC", C=US'
+    assert a._publisher_matches('YourOS "Main", LLC', subject_dn=doubled_quote_dn) is True
+    assert a._publisher_matches('YourOS "Main"', subject_dn=doubled_quote_dn) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plat", ["win32", "linux"])
+async def test_verify_skips_redundant_post_approve_console_subprocess_when_unpatched(
+    monkeypatch, tmp_path, plat
+):
+    from services import native_approval as a
+
+    bundle_root, _helper_path, _digest = _create_fake_bundle(tmp_path)
+    monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(bundle_root))
+    monkeypatch.delenv("YOUROS_REQUIRE_SIGNED_HELPER", raising=False)
+    monkeypatch.delenv("YOUROS_APPROVAL_HELPER_PUBLISHER", raising=False)
+    monkeypatch.delenv("YOUROS_AUTHENTICODE_PUBLISHER", raising=False)
+    monkeypatch.setattr(a, "platform", plat, raising=False)
+    monkeypatch.setattr(a, "_active_console", _REAL_ACTIVE_CONSOLE)
+
+    invoked_args: list[list[str]] = []
+
+    def fake_run_helper(helper_path, args, payload=None, *, timeout=20.0):
+        invoked_args.append(list(args))
+        if args == ["--check-session"]:
+            return (0, {"supported": True, "unlocked": True})
+        if args == ["--approve"]:
+            return (
+                0,
+                {
+                    "action": payload["action"],
+                    "target_hash": payload["target_hash"],
+                    "nonce": payload["nonce"],
+                    "outcome": "approved",
+                },
+            )
+        raise AssertionError(f"Unexpected args: {args}")
+
+    monkeypatch.setattr(a, "_run_helper_json", fake_run_helper)
+
+    await a.authorize("secret.save", "MY_KEY")
+    assert invoked_args == [["--check-session"], ["--approve"]]

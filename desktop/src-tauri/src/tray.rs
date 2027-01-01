@@ -1,16 +1,40 @@
 use crate::engine_auth::{is_local_pid_alive, local_engine_json_request, read_engine_owner_record};
 use crate::runtime_profile::RuntimeProfile;
-use crate::supervisor::{clear_intentional_stop_marker, write_intentional_stop_marker};
+use crate::supervisor::{
+    clear_intentional_stop_marker, has_intentional_stop_marker, write_intentional_stop_marker,
+};
 use crate::ShellState;
 use serde_json::{json, Value};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 pub const TRAY_ID: &str = "youros-tray";
+
+pub struct TrayRuntimeState {
+    pub status_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+}
+
+impl TrayRuntimeState {
+    pub fn new(status_item: MenuItem<tauri::Wry>) -> Self {
+        Self {
+            status_item: Mutex::new(Some(status_item)),
+        }
+    }
+
+    pub fn set_status_text(&self, text: &str) {
+        if let Ok(guard) = self.status_item.lock() {
+            if let Some(ref item) = *guard {
+                let _ = item.set_text(text);
+            }
+        }
+    }
+}
 
 pub mod menu_ids {
     pub const STATUS_HEADER: &str = "tray_status_header";
@@ -134,7 +158,85 @@ pub fn focus_or_show_primary_window(app: &AppHandle) {
         let _ = main_window.show();
         let _ = main_window.unminimize();
         let _ = main_window.set_focus();
+        return;
     }
+    crate::show_startup_diagnostics_window(app, None);
+}
+
+/// Maps tray menu item IDs to verified local app routes.
+pub fn tray_navigation_route(item_id: &str) -> Option<&'static str> {
+    match item_id {
+        menu_ids::QUICK_CAPTURE => Some("/?quickCapture=1"),
+        menu_ids::REVIEW_APPROVALS => Some("/agents"),
+        menu_ids::MOBILE_ACCESS | menu_ids::SETTINGS => Some("/settings"),
+        _ => None,
+    }
+}
+
+/// Formats the live tray status header line from `/api/menubar/summary`.
+pub fn format_tray_status_label(summary: Option<&Value>, intentional_stop: bool) -> String {
+    let Some(val) = summary else {
+        return if intentional_stop {
+            "yourOS: Stopped".to_string()
+        } else {
+            "yourOS: Engine unreachable".to_string()
+        };
+    };
+
+    let running_agents = val
+        .get("running_agents")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let pending_approvals = val
+        .get("pending_approvals")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    let mut parts = Vec::new();
+    if running_agents > 0 {
+        let noun = if running_agents == 1 {
+            "agent"
+        } else {
+            "agents"
+        };
+        parts.push(format!("{running_agents} {noun}"));
+    }
+    if pending_approvals > 0 {
+        let noun = if pending_approvals == 1 {
+            "approval"
+        } else {
+            "approvals"
+        };
+        parts.push(format!("{pending_approvals} {noun}"));
+    }
+
+    if parts.is_empty() {
+        "yourOS: Running".to_string()
+    } else {
+        format!("yourOS: Running ({})", parts.join(", "))
+    }
+}
+
+/// Computes the next tray summary polling interval in seconds (4s when healthy,
+/// exponential backoff capped at 30s on errors).
+pub fn next_summary_poll_backoff(current_secs: u64, succeeded: bool) -> u64 {
+    if succeeded {
+        4
+    } else {
+        current_secs.saturating_mul(2).clamp(4, 30)
+    }
+}
+
+fn focus_and_navigate_app_window(app: &AppHandle, route: &str) {
+    if let Some(app_window) = app.get_webview_window("youros-app") {
+        let _ = app_window.show();
+        let _ = app_window.unminimize();
+        let _ = app_window.set_focus();
+        let route_json = serde_json::to_string(route).unwrap_or_else(|_| "\"/\"".to_string());
+        let _ = app_window.eval(&format!("window.location.href = {route_json};"));
+        return;
+    }
+    crate::show_startup_diagnostics_window(app, None);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,6 +391,11 @@ fn emit_busy_notice(
             "message": message
         }),
     );
+    app.dialog()
+        .message(&message)
+        .title(format!("yourOS: Cannot {action} engine"))
+        .kind(MessageDialogKind::Warning)
+        .show(|_| {});
 }
 
 #[allow(dead_code)]
@@ -297,6 +404,11 @@ enum ManagedServiceResult {
     NotInstalled,
     Succeeded,
     Failed,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn is_managed_service_installed(profile: &RuntimeProfile) -> bool {
+    is_linux_systemd_unit_installed(profile)
 }
 
 #[cfg(target_os = "linux")]
@@ -374,6 +486,19 @@ fn restart_managed_service_if_active(profile: &RuntimeProfile) -> ManagedService
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn is_managed_service_installed(profile: &RuntimeProfile) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let task_name = crate::supervisor::windows_backend_task_name(profile);
+    std::process::Command::new("schtasks")
+        .args(["/Query", "/TN", task_name])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn is_managed_service_active(profile: &RuntimeProfile) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -396,14 +521,11 @@ fn stop_managed_service_if_active(profile: &RuntimeProfile) -> ManagedServiceRes
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let task_name = crate::supervisor::windows_backend_task_name(profile);
-    let exists = std::process::Command::new("schtasks")
-        .args(["/Query", "/TN", task_name])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if !exists {
+    if !is_managed_service_installed(profile) {
         return ManagedServiceResult::NotInstalled;
+    }
+    if !is_managed_service_active(profile) {
+        return ManagedServiceResult::Succeeded;
     }
     let ok = std::process::Command::new("schtasks")
         .args(["/End", "/TN", task_name])
@@ -447,6 +569,11 @@ fn restart_managed_service_if_active(profile: &RuntimeProfile) -> ManagedService
     } else {
         ManagedServiceResult::Failed
     }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub(crate) fn is_managed_service_installed(_profile: &RuntimeProfile) -> bool {
+    false
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -514,11 +641,6 @@ fn leave_maintenance_mode_for_operation(
 
 fn perform_safe_engine_lifecycle_action(app: AppHandle, is_restart: bool) {
     let action_name = if is_restart { "restart" } else { "stop" };
-    let item_id = if is_restart {
-        menu_ids::RESTART_ENGINE
-    } else {
-        menu_ids::STOP_ENGINE
-    };
 
     let Some(state) = app.try_state::<ShellState>() else {
         return;
@@ -719,7 +841,9 @@ fn perform_safe_engine_lifecycle_action(app: AppHandle, is_restart: bool) {
             );
             return;
         }
-        let _ = app.emit("youros:tray-action", item_id);
+        if let Some(tray_state) = app.try_state::<TrayRuntimeState>() {
+            tray_state.set_status_text("yourOS: Stopped");
+        }
         return;
     }
 
@@ -762,8 +886,10 @@ fn perform_safe_engine_lifecycle_action(app: AppHandle, is_restart: bool) {
         leave_maintenance_mode_for_operation(profile, op_id, port, use_https, cert_path);
     }
 
+    if let Some(tray_state) = app.try_state::<TrayRuntimeState>() {
+        tray_state.set_status_text("yourOS: Restarting...");
+    }
     focus_or_show_primary_window(&app);
-    let _ = app.emit("youros:tray-action", item_id);
 }
 
 pub fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
@@ -774,11 +900,13 @@ pub fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
         menu_ids::QUICK_CAPTURE
         | menu_ids::REVIEW_APPROVALS
         | menu_ids::MOBILE_ACCESS
-        | menu_ids::SETTINGS
-        | menu_ids::CHECK_FOR_UPDATES
-        | menu_ids::EXPORT_DIAGNOSTICS => {
-            focus_or_show_primary_window(app);
-            let _ = app.emit("youros:tray-action", item_id);
+        | menu_ids::SETTINGS => {
+            if let Some(route) = tray_navigation_route(item_id) {
+                focus_and_navigate_app_window(app, route);
+            }
+        }
+        menu_ids::CHECK_FOR_UPDATES | menu_ids::EXPORT_DIAGNOSTICS => {
+            crate::show_startup_diagnostics_window(app, Some(item_id));
         }
         menu_ids::STOP_ENGINE => {
             let app_handle = app.clone();
@@ -801,6 +929,51 @@ pub fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
     }
 }
 
+fn spawn_tray_summary_poller(app: AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("youros-tray-summary".to_string())
+        .spawn(move || {
+            let mut poll_secs: u64 = 4;
+            let mut last_label = String::new();
+            loop {
+                let mut succeeded = false;
+                let mut next_label: Option<String> = None;
+
+                if let Some(state) = app.try_state::<ShellState>() {
+                    if let Ok(profile) = state.validated_profile() {
+                        let (port, use_https, cert_path) =
+                            crate::resolve_local_engine_target(profile, &state);
+                        let resp = local_engine_json_request(
+                            port,
+                            use_https,
+                            Some(&cert_path),
+                            "GET",
+                            "/api/menubar/summary",
+                            None,
+                            Duration::from_secs(2),
+                        );
+                        succeeded = resp.is_ok();
+                        let intentional_stop = has_intentional_stop_marker(profile);
+                        next_label =
+                            Some(format_tray_status_label(resp.ok().as_ref(), intentional_stop));
+                    }
+                }
+
+                if let Some(label) = next_label {
+                    if label != last_label {
+                        if let Some(tray_state) = app.try_state::<TrayRuntimeState>() {
+                            tray_state.set_status_text(&label);
+                        }
+                        last_label = label;
+                    }
+                }
+
+                poll_secs = next_summary_poll_backoff(poll_secs, succeeded);
+                std::thread::sleep(Duration::from_secs(poll_secs));
+            }
+        });
+}
+
 pub fn setup_tray(app: &AppHandle) -> TrayAvailability {
     #[cfg(target_os = "linux")]
     {
@@ -810,64 +983,67 @@ pub fn setup_tray(app: &AppHandle) -> TrayAvailability {
             );
         }
     }
-    let build_menu = || -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-        let status_header = MenuItemBuilder::with_id(
-            menu_ids::STATUS_HEADER,
-            "yourOS local engine",
-        )
-        .enabled(false)
-        .build(app)?;
-        let open_youros =
-            MenuItemBuilder::with_id(menu_ids::OPEN_YOUROS, "Open yourOS").build(app)?;
-        let quick_capture =
-            MenuItemBuilder::with_id(menu_ids::QUICK_CAPTURE, "Quick Capture").build(app)?;
-        let review_approvals =
-            MenuItemBuilder::with_id(menu_ids::REVIEW_APPROVALS, "Review Approvals").build(app)?;
-        let mobile_access =
-            MenuItemBuilder::with_id(menu_ids::MOBILE_ACCESS, "Mobile Access").build(app)?;
-        let settings = MenuItemBuilder::with_id(menu_ids::SETTINGS, "Settings").build(app)?;
-        let check_updates =
-            MenuItemBuilder::with_id(menu_ids::CHECK_FOR_UPDATES, "Check for Updates")
-                .build(app)?;
-        let export_diag =
-            MenuItemBuilder::with_id(menu_ids::EXPORT_DIAGNOSTICS, "Export Diagnostic Report")
-                .build(app)?;
-        let restart_engine =
-            MenuItemBuilder::with_id(menu_ids::RESTART_ENGINE, "Restart Engine").build(app)?;
-        let stop_engine =
-            MenuItemBuilder::with_id(menu_ids::STOP_ENGINE, "Stop Engine").build(app)?;
-        let quit_interface = MenuItemBuilder::with_id(
-            menu_ids::QUIT_INTERFACE,
-            "Quit Interface (Keep Agents Running)",
-        )
-        .build(app)?;
+    let build_menu =
+        || -> tauri::Result<(tauri::menu::Menu<tauri::Wry>, MenuItem<tauri::Wry>)> {
+            let status_header = MenuItemBuilder::with_id(
+                menu_ids::STATUS_HEADER,
+                "yourOS local engine",
+            )
+            .enabled(false)
+            .build(app)?;
+            let open_youros =
+                MenuItemBuilder::with_id(menu_ids::OPEN_YOUROS, "Open yourOS").build(app)?;
+            let quick_capture =
+                MenuItemBuilder::with_id(menu_ids::QUICK_CAPTURE, "Quick Capture").build(app)?;
+            let review_approvals =
+                MenuItemBuilder::with_id(menu_ids::REVIEW_APPROVALS, "Review Approvals")
+                    .build(app)?;
+            let mobile_access =
+                MenuItemBuilder::with_id(menu_ids::MOBILE_ACCESS, "Mobile Access").build(app)?;
+            let settings = MenuItemBuilder::with_id(menu_ids::SETTINGS, "Settings").build(app)?;
+            let check_updates =
+                MenuItemBuilder::with_id(menu_ids::CHECK_FOR_UPDATES, "Check for Updates")
+                    .build(app)?;
+            let export_diag =
+                MenuItemBuilder::with_id(menu_ids::EXPORT_DIAGNOSTICS, "Export Diagnostic Report")
+                    .build(app)?;
+            let restart_engine =
+                MenuItemBuilder::with_id(menu_ids::RESTART_ENGINE, "Restart Engine").build(app)?;
+            let stop_engine =
+                MenuItemBuilder::with_id(menu_ids::STOP_ENGINE, "Stop Engine").build(app)?;
+            let quit_interface = MenuItemBuilder::with_id(
+                menu_ids::QUIT_INTERFACE,
+                "Quit Interface (Keep Agents Running)",
+            )
+            .build(app)?;
 
-        let sep1 = PredefinedMenuItem::separator(app)?;
-        let sep2 = PredefinedMenuItem::separator(app)?;
-        let sep3 = PredefinedMenuItem::separator(app)?;
-        let sep4 = PredefinedMenuItem::separator(app)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let sep3 = PredefinedMenuItem::separator(app)?;
+            let sep4 = PredefinedMenuItem::separator(app)?;
 
-        MenuBuilder::new(app)
-            .item(&status_header)
-            .item(&sep1)
-            .item(&open_youros)
-            .item(&quick_capture)
-            .item(&review_approvals)
-            .item(&mobile_access)
-            .item(&settings)
-            .item(&sep2)
-            .item(&check_updates)
-            .item(&export_diag)
-            .item(&sep3)
-            .item(&restart_engine)
-            .item(&stop_engine)
-            .item(&sep4)
-            .item(&quit_interface)
-            .build()
-    };
+            let menu = MenuBuilder::new(app)
+                .item(&status_header)
+                .item(&sep1)
+                .item(&open_youros)
+                .item(&quick_capture)
+                .item(&review_approvals)
+                .item(&mobile_access)
+                .item(&settings)
+                .item(&sep2)
+                .item(&check_updates)
+                .item(&export_diag)
+                .item(&sep3)
+                .item(&restart_engine)
+                .item(&stop_engine)
+                .item(&sep4)
+                .item(&quit_interface)
+                .build()?;
+            Ok((menu, status_header))
+        };
 
-    let menu = match build_menu() {
-        Ok(menu) => menu,
+    let (menu, status_header) = match build_menu() {
+        Ok(pair) => pair,
         Err(err) => return TrayAvailability::unavailable(err.to_string()),
     };
 
@@ -884,7 +1060,11 @@ pub fn setup_tray(app: &AppHandle) -> TrayAvailability {
     }
 
     match builder.build(app) {
-        Ok(_) => TrayAvailability::available(),
+        Ok(_) => {
+            app.manage(TrayRuntimeState::new(status_header));
+            spawn_tray_summary_poller(app.clone());
+            TrayAvailability::available()
+        }
         Err(err) => TrayAvailability::unavailable(err.to_string()),
     }
 }
@@ -1065,5 +1245,64 @@ mod tests {
         assert!(!parse_dbus_name_has_owner_output("(false,)\n"));
         assert!(!parse_dbus_name_has_owner_output("   boolean false\n"));
         assert!(!parse_dbus_name_has_owner_output(""));
+    }
+
+    #[test]
+    fn tray_status_label_and_backoff_cover_running_stopped_and_unreachable_states() {
+        assert_eq!(
+            format_tray_status_label(
+                Some(&json!({ "running_agents": 2, "pending_approvals": 1 })),
+                false
+            ),
+            "yourOS: Running (2 agents, 1 approval)"
+        );
+        assert_eq!(
+            format_tray_status_label(
+                Some(&json!({ "running_agents": 1, "pending_approvals": 0 })),
+                false
+            ),
+            "yourOS: Running (1 agent)"
+        );
+        assert_eq!(
+            format_tray_status_label(
+                Some(&json!({ "running_agents": 0, "pending_approvals": 0 })),
+                false
+            ),
+            "yourOS: Running"
+        );
+        assert_eq!(format_tray_status_label(None, true), "yourOS: Stopped");
+        assert_eq!(
+            format_tray_status_label(None, false),
+            "yourOS: Engine unreachable"
+        );
+
+        assert_eq!(next_summary_poll_backoff(4, true), 4);
+        assert_eq!(next_summary_poll_backoff(30, true), 4);
+        assert_eq!(next_summary_poll_backoff(4, false), 8);
+        assert_eq!(next_summary_poll_backoff(8, false), 16);
+        assert_eq!(next_summary_poll_backoff(16, false), 30);
+        assert_eq!(next_summary_poll_backoff(30, false), 30);
+    }
+
+    #[test]
+    fn tray_navigation_routes_map_to_verified_app_paths() {
+        assert_eq!(
+            tray_navigation_route(menu_ids::QUICK_CAPTURE),
+            Some("/?quickCapture=1")
+        );
+        assert_eq!(
+            tray_navigation_route(menu_ids::REVIEW_APPROVALS),
+            Some("/agents")
+        );
+        assert_eq!(
+            tray_navigation_route(menu_ids::MOBILE_ACCESS),
+            Some("/settings")
+        );
+        assert_eq!(
+            tray_navigation_route(menu_ids::SETTINGS),
+            Some("/settings")
+        );
+        assert_eq!(tray_navigation_route(menu_ids::OPEN_YOUROS), None);
+        assert_eq!(tray_navigation_route(menu_ids::EXPORT_DIAGNOSTICS), None);
     }
 }

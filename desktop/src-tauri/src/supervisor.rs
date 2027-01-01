@@ -561,6 +561,10 @@ mod tests {
         .expect("linux systemd unit with spaces should generate");
 
         assert!(unit.contains(r#"WorkingDirectory="/opt/your OS/api \"v2\"""#));
-        assert!(unit.contains(r#"Environment="YOUROS_HOME=/home/jane \"dev\" doe/.youros""#));
+        let expected_env = format!(
+            "Environment={}",
+            systemd_quote(&format!("YOUROS_HOME={}", release.youros_home.display()))
+        );
+        assert!(unit.contains(&expected_env));
     }
 }

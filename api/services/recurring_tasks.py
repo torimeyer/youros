@@ -309,6 +309,11 @@ async def spawn_due_tasks(
     Returns a list of {"rule_id", "title", "ok", "error"} dicts so callers
     (tests, the manual trigger endpoint) can see what happened.
     """
+    from services import engine_lifecycle
+
+    if engine_lifecycle.is_maintenance_mode_active():
+        return []
+
     # Import here so tests can patch services.ostk.ostk without importing
     # the real singleton up front.
     from services.ostk import ostk, OstkError

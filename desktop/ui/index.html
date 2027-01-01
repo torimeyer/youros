@@ -510,10 +510,29 @@
           <h2 id="readiness-heading">Readiness &amp; Tools</h2>
 
           <div id="migration-banner" class="migration-banner" role="status" aria-live="polite" hidden>
-            <strong>Terminal engine detected</strong>
+            <strong>Terminal engine management</strong>
             <span id="migration-banner-text">
               A terminal yourOS engine is already running. Switching to desktop management is reversible and keeps a backup journal on disk.
             </span>
+            <div class="diag-actions" style="margin-top: 8px;">
+              <button id="btn-migrate-desktop" type="button">Switch to Desktop App Engine (Reversible)</button>
+              <button id="btn-revert-terminal" type="button">Revert to Terminal Engine</button>
+            </div>
+            <div id="migration-action-result" class="probe-result" style="margin-top: 8px;" role="status" aria-live="polite" hidden></div>
+          </div>
+
+          <div class="check-card">
+            <h3>Desktop updates</h3>
+            <div class="diag-export-row">
+              <span class="checkbox-label">Checks signed release readiness and whether active agents or pending approvals require deferring an update.</span>
+              <div class="diag-actions">
+                <button id="btn-check-updates" type="button">Check for Updates</button>
+                <button id="btn-open-releases" type="button" hidden>Open Releases Page</button>
+              </div>
+            </div>
+            <div id="update-check-result" class="probe-result" role="status" aria-live="polite">
+              Not checked yet.
+            </div>
           </div>
 
           <div class="check-card">
@@ -761,6 +780,12 @@
       const cliReadinessList = document.getElementById("cli-readiness-list");
       const migrationBanner = document.getElementById("migration-banner");
       const migrationBannerText = document.getElementById("migration-banner-text");
+      const btnMigrateDesktop = document.getElementById("btn-migrate-desktop");
+      const btnRevertTerminal = document.getElementById("btn-revert-terminal");
+      const migrationActionResult = document.getElementById("migration-action-result");
+      const btnCheckUpdates = document.getElementById("btn-check-updates");
+      const btnOpenReleases = document.getElementById("btn-open-releases");
+      const updateCheckResult = document.getElementById("update-check-result");
       const diagIncludeLogs = document.getElementById("diag-include-logs");
       const btnPreviewDiag = document.getElementById("btn-preview-diag");
       const diagPreviewBox = document.getElementById("diag-preview-box");
@@ -923,6 +948,104 @@
           }
         } else {
           diagExportResult.textContent = "Clipboard copy is unavailable in this view.";
+        }
+      });
+
+      btnMigrateDesktop.addEventListener("click", async function () {
+        const internals = window.__TAURI_INTERNALS__;
+        if (!internals || typeof internals.invoke !== "function") {
+          migrationActionResult.hidden = false;
+          migrationActionResult.textContent = "Engine migration is available inside the desktop app.";
+          return;
+        }
+        btnMigrateDesktop.disabled = true;
+        btnRevertTerminal.disabled = true;
+        migrationActionResult.hidden = false;
+        migrationActionResult.textContent = "Checking active work and switching to Desktop App Engine...";
+        try {
+          const result = await internals.invoke("migrate_terminal_engine");
+          migrationActionResult.textContent =
+            (result && result.message) || "Migration step completed.";
+          probeEngine();
+          loadReadinessTools();
+        } catch (err) {
+          migrationActionResult.textContent = "Could not switch engine: " + String(err);
+        } finally {
+          btnMigrateDesktop.disabled = false;
+          btnRevertTerminal.disabled = false;
+        }
+      });
+
+      btnRevertTerminal.addEventListener("click", async function () {
+        const internals = window.__TAURI_INTERNALS__;
+        if (!internals || typeof internals.invoke !== "function") {
+          migrationActionResult.hidden = false;
+          migrationActionResult.textContent = "Reverting engine is available inside the desktop app.";
+          return;
+        }
+        btnMigrateDesktop.disabled = true;
+        btnRevertTerminal.disabled = true;
+        migrationActionResult.hidden = false;
+        migrationActionResult.textContent = "Checking active work and reverting to terminal engine...";
+        try {
+          const result = await internals.invoke("revert_to_terminal_engine");
+          migrationActionResult.textContent =
+            (result && result.message) || "Reverted to terminal engine.";
+          probeEngine();
+          loadReadinessTools();
+        } catch (err) {
+          migrationActionResult.textContent = "Could not revert engine: " + String(err);
+        } finally {
+          btnMigrateDesktop.disabled = false;
+          btnRevertTerminal.disabled = false;
+        }
+      });
+
+      btnCheckUpdates.addEventListener("click", async function () {
+        const internals = window.__TAURI_INTERNALS__;
+        if (!internals || typeof internals.invoke !== "function") {
+          updateCheckResult.textContent = "Update checks are available inside the desktop app.";
+          return;
+        }
+        btnCheckUpdates.disabled = true;
+        btnOpenReleases.hidden = true;
+        updateCheckResult.textContent = "Checking update readiness and release verification...";
+        try {
+          const result = await internals.invoke("check_for_desktop_updates");
+          const msg = (result && result.message) || "Update check completed.";
+          const releasesUrl = result && result.releasesUrl ? String(result.releasesUrl) : "";
+          updateCheckResult.textContent = releasesUrl
+            ? msg + " Releases: " + releasesUrl
+            : msg;
+          btnOpenReleases.hidden = !(result && result.canUpdateNow && releasesUrl);
+        } catch (err) {
+          btnOpenReleases.hidden = true;
+          updateCheckResult.textContent = "Update check failed: " + String(err);
+        } finally {
+          btnCheckUpdates.disabled = false;
+        }
+      });
+
+      btnOpenReleases.addEventListener("click", async function () {
+        const internals = window.__TAURI_INTERNALS__;
+        if (!internals || typeof internals.invoke !== "function") {
+          return;
+        }
+        btnOpenReleases.disabled = true;
+        try {
+          const result = await internals.invoke("check_for_desktop_updates", {
+            openReleasesPage: true
+          });
+          if (result && result.openedReleasesPage) {
+            updateCheckResult.textContent =
+              "Opened the verified yourOS releases page in your default browser.";
+          } else if (result && result.message) {
+            updateCheckResult.textContent = String(result.message);
+          }
+        } catch (err) {
+          updateCheckResult.textContent = "Could not open releases page: " + String(err);
+        } finally {
+          btnOpenReleases.disabled = false;
         }
       });
 

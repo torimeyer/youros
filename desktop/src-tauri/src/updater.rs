@@ -148,10 +148,13 @@ impl fmt::Display for UpdateIntegrityError {
                 "Downgrade rejected: candidate {candidate} is older than installed {current}."
             ),
             Self::MalformedChecksumLine(line) => {
-                write!(f, "Malformed SHA256SUMS line: '{line}'.")
+                write!(f, "Malformed SHA256SUMS-<platform>.txt line: '{line}'.")
             }
             Self::ArtifactMissingFromSums(name) => {
-                write!(f, "Artifact '{name}' was not found in SHA256SUMS.txt.")
+                write!(
+                    f,
+                    "Artifact '{name}' was not found in SHA256SUMS-<platform>.txt."
+                )
             }
             Self::ChecksumMismatch { expected, actual } => write!(
                 f,
@@ -198,11 +201,67 @@ pub struct Sha256SumsEntry {
     pub filename: String,
 }
 
-pub fn parse_sha256sums(content: &str) -> Result<Vec<Sha256SumsEntry>, UpdateIntegrityError> {
+pub type ChecksumEntry = Sha256SumsEntry;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedChecksumsManifest {
+    pub tag: Option<String>,
+    pub channel: Option<ReleaseChannel>,
+    pub platform: Option<String>,
+    pub entries: Vec<ChecksumEntry>,
+}
+
+/// Parses a `SHA256SUMS-<platform>.txt` manifest (such as `SHA256SUMS-linux.txt`
+/// or `SHA256SUMS-windows.txt`), extracting signed `# youros-release-*` headers
+/// alongside checksum entries.
+pub fn parse_sha256sums_manifest(
+    content: &str,
+) -> Result<ParsedChecksumsManifest, UpdateIntegrityError> {
+    let mut tag: Option<String> = None;
+    let mut channel: Option<ReleaseChannel> = None;
+    let mut platform: Option<String> = None;
     let mut entries = Vec::new();
+
     for raw_line in content.lines() {
         let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(comment_body) = line.strip_prefix('#') {
+            let header = comment_body.trim();
+            if let Some(raw_tag) = header.strip_prefix("youros-release-tag:") {
+                let value = raw_tag.trim();
+                if value.is_empty() || tag.is_some() {
+                    return Err(UpdateIntegrityError::MalformedChecksumLine(
+                        line.to_string(),
+                    ));
+                }
+                tag = Some(value.to_string());
+            } else if let Some(raw_channel) = header.strip_prefix("youros-release-channel:") {
+                if channel.is_some() {
+                    return Err(UpdateIntegrityError::MalformedChecksumLine(
+                        line.to_string(),
+                    ));
+                }
+                let parsed_channel = match raw_channel.trim().to_ascii_lowercase().as_str() {
+                    "stable" => ReleaseChannel::Stable,
+                    "prerelease" => ReleaseChannel::Prerelease,
+                    _ => {
+                        return Err(UpdateIntegrityError::MalformedChecksumLine(
+                            line.to_string(),
+                        ))
+                    }
+                };
+                channel = Some(parsed_channel);
+            } else if let Some(raw_platform) = header.strip_prefix("youros-release-platform:") {
+                let value = raw_platform.trim().to_ascii_lowercase();
+                if value.is_empty() || platform.is_some() {
+                    return Err(UpdateIntegrityError::MalformedChecksumLine(
+                        line.to_string(),
+                    ));
+                }
+                platform = Some(value);
+            }
             continue;
         }
         let mut parts = line.splitn(2, char::is_whitespace);
@@ -223,7 +282,17 @@ pub fn parse_sha256sums(content: &str) -> Result<Vec<Sha256SumsEntry>, UpdateInt
             filename: file_raw.to_string(),
         });
     }
-    Ok(entries)
+
+    Ok(ParsedChecksumsManifest {
+        tag,
+        channel,
+        platform,
+        entries,
+    })
+}
+
+pub fn parse_sha256sums(content: &str) -> Result<Vec<Sha256SumsEntry>, UpdateIntegrityError> {
+    parse_sha256sums_manifest(content).map(|manifest| manifest.entries)
 }
 
 pub fn verify_artifact_sha256(
@@ -276,6 +345,17 @@ pub enum SigningKeyStatus {
     Revoked,
 }
 
+pub type KeyStatus = SigningKeyStatus;
+
+/// Compile-time embedded production Ed25519 release signing keys:
+/// `(key_id, public_key_hex, status)`.
+///
+/// Intentionally empty until real production Ed25519 public keys are provisioned
+/// at release time. Because [`ReleaseKeyRegistry::embedded_production`] loads from
+/// this slice, update verification fails closed (`UnknownSigningKey`) until at
+/// least one active production public key is embedded here.
+pub const PRODUCTION_RELEASE_KEYS: &[(&str, &str, KeyStatus)] = &[];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseSigningKey {
     pub key_id: String,
@@ -303,6 +383,28 @@ impl ReleaseKeyRegistry {
         Self { keys }
     }
 
+    /// Returns the embedded production Ed25519 release key registry.
+    ///
+    /// Fails closed (returns an empty registry that rejects every signature with
+    /// [`UpdateIntegrityError::UnknownSigningKey`]) until real production Ed25519
+    /// public keys are embedded in [`PRODUCTION_RELEASE_KEYS`] at release time.
+    pub fn embedded_production() -> Self {
+        let keys = PRODUCTION_RELEASE_KEYS
+            .iter()
+            .map(|(key_id, public_key_hex, status)| ReleaseSigningKey {
+                key_id: (*key_id).to_string(),
+                algorithm: "ed25519".to_string(),
+                public_key_hex: (*public_key_hex).to_string(),
+                status: *status,
+            })
+            .collect();
+        Self { keys }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
     pub fn lookup_trusted_key(
         &self,
         key_id: &str,
@@ -318,13 +420,17 @@ impl ReleaseKeyRegistry {
     }
 }
 
-/// Cryptographically verifies a signed `SHA256SUMS.txt` manifest against the trusted
-/// Ed25519 release key registry using strict verification, checking key revocation,
-/// release tag match, and release channel policy.
+/// Cryptographically verifies a signed `SHA256SUMS-<platform>.txt` (for example
+/// `SHA256SUMS-linux.txt` or `SHA256SUMS-windows.txt`) manifest against the trusted
+/// Ed25519 release key registry using strict verification, then enforces that the
+/// signed `# youros-release-tag`, `# youros-release-channel`, and
+/// `# youros-release-platform` headers inside `manifest_bytes` are present and
+/// match the envelope metadata and `expected_platform`.
 pub fn verify_signed_checksums_manifest<'a>(
     manifest_bytes: &[u8],
     envelope: &ReleaseSignatureEnvelope,
     registry: &'a ReleaseKeyRegistry,
+    expected_platform: &str,
 ) -> Result<&'a ReleaseSigningKey, UpdateIntegrityError> {
     let key = registry.lookup_trusted_key(&envelope.key_id)?;
     if !key.algorithm.trim().eq_ignore_ascii_case("ed25519") {
@@ -332,25 +438,6 @@ pub fn verify_signed_checksums_manifest<'a>(
             "unsupported signing algorithm '{}'",
             key.algorithm
         )));
-    }
-
-    let expected_tag = envelope.expected_tag.trim();
-    let actual_tag = envelope.actual_tag.trim();
-    if expected_tag.is_empty() || expected_tag != actual_tag {
-        return Err(UpdateIntegrityError::InvalidSignatureEnvelope(format!(
-            "tag mismatch: expected '{expected_tag}', got '{actual_tag}'"
-        )));
-    }
-
-    let parsed_version = SemVer::parse(actual_tag)?;
-    let actual_channel = parsed_version.channel();
-    if envelope.allowed_channel == ReleaseChannel::Stable
-        && actual_channel != ReleaseChannel::Stable
-    {
-        return Err(UpdateIntegrityError::ChannelMismatch {
-            expected: envelope.allowed_channel,
-            actual: actual_channel,
-        });
     }
 
     let pk_bytes = hex::decode(key.public_key_hex.trim()).map_err(|err| {
@@ -375,6 +462,8 @@ pub fn verify_signed_checksums_manifest<'a>(
     })?;
     let signature = Signature::from_bytes(&sig_array);
 
+    // Verify the cryptographic signature over the raw manifest bytes first so no
+    // unauthenticated header or checksum content is trusted.
     verifying_key
         .verify_strict(manifest_bytes, &signature)
         .map_err(|err| {
@@ -382,6 +471,69 @@ pub fn verify_signed_checksums_manifest<'a>(
                 "Ed25519 signature verification failed: {err}"
             ))
         })?;
+
+    let manifest_str = std::str::from_utf8(manifest_bytes).map_err(|err| {
+        UpdateIntegrityError::InvalidSignatureEnvelope(format!(
+            "signed SHA256SUMS-<platform>.txt manifest is not valid UTF-8: {err}"
+        ))
+    })?;
+    let parsed = parse_sha256sums_manifest(manifest_str)?;
+
+    let signed_tag = parsed.tag.as_deref().ok_or_else(|| {
+        UpdateIntegrityError::InvalidSignatureEnvelope(
+            "signed SHA256SUMS-<platform>.txt is missing required '# youros-release-tag:' header"
+                .to_string(),
+        )
+    })?;
+    let signed_channel = parsed.channel.ok_or_else(|| {
+        UpdateIntegrityError::InvalidSignatureEnvelope(
+            "signed SHA256SUMS-<platform>.txt is missing required '# youros-release-channel:' header"
+                .to_string(),
+        )
+    })?;
+    let signed_platform = parsed.platform.as_deref().ok_or_else(|| {
+        UpdateIntegrityError::InvalidSignatureEnvelope(
+            "signed SHA256SUMS-<platform>.txt is missing required '# youros-release-platform:' header"
+                .to_string(),
+        )
+    })?;
+
+    let expected_platform_norm = expected_platform.trim().to_ascii_lowercase();
+    if expected_platform_norm.is_empty() || signed_platform != expected_platform_norm {
+        return Err(UpdateIntegrityError::InvalidSignatureEnvelope(format!(
+            "platform mismatch: expected '{expected_platform_norm}', signed SHA256SUMS-<platform>.txt has '{signed_platform}'"
+        )));
+    }
+
+    let expected_tag = envelope.expected_tag.trim();
+    let actual_tag = envelope.actual_tag.trim();
+    if expected_tag.is_empty() || expected_tag != actual_tag {
+        return Err(UpdateIntegrityError::InvalidSignatureEnvelope(format!(
+            "tag mismatch: expected '{expected_tag}', got '{actual_tag}'"
+        )));
+    }
+    if signed_tag != expected_tag {
+        return Err(UpdateIntegrityError::InvalidSignatureEnvelope(format!(
+            "signed header tag mismatch: expected '{expected_tag}', signed SHA256SUMS-<platform>.txt has '{signed_tag}'"
+        )));
+    }
+
+    let parsed_version = SemVer::parse(signed_tag)?;
+    let semver_channel = parsed_version.channel();
+    if signed_channel != semver_channel {
+        return Err(UpdateIntegrityError::ChannelMismatch {
+            expected: semver_channel,
+            actual: signed_channel,
+        });
+    }
+    if envelope.allowed_channel == ReleaseChannel::Stable
+        && signed_channel != ReleaseChannel::Stable
+    {
+        return Err(UpdateIntegrityError::ChannelMismatch {
+            expected: envelope.allowed_channel,
+            actual: signed_channel,
+        });
+    }
 
     Ok(key)
 }
@@ -556,13 +708,19 @@ mod tests {
             },
         ]);
 
-        let manifest = b"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  youros-desktop_1.3.0_amd64.deb\n";
+        let manifest = concat!(
+            "# youros-release-tag: v1.3.0\n",
+            "# youros-release-channel: stable\n",
+            "# youros-release-platform: linux\n",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  youros-desktop_1.3.0_amd64.deb\n"
+        )
+        .as_bytes();
         let active_sig = hex::encode(active_sk.sign(manifest).to_bytes());
         let deprecated_sig = hex::encode(deprecated_sk.sign(manifest).to_bytes());
         let revoked_sig = hex::encode(revoked_sk.sign(manifest).to_bytes());
         let rogue_sig = hex::encode(rogue_sk.sign(manifest).to_bytes());
 
-        // Active key valid signature passes.
+        // Active key valid signature with matching signed headers passes.
         let active_env = ReleaseSignatureEnvelope {
             key_id: "release-2027".to_string(),
             signature_hex: active_sig.clone(),
@@ -571,7 +729,7 @@ mod tests {
             allowed_channel: ReleaseChannel::Stable,
         };
         assert_eq!(
-            verify_signed_checksums_manifest(manifest, &active_env, &registry)
+            verify_signed_checksums_manifest(manifest, &active_env, &registry, "linux")
                 .expect("valid active signature must pass")
                 .key_id,
             "release-2027"
@@ -586,16 +744,22 @@ mod tests {
             allowed_channel: ReleaseChannel::Stable,
         };
         assert_eq!(
-            verify_signed_checksums_manifest(manifest, &deprecated_env, &registry)
+            verify_signed_checksums_manifest(manifest, &deprecated_env, &registry, "linux")
                 .expect("valid deprecated key signature must pass")
                 .key_id,
             "release-2026"
         );
 
         // Tampered manifest bytes fail verification.
-        let tampered_manifest = b"0000000000000000000000000000000000000000000000000000000000000000  youros-desktop_1.3.0_amd64.deb\n";
+        let tampered_manifest = concat!(
+            "# youros-release-tag: v1.3.0\n",
+            "# youros-release-channel: stable\n",
+            "# youros-release-platform: linux\n",
+            "0000000000000000000000000000000000000000000000000000000000000000  youros-desktop_1.3.0_amd64.deb\n"
+        )
+        .as_bytes();
         assert!(matches!(
-            verify_signed_checksums_manifest(tampered_manifest, &active_env, &registry),
+            verify_signed_checksums_manifest(tampered_manifest, &active_env, &registry, "linux"),
             Err(UpdateIntegrityError::InvalidSignatureEnvelope(_))
         ));
 
@@ -608,7 +772,7 @@ mod tests {
             allowed_channel: ReleaseChannel::Stable,
         };
         assert!(matches!(
-            verify_signed_checksums_manifest(manifest, &wrong_key_env, &registry),
+            verify_signed_checksums_manifest(manifest, &wrong_key_env, &registry, "linux"),
             Err(UpdateIntegrityError::InvalidSignatureEnvelope(_))
         ));
 
@@ -621,7 +785,7 @@ mod tests {
             allowed_channel: ReleaseChannel::Stable,
         };
         assert!(matches!(
-            verify_signed_checksums_manifest(manifest, &revoked_env, &registry),
+            verify_signed_checksums_manifest(manifest, &revoked_env, &registry, "linux"),
             Err(UpdateIntegrityError::RevokedSigningKey(_))
         ));
 
@@ -634,11 +798,11 @@ mod tests {
             allowed_channel: ReleaseChannel::Stable,
         };
         assert!(matches!(
-            verify_signed_checksums_manifest(manifest, &unknown_env, &registry),
+            verify_signed_checksums_manifest(manifest, &unknown_env, &registry, "linux"),
             Err(UpdateIntegrityError::UnknownSigningKey(_))
         ));
 
-        // Tag mismatch and channel mismatch fail.
+        // Tag mismatch and platform mismatch fail.
         let tag_mismatch_env = ReleaseSignatureEnvelope {
             key_id: "release-2027".to_string(),
             signature_hex: active_sig.clone(),
@@ -647,23 +811,210 @@ mod tests {
             allowed_channel: ReleaseChannel::Stable,
         };
         assert!(matches!(
-            verify_signed_checksums_manifest(manifest, &tag_mismatch_env, &registry),
+            verify_signed_checksums_manifest(manifest, &tag_mismatch_env, &registry, "linux"),
             Err(UpdateIntegrityError::InvalidSignatureEnvelope(_))
         ));
 
+        assert!(matches!(
+            verify_signed_checksums_manifest(manifest, &active_env, &registry, "windows"),
+            Err(UpdateIntegrityError::InvalidSignatureEnvelope(_))
+        ));
+
+        // Prerelease manifest presented to a stable channel fails with ChannelMismatch.
+        let prerelease_manifest = concat!(
+            "# youros-release-tag: v1.3.0-rc.1\n",
+            "# youros-release-channel: prerelease\n",
+            "# youros-release-platform: linux\n",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  youros-desktop_1.3.0-rc.1_amd64.deb\n"
+        )
+        .as_bytes();
+        let prerelease_sig = hex::encode(active_sk.sign(prerelease_manifest).to_bytes());
         let channel_mismatch_env = ReleaseSignatureEnvelope {
             key_id: "release-2027".to_string(),
-            signature_hex: active_sig,
+            signature_hex: prerelease_sig,
             expected_tag: "v1.3.0-rc.1".to_string(),
             actual_tag: "v1.3.0-rc.1".to_string(),
             allowed_channel: ReleaseChannel::Stable,
         };
         assert!(matches!(
-            verify_signed_checksums_manifest(manifest, &channel_mismatch_env, &registry),
+            verify_signed_checksums_manifest(
+                prerelease_manifest,
+                &channel_mismatch_env,
+                &registry,
+                "linux"
+            ),
             Err(UpdateIntegrityError::ChannelMismatch {
                 expected: ReleaseChannel::Stable,
                 actual: ReleaseChannel::Prerelease
             })
+        ));
+
+        // Stable manifest presented to a prerelease channel passes (matching validate_upgrade_candidate).
+        let prerelease_accepts_stable_env = ReleaseSignatureEnvelope {
+            key_id: "release-2027".to_string(),
+            signature_hex: active_sig,
+            expected_tag: "v1.3.0".to_string(),
+            actual_tag: "v1.3.0".to_string(),
+            allowed_channel: ReleaseChannel::Prerelease,
+        };
+        assert_eq!(
+            verify_signed_checksums_manifest(
+                manifest,
+                &prerelease_accepts_stable_env,
+                &registry,
+                "linux"
+            )
+            .expect("prerelease channel must accept signed stable manifest")
+            .key_id,
+            "release-2027"
+        );
+    }
+
+    #[test]
+    fn signed_manifest_headers_prevent_unsigned_envelope_replay_and_missing_headers() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let active_sk = SigningKey::from_bytes(&[0x55u8; 32]);
+        let registry = ReleaseKeyRegistry::new(vec![ReleaseSigningKey {
+            key_id: "release-2027".to_string(),
+            algorithm: "ed25519".to_string(),
+            public_key_hex: hex::encode(active_sk.verifying_key().to_bytes()),
+            status: SigningKeyStatus::Active,
+        }]);
+
+        let signed_prerelease = concat!(
+            "# youros-release-tag: v1.3.0-rc.1\n",
+            "# youros-release-channel: prerelease\n",
+            "# youros-release-platform: windows\n",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  youros-desktop_1.3.0-rc.1_x64-setup.exe\n"
+        );
+        let parsed = parse_sha256sums_manifest(signed_prerelease).expect("headers should parse");
+        assert_eq!(parsed.tag.as_deref(), Some("v1.3.0-rc.1"));
+        assert_eq!(parsed.channel, Some(ReleaseChannel::Prerelease));
+        assert_eq!(parsed.platform.as_deref(), Some("windows"));
+        assert_eq!(parsed.entries.len(), 1);
+
+        let valid_sig = hex::encode(active_sk.sign(signed_prerelease.as_bytes()).to_bytes());
+
+        // Matching envelope passes.
+        let valid_env = ReleaseSignatureEnvelope {
+            key_id: "release-2027".to_string(),
+            signature_hex: valid_sig.clone(),
+            expected_tag: "v1.3.0-rc.1".to_string(),
+            actual_tag: "v1.3.0-rc.1".to_string(),
+            allowed_channel: ReleaseChannel::Prerelease,
+        };
+        verify_signed_checksums_manifest(
+            signed_prerelease.as_bytes(),
+            &valid_env,
+            &registry,
+            "windows",
+        )
+        .expect("matching signed headers must pass");
+
+        // Replaying valid signed manifest bytes with an edited unsigned .sig envelope tag fails closed.
+        let replayed_tag_env = ReleaseSignatureEnvelope {
+            key_id: "release-2027".to_string(),
+            signature_hex: valid_sig.clone(),
+            expected_tag: "v1.4.0".to_string(),
+            actual_tag: "v1.4.0".to_string(),
+            allowed_channel: ReleaseChannel::Stable,
+        };
+        assert!(matches!(
+            verify_signed_checksums_manifest(
+                signed_prerelease.as_bytes(),
+                &replayed_tag_env,
+                &registry,
+                "windows"
+            ),
+            Err(UpdateIntegrityError::InvalidSignatureEnvelope(_))
+        ));
+
+        // Replaying valid signed manifest bytes with an edited unsigned .sig envelope channel fails closed.
+        let replayed_channel_env = ReleaseSignatureEnvelope {
+            key_id: "release-2027".to_string(),
+            signature_hex: valid_sig,
+            expected_tag: "v1.3.0-rc.1".to_string(),
+            actual_tag: "v1.3.0-rc.1".to_string(),
+            allowed_channel: ReleaseChannel::Stable,
+        };
+        assert!(matches!(
+            verify_signed_checksums_manifest(
+                signed_prerelease.as_bytes(),
+                &replayed_channel_env,
+                &registry,
+                "windows"
+            ),
+            Err(UpdateIntegrityError::ChannelMismatch {
+                expected: ReleaseChannel::Stable,
+                actual: ReleaseChannel::Prerelease
+            })
+        ));
+
+        // Missing any required signed header fails closed even with a valid signature.
+        let missing_headers_cases = [
+            // Missing tag
+            concat!(
+                "# youros-release-channel: stable\n",
+                "# youros-release-platform: linux\n",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  youros-desktop_1.3.0_amd64.deb\n"
+            ),
+            // Missing channel
+            concat!(
+                "# youros-release-tag: v1.3.0\n",
+                "# youros-release-platform: linux\n",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  youros-desktop_1.3.0_amd64.deb\n"
+            ),
+            // Missing platform
+            concat!(
+                "# youros-release-tag: v1.3.0\n",
+                "# youros-release-channel: stable\n",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  youros-desktop_1.3.0_amd64.deb\n"
+            ),
+        ];
+
+        for body in missing_headers_cases {
+            let sig = hex::encode(active_sk.sign(body.as_bytes()).to_bytes());
+            let env = ReleaseSignatureEnvelope {
+                key_id: "release-2027".to_string(),
+                signature_hex: sig,
+                expected_tag: "v1.3.0".to_string(),
+                actual_tag: "v1.3.0".to_string(),
+                allowed_channel: ReleaseChannel::Stable,
+            };
+            assert!(matches!(
+                verify_signed_checksums_manifest(body.as_bytes(), &env, &registry, "linux"),
+                Err(UpdateIntegrityError::InvalidSignatureEnvelope(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn embedded_production_registry_fails_closed_when_empty() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let registry = ReleaseKeyRegistry::embedded_production();
+        assert!(PRODUCTION_RELEASE_KEYS.is_empty());
+        assert!(registry.is_empty());
+
+        let sk = SigningKey::from_bytes(&[0x77u8; 32]);
+        let manifest = concat!(
+            "# youros-release-tag: v1.3.0\n",
+            "# youros-release-channel: stable\n",
+            "# youros-release-platform: linux\n",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  youros-desktop_1.3.0_amd64.deb\n"
+        )
+        .as_bytes();
+        let env = ReleaseSignatureEnvelope {
+            key_id: "youros-release-2026".to_string(),
+            signature_hex: hex::encode(sk.sign(manifest).to_bytes()),
+            expected_tag: "v1.3.0".to_string(),
+            actual_tag: "v1.3.0".to_string(),
+            allowed_channel: ReleaseChannel::Stable,
+        };
+        assert!(matches!(
+            verify_signed_checksums_manifest(manifest, &env, &registry, "linux"),
+            Err(UpdateIntegrityError::UnknownSigningKey(id)) if id == "youros-release-2026"
         ));
     }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-register-background-service"
+description = "Enables the register_background_service command without any pre-configured scope."
+commands.allow = ["register_background_service"]
+
+[[permission]]
+identifier = "deny-register-background-service"
+description = "Denies the register_background_service command without any pre-configured scope."
+commands.deny = ["register_background_service"]

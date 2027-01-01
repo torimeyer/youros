@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import config
 from models.schemas import SpecDraft, SpecPromote, SpecDecompose
 from services import ostk as ostk_module
-from services import native_approval, ostk_handoff, run_limits, workflows as workflows_service
+from services import engine_lifecycle, native_approval, ostk_handoff, run_limits, workflows as workflows_service
 from services.atomic_io import atomic_write_text
 from services.ostk import ostk, OstkError, OstkService, SpecIdConflictError
 from services.plan_workflow_templates import (
@@ -6572,6 +6572,7 @@ async def _dispatch_plan_workflow_build(
     """Preview or dispatch a plan build through services.workflows + services.run_limits."""
     agreed_by = native_approval.local_device_id()
     if not preview:
+        engine_lifecycle.assert_not_in_maintenance_mode()
         agreed_by = _resolve_plan_build_human_controller(request)
 
     spec_rev = read_spec_revision(spec_text)
@@ -7008,6 +7009,7 @@ async def build_spec(
     expected_revision = req_body.expected_revision if req_body is not None else None
 
     if not effective_preview:
+        engine_lifecycle.assert_not_in_maintenance_mode()
         _reject_ai_or_agent_caller(request)
 
     if not effective_preview and effective_request_id:
