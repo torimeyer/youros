@@ -12,7 +12,7 @@ export interface ContinuedArtifact {
   path: string
   name: string
   label: string
-  kind: 'markdown'
+  kind: import('../components/ChatWorkspacePane').WorkspaceFileKind
 }
 
 export interface ContinuedFromMeta {

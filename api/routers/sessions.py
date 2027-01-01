@@ -18,8 +18,11 @@ from typing import Awaitable, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 
+from pydantic import BaseModel, Field
+
 from config import OSTK_DIR
-from services import live_chats
+from services import live_chats, native_ai_tasks, native_chat_replies
+from services.remote_access import remote_tools_allowed
 from services.ostk import get_effective_root
 from services.runtime_sessions import (
     _normalize_path_key,
@@ -1277,13 +1280,32 @@ async def get_active_sessions(include_external: Optional[bool] = Query(default=N
 
 
 @router.get("/sessions/chats")
-async def list_live_chats(days: int = Query(default=1, ge=1, le=3650)):
+async def list_live_chats(days: int = Query(default=1, ge=1, le=3650), include_tasks: bool = False):
     """Chats used in the last ``days`` across Claude Code, Codex, Antigravity, and Gemini CLI."""
     result, live = await asyncio.gather(
         asyncio.to_thread(live_chats.list_chats, window=days * live_chats.WINDOW_SECONDS),
         discover_external_runtime_sessions(),
     )
-    return live_chats.with_live_claude(result, live)
+    result = live_chats.with_live_claude(result, live)
+    if include_tasks:
+        result["native_tasks"] = await asyncio.to_thread(
+            native_ai_tasks.list_native_ai_task_sessions, result["chats"],
+            project_filter=str(get_effective_root()),
+        )
+    return result
+
+
+async def _load_chat(source: str, chat_id: str, before=None, limit=live_chats.DEFAULT_LIMIT, *, fresh=False):
+    try:
+        chat = await asyncio.to_thread(live_chats.read_chat, source, chat_id, before, limit)
+    except live_chats.ChatNotFound as exc:
+        raise HTTPException(
+            status_code=404, detail="This chat is no longer on your computer, or it could not be opened."
+        ) from exc
+    if source == "claude":
+        live = await discover_external_runtime_sessions(force_refresh=fresh)
+        chat = live_chats.apply_live_claude(chat, live_chats.live_claude_owners(live))
+    return chat
 
 
 @router.get("/sessions/chats/{source}/{chat_id}")
@@ -1294,9 +1316,32 @@ async def read_live_chat(
     limit: int = Query(default=live_chats.DEFAULT_LIMIT, ge=1, le=live_chats.MAX_LIMIT),
 ):
     """Newest messages of one chat. Pass ``before`` (the last ``earlier`` value) for older ones."""
-    try:
-        return await asyncio.to_thread(live_chats.read_chat, source, chat_id, before, limit)
-    except live_chats.ChatNotFound as exc:
-        raise HTTPException(
-            status_code=404, detail="This chat is no longer on your computer, or it could not be opened."
-        ) from exc
+    chat = await _load_chat(source, chat_id, before, limit)
+    if source in native_ai_tasks.SUPPORTED_SOURCES:
+        data = await asyncio.to_thread(native_ai_tasks.extract_session_artifacts_and_tasks, source, chat_id)
+        for field in ("task_plan", "artifacts", "background_tasks", "changed_files", "repo_path"):
+            chat[field] = data[field]
+    return await native_chat_replies.with_status(chat, before, limit)
+
+
+class NativeReply(BaseModel):
+    message: str = Field(min_length=1, max_length=100_000)
+
+
+@router.post("/sessions/chats/{source}/{chat_id}/reply")
+async def reply_in_native_chat(source: str, chat_id: str, request: NativeReply):
+    if not remote_tools_allowed():
+        raise HTTPException(403, "Full control is required to reply in an app.")
+    if not request.message.strip() or "\x00" in request.message:
+        raise HTTPException(422, "Enter a message.")
+    chat = await _load_chat(source, chat_id, fresh=True)
+    await native_chat_replies.start(chat, request.message)
+    return {"status": "started"}
+
+
+@router.post("/sessions/chats/{source}/{chat_id}/stop")
+async def stop_native_reply(source: str, chat_id: str):
+    if not remote_tools_allowed():
+        raise HTTPException(403, "Full control is required to stop a reply.")
+    await native_chat_replies.stop(source, chat_id)
+    return {"status": "stopped"}

@@ -31,9 +31,11 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
+from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
@@ -385,11 +387,26 @@ def _title(text: Any) -> str:
     return _one_line(re.sub(r"^/plan\s+", "", plain))
 
 
+def _reply_flags(source: str, store: Optional[str]) -> dict:
+    """How yourOS can answer in this chat.
+
+    resumable_in_place: the reply lands in the very same chat file.
+    can_reply: yourOS can answer at all. Antigravity desktop chats are answered
+    through a linked Antigravity CLI chat, because the desktop app owns its files.
+    """
+    if source in ("claude", "codex"):
+        return {"resumable_in_place": True, "can_reply": True}
+    if source == "antigravity":
+        return {"resumable_in_place": store == "antigravity-cli", "can_reply": store in ("antigravity", "antigravity-cli")}
+    return {"resumable_in_place": False, "can_reply": False}
+
+
 def _row(
     source: str, chat_id: str, title: str, cwd: Optional[str], mtime: float, now: float,
-    running: Optional[bool] = None, background: bool = False,
+    running: Optional[bool] = None, background: bool = False, store: Optional[str] = None,
 ) -> dict:
     age = max(0.0, now - mtime)
+    ag_store = store if source == "antigravity" else None
     return {
         "key": f"{source}:{chat_id}",
         "source": source,
@@ -398,15 +415,33 @@ def _row(
         "app": _APP[source],
         "title": _title(title),
         "project": Path(cwd).name if cwd else "",
+        "cwd": cwd or "",
         "last_active_at": _iso(mtime),
         "age_seconds": int(age),
         "state": _state(age, running),
         "background": background,
+        "antigravity_store": ag_store,
+        "open_in_app": False,
+        "owned_by_process": False,
+        "running": running,
+        **_reply_flags(source, ag_store),
     }
 
 
 def _claude_root() -> Path:
     return _home() / ".claude" / "projects"
+
+
+def _claude_build(path: Path, chat_id: str) -> dict:
+    first = next((r for r in _head_records(path) if r.get("type") == "user" and r.get("cwd")), {})
+    scripted = first.get("entrypoint") == "sdk-cli"
+    return {
+        "cwd": first.get("cwd"),
+        "background": scripted,
+        # yourOS gives its own Claude chats a version 5 id. Claude Code uses random ones.
+        "skip": bool(first) and scripted and chat_id[14:15] == "5",
+        "title": _first_user_text("claude", path),
+    }
 
 
 def _find_claude(now: float, window: float = WINDOW_SECONDS) -> list[dict]:
@@ -422,19 +457,7 @@ def _find_claude(now: float, window: float = WINDOW_SECONDS) -> list[dict]:
             if now - mtime > window:
                 continue
             path = Path(entry.path)
-
-            def build(path: Path = path, chat_id: str = chat_id) -> dict:
-                first = next((r for r in _head_records(path) if r.get("type") == "user" and r.get("cwd")), {})
-                scripted = first.get("entrypoint") == "sdk-cli"
-                return {
-                    "cwd": first.get("cwd"),
-                    "background": scripted,
-                    # yourOS gives its own Claude chats a version 5 id. Claude Code uses random ones.
-                    "skip": bool(first) and scripted and chat_id[14] == "5",
-                    "title": _first_user_text("claude", path),
-                }
-
-            facts = _facts(path, build)
+            facts = _facts(path, lambda path=path, chat_id=chat_id: _claude_build(path, chat_id))
             if facts.get("skip") or _is_youros_folder(facts.get("cwd")):
                 continue
             tail = _tail_records(path)
@@ -490,6 +513,18 @@ def _codex_is_untouched_copy(tail: list[dict]) -> bool:
     return False
 
 
+def _codex_build(path: Path) -> dict:
+    meta = next((r.get("payload") for r in _head_records(path) if r.get("type") == "session_meta"), None)
+    meta = meta if isinstance(meta, dict) else {}
+    helper = isinstance(meta.get("source"), dict) or meta.get("thread_source") not in (None, "user")
+    return {
+        "cwd": meta.get("cwd"),
+        "background": meta.get("source") == "exec" or meta.get("originator") == "codex_exec",
+        "skip": helper,
+        "title": _first_user_text("codex", path),
+    }
+
+
 def _find_codex(now: float, window: float = WINDOW_SECONDS) -> list[dict]:
     rows = []
     titles: Optional[dict[str, str]] = None
@@ -499,19 +534,7 @@ def _find_codex(now: float, window: float = WINDOW_SECONDS) -> list[dict]:
         if now - mtime > window or not tail_id:
             continue
         path, chat_id = Path(entry.path), tail_id.group(1)
-
-        def build(path: Path = path) -> dict:
-            meta = next((r.get("payload") for r in _head_records(path) if r.get("type") == "session_meta"), None)
-            meta = meta if isinstance(meta, dict) else {}
-            helper = isinstance(meta.get("source"), dict) or meta.get("thread_source") not in (None, "user")
-            return {
-                "cwd": meta.get("cwd"),
-                "background": meta.get("source") == "exec" or meta.get("originator") == "codex_exec",
-                "skip": helper,
-                "title": _first_user_text("codex", path),
-            }
-
-        facts = _facts(path, build)
+        facts = _facts(path, lambda path=path: _codex_build(path))
         if facts.get("skip") or _is_youros_folder(facts.get("cwd")):
             continue
         tail = _tail_records(path)
@@ -555,7 +578,7 @@ def _antigravity_cwd(raw_uris: str, log: Path) -> Optional[str]:
     except ValueError:
         uris = []
     if isinstance(uris, list) and uris and isinstance(uris[0], str):
-        return uris[0].removeprefix("file://") or None
+        return unquote(uris[0].removeprefix("file://")) or None
     from services.usage_adapters.antigravity import _sniff_best_effort_cwd
 
     return _sniff_best_effort_cwd(log)
@@ -578,7 +601,7 @@ def _find_antigravity(now: float, window: float = WINDOW_SECONDS) -> list[dict]:
                 "cwd": _antigravity_cwd(str(uris or ""), log), "title": _first_user_text("antigravity", log),
             })
             rows.append(_row("antigravity", chat_id, title or facts.get("title") or preview, facts.get("cwd"),
-                             mtime, now, str(status).endswith("_RUNNING")))
+                             mtime, now, str(status).endswith("_RUNNING"), store=root.name))
     return rows
 
 
@@ -698,23 +721,31 @@ def list_chats(now: Optional[float] = None, window: float = WINDOW_SECONDS) -> d
         return result
 
 
-def with_live_claude(result: dict, sessions: Iterable[dict]) -> dict:
-    """Use Claude Code's own answer about which chats are open and busy right now.
-
-    A long command writes nothing to the chat file for minutes, so the file
-    time alone would call a busy chat quiet.
-    """
-    live = {
-        str(s.get("session_id")): s.get("status") == "active"
+def live_claude_owners(sessions: Iterable[dict]) -> dict[str, dict]:
+    return {
+        str(s.get("session_id") or s.get("id")): s
         for s in sessions if s.get("runtime") == "claude" and s.get("pid")
     }
-    chats = []
-    for chat in result["chats"]:
-        busy = live.get(chat["id"]) if chat["source"] == "claude" else None
-        if busy is not None:
-            quiet = "open" if chat["age_seconds"] > WORKING_SECONDS else chat["state"]
-            chat = {**chat, "state": "working" if busy else quiet}
-        chats.append(chat)
+
+
+def apply_live_claude(chat: dict, owners: dict[str, dict]) -> dict:
+    owner = owners.get(chat["id"]) if chat["source"] == "claude" else None
+    if not owner:
+        return chat
+    busy = owner.get("status") != "idle"
+    return {
+        **chat,
+        "state": "working" if busy else "open",
+        "running": busy,
+        "open_in_app": owner.get("kind") != "background",
+        "owned_by_process": True,
+    }
+
+
+def with_live_claude(result: dict, sessions: Iterable[dict]) -> dict:
+    """An idle or busy process is better evidence than the last write time."""
+    owners = live_claude_owners(sessions)
+    chats = [apply_live_claude(chat, owners) for chat in result["chats"]]
     order = {"working": 0, "open": 1, "earlier": 2}
     chats.sort(key=lambda c: (order[c["state"]], c["age_seconds"]))
     return {**result, "chats": chats}
@@ -844,6 +875,50 @@ def _copy_chat_result(result: dict) -> dict:
     }
 
 
+def chat_context(source: str, chat_id: str, *, path: Optional[Path] = None) -> dict:
+    """Recheck activity on each read, even when the messages themselves are cached."""
+    path = path or _locate(source, chat_id)
+    try:
+        mtime = path.stat().st_mtime
+    except OSError as exc:
+        raise ChatNotFound from exc
+    running = store = brain_dir = None
+    facts = {}
+    if source == "claude":
+        facts = _facts(path, lambda: _claude_build(path, chat_id))
+    elif source == "codex":
+        facts = _facts(path, lambda: _codex_build(path))
+        running = _codex_running(_tail_records(path))
+    elif source == "antigravity":
+        brain_dir = path.parents[2]
+        root = brain_dir.parent.parent
+        store = root.name
+        db = root / "conversation_summaries.db"
+        try:
+            with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=0.5)) as conn:
+                row = conn.execute(
+                    "SELECT title, workspace_uris, status FROM conversation_summaries "
+                    "WHERE conversation_id = ? AND parent_conversation_id = '' AND killed = 0",
+                    (chat_id,),
+                ).fetchone()
+        except sqlite3.Error:
+            row = None
+        if row:
+            title, uris, status = row
+            # Resume only in a workspace named by the app, never a path
+            # inferred from a user prompt or a model's tool arguments.
+            facts = {"title": title, "cwd": _antigravity_cwd(uris, path) if "file://" in (uris or "") else None}
+            if status in ("CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_RUNNING"):
+                running = status == "CASCADE_RUN_STATUS_RUNNING"
+    result = _row(source, chat_id, facts.get("title"), facts.get("cwd"), mtime, time.time(),
+                  running, bool(facts.get("background")), store)
+    if brain_dir:
+        result["brain_dir"] = str(brain_dir)
+    if facts.get("skip") or _is_youros_folder(facts.get("cwd")):
+        result["can_reply"] = False
+    return result
+
+
 def read_chat(source: str, chat_id: str, before: Optional[int] = None, limit: int = DEFAULT_LIMIT) -> dict:
     """Return the newest messages of one chat, or the page that ends at *before*."""
     path = _locate(source, chat_id)
@@ -852,13 +927,14 @@ def read_chat(source: str, chat_id: str, before: Optional[int] = None, limit: in
         st = path.stat()
     except OSError as exc:
         raise ChatNotFound from exc
+    context = chat_context(source, chat_id, path=path)
     signature = (str(path), st.st_mtime_ns, st.st_size)
     cache_key = (source, chat_id, before, limit)
     with _read_lock:
         cached = _read_cache.get(cache_key)
         if cached is not None and cached[0] == signature:
             _read_cache.move_to_end(cache_key)
-            return _copy_chat_result(cached[1])
+            return {**context, **_copy_chat_result(cached[1])}
     try:
         if path.suffix == ".json":
             messages, earlier = _read_json_doc(path, before, limit)
@@ -884,4 +960,4 @@ def read_chat(source: str, chat_id: str, before: Optional[int] = None, limit: in
         _read_cache.move_to_end(cache_key)
         while len(_read_cache) > _READ_CACHE_MAX:
             _read_cache.popitem(last=False)
-    return _copy_chat_result(result)
+    return {**context, **_copy_chat_result(result)}

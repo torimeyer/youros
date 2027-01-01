@@ -42,6 +42,11 @@ export interface ChatWorkspacePaneProps {
   activeTabId: string
   onSelectTab: (tabId: string) => void
   onCloseTab: (tabId: string) => void
+  /**
+   * Phone full-screen reader (level 3 of the Chat drill-down). Hides the
+   * resize handle and tab strip and shows a back caret with this label.
+   */
+  mobileReader?: { backLabel: string }
 }
 
 type PreviewCacheEntry =
@@ -219,6 +224,7 @@ export function ChatWorkspacePane({
   activeTabId,
   onSelectTab,
   onCloseTab,
+  mobileReader,
 }: ChatWorkspacePaneProps) {
   const [previews, setPreviews] = useState<Record<string, PreviewCacheEntry>>(() => {
     const initial: Record<string, PreviewCacheEntry> = {}
@@ -406,7 +412,11 @@ export function ChatWorkspacePane({
       : null
 
   return (
-    <div className="flex min-h-0 shrink-0" data-testid="chat-workspace-pane-shell">
+    <div
+      className={mobileReader ? 'flex min-h-0 min-w-0 flex-1' : 'flex min-h-0 shrink-0'}
+      data-testid="chat-workspace-pane-shell"
+    >
+      {!mobileReader && (
       <div
         role="separator"
         aria-orientation="vertical"
@@ -428,12 +438,36 @@ export function ChatWorkspacePane({
         title="Drag to resize Steps & Files pane (double-click to reset)"
         className="w-1.5 shrink-0 cursor-col-resize bg-transparent hover:bg-blue-500/30 focus-visible:bg-blue-500/40 focus-visible:outline-none transition-colors"
       />
+      )}
       <aside
         data-testid="chat-workspace-pane"
         aria-label="Steps & Files"
-        style={{ width: `${width}px` }}
-        className="flex min-h-0 min-w-0 flex-col overflow-hidden border-l border-slate-200 bg-slate-100/75 text-slate-800 dark:border-slate-800 dark:bg-[#131A27] dark:text-slate-100"
+        style={mobileReader ? undefined : { width: `${width}px` }}
+        className={`flex min-h-0 min-w-0 flex-col overflow-hidden bg-slate-100/75 text-slate-800 dark:bg-[#131A27] dark:text-slate-100 ${
+          mobileReader ? 'w-full flex-1' : 'border-l border-slate-200 dark:border-slate-800'
+        }`}
       >
+        {mobileReader ? (
+          <div className="flex min-h-[56px] shrink-0 items-center gap-1 border-b border-slate-200 bg-white px-1.5 pt-[env(safe-area-inset-top,0px)] dark:border-slate-800 dark:bg-[#0B0F18]">
+            <button
+              type="button"
+              aria-label={mobileReader.backLabel}
+              title={mobileReader.backLabel}
+              data-testid="chat-workspace-close"
+              onClick={onClose}
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <Icon name="chevron_left" className="text-2xl" />
+            </button>
+            <h2
+              data-testid="chat-workspace-reader-title"
+              className="min-w-0 flex-1 truncate text-center text-base font-semibold text-slate-900 dark:text-white"
+            >
+              {activeFileTab ? activeFileTab.name : 'Task'}
+            </h2>
+            <span className="h-11 w-11 shrink-0" aria-hidden="true" />
+          </div>
+        ) : (
         <div className="relative flex shrink-0 items-end gap-1 border-b border-slate-200 bg-white/80 px-2 pt-1.5 dark:border-slate-800 dark:bg-slate-950/60">
           <div
             role="tablist"
@@ -640,6 +674,7 @@ export function ChatWorkspacePane({
             </button>
           </div>
         </div>
+        )}
 
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {!activeFileTab ? (

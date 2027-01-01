@@ -30,6 +30,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from config import get_active_repo_path
+from services.native_ai_tasks import discover_antigravity_artifacts
 from services.app_paths import get_transcripts_dir
 from services.remote_access import remote_tools_allowed
 from services.youros_paths import youros_home
@@ -111,6 +112,7 @@ def _allowed_roots(extra_roots: list[Path] | None = None) -> list[Path]:
         yh / "research",
         home / ".claude",
         home / ".gemini" / "antigravity" / "brain",
+        home / ".gemini" / "antigravity-cli" / "brain",
         home / ".codex",
     ]
     if extra_roots:
@@ -375,41 +377,36 @@ async def chat_antigravity_artifacts(
         description="When true, include capped UTF-8 content and truncated flag inline for each artifact.",
     ),
 ):
-    """Return existing task.md and implementation_plan.md artifacts for an Antigravity session."""
+    """Return user-facing files in either Antigravity app, with Task and Plan first."""
     _require_local_or_control()
 
     if not _ANTIGRAVITY_SESSION_ID_RE.fullmatch(session_id):
         raise HTTPException(status_code=400, detail="Invalid Antigravity session ID.")
 
-    brain_root = (Path.home() / ".gemini" / "antigravity" / "brain").resolve(strict=False)
-    session_dir = (brain_root / session_id).resolve(strict=False)
-    if not session_dir.is_relative_to(brain_root):
-        raise HTTPException(status_code=400, detail="Invalid Antigravity session ID.")
-
-    if not session_dir.exists() or not session_dir.is_dir():
-        return {"artifacts": []}
-
     artifacts: list[dict[str, object]] = []
-    for filename, label in _ANTIGRAVITY_ARTIFACTS:
-        candidate = session_dir / filename
-        try:
-            resolved = candidate.resolve(strict=True)
-        except OSError:
+    labels = dict(_ANTIGRAVITY_ARTIFACTS)
+    for store in ("antigravity", "antigravity-cli"):
+        brain_root = (Path.home() / ".gemini" / store / "brain").resolve()
+        session_dir = brain_root / session_id
+        if session_dir.is_symlink():
             continue
-        if not resolved.is_relative_to(session_dir):
-            continue
-        if not resolved.is_file():
-            continue
-        item: dict[str, object] = {
-            "path": str(resolved),
-            "name": filename,
-            "label": label,
-            "kind": "markdown",
-        }
-        if include_content:
-            content, truncated = await asyncio.to_thread(_read_text_capped, resolved)
-            item["content"] = content
-            item["truncated"] = truncated
-        artifacts.append(item)
-
+        files = await asyncio.to_thread(discover_antigravity_artifacts, session_dir)
+        for file in files:
+            path = Path(file["path"])
+            ext = path.suffix.lower()
+            if _is_secret_filename(path) or not path.resolve().is_relative_to(session_dir):
+                continue
+            if ext not in _TEXT_KINDS and ext not in _BINARY_TYPES:
+                continue
+            item = {
+                "path": str(path),
+                "name": file["name"],
+                "label": labels.get(file["name"], file["label"]),
+                "kind": _TEXT_KINDS[ext] if ext in _TEXT_KINDS else _BINARY_TYPES[ext][0],
+            }
+            if include_content and ext in _TEXT_KINDS:
+                item["content"], item["truncated"] = await asyncio.to_thread(_read_text_capped, path)
+            artifacts.append(item)
+    priority = {name: index for index, name in enumerate(labels)}
+    artifacts.sort(key=lambda file: priority.get(file["name"], len(labels)))
     return {"artifacts": artifacts}

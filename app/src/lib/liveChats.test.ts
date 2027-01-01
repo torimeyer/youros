@@ -19,8 +19,9 @@ describe('liveChats', () => {
   })
 
   it('puts earlier messages first without repeats', () => {
-    const page = prependEarlier({ messages: [msg('2'), msg('3')], earlier: 20 }, { messages: [msg('1'), msg('2')], earlier: null })
+    const page = prependEarlier({ can_reply: true, messages: [msg('2'), msg('3')], earlier: 20 }, { messages: [msg('1'), msg('2')], earlier: null })
     expect(keys(page)).toEqual(['1', '2', '3'])
+    expect(page.can_reply).toBe(true)
     expect(page.earlier).toBeNull()
   })
 

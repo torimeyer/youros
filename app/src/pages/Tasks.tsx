@@ -1,3 +1,4 @@
+import { NativeTasks } from "../components/NativeChatWork";
 import { useState, useEffect, useCallback, useMemo, useRef, Fragment } from "react";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useSearchParams, useNavigate } from "react-router-dom";
@@ -59,9 +60,11 @@ import { ComprehensiveBuildPill } from "../components/ComprehensiveBuild";
 import { NeedsClarityChip, type ReadinessCheck } from "../components/NeedsClarityChip";
 import ReceiptPanel from "../components/ReceiptPanel";
 import HandoffRuntimeModal from "../components/HandoffRuntimeModal";
+import { ACTIVE_REPO_CHANGED_EVENT } from "../components/RepoSwitcher";
 import { useAppStore } from "../stores/app";
 import { useRunningAgentsStore } from "../stores/runningAgents";
 import { isTerminalAgentStatus } from "../lib/agentUtils";
+import { usePageRefresh } from "../hooks/usePullToRefresh";
 
 interface RunningAgentLike {
   status?: string | null;
@@ -132,6 +135,7 @@ interface Task {
   clear_to_build_checks?: ReadinessCheck[];
   needs_clarity?: boolean;
   effective_status?: string;
+  repo_path?: string | null;
 }
 
 // A task is "active" (shown under the Open tab and counted in the
@@ -204,6 +208,7 @@ interface TraceResponse {
 interface TasksResponse {
   tasks: Task[];
   closed_count?: number;
+  repo_path?: string | null;
 }
 
 interface LabelsResponse {
@@ -312,11 +317,16 @@ function readTaskView(): TaskView {
 
 const TASKS_CACHE_KEY = "myos.tasksCache.v1";
 
-function readTasksCache(): Task[] {
+function tasksCacheKey(repoPath?: string | null): string {
+  const trimmed = repoPath?.trim();
+  return trimmed ? `${TASKS_CACHE_KEY}:${trimmed}` : TASKS_CACHE_KEY;
+}
+
+function readTasksCache(repoPath?: string | null): Task[] {
   if (isDemoMode()) return [];
   try {
     if (typeof window === "undefined" || !window.localStorage) return [];
-    const raw = window.localStorage.getItem(TASKS_CACHE_KEY);
+    const raw = window.localStorage.getItem(tasksCacheKey(repoPath));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as Task[]) : [];
@@ -325,14 +335,21 @@ function readTasksCache(): Task[] {
   }
 }
 
-function writeTasksCache(tasks: Task[]) {
+function writeTasksCache(tasks: Task[], repoPath?: string | null) {
   if (isDemoMode()) return;
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
-    window.localStorage.setItem(TASKS_CACHE_KEY, JSON.stringify(tasks));
+    window.localStorage.setItem(tasksCacheKey(repoPath), JSON.stringify(tasks));
   } catch {
     // Quota or serialization errors are not fatal. Skip the cache.
   }
+}
+
+function withRepoQuery(path: string, repoPath: string | null | undefined): string {
+  const trimmed = repoPath?.trim();
+  if (!trimmed) return path;
+  const sep = path.includes("?") ? "&" : "?";
+  return `${path}${sep}repo_path=${encodeURIComponent(trimmed)}`;
 }
 
 const OLD_TASK_DAYS = 90;
@@ -381,11 +398,19 @@ export default function Tasks() {
   const focusAppliedRef = useRef(false);
   const focusClosedLookupRef = useRef<string | null>(null);
 
+  const activeRepoPath = useAppStore((s) => s.activeRepoPath);
+  const [loadedRepoPath, setLoadedRepoPath] = useState<string | null>(
+    () => useAppStore.getState().activeRepoPath
+  );
+  const repoEpochRef = useRef(0);
+
   // Seed tasks from the localStorage cache on first mount so the
   // very first paint shows real rows instead of a blank "Loading..."
   // state. The live fetch still runs in useEffect and overwrites
   // this as soon as fresh data arrives. See needle 299.
-  const [tasks, setTasks] = useState<Task[]>(() => readTasksCache());
+  const [tasks, setTasks] = useState<Task[]>(() =>
+    readTasksCache(useAppStore.getState().activeRepoPath)
+  );
   const [serverClosedCount, setServerClosedCount] = useState<number | null>(null);
   const [labels, setLabels] = useState<Label[]>([]);
   const enterpriseEnabled = useAppStore((s) => s.enterpriseEnabled);
@@ -398,7 +423,9 @@ export default function Tasks() {
   // Start in the non-loading state when we have cached rows to show,
   // otherwise start loading so the first-ever visit still renders the
   // "Loading tasks..." hint.
-  const [loading, setLoading] = useState<boolean>(() => readTasksCache().length === 0);
+  const [loading, setLoading] = useState<boolean>(
+    () => readTasksCache(useAppStore.getState().activeRepoPath).length === 0
+  );
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [handoffTask, setHandoffTask] = useState<Task | null>(null);
@@ -449,7 +476,11 @@ export default function Tasks() {
   const [labelAllLoading, setLabelAllLoading] = useState(false);
   const [labelAllResult, setLabelAllResult] = useState<string | null>(null);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
-  const [undoDelete, setUndoDelete] = useState<{ task: Task; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const [undoDelete, setUndoDelete] = useState<{
+    task: Task;
+    repoPath: string | null;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
   const [closeError, setCloseError] = useState<string | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   // IDs the user has clicked delete on but the 5s undo timer has not
@@ -517,6 +548,7 @@ export default function Tasks() {
     // ever want the "Loading tasks..." hint is on the very first
     // ever visit when the cache is empty, and the initial useState
     // value handles that case.
+    const requestEpoch = repoEpochRef.current;
     try {
       // The live /tasks endpoint is active-only by default so the 3s poll never
       // ships ~1400 closed needles. Only when the user explicitly selects the
@@ -524,20 +556,29 @@ export default function Tasks() {
       // views keep the lean active-only poll. (→2026 GROUP 2)
       const url = includesClosedStatus ? "/tasks?include_closed=true" : "/tasks";
       const res = await api.get<TasksResponse>(url);
+      if (repoEpochRef.current !== requestEpoch) return;
+      const resolvedRepoPath =
+        typeof res.repo_path === "string" && res.repo_path.trim()
+          ? res.repo_path.trim()
+          : useAppStore.getState().activeRepoPath ?? null;
       const nextTasks = res.tasks ?? [];
       const pending = pendingDeleteIdsRef.current;
       const visible = pending.size === 0
         ? nextTasks
         : nextTasks.filter((t) => !pending.has(t.id));
+      setLoadedRepoPath(resolvedRepoPath);
       setTasks(visible);
       setServerClosedCount(typeof res.closed_count === "number" ? res.closed_count : null);
-      writeTasksCache(visible);
+      writeTasksCache(visible, resolvedRepoPath);
       setFetchError(null);
     } catch (e) {
+      if (repoEpochRef.current !== requestEpoch) return;
       reportError('Failed to fetch tasks', e);
       setFetchError("Could not load tasks. Check your connection and try again.");
     } finally {
-      setLoading(false);
+      if (repoEpochRef.current === requestEpoch) {
+        setLoading(false);
+      }
     }
   }, [includesClosedStatus]);
 
@@ -618,15 +659,16 @@ export default function Tasks() {
   useEffect(() => {
     if (prevDemoModeRef.current === demoMode) return;
     prevDemoModeRef.current = demoMode;
-    setTasks(readTasksCache());
+    setTasks(readTasksCache(activeRepoPath));
     setTaskView(readTaskView());
     setSelectedTaskId(null);
     setLabels([]);
     void fetchTasks();
-  }, [demoMode, fetchTasks]);
+  }, [demoMode, activeRepoPath, fetchTasks]);
 
   useEffect(() => {
     const handleSessionSwitch = () => {
+      repoEpochRef.current += 1;
       setTasks([]);
       setSelectedTaskId(null);
       setLabels([]);
@@ -635,6 +677,57 @@ export default function Tasks() {
     window.addEventListener("youros-session-switch", handleSessionSwitch);
     return () => window.removeEventListener("youros-session-switch", handleSessionSwitch);
   }, [fetchTasks]);
+
+  useEffect(() => {
+    const handleActiveRepoChanged = (event: Event) => {
+      repoEpochRef.current += 1;
+      const custom = event as CustomEvent<{ path?: string | null }>;
+      const nextRepoPath =
+        typeof custom.detail?.path === "string" && custom.detail.path.trim()
+          ? custom.detail.path.trim()
+          : useAppStore.getState().activeRepoPath ?? null;
+
+      setUndoDelete((prev) => {
+        if (prev) {
+          clearTimeout(prev.timer);
+          const flushRepoPath = prev.task.repo_path ?? prev.repoPath ?? null;
+          const flushedId = prev.task.id;
+          api
+            .delete(withRepoQuery(`/tasks/${flushedId}?source=user`, flushRepoPath))
+            .catch(() => {})
+            .finally(() => {
+              pendingDeleteIdsRef.current.delete(flushedId);
+            });
+        }
+        return null;
+      });
+
+      pendingDeleteIdsRef.current.clear();
+      setLoadedRepoPath(nextRepoPath);
+      const cached = readTasksCache(nextRepoPath);
+      setTasks(cached);
+      setLoading(cached.length === 0);
+      setSelectedTaskId(null);
+      setBriefing(null);
+      setTrace(null);
+      setLinkedContext(null);
+      setHandoffTask(null);
+      setEditingTaskId(null);
+      setPendingPriorityChange(null);
+      setPendingClaritySpawn(null);
+      setCommitTaskId(null);
+      setOpenActionMenu(null);
+      setOpenPriorityDropdown(null);
+      setOpenLabelDropdown(null);
+      setOpenLinkDropdown(null);
+      setOpenBuildHelp(null);
+      setLabels([]);
+      void fetchTasks();
+      void fetchLabels();
+    };
+    window.addEventListener(ACTIVE_REPO_CHANGED_EVENT, handleActiveRepoChanged);
+    return () => window.removeEventListener(ACTIVE_REPO_CHANGED_EVENT, handleActiveRepoChanged);
+  }, [fetchTasks, fetchLabels]);
 
   useEffect(() => {
     fetchTasks();
@@ -909,14 +1002,53 @@ export default function Tasks() {
     };
   }, [openBuildHelp]);
 
+  const resolveMutationRepoPath = useCallback(
+    (taskOrId?: Task | string | null): string | null => {
+      const taskObj =
+        typeof taskOrId === "string"
+          ? tasks.find((t) => t.id === taskOrId) ?? null
+          : taskOrId ?? null;
+      const candidate = taskObj?.repo_path ?? loadedRepoPath ?? activeRepoPath ?? null;
+      return candidate && candidate.trim() ? candidate.trim() : null;
+    },
+    [tasks, loadedRepoPath, activeRepoPath]
+  );
+
+  const surfaceProjectSwitchError = useCallback(
+    (err: unknown): boolean => {
+      const detail =
+        (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+      const msg =
+        typeof detail === "string"
+          ? detail
+          : (err as { message?: string })?.message ?? "";
+      if (
+        (err as { status?: number })?.status === 409 &&
+        msg.includes("You switched projects")
+      ) {
+        setBanner("You switched projects. Refresh and try again.");
+        setTimeout(() => setBanner(null), 5000);
+        void fetchTasks();
+        return true;
+      }
+      return false;
+    },
+    [fetchTasks]
+  );
+
   const addTask = async () => {
     const title = newTaskTitle.trim();
     if (!title) return;
+    const repoPath = resolveMutationRepoPath();
     try {
-      await api.post("/tasks", { title, priority: "P1" });
+      await api.post(
+        withRepoQuery("/tasks", repoPath),
+        repoPath ? { title, priority: "P1", repo_path: repoPath } : { title, priority: "P1" }
+      );
       setNewTaskTitle("");
       await fetchTasks();
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to add task', e);
     }
   };
@@ -924,9 +1056,15 @@ export default function Tasks() {
   const createFullTask = async () => {
     const title = modalTitle.trim();
     if (!title || modalSubmitting) return;
+    const repoPath = resolveMutationRepoPath();
     setModalSubmitting(true);
     try {
-      const payload: { title: string; priority: string; description?: string } = {
+      const payload: {
+        title: string;
+        priority: string;
+        description?: string;
+        repo_path?: string;
+      } = {
         title,
         priority: modalPriority,
       };
@@ -934,7 +1072,13 @@ export default function Tasks() {
       if (trimmedDesc) {
         payload.description = trimmedDesc;
       }
-      const res = await api.post<{ task_id?: string | null }>("/tasks", payload);
+      if (repoPath) {
+        payload.repo_path = repoPath;
+      }
+      const res = await api.post<{ task_id?: string | null }>(
+        withRepoQuery("/tasks", repoPath),
+        payload
+      );
       let linkFailed = false;
       const depRaw = modalDepTarget.trim();
       if (depRaw && res?.task_id) {
@@ -945,10 +1089,12 @@ export default function Tasks() {
           ? cleanTarget
           : `→${cleanTarget.replace(/^0+/, "").padStart(3, "0")}`;
         try {
-          await api.post(`/tasks/${res.task_id}/link`, {
-            target: normalizedTarget,
-            relation: modalDepRelation,
-          });
+          await api.post(
+            `/tasks/${res.task_id}/link`,
+            repoPath
+              ? { target: normalizedTarget, relation: modalDepRelation, repo_path: repoPath }
+              : { target: normalizedTarget, relation: modalDepRelation }
+          );
         } catch (linkErr) {
           linkFailed = true;
           reportError("Failed to link task dependency", linkErr);
@@ -967,8 +1113,10 @@ export default function Tasks() {
       }
     } catch (e) {
       reportError("Failed to create task", e);
-      setBanner("Could not create the task. Please try again.");
-      setTimeout(() => setBanner(null), 4000);
+      if (!surfaceProjectSwitchError(e)) {
+        setBanner("Could not create the task. Please try again.");
+        setTimeout(() => setBanner(null), 4000);
+      }
     } finally {
       setModalSubmitting(false);
     }
@@ -1005,8 +1153,9 @@ export default function Tasks() {
   }, [tasks, selectedStatuses, fetchBriefing, fetchTrace, fetchLinkedContext]);
 
   const closeTask = async (id: string) => {
+    const repoPath = resolveMutationRepoPath(id);
     try {
-      await api.post(`/tasks/${id}/close?source=user`);
+      await api.post(withRepoQuery(`/tasks/${id}/close?source=user`, repoPath));
       await fetchTasks();
     } catch (e: unknown) {
       reportError('Failed to close task', e);
@@ -1019,37 +1168,43 @@ export default function Tasks() {
   };
 
   const reopenTask = async (id: string) => {
+    const repoPath = resolveMutationRepoPath(id);
     try {
-      await api.post(`/tasks/${id}/reopen`);
+      await api.post(withRepoQuery(`/tasks/${id}/reopen`, repoPath));
       await fetchTasks();
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to reopen task', e);
     }
   };
 
   const shelveTask = async (id: string) => {
+    const repoPath = resolveMutationRepoPath(id);
     try {
       setTasks((prev) =>
         prev.map((t) => (t.id === id ? { ...t, status: "shelved" } : t))
       );
       setOpenActionMenu(null);
-      await api.post(`/tasks/${id}/shelve`);
+      await api.post(withRepoQuery(`/tasks/${id}/shelve`, repoPath));
       await fetchTasks();
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to pause task', e);
       await fetchTasks();
     }
   };
 
   const unshelveTask = async (id: string) => {
+    const repoPath = resolveMutationRepoPath(id);
     try {
       setTasks((prev) =>
         prev.map((t) => (t.id === id ? { ...t, status: "open" } : t))
       );
       setOpenActionMenu(null);
-      await api.post(`/tasks/${id}/unshelve`);
+      await api.post(withRepoQuery(`/tasks/${id}/unshelve`, repoPath));
       await fetchTasks();
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to resume task', e);
       await fetchTasks();
     }
@@ -1060,9 +1215,10 @@ export default function Tasks() {
     // its ID in pendingDeleteIdsRef until the DELETE request settles.
     if (undoDelete) {
       const flushedId = undoDelete.task.id;
+      const flushRepoPath = undoDelete.task.repo_path ?? undoDelete.repoPath ?? null;
       clearTimeout(undoDelete.timer);
       api
-        .delete(`/tasks/${flushedId}`)
+        .delete(withRepoQuery(`/tasks/${flushedId}?source=user`, flushRepoPath))
         .catch(() => {})
         .finally(() => {
           pendingDeleteIdsRef.current.delete(flushedId);
@@ -1071,6 +1227,7 @@ export default function Tasks() {
 
     const task = tasks.find((t) => t.id === id);
     if (!task) return;
+    const targetRepoPath = resolveMutationRepoPath(task);
 
     // Optimistically remove from UI
     if (selectedTaskId === id) {
@@ -1083,15 +1240,19 @@ export default function Tasks() {
 
     // Start a 5-second timer before actually deleting
     const timer = setTimeout(() => {
-      api.delete(`/tasks/${id}`)
-        .catch((e) => reportError('Failed to delete task', e))
+      const timerRepoPath = task.repo_path ?? targetRepoPath;
+      api.delete(withRepoQuery(`/tasks/${id}?source=user`, timerRepoPath))
+        .catch((e) => {
+          surfaceProjectSwitchError(e);
+          reportError('Failed to delete task', e);
+        })
         .finally(() => {
           pendingDeleteIdsRef.current.delete(id);
         });
       setUndoDelete(null);
     }, 5000);
 
-    setUndoDelete({ task, timer });
+    setUndoDelete({ task, repoPath: targetRepoPath, timer });
   };
 
   const handleUndo = () => {
@@ -1114,14 +1275,19 @@ export default function Tasks() {
     if (!pendingPriorityChange) return;
     const { taskId, priority } = pendingPriorityChange;
     const reason = skip ? undefined : priorityReason.trim() || undefined;
+    const repoPath = resolveMutationRepoPath(taskId);
     setPendingPriorityChange(null);
     setPriorityReason("");
     try {
       setTasks((prev) =>
         prev.map((t) => (t.id === taskId ? { ...t, priority } : t))
       );
-      await api.patch(`/tasks/${taskId}`, { priority, reason });
+      await api.patch(
+        `/tasks/${taskId}`,
+        repoPath ? { priority, reason, repo_path: repoPath } : { priority, reason }
+      );
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to update priority', e);
       await fetchTasks();
     }
@@ -1137,20 +1303,27 @@ export default function Tasks() {
     }
     const prev = tasks.find((t) => t.id === taskId)?.title ?? "";
     if (trimmed === prev) return;
+    const repoPath = resolveMutationRepoPath(taskId);
     setTasks((ts) => ts.map((t) => (t.id === taskId ? { ...t, title: trimmed } : t)));
     try {
-      await api.patch(`/tasks/${taskId}`, { title: trimmed });
+      await api.patch(
+        `/tasks/${taskId}`,
+        repoPath ? { title: trimmed, repo_path: repoPath } : { title: trimmed }
+      );
     } catch (e) {
       reportError('Failed to update title', e);
       setTasks((ts) => ts.map((t) => (t.id === taskId ? { ...t, title: prev } : t)));
-      setBanner("Couldn't save the title. Try again.");
-      setTimeout(() => setBanner(null), 4000);
+      if (!surfaceProjectSwitchError(e)) {
+        setBanner("Couldn't save the title. Try again.");
+        setTimeout(() => setBanner(null), 4000);
+      }
     }
   };
 
   const assignLabel = async (taskId: string, labelId: string) => {
+    const repoPath = resolveMutationRepoPath(taskId);
     try {
-      await api.post(`/tasks/${taskId}/labels/${labelId}`);
+      await api.post(withRepoQuery(`/tasks/${taskId}/labels/${labelId}`, repoPath));
       // Optimistic update
       setTasks((prev) =>
         prev.map((t) =>
@@ -1162,13 +1335,15 @@ export default function Tasks() {
       setOpenLabelDropdown(null);
       fetchLabels(); // Refresh label counts
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to assign label', e);
     }
   };
 
   const removeLabel = async (taskId: string, labelId: string) => {
+    const repoPath = resolveMutationRepoPath(taskId);
     try {
-      await api.delete(`/tasks/${taskId}/labels/${labelId}`);
+      await api.delete(withRepoQuery(`/tasks/${taskId}/labels/${labelId}`, repoPath));
       // Optimistic update
       setTasks((prev) =>
         prev.map((t) =>
@@ -1179,6 +1354,7 @@ export default function Tasks() {
       );
       fetchLabels(); // Refresh label counts
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to remove label', e);
     }
   };
@@ -1186,10 +1362,14 @@ export default function Tasks() {
   const handleCommit = async (taskId: string) => {
     const msg = commitMessage.trim();
     if (!msg) return;
+    const repoPath = resolveMutationRepoPath(taskId);
     setCommitLoading(true);
     setCommitResult(null);
     try {
-      const res = await api.post<{ result: string }>(`/tasks/${taskId}/commit`, { message: msg });
+      const res = await api.post<{ result: string }>(
+        `/tasks/${taskId}/commit`,
+        repoPath ? { message: msg, repo_path: repoPath } : { message: msg }
+      );
       setCommitResult(res.result ?? "Saved.");
       setCommitMessage("");
       // Refresh trace if open (to show the new commit)
@@ -1197,7 +1377,9 @@ export default function Tasks() {
         fetchTrace(taskId);
       }
     } catch (e) {
-      setCommitResult("Something went wrong. Please try again.");
+      if (!surfaceProjectSwitchError(e)) {
+        setCommitResult("Something went wrong. Please try again.");
+      }
       reportError('Failed to commit', e);
     } finally {
       setCommitLoading(false);
@@ -1206,29 +1388,43 @@ export default function Tasks() {
 
 
   const linkTask = async (sourceId: string, relation: string, targetId: string) => {
+    const repoPath = resolveMutationRepoPath(sourceId);
     try {
-      await api.post(`/tasks/${sourceId}/link`, { target: targetId, relation });
+      await api.post(
+        `/tasks/${sourceId}/link`,
+        repoPath
+          ? { target: targetId, relation, repo_path: repoPath }
+          : { target: targetId, relation }
+      );
       setOpenLinkDropdown(null);
       setLinkTarget("");
       await fetchTasks();
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to link tasks', e);
     }
   };
 
   const unlinkTask = async (sourceId: string, relation: string, targetId: string) => {
+    const repoPath = resolveMutationRepoPath(sourceId);
     try {
-      await api.delete(`/tasks/${sourceId}/link?target=${targetId}&relation=${relation}`);
+      await api.delete(
+        withRepoQuery(`/tasks/${sourceId}/link?target=${targetId}&relation=${relation}`, repoPath)
+      );
       await fetchTasks();
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to unlink tasks', e);
     }
   };
 
   const autoLabelTask = async (taskId: string) => {
+    const repoPath = resolveMutationRepoPath(taskId);
     setAutoLabelingTaskId(taskId);
     try {
-      const res = await api.post<{ label_ids: string[] }>(`/tasks/${taskId}/labels/auto`);
+      const res = await api.post<{ label_ids: string[] }>(
+        withRepoQuery(`/tasks/${taskId}/labels/auto`, repoPath)
+      );
       setTasks((prev) =>
         prev.map((t) =>
           t.id === taskId ? { ...t, label_ids: res.label_ids ?? t.label_ids } : t
@@ -1236,19 +1432,24 @@ export default function Tasks() {
       );
       fetchLabels();
     } catch (e: unknown) {
-      const msg = (e as { message?: string })?.message || '';
-      setBanner(msg.includes('API key') ? msg : 'Auto-labeling failed.');
-      setTimeout(() => setBanner(null), 5000);
+      if (!surfaceProjectSwitchError(e)) {
+        const msg = (e as { message?: string })?.message || '';
+        setBanner(msg.includes('API key') ? msg : 'Auto-labeling failed.');
+        setTimeout(() => setBanner(null), 5000);
+      }
     } finally {
       setAutoLabelingTaskId(null);
     }
   };
 
   const labelAllTasks = async () => {
+    const repoPath = resolveMutationRepoPath();
     setLabelAllLoading(true);
     setLabelAllResult(null);
     try {
-      const res = await api.post<{ processed: number; labeled: number; total_open: number }>("/tasks/backfill-labels");
+      const res = await api.post<{ processed: number; labeled: number; total_open: number }>(
+        withRepoQuery("/tasks/backfill-labels", repoPath)
+      );
       // UAT item 10: `labeled === 0` is ambiguous. It happens both when every
       // task already had labels AND when we processed unlabeled tasks but found
       // no matching label for any of them. The old copy always said "All tasks
@@ -1311,6 +1512,7 @@ export default function Tasks() {
       // while a duplicate spawn for the same task still gets 409.
       const BUILD_LOCKS = [`tasks/${taskId}`];
 
+      const repoPath = resolveMutationRepoPath(task);
       const body: {
         name: string;
         prompt: string;
@@ -1321,6 +1523,7 @@ export default function Tasks() {
         locks: string[];
         isolation?: string;
         read_only?: boolean;
+        repo_path?: string;
       } = {
         name: "",
         prompt: "",
@@ -1328,6 +1531,7 @@ export default function Tasks() {
         budget: 2.0,
         task_id: taskId,
         locks: [],
+        ...(repoPath ? { repo_path: repoPath } : {}),
       };
 
       if (mode === "plan") {
@@ -1450,9 +1654,16 @@ export default function Tasks() {
   };
 
   const reorderTask = async (taskId: string, newPriority: string, position: number) => {
+    const repoPath = resolveMutationRepoPath(taskId);
     try {
-      await api.post("/tasks/reorder", { task_id: taskId, new_priority: newPriority, position });
+      await api.post(
+        "/tasks/reorder",
+        repoPath
+          ? { task_id: taskId, new_priority: newPriority, position, repo_path: repoPath }
+          : { task_id: taskId, new_priority: newPriority, position }
+      );
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to save task order', e);
       // Revert optimistic update on error
       await fetchTasks();
@@ -1552,11 +1763,16 @@ export default function Tasks() {
     }
 
     // Optimistically clear the visible list immediately.
+    const repoPath = resolveMutationRepoPath();
     setTasks((prev) => prev.filter((t) => !filteredTasks.some((ft) => ft.id === t.id)));
 
     try {
-      await api.post("/tasks/delete-all", body);
+      await api.post(
+        "/tasks/delete-all",
+        repoPath ? { ...body, source: "user", repo_path: repoPath } : { ...body, source: "user" }
+      );
     } catch (e) {
+      surfaceProjectSwitchError(e);
       reportError('Failed to delete all tasks', e);
     } finally {
       setDeleteAllLoading(false);
@@ -2122,6 +2338,7 @@ export default function Tasks() {
     );
   };
 
+  usePageRefresh(fetchTasks);
   return (
     <PageShell title="Tasks" data-testid="tasks-page">
       <div data-tour="tasks">
@@ -2259,6 +2476,7 @@ export default function Tasks() {
           />
         </div>
 
+        {!demoMode && <NativeTasks key={activeRepoPath} onOpen={navigate} />}
         <div data-testid="tasks-explainer" className="mb-3">
           <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
             <span className="truncate">Shared backlog saved across sessions and background agents.</span>
@@ -3065,10 +3283,13 @@ export default function Tasks() {
                             onClick={async () => {
                               setOpenActionMenu(null);
                               setBanner(`Creating a spec from "${task.title}"…`);
+                              const specRepoPath = resolveMutationRepoPath(task);
                               try {
                                 const res = await api.post<{ result?: string }>(
                                   '/specs/from-task',
-                                  { task_id: task.id }
+                                  specRepoPath
+                                    ? { task_id: task.id, repo_path: specRepoPath }
+                                    : { task_id: task.id }
                                 );
                                 setBanner(`Spec created from "${task.title}". Opening it…`);
                                 setTimeout(() => setBanner(null), 3000);
@@ -3462,11 +3683,19 @@ export default function Tasks() {
                               disabled={notesSaving}
                               onClick={async () => {
                                 if (!task) return;
+                                const notesRepoPath = resolveMutationRepoPath(task);
                                 setNotesSaving(true);
                                 try {
-                                  await api.patch(`/tasks/${task.id}`, { notes: notesValue });
+                                  await api.patch(
+                                    `/tasks/${task.id}`,
+                                    notesRepoPath
+                                      ? { notes: notesValue, repo_path: notesRepoPath }
+                                      : { notes: notesValue }
+                                  );
                                   setTasks(prev => prev.map(t => t.id === task.id ? { ...t, notes: notesValue } : t));
                                   setNotesSaved(true);
+                                } catch (e) {
+                                  surfaceProjectSwitchError(e);
                                 } finally {
                                   setNotesSaving(false);
                                 }

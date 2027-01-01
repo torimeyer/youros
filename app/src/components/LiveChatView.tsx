@@ -1,5 +1,7 @@
 import { privacyEpoch, subscribePrivacyEpoch } from '../lib/privacyEpoch'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { NativeReply, PlanCard } from './NativeChatWork'
+import { TodoListPanel } from './TodoListPanel'
 import ProviderTag from './ProviderTag'
 import { seedPreviewCache } from './ChatWorkspacePane'
 import { api, ApiError } from '../lib/api'
@@ -79,6 +81,7 @@ export async function fetchLiveChatMessages(
   const path = before !== undefined ? `${basePath}?before=${before}` : basePath
   const data = await api.get<LiveChatPage>(path)
   return {
+    ...data,
     messages: Array.isArray(data?.messages) ? data.messages : [],
     earlier: data?.earlier ?? null,
   }
@@ -116,7 +119,7 @@ export interface AntigravityArtifact {
   path: string
   name: string
   label: string
-  kind: 'markdown'
+  kind: import('./ChatWorkspacePane').WorkspaceFileKind
   content?: string
   truncated?: boolean
 }
@@ -272,14 +275,15 @@ function ProviderGlyph({ provider }: { provider: Provider }) {
 
 export interface LiveChatViewProps {
   chat: LiveChat
+  onPage?: (page: LiveChatPage) => void
+  onTask?: () => void
+  onFiles?: () => void
   /** Optional custom header (e.g. modal drawer header with close button). */
   header?: ReactNode
   /** Optional content placed on the right side of the default header (e.g. usage limit pill). */
   headerRight?: ReactNode
   /** Render the default header when no custom header is passed. Defaults to true. */
   showHeader?: boolean
-  /** Render the "Read-only live view" banner above messages. Defaults to true. */
-  showReadOnlyBanner?: boolean
   /** Optional custom footer (e.g. "Continue here" bar). Omit for the default read-only footer. */
   footer?: ReactNode
   /** Notified once the chat has loaded, and whenever its messages change (used by "Continue here"). */
@@ -295,11 +299,10 @@ export interface LiveChatViewProps {
  * Shared by both the modal drawer (LiveChatPanel) and the main chat area.
  */
 export default function LiveChatView({
-  chat,
+  chat, onPage, onTask, onFiles,
   header,
   headerRight,
   showHeader = true,
-  showReadOnlyBanner = true,
   footer,
   onMessagesChange,
   onOpenFileInWorkspace,
@@ -307,6 +310,8 @@ export default function LiveChatView({
 }: LiveChatViewProps) {
   const initialCached = getCachedLiveChat(chat.source, chat.id)
   const [page, setPage] = useState<LiveChatPage>(() => initialCached?.page ?? EMPTY)
+  const [revision, setRevision] = useState(0)
+  const [expanded, setExpanded] = useState(false)
   const [loaded, setLoaded] = useState<boolean>(() => Boolean(initialCached))
   const [error, setError] = useState('')
   const [loadingEarlier, setLoadingEarlier] = useState(false)
@@ -379,8 +384,11 @@ export default function LiveChatView({
 
   // Before the messages are seen, or pressing Continue at once would start an empty chat.
   useLayoutEffect(() => {
-    if (loaded) onMessagesChangeRef.current?.(page.messages)
-  }, [loaded, page.messages])
+    if (loaded) {
+      onMessagesChangeRef.current?.(page.messages)
+      onPage?.(page)
+    }
+  }, [loaded, page, onPage])
 
   useEffect(() => {
     const epoch = privacyEpoch()
@@ -418,7 +426,7 @@ export default function LiveChatView({
       stopped = true
       clearTimeout(timer)
     }
-  }, [chat.source, chat.id])
+  }, [chat.source, chat.id, revision])
 
   useLayoutEffect(() => {
     const el = scrollRef.current
@@ -451,7 +459,9 @@ export default function LiveChatView({
   const blocks = useMemo(() => toBlocks(page.messages), [page.messages])
   const stepMeta = useMemo(() => buildStepMeta(page.messages), [page.messages])
   const name = PROVIDER_NAMES[chat.provider]
-  const working = chat.state === 'working'
+  const native = typeof page.can_reply === 'boolean' && !isDemoMode()
+  const files = page.changed_files
+  const working = (page.state ?? chat.state) === 'working'
 
   const toggleSteps = (key: string) => {
     setExpandedSteps((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -472,15 +482,6 @@ export default function LiveChatView({
               <h2 className="truncate text-base font-semibold text-slate-900 dark:text-slate-100">
                 {chat.title}
               </h2>
-              {showReadOnlyBanner && (
-                <span
-                  data-testid="live-chat-readonly-badge"
-                  title={`Live read-only view from ${chat.app}. To reply, open ${chat.app} or continue below.`}
-                  className="inline-flex shrink-0 items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-400"
-                >
-                  Read-only
-                </span>
-              )}
             </div>
             <p className="flex items-center gap-1.5 truncate text-xs text-slate-600 dark:text-slate-400">
               {working && (
@@ -645,6 +646,16 @@ export default function LiveChatView({
             )
           })}
         </div>
+        {page.task_plan?.todos.length ? <div className="mt-4">
+          <PlanCard plan={page.task_plan} app={chat.app} onOpen={onTask ?? (() => setExpanded(!expanded))} />
+          {expanded && <TodoListPanel {...page.task_plan} />}
+        </div> : null}
+        {files && files.count > 0 && <details className="mt-3 rounded-xl border p-3 text-sm dark:border-slate-700">
+          <summary className="cursor-pointer">{files.count} {files.count === 1 ? 'file' : 'files'} changed (+{files.additions} -{files.deletions})</summary>
+          {files.files.map(file => <p className="break-all" key={file.path}>{file.path}</p>)}
+        </details>}
+        {onFiles && artifacts.length > 0 && <button className="min-h-11 text-blue-600 dark:text-blue-400" onClick={onFiles}>View all {artifacts.length} files</button>}
+        {page.background_tasks?.map((task, i) => <p key={i} className="mt-2 truncate rounded-full bg-blue-500/10 px-3 py-2 text-sm">Running · {task.summary}</p>)}
         {error && (
           <p role="alert" className="mt-4 text-sm text-amber-700 dark:text-amber-300">
             {error}
@@ -652,9 +663,10 @@ export default function LiveChatView({
         )}
       </div>
 
+      {native && <NativeReply key={chat.key} chat={chat} page={page} refresh={() => setRevision(n => n + 1)} />}
       {footer !== undefined ? (
         footer
-      ) : (
+      ) : native ? null : (
         <footer className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0F18] px-4 py-2 text-xs text-slate-600 dark:text-slate-400">
           You can read this chat here. To reply, open {chat.app}.
         </footer>

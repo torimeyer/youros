@@ -46,7 +46,7 @@ describe('LiveChatView', () => {
     vi.restoreAllMocks()
   })
 
-  it('loads messages, renders compact read-only header badge, conversation layout, collapsed steps, and optional footer', async () => {
+  it('loads messages, renders conversation layout, collapsed steps, and optional footer', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({
       messages: [
         msg('m1', 'user', 'How is the build?'),
@@ -65,9 +65,8 @@ describe('LiveChatView', () => {
     )
 
     expect(screen.queryByTestId('live-chat-readonly-banner')).toBeNull()
-    const badge = screen.getByTestId('live-chat-readonly-badge')
-    expect(badge).toHaveTextContent('Read-only')
-    expect(badge).toHaveAttribute('title', expect.stringContaining('Live read-only view from Claude Code'))
+    // The Continue footer already explains replies happen elsewhere, so no extra badge.
+    expect(screen.queryByTestId('live-chat-readonly-badge')).toBeNull()
     expect(screen.getByTestId('live-chat-scroll').className).toContain('bg-white')
     expect(screen.getByTestId('live-chat-scroll').className).toContain('dark:bg-[#0B0F18]')
 
@@ -105,13 +104,6 @@ describe('LiveChatView', () => {
         expect.objectContaining({ key: 'm2' }),
       ]),
     )
-  })
-
-  it('hides read-only badge when showReadOnlyBanner is false', async () => {
-    vi.spyOn(api, 'get').mockResolvedValue({ messages: [], earlier: null } as never)
-    render(<LiveChatView chat={makeChat()} showReadOnlyBanner={false} />)
-    expect(await screen.findByText('No messages to show yet.')).toBeInTheDocument()
-    expect(screen.queryByTestId('live-chat-readonly-badge')).toBeNull()
   })
 
   it('formats singular action count and elapsed duration on consecutive step runs', async () => {

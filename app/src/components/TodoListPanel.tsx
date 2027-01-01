@@ -14,10 +14,10 @@ export interface TaskPlan {
   todos: Todo[]
 }
 
-export function TodoListPanel({ title, todos }: TaskPlan) {
+export function TodoListPanel({ title, todos, initiallyOpen }: TaskPlan & { initiallyOpen?: boolean }) {
   // On a phone the full list hides the conversation, so it starts as one line.
   const [open, setOpen] = useState(
-    () => !(typeof window !== 'undefined' && window.matchMedia?.('(max-width: 1023px)')?.matches),
+    () => initiallyOpen ?? !(typeof window !== 'undefined' && window.matchMedia?.('(max-width: 1023px)')?.matches),
   )
   const list = useRef<HTMLOListElement>(null)
   const current = todos.findIndex(t => t.status === 'in_progress')

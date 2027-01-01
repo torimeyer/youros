@@ -24,6 +24,18 @@ export interface LiveChatMessage {
 }
 
 export interface LiveChatPage {
+  task_plan?: import('../components/TodoListPanel').TaskPlan | null
+  changed_files?: {count: number; additions: number; deletions: number; files: {path: string}[]}
+  background_tasks?: {summary: string}[]
+  cwd?: string
+  state?: string
+  can_reply?: boolean
+  open_in_app?: boolean
+  owned_by_process?: boolean
+  replying?: boolean
+  reply_error?: string
+  linked_chat_id?: string
+  antigravity_store?: string
   messages: LiveChatMessage[]
   earlier: number | null
 }
@@ -44,10 +56,11 @@ export function quietLabel(ageSeconds: number): string {
 export function mergeNewest(shown: LiveChatPage, latest: LiveChatPage): LiveChatPage {
   if (shown.messages.length === 0) return latest
   const fresh = new Map(latest.messages.map((m) => [m.key, m]))
-  if (latest.messages.length === 0) return shown
+  if (latest.messages.length === 0) return { ...latest, messages: shown.messages, earlier: shown.earlier }
   if (!shown.messages.some((m) => fresh.has(m.key))) return latest
   const known = new Set(shown.messages.map((m) => m.key))
   return {
+    ...latest,
     messages: [
       ...shown.messages.map((m) => fresh.get(m.key) ?? m),
       ...latest.messages.filter((m) => !known.has(m.key)),
@@ -58,7 +71,11 @@ export function mergeNewest(shown: LiveChatPage, latest: LiveChatPage): LiveChat
 
 export function prependEarlier(shown: LiveChatPage, older: LiveChatPage): LiveChatPage {
   const known = new Set(shown.messages.map((m) => m.key))
-  return { messages: [...older.messages.filter((m) => !known.has(m.key)), ...shown.messages], earlier: older.earlier }
+  return {
+    ...shown,
+    messages: [...older.messages.filter((m) => !known.has(m.key)), ...shown.messages],
+    earlier: older.earlier,
+  }
 }
 
 export type ChatBlock =
