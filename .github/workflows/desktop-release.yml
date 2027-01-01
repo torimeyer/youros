@@ -476,7 +476,7 @@ jobs:
           done
           DEB_LISTING_FILE="${RUNNER_TEMP}/deb-contents.txt"
           dpkg-deb -c "${DEB_FILE}" > "${DEB_LISTING_FILE}"
-          POLICY_LINE="$(grep -F '/usr/share/polkit-1/actions/com.youros.desktop.policy' "${DEB_LISTING_FILE}" || true)"
+          POLICY_LINE="$(grep -E '(^|[[:space:]])(\./|/)?usr/share/polkit-1/actions/com\.youros\.desktop\.policy$' "${DEB_LISTING_FILE}" || true)"
           if [ -z "${POLICY_LINE}" ]; then
             echo "Missing /usr/share/polkit-1/actions/com.youros.desktop.policy inside ${DEB_FILE}" >&2
             exit 1
