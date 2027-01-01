@@ -194,8 +194,8 @@ function Toggle({ checked, onChange, testId, disabled, label }: { checked: boole
 
 // --- Enterprise Setup Wizard ---
 const SETTINGS_SECTION_IDS = new Set([
-  'ai-accounts', 'import', 'tools', 'apps', 'commands', 'sync', 'team',
-  'instructions', 'safety', 'assistant', 'general', 'appearance', 'notifications', 'phone', 'advanced',
+  'ai-accounts', 'apps', 'team',
+  'instructions', 'safety', 'appearance', 'phone', 'general',
 ]);
 
 export default function Settings() {
@@ -1294,17 +1294,24 @@ export default function Settings() {
     let targetId: string | null = null;
     let suggestTimer: number | null = null;
 
-    // Links from elsewhere point at one card; the menu's own links name a section.
-    const cardSections: Record<string, string> = {
-      'standing-instructions': 'instructions',
-      'standing-instructions-suggest': 'instructions',
-      memory: 'instructions',
-      'section-phone-access': 'phone',
+    // Links from elsewhere point at one card; legacy section IDs forward to their merged section.
+    const cardSections: Record<string, { section: string; scrollTo?: string }> = {
+      'standing-instructions': { section: 'instructions', scrollTo: 'standing-instructions' },
+      'standing-instructions-suggest': { section: 'instructions', scrollTo: 'standing-instructions' },
+      memory: { section: 'instructions', scrollTo: 'memory' },
+      'section-phone-access': { section: 'phone', scrollTo: 'section-phone-access' },
+      import: { section: 'ai-accounts' },
+      tools: { section: 'apps' },
+      commands: { section: 'apps' },
+      assistant: { section: 'instructions' },
+      notifications: { section: 'appearance', scrollTo: 'section-notifications' },
+      sync: { section: 'general' },
+      advanced: { section: 'general' },
     };
     const name = hash ? hash.replace(/^#/, '') : (querySection ?? '');
     if (cardSections[name]) {
-      setActiveSection(cardSections[name]);
-      targetId = name === 'standing-instructions-suggest' ? 'standing-instructions' : name;
+      setActiveSection(cardSections[name].section);
+      targetId = cardSections[name].scrollTo ?? null;
       if (name === 'standing-instructions-suggest' && typeof window !== 'undefined') {
         suggestTimer = window.setTimeout(() => handleSuggestStandingInstructions(), 0);
       }
@@ -1411,8 +1418,6 @@ export default function Settings() {
   const prefCardClass =
     'bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 rounded-xl hover:border-slate-200 dark:hover:border-slate-700 transition-colors';
 
-  // Phones never see Mac-wide controls, so a phone would find Advanced empty.
-  const showAdvanced = !isRemotePhone || demoModeActive;
   const menuSections: SettingsMenuSection[] = [
     {
       heading: 'Connections',
@@ -1424,37 +1429,18 @@ export default function Settings() {
           keywords: [
             'AI Accounts', 'Claude', 'Anthropic', 'Gemini', 'Google', 'Codex', 'OpenAI', 'ChatGPT',
             'API key', 'api keys', 'subscription', 'plan', 'model', 'default model', 'paid fallback', 'backend',
+            'Import', 'AI tools', 'migrate', 'Claude Code', 'Cursor', 'Windsurf',
           ],
         },
         {
-          id: 'import',
-          label: 'Import',
-          icon: 'download',
-          keywords: ['Import', 'AI tools', 'migrate', 'Claude Code', 'Cursor', 'Windsurf', 'Codex'],
-        },
-        {
-          id: 'tools',
-          label: 'Tools',
-          icon: 'extension',
-          keywords: ['Tools', 'MCP', 'Model Context Protocol', 'servers', 'plugins', 'extensions', 'webhooks', 'triggers', 'secret proxy'],
-        },
-        {
           id: 'apps',
-          label: 'Connected apps',
+          label: 'Apps & Tools',
           icon: 'hub',
-          keywords: ['Connected apps', 'Google', 'Gmail', 'Calendar', 'Drive', 'Slack', 'GitHub', 'Jira', 'Confluence', 'Atlassian', 'integrations'],
-        },
-        {
-          id: 'commands',
-          label: 'Commands',
-          icon: 'terminal',
-          keywords: ['Commands', 'custom verbs', 'slash commands', 'shortcuts', 'macros'],
-        },
-        {
-          id: 'sync',
-          label: 'Sync',
-          icon: 'sync',
-          keywords: ['Sync', 'Git', 'repository', 'backup', 'cloud', 'spec sync', 'devices'],
+          keywords: [
+            'Connected apps', 'Apps & Tools', 'Google', 'Gmail', 'Calendar', 'Drive', 'Slack', 'GitHub', 'Jira', 'Confluence', 'Atlassian', 'integrations',
+            'Tools', 'MCP', 'Model Context Protocol', 'servers', 'plugins', 'extensions',
+            'Commands', 'custom verbs', 'slash commands', 'shortcuts', 'macros',
+          ],
         },
         ...(instanceMode === 'team'
           ? [{
@@ -1471,9 +1457,12 @@ export default function Settings() {
       items: [
         {
           id: 'instructions',
-          label: 'AI instructions',
+          label: 'AI behavior',
           icon: 'edit_note',
-          keywords: ['AI Instructions', 'instructions', 'standing instructions', 'system prompt', 'memory', 'chat memory', 'remember', 'rules', 'context'],
+          keywords: [
+            'AI Instructions', 'AI behavior', 'instructions', 'standing instructions', 'system prompt', 'memory', 'chat memory', 'remember', 'rules', 'context',
+            'Assistant', 'Assistant features', 'briefing', 'morning briefing', 'evening wrap-up', 'ADHD mode', 'focus', 'templates', 'receipts', 'delegation',
+          ],
         },
         {
           id: 'safety',
@@ -1486,43 +1475,30 @@ export default function Settings() {
           ],
         },
         {
-          id: 'assistant',
-          label: 'Assistant',
-          icon: 'auto_awesome',
-          keywords: ['Assistant', 'Assistant features', 'briefing', 'morning briefing', 'evening wrap-up', 'ADHD mode', 'focus', 'templates', 'receipts', 'delegation'],
-        },
-        {
-          id: 'general',
-          label: 'Files & projects',
-          icon: 'folder',
-          keywords: ['Files & projects', 'files', 'projects', 'workspace', 'folder', 'directory', 'OS name', 'work mode', 'keep awake', 'sleep', 'AC power'],
-        },
-        {
           id: 'appearance',
-          label: 'Appearance',
+          label: 'Appearance & Alerts',
           icon: 'palette',
-          keywords: ['Appearance', 'theme', 'dark mode', 'light mode', 'color', 'accent color', 'font', 'typography', 'sidebar', 'sidebar features', 'greeting', 'display'],
-        },
-        {
-          id: 'notifications',
-          label: 'Notifications',
-          icon: 'notifications',
-          keywords: ['Notifications', 'alerts', 'push', 'quiet hours', 'do not disturb', 'mute', 'agent complete', 'approval needed'],
+          keywords: [
+            'Appearance', 'Appearance & Alerts', 'theme', 'dark mode', 'light mode', 'color', 'accent color', 'font', 'typography', 'sidebar', 'sidebar features', 'greeting', 'display',
+            'Notifications', 'alerts', 'push', 'quiet hours', 'do not disturb', 'mute', 'agent complete', 'approval needed',
+          ],
         },
         {
           id: 'phone',
-          label: 'Phone & iPad Access',
+          label: 'Phone & iPad',
           icon: 'smartphone',
-          keywords: ['Phone & iPad Access', 'phone', 'iPad', 'mobile', 'iOS', 'remote', 'Tailscale', 'QR code', 'pair', 'bottom navigation', 'nav pins'],
+          keywords: ['Phone & iPad', 'Phone & iPad Access', 'phone', 'iPad', 'mobile', 'iOS', 'remote', 'Tailscale', 'QR code', 'pair', 'bottom navigation', 'nav pins'],
         },
-        ...(showAdvanced
-          ? [{
-              id: 'advanced',
-              label: 'Advanced',
-              icon: 'tune',
-              keywords: ['Advanced', 'Danger zone', 'delete all data', 'wipe', 'reset', 'enterprise'],
-            }]
-          : []),
+        {
+          id: 'general',
+          label: 'Workspace & Sync',
+          icon: 'folder',
+          keywords: [
+            'Workspace & Sync', 'Files & projects', 'files', 'projects', 'workspace', 'folder', 'directory', 'OS name', 'work mode', 'keep awake', 'sleep', 'AC power',
+            'Sync', 'Git', 'repository', 'backup', 'cloud', 'spec sync', 'devices',
+            'Advanced', 'webhooks', 'triggers', 'secret proxy', 'Danger zone', 'delete all data', 'wipe', 'reset', 'enterprise',
+          ],
+        },
       ],
     },
   ];
@@ -2103,25 +2079,13 @@ export default function Settings() {
               </div>
             </div>
           </section>
-        </SettingsGroup>
 
-        <SettingsGroup id="import" active={activeSection}>
           <section data-testid="settings-section-import-tools">
             {/* Import plans, project instructions, and memories from other AI tools */}
             <div className={cardClass} data-testid="ai-tool-importer-section">
               <AiToolImporter />
             </div>
           </section>
-        </SettingsGroup>
-
-        <SettingsGroup id="tools" active={activeSection}>
-            {/* Tool servers (S021, →2925): add MCP tools and choose which ones
-                chat is allowed to use. The component brings its own "Add tools"
-                heading, search box, and per-server Allow in chat checkbox, so
-                the card adds no extra heading of its own. */}
-            <div className={cardClass} data-testid="mcp-installer-section">
-              <McpInstaller />
-            </div>
         </SettingsGroup>
 
         <SettingsGroup id="apps" active={activeSection}>
@@ -2385,110 +2349,18 @@ export default function Settings() {
 
           </div>
           </section>
-        </SettingsGroup>
 
-        <SettingsGroup id="commands" active={activeSection}>
-            {/* Custom tack commands */}
-            <div className={cardClass} data-testid="custom-verbs-section">
-              <CustomVerbs />
-            </div>
-        </SettingsGroup>
-
-        <SettingsGroup id="sync" active={activeSection}>
-        <div className={cardClass}>
-          <div className="flex items-center gap-2 mb-5">
-            <h2 className="text-lg font-semibold">Sync</h2>
-            <div ref={syncHelpRef} className="relative ml-1">
-              <button
-                type="button"
-                aria-label="About settings sync"
-                aria-expanded={syncHelpOpen}
-                data-testid="sync-help-button"
-                onClick={() => setSyncHelpOpen((v) => !v)}
-                className="p-1 rounded-md text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-colors"
-              >
-                <Icon name="help_outline" size={18} />
-              </button>
-              {syncHelpOpen && (
-                <div
-                  role="tooltip"
-                  data-testid="sync-help-popover"
-                  className="absolute bottom-full left-0 mb-2 w-72 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 shadow-lg z-[60]"
-                >
-                  Keep your settings the same across all your devices using a private git repo you own.
-                </div>
-              )}
-            </div>
+          {/* Tool servers (S021, →2925): add MCP tools and choose which ones
+              chat is allowed to use. The component brings its own "Add tools"
+              heading, search box, and per-server Allow in chat checkbox, so
+              the card adds no extra heading of its own. */}
+          <div className={cardClass} data-testid="mcp-installer-section">
+            <McpInstaller />
           </div>
 
-          {syncConfigured ? (
-            <div>
-              <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-emerald-50 border border-emerald-300 dark:bg-emerald-900/20 dark:border-emerald-800/30 rounded-lg">
-                <Icon name="check_circle" size={16} className="text-emerald-600 dark:text-emerald-400" />
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm text-emerald-700 dark:text-emerald-300 font-medium">Sync is on</p>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 truncate">{syncRepoUrl}</p>
-                </div>
-              </div>
-              {syncLastSynced && (
-                <p className="text-xs text-slate-500 mb-4">
-                  Last synced: {new Date(syncLastSynced).toLocaleString()}
-                </p>
-              )}
-              {syncStatus && (
-                <p className="text-sm text-slate-700 dark:text-slate-300 mb-3">{syncStatus}</p>
-              )}
-              <div className="flex gap-3">
-                <button
-                  onClick={handleSyncNow}
-                  disabled={syncLoading}
-                  data-testid="sync-now-button"
-                  className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-sm font-medium text-white transition-colors"
-                >
-                  <Icon name="sync" size={18} />
-                  {syncLoading ? 'Syncing...' : 'Sync now'}
-                </button>
-                <button
-                  onClick={handleDisconnectSync}
-                  disabled={syncLoading}
-                  data-testid="sync-disconnect-button"
-                  className="flex items-center gap-2 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-600 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:border-red-800 transition-colors"
-                >
-                  <Icon name="link_off" size={18} />
-                  Disconnect
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div>
-              <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
-                Enter the URL of a private git repo you own. yourOS will use it to keep your settings the same across all your devices.
-              </p>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  aria-label="Sync git repository URL"
-                  value={syncRepoInput}
-                  onChange={(e) => setSyncRepoInput(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleSetupSync()}
-                  placeholder="git@github.com:you/myos-sync.git"
-                  data-testid="sync-repo-input"
-                  className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
-                />
-                <button
-                  onClick={handleSetupSync}
-                  disabled={syncLoading || !syncRepoInput.trim()}
-                  data-testid="sync-setup-button"
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-white text-sm font-medium transition-colors whitespace-nowrap"
-                >
-                  {syncLoading ? 'Setting up...' : 'Set up sync'}
-                </button>
-              </div>
-              {syncStatus && (
-                <p className="text-sm text-red-600 dark:text-red-400 mt-2">{syncStatus}</p>
-              )}
-            </div>
-          )}
+          {/* Custom tack commands */}
+          <div className={cardClass} data-testid="custom-verbs-section">
+            <CustomVerbs />
           </div>
         </SettingsGroup>
 
@@ -2786,6 +2658,112 @@ export default function Settings() {
             </div>
           </div>
           </div>
+
+          {/* Assistant features */}
+          <div className={prefCardClass}>
+            <h2 className="text-base font-semibold mb-2.5">Assistant features</h2>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Pick the right agent automatically</p>
+                  <p className="text-xs text-slate-500">When you ask a question, yourOS chooses the best built-in or saved agent for the job.</p>
+                </div>
+                <Toggle checked={autoTemplateMatching} onChange={handleAutoTemplateMatchingToggle} testId="auto-template-toggle" label="Pick the right agent automatically" />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <div className="min-w-0">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Daily briefing</p>
+                  <p className="text-xs text-slate-500">Morning summary of your day on the dashboard.</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    id="briefing-morning-time"
+                    type="time"
+                    value={briefingMorningTime}
+                    onChange={(e) => handleBriefingMorningTimeChange(e.target.value)}
+                    data-testid="briefing-morning-time-input"
+                    aria-label="Morning briefing time"
+                    className="px-2 py-1 rounded-lg text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                  />
+                  <Toggle checked={briefingEnabled} onChange={handleBriefingToggle} testId="briefing-toggle" label="Daily briefing" />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <div className="min-w-0">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Daily wrap-up</p>
+                  <p className="text-xs text-slate-500">End-of-day recap with finished work, carry-overs, and tomorrow's first event.</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    id="briefing-evening-time"
+                    type="time"
+                    value={briefingEveningTime}
+                    onChange={(e) => handleBriefingEveningTimeChange(e.target.value)}
+                    data-testid="briefing-evening-time-input"
+                    aria-label="Evening wrap-up time"
+                    className="px-2 py-1 rounded-lg text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                  />
+                  <Toggle checked={briefingWrapupEnabled} onChange={handleBriefingWrapupToggle} testId="briefing-wrapup-toggle" label="Daily wrap-up" />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Warn when the model claims done without evidence</p>
+                  <p className="text-xs text-slate-500">Shows a pill on messages that say "done" or "fixed" without a commit hash, test output, or file reference.</p>
+                </div>
+                <Toggle checked={chatReceiptsGateEnabled} onChange={handleReceiptsGateToggle} testId="receipts-gate-toggle" label="Warn when the model claims done without evidence" />
+              </div>
+
+              <div className="flex items-center justify-between pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Allow automatic cross-model handoffs</p>
+                  <p className="text-xs text-slate-500">Let one AI model ask another connected AI provider for help without pausing for a one-time approval.</p>
+                </div>
+                <Toggle checked={allowAutoCrossModelDelegation} onChange={handleCrossModelDelegationToggle} testId="cross-model-delegation-toggle" label="Allow automatic cross-model handoffs" />
+              </div>
+            </div>
+          </div>
+
+          {/* ADHD mode */}
+          <div className={prefCardClass}>
+            <div className="flex items-center justify-between gap-3 mb-1.5">
+              <h2 className="text-base font-semibold">ADHD mode</h2>
+              <Toggle checked={adhdEnabled} onChange={handleAdhdToggle} testId="adhd-toggle" label="ADHD mode" />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+              Get regular check-ins while agents work. Turn on Reduce choices to see one recommendation at a time.
+            </p>
+            <div className={`space-y-2.5 ${adhdEnabled ? '' : 'opacity-40 pointer-events-none'}`}>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="adhd-interval-slider" className="text-sm text-slate-700 dark:text-slate-300">Check-in interval</label>
+                  <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">{adhdCheckInSeconds}s</span>
+                </div>
+                <input
+                  id="adhd-interval-slider"
+                  aria-label="Check-in interval in seconds"
+                  type="range"
+                  min={10}
+                  max={120}
+                  step={5}
+                  value={adhdCheckInSeconds}
+                  onChange={(e) => handleAdhdIntervalChange(Number(e.target.value))}
+                  className="w-full accent-blue-500"
+                  data-testid="adhd-interval-slider"
+                />
+              </div>
+              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="pr-3">
+                  <p className="text-sm text-slate-700 dark:text-slate-300">Reduce choices</p>
+                  <p className="text-xs text-slate-500">Show one recommendation instead of a list. Less deciding, more doing.</p>
+                </div>
+                <Toggle checked={adhdFocusMode} onChange={handleAdhdFocusModeToggle} testId="adhd-focus-toggle" label="Reduce choices" />
+              </div>
+            </div>
+          </div>
         </SettingsGroup>
 
         <SettingsGroup id="safety" active={activeSection}>
@@ -3039,113 +3017,6 @@ export default function Settings() {
           </div>
         </SettingsGroup>
 
-        <SettingsGroup id="assistant" active={activeSection}>
-          {/* 3. Assistant features */}
-          <div className={prefCardClass}>
-            <h2 className="text-base font-semibold mb-2.5">Assistant features</h2>
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="pr-3">
-                  <p className="text-sm text-slate-700 dark:text-slate-300">Pick the right agent automatically</p>
-                  <p className="text-xs text-slate-500">When you ask a question, yourOS chooses the best built-in or saved agent for the job.</p>
-                </div>
-                <Toggle checked={autoTemplateMatching} onChange={handleAutoTemplateMatchingToggle} testId="auto-template-toggle" label="Pick the right agent automatically" />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
-                <div className="min-w-0">
-                  <p className="text-sm text-slate-700 dark:text-slate-300">Daily briefing</p>
-                  <p className="text-xs text-slate-500">Morning summary of your day on the dashboard.</p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <input
-                    id="briefing-morning-time"
-                    type="time"
-                    value={briefingMorningTime}
-                    onChange={(e) => handleBriefingMorningTimeChange(e.target.value)}
-                    data-testid="briefing-morning-time-input"
-                    aria-label="Morning briefing time"
-                    className="px-2 py-1 rounded-lg text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                  />
-                  <Toggle checked={briefingEnabled} onChange={handleBriefingToggle} testId="briefing-toggle" label="Daily briefing" />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200 dark:border-slate-800">
-                <div className="min-w-0">
-                  <p className="text-sm text-slate-700 dark:text-slate-300">Daily wrap-up</p>
-                  <p className="text-xs text-slate-500">End-of-day recap with finished work, carry-overs, and tomorrow's first event.</p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <input
-                    id="briefing-evening-time"
-                    type="time"
-                    value={briefingEveningTime}
-                    onChange={(e) => handleBriefingEveningTimeChange(e.target.value)}
-                    data-testid="briefing-evening-time-input"
-                    aria-label="Evening wrap-up time"
-                    className="px-2 py-1 rounded-lg text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                  />
-                  <Toggle checked={briefingWrapupEnabled} onChange={handleBriefingWrapupToggle} testId="briefing-wrapup-toggle" label="Daily wrap-up" />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-2.5 border-t border-slate-200 dark:border-slate-800">
-                <div className="pr-3">
-                  <p className="text-sm text-slate-700 dark:text-slate-300">Warn when the model claims done without evidence</p>
-                  <p className="text-xs text-slate-500">Shows a pill on messages that say "done" or "fixed" without a commit hash, test output, or file reference.</p>
-                </div>
-                <Toggle checked={chatReceiptsGateEnabled} onChange={handleReceiptsGateToggle} testId="receipts-gate-toggle" label="Warn when the model claims done without evidence" />
-              </div>
-
-              <div className="flex items-center justify-between pt-2.5 border-t border-slate-200 dark:border-slate-800">
-                <div className="pr-3">
-                  <p className="text-sm text-slate-700 dark:text-slate-300">Allow automatic cross-model handoffs</p>
-                  <p className="text-xs text-slate-500">Let one AI model ask another connected AI provider for help without pausing for a one-time approval.</p>
-                </div>
-                <Toggle checked={allowAutoCrossModelDelegation} onChange={handleCrossModelDelegationToggle} testId="cross-model-delegation-toggle" label="Allow automatic cross-model handoffs" />
-              </div>
-            </div>
-          </div>
-          {/* 4. ADHD mode */}
-          <div className={prefCardClass}>
-            <div className="flex items-center justify-between gap-3 mb-1.5">
-              <h2 className="text-base font-semibold">ADHD mode</h2>
-              <Toggle checked={adhdEnabled} onChange={handleAdhdToggle} testId="adhd-toggle" label="ADHD mode" />
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-              Get regular check-ins while agents work. Turn on Reduce choices to see one recommendation at a time.
-            </p>
-            <div className={`space-y-2.5 ${adhdEnabled ? '' : 'opacity-40 pointer-events-none'}`}>
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label htmlFor="adhd-interval-slider" className="text-sm text-slate-700 dark:text-slate-300">Check-in interval</label>
-                  <span className="text-xs text-slate-600 dark:text-slate-300 font-mono">{adhdCheckInSeconds}s</span>
-                </div>
-                <input
-                  id="adhd-interval-slider"
-                  aria-label="Check-in interval in seconds"
-                  type="range"
-                  min={10}
-                  max={120}
-                  step={5}
-                  value={adhdCheckInSeconds}
-                  onChange={(e) => handleAdhdIntervalChange(Number(e.target.value))}
-                  className="w-full accent-blue-500"
-                  data-testid="adhd-interval-slider"
-                />
-              </div>
-              <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <div className="pr-3">
-                  <p className="text-sm text-slate-700 dark:text-slate-300">Reduce choices</p>
-                  <p className="text-xs text-slate-500">Show one recommendation instead of a list. Less deciding, more doing.</p>
-                </div>
-                <Toggle checked={adhdFocusMode} onChange={handleAdhdFocusModeToggle} testId="adhd-focus-toggle" label="Reduce choices" />
-              </div>
-            </div>
-          </div>
-        </SettingsGroup>
-
         <SettingsGroup id="general" active={activeSection}>
           {/* 1. How {osLabel} works (including Work mode) */}
           <div className={prefCardClass}>
@@ -3291,6 +3162,136 @@ export default function Settings() {
           <div className={prefCardClass}>
             <SpecSyncSettingsCard />
           </div>
+
+          <div className={cardClass}>
+            <div className="flex items-center gap-2 mb-5">
+              <h2 className="text-lg font-semibold">Sync</h2>
+              <div ref={syncHelpRef} className="relative ml-1">
+                <button
+                  type="button"
+                  aria-label="About settings sync"
+                  aria-expanded={syncHelpOpen}
+                  data-testid="sync-help-button"
+                  onClick={() => setSyncHelpOpen((v) => !v)}
+                  className="p-1 rounded-md text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-colors"
+                >
+                  <Icon name="help_outline" size={18} />
+                </button>
+                {syncHelpOpen && (
+                  <div
+                    role="tooltip"
+                    data-testid="sync-help-popover"
+                    className="absolute bottom-full left-0 mb-2 w-72 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-700 dark:text-slate-300 shadow-lg z-[60]"
+                  >
+                    Keep your settings the same across all your devices using a private git repo you own.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {syncConfigured ? (
+              <div>
+                <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-emerald-50 border border-emerald-300 dark:bg-emerald-900/20 dark:border-emerald-800/30 rounded-lg">
+                  <Icon name="check_circle" size={16} className="text-emerald-600 dark:text-emerald-400" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm text-emerald-700 dark:text-emerald-300 font-medium">Sync is on</p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 truncate">{syncRepoUrl}</p>
+                  </div>
+                </div>
+                {syncLastSynced && (
+                  <p className="text-xs text-slate-500 mb-4">
+                    Last synced: {new Date(syncLastSynced).toLocaleString()}
+                  </p>
+                )}
+                {syncStatus && (
+                  <p className="text-sm text-slate-700 dark:text-slate-300 mb-3">{syncStatus}</p>
+                )}
+                <div className="flex gap-3">
+                  <button
+                    onClick={handleSyncNow}
+                    disabled={syncLoading}
+                    data-testid="sync-now-button"
+                    className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-sm font-medium text-white transition-colors"
+                  >
+                    <Icon name="sync" size={18} />
+                    {syncLoading ? 'Syncing...' : 'Sync now'}
+                  </button>
+                  <button
+                    onClick={handleDisconnectSync}
+                    disabled={syncLoading}
+                    data-testid="sync-disconnect-button"
+                    className="flex items-center gap-2 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-600 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:border-red-800 transition-colors"
+                  >
+                    <Icon name="link_off" size={18} />
+                    Disconnect
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
+                  Enter the URL of a private git repo you own. yourOS will use it to keep your settings the same across all your devices.
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    aria-label="Sync git repository URL"
+                    value={syncRepoInput}
+                    onChange={(e) => setSyncRepoInput(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && handleSetupSync()}
+                    placeholder="git@github.com:you/myos-sync.git"
+                    data-testid="sync-repo-input"
+                    className="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
+                  />
+                  <button
+                    onClick={handleSetupSync}
+                    disabled={syncLoading || !syncRepoInput.trim()}
+                    data-testid="sync-setup-button"
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-white text-sm font-medium transition-colors whitespace-nowrap"
+                  >
+                    {syncLoading ? 'Setting up...' : 'Set up sync'}
+                  </button>
+                </div>
+                {syncStatus && (
+                  <p className="text-sm text-red-600 dark:text-red-400 mt-2">{syncStatus}</p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Webhook triggers & scoped secret proxy (Mac and Demo Mode only) */}
+          {(!isRemotePhone || demoModeActive) && (
+            <>
+              <WebhookTriggersPanel />
+              <SecretProxyPanel />
+            </>
+          )}
+
+          {/* Danger zone (Mac-only: never expose Mac-wide data deletion to remote phones) */}
+          {!isRemotePhone && (
+            <div className={prefCardClass}>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-red-600 dark:text-red-400">Danger zone</h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Permanently delete all your tasks, chats, and agent history. Your settings are kept so the app still works after.
+                  </p>
+                  {wipeDataError && (
+                    <p className="text-xs text-red-600 dark:text-red-400 mt-1">{wipeDataError}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDeleteAllData}
+                  data-testid="delete-all-data-button"
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-900/30 border border-red-800 rounded-lg text-sm text-red-600 dark:text-red-400 hover:bg-red-900/50 hover:text-red-700 dark:hover:text-red-300 transition-colors"
+                >
+                  <Icon name="delete_forever" size={16} />
+                  Delete all data
+                </button>
+              </div>
+            </div>
+          )}
         </SettingsGroup>
 
         <SettingsGroup id="appearance" active={activeSection}>
@@ -3400,10 +3401,8 @@ export default function Settings() {
               })}
             </div>
           </div>
-        </SettingsGroup>
 
-        <SettingsGroup id="notifications" active={activeSection}>
-          {/* 3. Notifications */}
+          {/* Notifications */}
           <div id="section-notifications" className={prefCardClass}>
             <h2 className="text-base font-semibold mb-2.5">Notifications</h2>
             {showIosPushToggle && (
@@ -3615,41 +3614,6 @@ export default function Settings() {
               </button>
             </div>
           </div>
-        </SettingsGroup>
-
-        <SettingsGroup id="advanced" active={activeSection}>
-          {/* Webhook triggers & scoped secret proxy (Mac and Demo Mode only) */}
-          {(!isRemotePhone || demoModeActive) && (
-            <>
-              <WebhookTriggersPanel />
-              <SecretProxyPanel />
-            </>
-          )}
-          {/* 5. Danger zone (Mac-only: never expose Mac-wide data deletion to remote phones) */}
-          {!isRemotePhone && (
-            <div className={prefCardClass}>
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-semibold text-red-600 dark:text-red-400">Danger zone</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Permanently delete all your tasks, chats, and agent history. Your settings are kept so the app still works after.
-                  </p>
-                  {wipeDataError && (
-                    <p className="text-xs text-red-600 dark:text-red-400 mt-1">{wipeDataError}</p>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleDeleteAllData}
-                  data-testid="delete-all-data-button"
-                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-900/30 border border-red-800 rounded-lg text-sm text-red-600 dark:text-red-400 hover:bg-red-900/50 hover:text-red-700 dark:hover:text-red-300 transition-colors"
-                >
-                  <Icon name="delete_forever" size={16} />
-                  Delete all data
-                </button>
-              </div>
-            </div>
-          )}
         </SettingsGroup>
       </SettingsMenu>
       <ConfirmModal {...confirmProps} />

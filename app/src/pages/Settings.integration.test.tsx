@@ -303,16 +303,16 @@ describe('Settings integration: hash navigation and cross-model delegation', () 
       </MemoryRouter>,
     )
     const isOpen = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-current') === 'page'
-    await waitFor(() => expect(isOpen('Appearance')).toBe(true))
+    await waitFor(() => expect(isOpen('Appearance & Alerts')).toBe(true))
 
     fireEvent.click(screen.getByTestId('go-phone-access'))
-    await waitFor(() => expect(isOpen('Phone & iPad Access')).toBe(true))
+    await waitFor(() => expect(isOpen('Phone & iPad')).toBe(true))
 
     fireEvent.click(screen.getByRole('button', { name: 'AI accounts' }))
     await waitFor(() => expect(isOpen('AI accounts')).toBe(true))
 
     fireEvent.click(screen.getByTestId('go-memory'))
-    await waitFor(() => expect(isOpen('AI instructions')).toBe(true))
+    await waitFor(() => expect(isOpen('AI behavior')).toBe(true))
   })
 
   it('persists allow_auto_cross_model_delegation toggle via PATCH /settings', async () => {

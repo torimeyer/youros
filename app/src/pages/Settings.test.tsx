@@ -175,8 +175,8 @@ describe('Settings', () => {
       expect(menu.getByText('Connections')).toBeInTheDocument()
       expect(menu.getByText('Preferences')).toBeInTheDocument()
       expect(menu.getAllByRole('button').map((b) => b.getAttribute('data-section'))).toEqual([
-        'ai-accounts', 'import', 'tools', 'apps', 'commands', 'sync',
-        'instructions', 'safety', 'assistant', 'general', 'appearance', 'notifications', 'phone', 'advanced',
+        'ai-accounts', 'apps',
+        'instructions', 'safety', 'appearance', 'phone', 'general',
       ])
     })
 
@@ -188,7 +188,7 @@ describe('Settings', () => {
           .map((el) => el.getAttribute('data-settings-group'))
       expect(visible()).toEqual(['ai-accounts'])
 
-      fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
+      fireEvent.click(screen.getByRole('button', { name: 'AI behavior' }))
       expect(visible()).toEqual(['instructions'])
       const box = screen.getByTestId('standing-instructions-textarea') as HTMLTextAreaElement
       fireEvent.change(box, { target: { value: 'not saved yet' } })
@@ -417,7 +417,7 @@ describe('Settings', () => {
 
       try {
         renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
+        fireEvent.click(screen.getByRole('button', { name: 'AI behavior' }))
 
         expect(screen.queryByTestId('power-user-toggle')).not.toBeInTheDocument()
         expect(screen.queryByText('Power user mode')).not.toBeInTheDocument()
@@ -474,7 +474,7 @@ describe('Settings', () => {
 
       try {
         renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
+        fireEvent.click(screen.getByRole('button', { name: 'AI behavior' }))
 
         const toggle = screen.getByTestId('enterprise-extension-toggle')
         fireEvent.click(toggle)
@@ -1605,7 +1605,7 @@ describe('Settings page: Push notifications toggle', () => {
 
   describe('Removed cards stay removed (→2970)', () => {
     function openInstructions() {
-      fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
+      fireEvent.click(screen.getByRole('button', { name: 'AI behavior' }))
     }
 
     it('the Take the tour card is gone (the tour lives in the sidebar now)', () => {
@@ -1645,7 +1645,7 @@ describe('Settings page: Push notifications toggle', () => {
 
 describe('Settings: Memory provenance (F4)', () => {
   function openInstructions() {
-    fireEvent.click(screen.getByRole('button', { name: 'AI instructions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'AI behavior' }))
   }
 
   beforeEach(() => {
@@ -2172,7 +2172,7 @@ describe('Settings mounts the MCP tool installer (S021, →2925)', () => {
   it('renders the installer in the Tools section', async () => {
     renderSettings()
     const installer = await screen.findByTestId('mcp-installer')
-    expect(installer.closest('[data-settings-group]')).toHaveAttribute('data-settings-group', 'tools')
+    expect(installer.closest('[data-settings-group]')).toHaveAttribute('data-settings-group', 'apps')
   })
 
   it('shows the Allow in chat checkbox for an installed server on the settings screen', async () => {
@@ -2219,7 +2219,7 @@ describe('Settings: Delete all data confirmation', () => {
       value: { ...window.location, reload: reloadMock },
     })
     renderSettings()
-    fireEvent.click(screen.getByRole('button', { name: 'Advanced' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace & Sync' }))
 
     fireEvent.click(screen.getByTestId('delete-all-data-button'))
     const confirmBtn = await screen.findByRole('button', { name: 'Delete everything' })
@@ -2298,7 +2298,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       expect(screen.queryByTestId('google-connect-btn')).not.toBeInTheDocument()
 
       // The phone section hides PhoneAccessSettings and Delete all data, shows Disconnect card
-      fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
       expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
 
       expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
@@ -2337,7 +2337,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
     try {
       renderSettings()
-      fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
       expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
 
       expect(screen.queryByTestId('phone-access-settings')).not.toBeInTheDocument()
@@ -2425,7 +2425,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
     })
 
     renderSettings()
-    fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
       expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
 
     await waitFor(() => {
@@ -2454,7 +2454,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
     })
 
     renderSettings()
-    fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
       expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
 
     const toggle = await screen.findByTestId('ios-push-toggle')
@@ -2487,7 +2487,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
     try {
       renderSettings()
-      fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
       expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
 
       fireEvent.click(screen.getByTestId('disconnect-device-button'))
@@ -2735,7 +2735,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       try {
         // 1. Local Mac: both panels visible in Preferences
         const { unmount } = renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'Advanced' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Workspace & Sync' }))
 
         const webhookPanel = await screen.findByTestId('webhook-triggers-panel')
         expect(webhookPanel).toHaveTextContent('CI failures')
@@ -2824,7 +2824,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         // 2. Real remote phone: hidden
         mockIsLikelyRemoteOrigin.mockReturnValue(true)
         const remoteRender = renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
         expect(screen.queryByTestId('webhook-triggers-panel')).not.toBeInTheDocument()
         expect(screen.queryByTestId('secret-proxy-panel')).not.toBeInTheDocument()
         remoteRender.unmount()
@@ -2832,7 +2832,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         // 3. Demo Mode (even on remote origin): visible
         enterDemoMode()
         const demoRender = renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
         expect(await screen.findByTestId('webhook-triggers-panel')).toBeInTheDocument()
         expect(await screen.findByTestId('secret-proxy-panel')).toBeInTheDocument()
         demoRender.unmount()
@@ -2858,7 +2858,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         expect(screen.queryByText(/Google AI Studio/i)).toBeNull()
 
         // Preferences tab: no "The Arcade" feature toggle
-        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
       expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
         expect(screen.queryByTestId('feature-toggle-the-arcade')).toBeNull()
         iosView.unmount()
@@ -2869,7 +2869,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       // Desktop web keeps both the Anthropic key link and Arcade feature toggle
       const webView = renderSettings()
       expect(screen.getByRole('button', { name: /Get a key from Anthropic/i })).toBeInTheDocument()
-      fireEvent.click(screen.getByRole('button', { name: 'Advanced' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Workspace & Sync' }))
       expect(screen.getByTestId('feature-toggle-the-arcade')).toBeInTheDocument()
       webView.unmount()
     })
@@ -2884,7 +2884,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       try {
         // 1. Local desktop: visible, starts Off, clicking toggles and PATCHes { keep_awake_on_ac: true }
         const view = renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
 
         const toggle = await screen.findByTestId('keep-awake-toggle')
         expect(toggle).toHaveAttribute('role', 'switch')
@@ -2904,14 +2904,14 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         // 2. Real remote phone: hidden
         mockIsLikelyRemoteOrigin.mockReturnValue(true)
         const remoteView = renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
         expect(screen.queryByTestId('keep-awake-toggle')).not.toBeInTheDocument()
         remoteView.unmount()
 
         // 3. Demo Mode (even on remote origin): visible
         enterDemoMode()
         const demoView = renderSettings()
-        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad Access' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Phone & iPad' }))
         expect(await screen.findByTestId('keep-awake-toggle')).toBeInTheDocument()
         demoView.unmount()
       } finally {
@@ -2987,14 +2987,14 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         within(screen.getByTestId('settings-menu'))
           .getAllByRole('button')
           .map((btn) => btn.getAttribute('data-section')),
-      ).toEqual(['notifications'])
+      ).toEqual(['appearance'])
 
       fireEvent.keyDown(searchInput, { key: 'Enter' })
-      expect(container.querySelector('[data-settings-group="notifications"]')?.className).not.toBe('hidden')
+      expect(container.querySelector('[data-settings-group="appearance"]')?.className).not.toBe('hidden')
 
       fireEvent.keyDown(searchInput, { key: 'Escape' })
       expect(searchInput.value).toBe('')
-      expect(within(screen.getByTestId('settings-menu')).getAllByRole('button').length).toBe(14)
+      expect(within(screen.getByTestId('settings-menu')).getAllByRole('button').length).toBe(7)
     })
 
     it('shows a clean empty state with a Clear search button when nothing matches', () => {
@@ -3009,7 +3009,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
       expect(searchInput.value).toBe('')
       expect(screen.queryByTestId('settings-search-empty')).not.toBeInTheDocument()
-      expect(within(screen.getByTestId('settings-menu')).getAllByRole('button').length).toBe(14)
+      expect(within(screen.getByTestId('settings-menu')).getAllByRole('button').length).toBe(7)
     })
   })
 })
