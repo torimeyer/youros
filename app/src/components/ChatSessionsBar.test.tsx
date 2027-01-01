@@ -306,4 +306,71 @@ describe('ChatSessionsBar', () => {
     expect(onDeleteSession).toHaveBeenCalledWith('tab-2')
     expect(onDeleteSession).toHaveBeenCalledTimes(2)
   })
+
+  it('shows active-chat delete button on local sessions when deletable, hides it on external chats, and supports controlled open + headerExtra', () => {
+    const onDeleteActiveSession = vi.fn()
+    const onOpenChange = vi.fn()
+    const { rerender } = render(
+      <ChatSessionsBar
+        sessions={makeSessions()}
+        activeSessionId="tab-2"
+        canDeleteActiveSession
+        onDeleteActiveSession={onDeleteActiveSession}
+        open={false}
+        onOpenChange={onOpenChange}
+        headerExtra={<button type="button" data-testid="extra-sheet-action">Clear</button>}
+        onSelectSession={vi.fn()}
+        onNewSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onArchiveSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+      />,
+    )
+
+    const deleteBtn = screen.getByTestId('delete-active-chat-button')
+    fireEvent.click(deleteBtn)
+    expect(onDeleteActiveSession).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId('session-switcher-trigger'))
+    expect(onOpenChange).toHaveBeenCalledWith(true)
+
+    rerender(
+      <ChatSessionsBar
+        sessions={makeSessions()}
+        activeSessionId="tab-2"
+        externalChats={[
+          {
+            key: 'claude:ext-1',
+            source: 'claude',
+            id: 'ext-1',
+            provider: 'claude',
+            app: 'Claude Code',
+            title: 'External thread',
+            project: 'torios',
+            last_active_at: new Date().toISOString(),
+            age_seconds: 5,
+            state: 'open',
+            background: false,
+          },
+        ]}
+        selectedExternalChatId="claude:ext-1"
+        hideBar
+        canDeleteActiveSession
+        onDeleteActiveSession={onDeleteActiveSession}
+        open
+        onOpenChange={onOpenChange}
+        headerExtra={<button type="button" data-testid="extra-sheet-action">Clear</button>}
+        onSelectSession={vi.fn()}
+        onNewSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onArchiveSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+      />,
+    )
+
+    expect(screen.queryByTestId('tab-bar')).toBeNull()
+    expect(screen.queryByTestId('delete-active-chat-button')).toBeNull()
+    expect(screen.getByTestId('chat-sessions-sheet')).toBeInTheDocument()
+    expect(screen.getByTestId('extra-sheet-action')).toBeInTheDocument()
+  })
 })

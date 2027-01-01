@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import Icon from './Icon'
 import { prefetchAntigravityArtifacts, prefetchLiveChat } from './LiveChatView'
@@ -25,6 +25,8 @@ export interface ChatListProps {
   onSearchOlderChats?: () => void
   /** Show the top header with title and New chat button. Defaults to true. */
   showHeader?: boolean
+  /** Optional extra header action rendered next to New chat (e.g. Clear all history). */
+  headerExtra?: ReactNode
   /** Asks for other apps' chats from further back than the last day. */
   onNeedDays?: (days: number) => void
   /** True while those older chats are on their way. */
@@ -263,6 +265,7 @@ export function ChatList({
   onDeleteTab,
   onSearchOlderChats,
   showHeader = true,
+  headerExtra,
   onCollapse,
   onNeedDays,
   loadingOlder = false,
@@ -892,6 +895,7 @@ export function ChatList({
       {showHeader && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-3 py-2">
           <h2 className="mr-auto text-sm font-semibold text-slate-900 dark:text-white">Chats</h2>
+          {headerExtra}
           {onCollapse && (
             <button
               type="button"

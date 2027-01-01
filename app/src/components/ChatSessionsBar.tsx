@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Icon from './Icon'
 import { ChatList } from './ChatList'
 import type { LiveChat } from '../lib/liveChats'
@@ -27,7 +27,13 @@ export interface ChatSessionsBarProps {
   onStopSession?: (id: string) => void
   onArchiveSession: (id: string, archived: boolean) => void
   onDeleteSession: (id: string) => void
+  onDeleteActiveSession?: () => void
+  canDeleteActiveSession?: boolean
   onSearchOlderChats?: () => void
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  hideBar?: boolean
+  headerExtra?: ReactNode
   className?: string
 }
 
@@ -65,10 +71,24 @@ export function ChatSessionsBar({
   onStopSession,
   onArchiveSession,
   onDeleteSession,
+  onDeleteActiveSession,
+  canDeleteActiveSession = false,
   onSearchOlderChats,
+  open: controlledOpen,
+  onOpenChange,
+  hideBar = false,
+  headerExtra,
   className = '',
 }: ChatSessionsBarProps) {
-  const [open, setOpen] = useState(false)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen
+  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(open) : next
+    if (controlledOpen === undefined) {
+      setUncontrolledOpen(resolved)
+    }
+    onOpenChange?.(resolved)
+  }
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   const activeSessions = useMemo(
@@ -116,6 +136,10 @@ export function ChatSessionsBar({
     }
 
     function handlePointerDown(event: MouseEvent) {
+      const targetEl = event.target as Element | null
+      if (targetEl?.closest?.('[data-testid="chat-header-switcher"]')) {
+        return
+      }
       if (
         containerRef.current &&
         !containerRef.current.contains(event.target as Node)
@@ -153,53 +177,69 @@ export function ChatSessionsBar({
 
   return (
     <div ref={containerRef} className={`relative ${className}`}>
-      <div
-        data-testid="tab-bar"
-        className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/60 px-2.5 py-1.5"
-      >
-        <button
-          type="button"
-          onClick={() => setOpen(prev => !prev)}
-          data-testid="session-switcher-trigger"
-          aria-expanded={open}
-          aria-haspopup="dialog"
-          aria-label="Switch chat"
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+      {!hideBar && (
+        <div
+          data-testid="tab-bar"
+          className="flex items-center justify-between gap-1.5 border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/60 px-2.5 py-1.5"
         >
-          <span
-            className={`h-2 w-2 shrink-0 rounded-full ${getStatusDotClass(activeStatus)}`}
-            aria-hidden="true"
-          />
-          <span className="min-w-0 flex-1 truncate text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100">
-            {activeTitle}
-          </span>
-          {totalChatCount > 1 && (
+          <button
+            type="button"
+            onClick={() => setOpen(prev => !prev)}
+            data-testid="session-switcher-trigger"
+            aria-expanded={open}
+            aria-haspopup="dialog"
+            aria-label="Switch chat"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+          >
             <span
-              data-testid="session-count-badge"
-              className="shrink-0 rounded-full bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300"
-            >
-              {totalChatCount}
+              className={`h-2 w-2 shrink-0 rounded-full ${getStatusDotClass(activeStatus)}`}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 flex-1 truncate text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100">
+              {activeTitle}
             </span>
-          )}
-          <Icon
-            name="expand_more"
-            className={`shrink-0 text-base text-slate-500 dark:text-slate-400 transition-transform ${
-              open ? 'rotate-180' : ''
-            }`}
-          />
-        </button>
+            {totalChatCount > 1 && (
+              <span
+                data-testid="session-count-badge"
+                className="shrink-0 rounded-full bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300"
+              >
+                {totalChatCount}
+              </span>
+            )}
+            <Icon
+              name="expand_more"
+              className={`shrink-0 text-base text-slate-500 dark:text-slate-400 transition-transform ${
+                open ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
 
-        <button
-          type="button"
-          onClick={onNewSession}
-          data-testid="new-tab-button"
-          aria-label="New chat"
-          title="New chat"
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-        >
-          <Icon name="add" className="text-sm" />
-        </button>
-      </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {!activeExternalChat && canDeleteActiveSession && onDeleteActiveSession && (
+              <button
+                type="button"
+                onClick={onDeleteActiveSession}
+                data-testid="delete-active-chat-button"
+                aria-label="Delete this chat"
+                title="Delete this chat"
+                className="inline-flex h-7 w-7 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 dark:text-slate-300 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer"
+              >
+                <Icon name="delete" className="text-sm" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onNewSession}
+              data-testid="new-tab-button"
+              aria-label="New chat"
+              title="New chat"
+              className="inline-flex h-7 w-7 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <Icon name="add" className="text-sm" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {open && (
         <>
@@ -224,6 +264,7 @@ export function ChatSessionsBar({
                 Chats
               </h2>
               <div className="flex items-center gap-1">
+                {headerExtra}
                 <button
                   type="button"
                   onClick={() => {

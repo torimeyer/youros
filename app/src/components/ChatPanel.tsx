@@ -1476,6 +1476,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const CHAT_LIST_MAX_WIDTH = 440
   // Below 768px the list floats over the conversation, so it starts closed there.
   const [chatListOpen, setChatListOpen] = useState<boolean>(() => typeof window === 'undefined' || window.innerWidth >= 768)
+  const [sessionsSheetOpen, setSessionsSheetOpen] = useState<boolean>(false)
+  useEffect(() => {
+    if (!chatOpen && !fullPage) {
+      setSessionsSheetOpen(false)
+    }
+  }, [chatOpen, fullPage])
   const [chatListWidth, setChatListWidth] = useState<number>(() => {
     const saved = Number(safeChatLsGet('myos-chat-list-width'))
     if (Number.isFinite(saved) && saved >= CHAT_LIST_MIN_WIDTH && saved <= CHAT_LIST_MAX_WIDTH) {
@@ -6911,6 +6917,84 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
   }
 
+  const handleDeleteActiveChat = async () => {
+    if (selectedExternalChat) return
+    const currentTab = tabs.find(t => t.id === activeTabId) ?? tabs[0]
+    if (!currentTab) return
+    const hasContent = currentTab.messages.length > 0 || input.trim().length > 0
+    if (tabs.length <= 1 && !hasContent) return
+    if (hasContent) {
+      const ok = await confirm({
+        title: 'Delete this chat?',
+        message: 'This removes this conversation from yourOS.',
+        confirmLabel: 'Delete chat',
+        danger: true,
+      })
+      if (!ok) return
+    }
+    const targetId = currentTab.id
+    if (!isDemoMode() && streamingByTabRef.current[targetId]) {
+      const replyId = replyIdByTabRef.current[targetId]
+      send({
+        type: 'cancel',
+        tab_id: targetId,
+        ...(replyId ? { assistant_message_id: replyId } : {}),
+      })
+    }
+    if (tabs.length > 1) {
+      handleCloseTab(targetId)
+      return
+    }
+    closedTabIdsRef.current[targetId] = new Date().toISOString()
+    if (!isDemoMode()) {
+      api.delete(`/chat/history/tabs/${encodeURIComponent(targetId)}`).catch(() => {
+        /* the next save repeats it */
+      })
+    }
+    clearRejoinTimer(targetId)
+    clearBubbleTrackingForTab(targetId)
+    setPlans(prev => {
+      if (!(targetId in prev)) return prev
+      const next = { ...prev }
+      delete next[targetId]
+      return next
+    })
+    setHistoryTrimNoticeByTab(prev => {
+      if (!(targetId in prev)) return prev
+      const next = { ...prev }
+      delete next[targetId]
+      return next
+    })
+    setPlanToAnswer(prev => {
+      if (!(targetId in prev)) return prev
+      const next = { ...prev }
+      delete next[targetId]
+      return next
+    })
+    setTabStreaming(targetId, false)
+    setTabQueued(targetId, false)
+    setTabAwaitingServer(targetId, false)
+    setTabProgress(targetId, null)
+    setTabModel(targetId, null)
+    setTabBackend(targetId, null)
+    setDraftByTab({})
+    delete receivedAnyServerEventByTabRef.current[targetId]
+    const freshTab: ChatTab = {
+      id: genId(),
+      name: 'New Chat',
+      messages: [],
+      updatedAt: new Date().toISOString(),
+    }
+    setTabs([freshTab])
+    setActiveTabId(freshTab.id)
+    setInput('')
+    setPendingImages([])
+    setPendingAttachment(null)
+    setReplyingTo(null)
+    setShowGiphy(false)
+    clearAllDoneGraceTimers()
+  }
+
   const handleSwitchTab = (tabId: string) => {
     picksRef.current += 1
     setSelectedExternalChatKey(null)
@@ -7183,6 +7267,32 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
   }
 
+  const useMobileSheetFromHeader =
+    !fullPage || (typeof window !== 'undefined' && window.innerWidth < 768 && !chatListOpen)
+  const headerChatsOpen = useMobileSheetFromHeader ? sessionsSheetOpen : chatListOpen
+  const handleToggleHeaderChats = () => {
+    if (useMobileSheetFromHeader) {
+      setSessionsSheetOpen(prev => !prev)
+      return
+    }
+    setSessionsSheetOpen(false)
+    setChatListOpen(prev => !prev)
+  }
+  const canDeleteActiveSession =
+    !selectedExternalChat && (tabs.length > 1 || messages.length > 0 || input.trim().length > 0)
+  const clearHistoryAction = (
+    <button
+      type="button"
+      onClick={handleClearHistory}
+      className="inline-flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-lg text-slate-500 dark:text-slate-300 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer"
+      aria-label="Clear chat history"
+      title="Clear all chat history"
+      data-testid="clear-history-button"
+    >
+      <Icon name="delete_sweep" className="text-base" />
+    </button>
+  )
+
   return (
     <div
       data-tour="chat"
@@ -7269,7 +7379,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         } border-b border-slate-200 dark:border-slate-800`}
       >
         <div className={`flex items-center justify-between ${fullPage ? 'pl-14 pr-4 lg:px-4' : 'px-4'} py-2 sm:py-3 [@media(max-height:500px)]:py-1.5`}>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {fullPage && !chatListOpen && (
               <button
                 type="button"
@@ -7282,8 +7392,24 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 <Icon name="chevron_right" className="text-xl" />
               </button>
             )}
-            <Icon name="chat" className="text-blue-600 dark:text-blue-400" />
-            <span className="font-bold text-slate-900 dark:text-white">{displayOsName} Chat</span>
+            <button
+              type="button"
+              onClick={handleToggleHeaderChats}
+              aria-expanded={headerChatsOpen}
+              aria-label="Open chats"
+              title="Show or hide chats"
+              data-testid="chat-header-switcher"
+              className="-ml-1.5 inline-flex min-h-[44px] lg:min-h-[32px] min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors cursor-pointer"
+            >
+              <Icon name="chat" className="text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="truncate font-bold text-slate-900 dark:text-white">{displayOsName} Chat</span>
+              <Icon
+                name="expand_more"
+                className={`${fullPage ? 'lg:hidden ' : ''}shrink-0 text-base text-slate-500 dark:text-slate-400 transition-transform ${
+                  headerChatsOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
             {isConnected && !reconnecting && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
             )}
@@ -7307,6 +7433,18 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   className="hidden sm:inline-flex"
                 />
               )}
+            {selectedExternalChat && (!fullPage || !chatListOpen) && (
+              <button
+                type="button"
+                onClick={handleNewConversation}
+                aria-label="New chat"
+                title="New chat"
+                data-testid="header-new-chat-button"
+                className={`${fullPage ? 'lg:hidden ' : ''}inline-flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer`}
+              >
+                <Icon name="add" className="text-base" />
+              </button>
+            )}
             {fullPage && (
               <button
                 type="button"
@@ -7324,16 +7462,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 <Icon name={workspaceOpen ? 'chevron_right' : 'chevron_left'} className="text-xl" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={handleClearHistory}
-              className="p-1 text-slate-500 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-              aria-label="Clear chat history"
-              title="Clear all chat history"
-              data-testid="clear-history-button"
-            >
-              <Icon name="delete_sweep" />
-            </button>
             {!fullPage && inRouter && (
               <ChatExpandButton
                 activeExternalChat={selectedExternalChat}
@@ -7370,6 +7498,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 loadingOlder={loadingOlder}
                 activeExternalChatKey={selectedExternalChat?.key ?? null}
                 externalUnavailable={externalUnavailable}
+                headerExtra={!sessionsSheetOpen ? clearHistoryAction : undefined}
                 onCollapse={() => setChatListOpen(false)}
                 onSelectTab={handleSwitchTab}
                 onSelectExternalChat={(chat) => { picksRef.current += 1; setSelectedExternalChatKey(chat.key) }}
@@ -7428,6 +7557,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             externalChats={recentExternalChats}
             selectedExternalChatId={selectedExternalChat?.key ?? null}
             externalUnavailable={externalUnavailable}
+            open={sessionsSheetOpen}
+            onOpenChange={setSessionsSheetOpen}
+            hideBar={Boolean(selectedExternalChat)}
+            canDeleteActiveSession={canDeleteActiveSession}
+            onDeleteActiveSession={handleDeleteActiveChat}
+            headerExtra={clearHistoryAction}
             onSelectSession={handleSwitchTab}
             onSelectExternalChat={(chat) => { picksRef.current += 1; setSelectedExternalChatKey(chat.key) }}
             onNewSession={handleNewConversation}

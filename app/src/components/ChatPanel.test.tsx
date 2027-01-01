@@ -1215,16 +1215,16 @@ describe('ChatPanel', () => {
       render(<ChatPanel />)
 
       // The panel should be visible
-      expect(screen.getByTitle('Clear all chat history')).toBeTruthy()
+      expect(screen.getByTestId('chat-header-bar')).toBeTruthy()
 
-      // Click the X close button — it calls toggleChat which flips chatOpen to false
+      // Click the X close button (it calls toggleChat which flips chatOpen to false)
       const closeBtn = screen.getByRole('button', { name: /close/i })
       await act(async () => {
         fireEvent.click(closeBtn)
       })
 
       // chatOpen is now false; the component returns null so the panel is gone
-      expect(screen.queryByTitle('Clear all chat history')).toBeNull()
+      expect(screen.queryByTestId('chat-header-bar')).toBeNull()
     })
 
     it('panel can be re-opened after closing without errors', async () => {
@@ -1235,7 +1235,7 @@ describe('ChatPanel', () => {
       await act(async () => {
         fireEvent.click(closeBtn)
       })
-      expect(screen.queryByTitle('Clear all chat history')).toBeNull()
+      expect(screen.queryByTestId('chat-header-bar')).toBeNull()
 
       // Re-open by flipping chatOpen back to true
       await act(async () => {
@@ -1243,15 +1243,42 @@ describe('ChatPanel', () => {
       })
 
       // Panel should render again without any crash
-      expect(screen.getByTitle('Clear all chat history')).toBeTruthy()
+      expect(screen.getByTestId('chat-header-bar')).toBeTruthy()
     })
   })
 
   describe('Chat history persistence', () => {
-    it('renders a clear history button in the header', () => {
+    it('tucks clear-all history inside the Chats sheet opened from the header title and deletes a single active chat from the active bar', async () => {
+      const messages = [
+        { id: 'single-del-msg-1', role: 'user', content: 'Delete just this chat', updatedAt: new Date().toISOString() },
+      ]
+      localStorage.setItem('myos-chat-messages', JSON.stringify(messages))
       render(<ChatPanel />)
-      const clearBtn = screen.getByTestId('clear-history-button')
-      expect(clearBtn).toBeTruthy()
+
+      // Clear-all is no longer sitting exposed in the top header bar
+      expect(screen.queryByTestId('clear-history-button')).toBeNull()
+
+      // Clicking the header title opens the Chats sheet where Clear-all lives
+      fireEvent.click(screen.getByTestId('chat-header-switcher'))
+      expect(screen.getByTestId('chat-sessions-sheet')).toBeInTheDocument()
+      expect(screen.getByTestId('clear-history-button')).toBeTruthy()
+
+      // Clicking the header title again closes the Chats sheet
+      fireEvent.click(screen.getByTestId('chat-header-switcher'))
+      expect(screen.queryByTestId('chat-sessions-sheet')).toBeNull()
+
+      // Single-chat delete sits right next to the active local chat and deletes only that tab
+      const deleteThisChatBtn = screen.getByTestId('delete-active-chat-button')
+      fireEvent.click(deleteThisChatBtn)
+      await waitFor(() => {
+        expect(screen.getByTestId('confirm-modal-confirm')).toBeInTheDocument()
+      })
+      fireEvent.click(screen.getByTestId('confirm-modal-confirm'))
+      await waitFor(() => {
+        expect(document.getElementById('msg-single-del-msg-1')).toBeNull()
+      })
+      const { api } = await import('../lib/api')
+      expect(vi.mocked(api.delete)).toHaveBeenCalledWith(expect.stringMatching(/^\/chat\/history\/tabs\//))
     })
 
     it('clear history button resets to a single empty tab after confirmation', async () => {
@@ -1267,6 +1294,7 @@ describe('ChatPanel', () => {
       // Verify the message DOM elements are present before clear
       expect(document.getElementById('msg-clear-test-msg-1')).toBeTruthy()
 
+      fireEvent.click(screen.getByTestId('chat-header-switcher'))
       const clearBtn = screen.getByTestId('clear-history-button')
       fireEvent.click(clearBtn)
 
@@ -1295,6 +1323,7 @@ describe('ChatPanel', () => {
       render(<ChatPanel />)
       expect(document.getElementById('msg-cancel-test-msg')).toBeTruthy()
 
+      fireEvent.click(screen.getByTestId('chat-header-switcher'))
       fireEvent.click(screen.getByTestId('clear-history-button'))
 
       // Cancel via the in-product modal.

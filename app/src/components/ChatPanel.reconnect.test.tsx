@@ -671,6 +671,7 @@ describe('ChatPanel when the connection drops', () => {
     })
     await screen.findByAltText('Pasted')
 
+    fireEvent.click(screen.getByTestId('chat-header-switcher'))
     fireEvent.click(screen.getByTestId('clear-history-button'))
     await waitFor(() => expect(screen.getByTestId('confirm-modal-confirm')).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('confirm-modal-confirm'))
@@ -1132,6 +1133,7 @@ describe('ChatPanel when the connection drops', () => {
 
   it('cancels any streaming tabs over WebSocket when clearing history', async () => {
     const { ask } = start()
+    fireEvent.click(screen.getByTestId('chat-header-switcher'))
     fireEvent.click(screen.getByTestId('clear-history-button'))
     await waitFor(() => expect(screen.getByTestId('confirm-modal-confirm')).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('confirm-modal-confirm'))
@@ -1292,6 +1294,7 @@ describe('ChatPanel when the connection drops', () => {
     render(<ChatPanel />)
     await screen.findByText('Keep this message')
 
+    fireEvent.click(screen.getByTestId('chat-header-switcher'))
     fireEvent.click(screen.getByTestId('clear-history-button'))
     await waitFor(() => expect(screen.getByTestId('confirm-modal-confirm')).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('confirm-modal-confirm'))
