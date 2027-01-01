@@ -3352,4 +3352,478 @@ async def test_parallel_stages_pause_one_finishes_resume_while_other_running_sta
             assert next(s for s in final_run["steps"] if s["id"] == "merge_step")["status"] == "done"
 
 
+@pytest.mark.asyncio
+async def test_pause_during_review_and_resume_advances_after_review_approved(
+    client, tmp_workflows_file, tmp_path
+):
+    """R3 BLOCKER 1a: Pausing during a review keeps the step resumable and advances when resumed."""
+    import asyncio
+    from services import review_gate as rg
+
+    repo, wt, branch, base_sha = _init_git_repo_with_worktree(tmp_path)
+    reviews_dir = tmp_path / "reviews-pause-rev"
+
+    wf_payload = {
+        "name": "Pause During Review Test",
+        "execution_mode": "one_stage_at_a_time",
+        "steps": [
+            {
+                "id": "implement",
+                "name": "Implement",
+                "agent_name": "pause-rev-builder",
+                "prompt": "implement feature",
+                "role": "implementer",
+                "check_type": "implementation",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": True,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": True,
+                "requires_human_approval": False,
+                "files": ["src/app.py"],
+            },
+            {
+                "id": "verify",
+                "name": "Verify",
+                "agent_name": "pause-rev-verifier",
+                "prompt": "verify feature",
+                "role": "tester",
+                "check_type": "test_pass",
+                "depends_on": ["implement"],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+        ],
+    }
+
+    review_entered = asyncio.Event()
+    spawned: list[str] = []
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        spawned.append(str(body.workflow_step_id))
+        active[body.name] = MagicMock(pid=None, returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "repo_path": str(repo),
+            "worktree_path": str(wt),
+            "branch_name": branch,
+            "worktree_branch": branch,
+            "base_sha": base_sha,
+        }
+        return {"result": "ok"}
+
+    async def fake_run_review(agent_name: str, *, force: bool = False):
+        rec = rg.create_or_load_record(repo_path=repo, branch_name=branch)
+        if rec.get("state") != "approved":
+            rec["state"] = "reviewing"
+            rec["latest_agent"] = agent_name
+            rg.save_record(rec)
+        review_entered.set()
+        return rec
+
+    with patch.object(rg, "reviews_dir", lambda: reviews_dir), \
+         patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata), \
+         patch("routers.agent_reviews.run_review_for_agent", new=fake_run_review):
+        async with client as c:
+            wf = (await c.post("/api/workflows/plan", json=wf_payload)).json()["workflow"]
+            summary = (await c.get(f"/api/workflows/{wf['id']}/limits-summary")).json()["summary"]
+            start_r = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={
+                    "execution_mode": "until_done",
+                    "agreed_summary_digest": summary["summary_digest"],
+                    "repo_path": str(repo),
+                    "worktree_path": str(wt),
+                    "branch_name": branch,
+                    "base_sha": base_sha,
+                },
+            )
+            assert start_r.status_code == 200, start_r.text
+            run_id = start_r.json()["run"]["run_id"]
+
+            await asyncio.wait_for(review_entered.wait(), 5)
+
+            # Pause while review is actively in progress.
+            pause_r = await c.post(f"/api/workflows/runs/{run_id}/pause", json={})
+            assert pause_r.status_code == 200, pause_r.text
+            await _finish_background_runs()
+
+            paused_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            impl_step = next(s for s in paused_run["steps"] if s["id"] == "implement")
+            assert paused_run["status"] == "paused"
+            assert impl_step["status"] == "waiting_for_review"
+            assert impl_step["reviewed"] == "pending"
+
+            # Resume while review is STILL pending: must stay running and wait cleanly.
+            res1 = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+            assert res1.status_code == 200, res1.text
+            assert res1.json()["run"]["status"] == "running"
+
+            # Pause a second time, then approve the review while paused.
+            pause_r2 = await c.post(f"/api/workflows/runs/{run_id}/pause", json={})
+            assert pause_r2.status_code == 200, pause_r2.text
+            await _finish_background_runs()
+
+            rec = rg.load_record(repo, branch)
+            assert rec is not None
+            rec["state"] = "approved"
+            rg.save_record(rec)
+
+            # Resume after review was approved: implement finishes and downstream verify runs!
+            res2 = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+            assert res2.status_code == 200, res2.text
+            assert res2.json()["run"]["status"] == "running"
+            await _finish_background_runs()
+
+            final_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            final_impl = next(s for s in final_run["steps"] if s["id"] == "implement")
+            final_verify = next(s for s in final_run["steps"] if s["id"] == "verify")
+            assert final_impl["status"] == "done"
+            assert final_impl["reviewed"] == "accepted"
+            assert final_verify["status"] == "done"
+            assert spawned == ["implement", "verify"]
+            assert final_run["status"] in ("done", "waiting_for_approval")
+
+            # Also verify one_stage_at_a_time pause during review -> approve -> resume completes stage cleanly.
+            spawned.clear()
+            review_entered.clear()
+            rec_reset = rg.create_or_load_record(repo_path=repo, branch_name=branch)
+            rec_reset["state"] = "reviewing"
+            rg.save_record(rec_reset)
+
+            wf_one = (await c.post("/api/workflows/plan", json=wf_payload)).json()["workflow"]
+            s1 = await c.post(
+                f"/api/workflows/{wf_one['id']}/run",
+                json={
+                    "execution_mode": "one_stage_at_a_time",
+                    "approved_stage_id": "implement",
+                    "repo_path": str(repo),
+                    "worktree_path": str(wt),
+                    "branch_name": branch,
+                    "base_sha": base_sha,
+                },
+            )
+            assert s1.status_code == 200, s1.text
+            rid_one = s1.json()["run"]["run_id"]
+            await asyncio.wait_for(review_entered.wait(), 5)
+
+            p_one = await c.post(f"/api/workflows/runs/{rid_one}/pause", json={})
+            assert p_one.status_code == 200, p_one.text
+            await _finish_background_runs()
+
+            paused_one = (await c.get(f"/api/workflows/runs/{rid_one}")).json()["run"]
+            assert paused_one["status"] == "paused"
+            assert next(s for s in paused_one["steps"] if s["id"] == "implement")["status"] == "waiting_for_review"
+
+            rec_ok = rg.load_record(repo, branch)
+            assert rec_ok is not None
+            rec_ok["state"] = "approved"
+            rg.save_record(rec_ok)
+
+            res_one = await c.post(f"/api/workflows/runs/{rid_one}/resume", json={})
+            assert res_one.status_code == 200, res_one.text
+            assert res_one.json()["run"]["status"] == "running"
+            await _finish_background_runs()
+
+            done_one = (await c.get(f"/api/workflows/runs/{rid_one}")).json()["run"]
+            impl_one = next(s for s in done_one["steps"] if s["id"] == "implement")
+            assert impl_one["status"] == "done"
+            assert impl_one["reviewed"] == "accepted"
+            assert done_one["status"] == "waiting_for_stage_approval"
+            assert "verify" in (done_one.get("next_ready_stage_ids") or [])
+            assert spawned == ["implement"]
+
+
+@pytest.mark.asyncio
+async def test_time_limit_during_review_and_resume_after_raise_advances(
+    client, tmp_workflows_file, tmp_path, monkeypatch
+):
+    """R3 BLOCKER 1b: Hitting time limit during a review keeps the step resumable after raising limit."""
+    import asyncio
+    import services.native_approval as na_mod
+    from services import review_gate as rg, run_limits
+    from services.workflows import check_and_enforce_run_clock
+
+    monkeypatch.setattr(na_mod, "platform", "darwin")
+    monkeypatch.setattr(na_mod, "_active_console", lambda: True)
+    monkeypatch.setattr(na_mod, "_authenticate", lambda reason: True)
+
+    repo, wt, branch, base_sha = _init_git_repo_with_worktree(tmp_path)
+    reviews_dir = tmp_path / "reviews-tlimit-rev"
+
+    wf_payload = {
+        "name": "Time Limit Review Test",
+        "execution_mode": "one_stage_at_a_time",
+        "steps": [
+            {
+                "id": "implement",
+                "name": "Implement",
+                "agent_name": "tl-rev-builder",
+                "prompt": "implement feature",
+                "role": "implementer",
+                "check_type": "implementation",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": True,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": True,
+                "requires_human_approval": False,
+                "files": ["src/app.py"],
+            },
+            {
+                "id": "verify",
+                "name": "Verify",
+                "agent_name": "tl-rev-verifier",
+                "prompt": "verify feature",
+                "role": "tester",
+                "check_type": "test_pass",
+                "depends_on": ["implement"],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+        ],
+    }
+
+    review_entered = asyncio.Event()
+    spawned: list[str] = []
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        spawned.append(str(body.workflow_step_id))
+        active[body.name] = MagicMock(pid=None, returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "repo_path": str(repo),
+            "worktree_path": str(wt),
+            "branch_name": branch,
+            "worktree_branch": branch,
+            "base_sha": base_sha,
+        }
+        return {"result": "ok"}
+
+    async def fake_run_review(agent_name: str, *, force: bool = False):
+        rec = rg.create_or_load_record(repo_path=repo, branch_name=branch)
+        if rec.get("state") != "approved":
+            rec["state"] = "reviewing"
+            rec["latest_agent"] = agent_name
+            rg.save_record(rec)
+        review_entered.set()
+        return rec
+
+    with patch.object(rg, "reviews_dir", lambda: reviews_dir), \
+         patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata), \
+         patch("routers.agent_reviews.run_review_for_agent", new=fake_run_review):
+        async with client as c:
+            wf = (await c.post("/api/workflows/plan", json=wf_payload)).json()["workflow"]
+            summary = (
+                await c.get(f"/api/workflows/{wf['id']}/limits-summary?max_active_minutes=10")
+            ).json()["summary"]
+            start_r = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={
+                    "execution_mode": "until_done",
+                    "max_active_minutes": 10,
+                    "agreed_summary_digest": summary["summary_digest"],
+                    "repo_path": str(repo),
+                    "worktree_path": str(wt),
+                    "branch_name": branch,
+                    "base_sha": base_sha,
+                },
+            )
+            assert start_r.status_code == 200, start_r.text
+            run_id = start_r.json()["run"]["run_id"]
+
+            await asyncio.wait_for(review_entered.wait(), 5)
+
+            # Hit the 10-minute time limit while review is in progress.
+            import time
+
+            rl_rec = run_limits.get_run(run_id)
+            assert rl_rec is not None
+            clock_res = await check_and_enforce_run_clock(
+                run_id, now=time.time() + 700.0
+            )
+            assert clock_res["hard_stop_due"] is True
+            await _finish_background_runs()
+
+            limited_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            impl_step = next(s for s in limited_run["steps"] if s["id"] == "implement")
+            assert limited_run["status"] == "limit_reached"
+            assert impl_step["status"] == "waiting_for_review"
+            assert impl_step["reviewed"] == "pending"
+
+            # Review approves while stopped at limit.
+            rec = rg.load_record(repo, branch)
+            assert rec is not None
+            rec["state"] = "approved"
+            rg.save_record(rec)
+
+            # Raise time limit and resume.
+            raise_r = await c.post(
+                f"/api/workflows/runs/{run_id}/approve-limit-raise",
+                json={"field": "max_active_minutes", "new_value": 20},
+            )
+            assert raise_r.status_code == 200, raise_r.text
+
+            res_r = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+            assert res_r.status_code == 200, res_r.text
+            assert res_r.json()["run"]["status"] == "running"
+            await _finish_background_runs()
+
+            final_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            final_impl = next(s for s in final_run["steps"] if s["id"] == "implement")
+            final_verify = next(s for s in final_run["steps"] if s["id"] == "verify")
+            assert final_impl["status"] == "done"
+            assert final_impl["reviewed"] == "accepted"
+            assert final_verify["status"] == "done"
+            assert spawned == ["implement", "verify"]
+
+
+@pytest.mark.asyncio
+async def test_parallel_stages_start_limit_one_raise_and_resume_starts_second_stage(
+    client, tmp_workflows_file, monkeypatch
+):
+    """R3 SHOULD 1: Refused parallel stage must not stay in launched set so raising limit and resuming starts it."""
+    import asyncio
+    import services.native_approval as na_mod
+
+    monkeypatch.setattr(na_mod, "platform", "darwin")
+    monkeypatch.setattr(na_mod, "_active_console", lambda: True)
+    monkeypatch.setattr(na_mod, "_authenticate", lambda reason: True)
+
+    parallel_payload = {
+        "name": "Parallel Start Limit 1 Test",
+        "execution_mode": "one_stage_at_a_time",
+        "steps": [
+            {
+                "id": "branch_a",
+                "name": "Branch A",
+                "agent_name": "plim-branch-a",
+                "prompt": "parallel branch A",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+            {
+                "id": "branch_b",
+                "name": "Branch B",
+                "agent_name": "plim-branch-b",
+                "prompt": "parallel branch B",
+                "role": "researcher",
+                "check_type": "sources_cited",
+                "depends_on": [],
+                "provider": "claude",
+                "edits_files": False,
+                "creates_task": False,
+                "requires_verification": False,
+                "requires_review": False,
+                "requires_human_approval": False,
+            },
+        ],
+    }
+
+    first_started = asyncio.Event()
+    second_started = asyncio.Event()
+    release_first = asyncio.Event()
+    spawned: list[str] = []
+    active: dict = {}
+    metadata: dict = {}
+
+    async def fake_spawn(body):
+        sid = str(body.workflow_step_id)
+        spawned.append(sid)
+        if len(spawned) == 1:
+            first_started.set()
+
+            async def _wait_first():
+                await release_first.wait()
+                return 0
+
+            active[body.name] = MagicMock(pid=None, returncode=0, wait=_wait_first)
+        else:
+            second_started.set()
+            active[body.name] = MagicMock(pid=None, returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+        }
+        return {"result": "ok"}
+
+    with patch("routers.agents.spawn_agent", new=fake_spawn), \
+         patch("routers.agents.active_agents", active), \
+         patch("routers.agents.agent_metadata", metadata):
+        async with client as c:
+            wf = (await c.post("/api/workflows/plan", json=parallel_payload)).json()["workflow"]
+            summary = (
+                await c.get(f"/api/workflows/{wf['id']}/limits-summary?max_starts=1")
+            ).json()["summary"]
+            start_r = await c.post(
+                f"/api/workflows/{wf['id']}/run",
+                json={
+                    "execution_mode": "until_done",
+                    "max_starts": 1,
+                    "agreed_summary_digest": summary["summary_digest"],
+                },
+            )
+            assert start_r.status_code == 200, start_r.text
+            run_id = start_r.json()["run"]["run_id"]
+
+            await asyncio.wait_for(first_started.wait(), 5)
+            # Wait for the second parallel stage to be refused by start limit 1.
+            for _ in range(50):
+                cur = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+                if cur["status"] == "limit_reached":
+                    break
+                await asyncio.sleep(0.02)
+            assert cur["status"] == "limit_reached"
+            assert len(spawned) == 1
+
+            # Raise start limit to 2 and resume WHILE the first stage is still running.
+            raise_r = await c.post(
+                f"/api/workflows/runs/{run_id}/approve-limit-raise",
+                json={"field": "max_starts", "new_value": 2},
+            )
+            assert raise_r.status_code == 200, raise_r.text
+
+            resume_r = await c.post(f"/api/workflows/runs/{run_id}/resume", json={})
+            assert resume_r.status_code == 200, resume_r.text
+            assert resume_r.json()["run"]["status"] == "running"
+
+            # Release the first stage; the second parallel stage MUST also run and finish.
+            release_first.set()
+            await asyncio.wait_for(second_started.wait(), 5)
+            await _finish_background_runs()
+
+            final_run = (await c.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+            assert sorted(spawned) == ["branch_a", "branch_b"]
+            assert all(s["status"] == "done" for s in final_run["steps"])
+            assert final_run["status"] in ("done", "waiting_for_approval")
+
+
+
 

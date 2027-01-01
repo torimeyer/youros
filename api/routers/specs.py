@@ -6070,6 +6070,7 @@ class SpecBuildRequest(BaseModel):
     limits: Optional[dict[str, Any]] = None
     run_id: Optional[str] = None
     preview: Optional[bool] = None
+    approve_stage: bool = False
 
 
 @router.patch("/specs/{spec_path:path}/workflow")
@@ -6565,6 +6566,7 @@ async def _dispatch_plan_workflow_build(
     run_id: Optional[str],
     request_id: Optional[str],
     start_again: bool,
+    approve_stage: bool = False,
     request: Optional[Request] = None,
 ) -> Any:
     """Preview or dispatch a plan build through services.workflows + services.run_limits."""
@@ -6665,9 +6667,46 @@ async def _dispatch_plan_workflow_build(
             detail="Final result approval requires your Mac via /approve-final.",
         )
 
-    # When the targeted or active stage finished and is waiting for non-final human approval
-    # (such as Plan in Feature development), approve it cleanly here instead of returning 409 or 422.
+    # Always verify agreed_summary_digest BEFORE performing any approval or starting work in until_done mode.
+    if run_mode == "until_done":
+        expected_digest = preview_payload["limits_summary"]["summary_digest"]
+        provided_digest = str(agreed_summary_digest or "").strip()
+        if not provided_digest:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "Review and agree to the run limits summary before starting.",
+                    "reason": "missing_agreed_summary",
+                    "limits_summary": preview_payload["limits_summary"],
+                },
+            )
+        if not hmac.compare_digest(provided_digest, expected_digest):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "The run limits changed since the summary was shown. Review and agree again.",
+                    "reason": "summary_mismatch",
+                    "limits_summary": preview_payload["limits_summary"],
+                },
+            )
+
+    # Never silently approve a waiting stage: require explicit approve_stage=True.
     if approval_action == "approve_stage" and active_run is not None and waiting_step is not None:
+        if not approve_stage:
+            detail_msg = (
+                "Approve the waiting stage first before starting an unattended run."
+                if run_mode == "until_done"
+                else "Approve the waiting stage explicitly before continuing."
+            )
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": detail_msg,
+                    "reason": "waiting_stage_approval_required",
+                    "waiting_stage_id": waiting_step["id"],
+                    "run_id": active_run["run_id"],
+                },
+            )
         persisted_wf = _materialize_plan_workflow(
             plan_wf_id=plan_wf_id,
             wf_def=wf_def,
@@ -6746,28 +6785,7 @@ async def _dispatch_plan_workflow_build(
             "has_unchecked_acs": True,
         }
 
-    if run_mode == "until_done":
-        expected_digest = preview_payload["limits_summary"]["summary_digest"]
-        provided_digest = str(agreed_summary_digest or "").strip()
-        if not provided_digest:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "detail": "Review and agree to the run limits summary before starting.",
-                    "reason": "missing_agreed_summary",
-                    "limits_summary": preview_payload["limits_summary"],
-                },
-            )
-        if not hmac.compare_digest(provided_digest, expected_digest):
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "detail": "The run limits changed since the summary was shown. Review and agree again.",
-                    "reason": "summary_mismatch",
-                    "limits_summary": preview_payload["limits_summary"],
-                },
-            )
-    else:
+    if run_mode != "until_done":
         if not effective_stage_id or effective_stage_id not in step_ids:
             raise HTTPException(
                 status_code=422,
@@ -6818,14 +6836,43 @@ async def _dispatch_plan_workflow_build(
                 if s.get("edits_files") and (s.get("files") or allowed_files)
             }
             effective_run_id = run_id
+            paused_between_stages = (
+                isinstance(active_run, dict)
+                and active_run.get("execution_mode") == "one_stage_at_a_time"
+                and active_run.get("status") == workflows_service.WF_PAUSED
+                and not active_run.get("stop_requested")
+                and not any(
+                    s.get("status")
+                    in (
+                        workflows_service.STEP_RUNNING,
+                        workflows_service.STEP_WAITING_FOR_REVIEW,
+                    )
+                    for s in (active_run.get("steps") or [])
+                )
+            )
             if (
                 effective_run_id is None
                 and not start_again
                 and run_mode == "one_stage_at_a_time"
                 and isinstance(active_run, dict)
-                and active_run.get("status") == workflows_service.WF_WAITING_FOR_STAGE_APPROVAL
+                and (
+                    active_run.get("status") == workflows_service.WF_WAITING_FOR_STAGE_APPROVAL
+                    or paused_between_stages
+                )
             ):
                 effective_run_id = active_run.get("run_id")
+
+            if (
+                effective_run_id
+                and run_mode == "one_stage_at_a_time"
+                and paused_between_stages
+                and isinstance(active_run, dict)
+                and active_run.get("run_id") == effective_run_id
+            ):
+                workflows_service.resume_workflow_run(
+                    effective_run_id,
+                    resumed_by=agreed_by,
+                )
 
             _wf_snap, run_snap, wf_start = workflows_service.prepare_plan_workflow_run(
                 plan_wf_id,
@@ -6835,6 +6882,7 @@ async def _dispatch_plan_workflow_build(
                 spec_id=spec_id,
                 spec_title=spec_title,
                 spec_revision=str(spec_rev),
+                spec_path=spec_path,
                 repo_path=spec_repo_path,
                 files_by_step=files_by_step or None,
                 agreed_summary_digest=agreed_summary_digest,
@@ -7008,6 +7056,7 @@ async def build_spec(
             run_id=req_body.run_id if req_body else None,
             request_id=effective_request_id,
             start_again=effective_start_again,
+            approve_stage=bool(req_body.approve_stage) if req_body else False,
             request=request,
         )
 

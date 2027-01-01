@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import subprocess
 from typing import Any, Optional
@@ -32,6 +33,7 @@ from services.workflows import (
     ActiveRunVersionChangeConfirmationError,
     STEP_PENDING,
     STEP_WAITING_FOR_APPROVAL,
+    STEP_WAITING_FOR_REVIEW,
     StaleWorkflowRevisionError,
     WF_PAUSED,
     WF_RUNNING,
@@ -63,6 +65,7 @@ from services.workflows import (
     run_workflow,
     save_template,
     stop_workflow_run,
+    sync_pending_run_steps_from_workflow,
     update_definition,
     upgrade_active_run_version,
 )
@@ -120,7 +123,7 @@ def _schedule_plan_run_continuation(run_id: str) -> bool:
     mode = wf_run.get("execution_mode")
     if mode == "until_done":
         has_work = any(
-            s.get("status") == STEP_PENDING
+            s.get("status") in (STEP_PENDING, STEP_WAITING_FOR_REVIEW)
             and all(_is_step_truly_done(by_id[d]) for d in (s.get("depends_on") or []) if d in by_id)
             for s in steps
         ) or (
@@ -131,7 +134,7 @@ def _schedule_plan_run_continuation(run_id: str) -> bool:
         target_step = by_id.get(target_id) if target_id else None
         has_work = (
             target_step is not None
-            and target_step.get("status") == STEP_PENDING
+            and target_step.get("status") in (STEP_PENDING, STEP_WAITING_FOR_REVIEW)
             and all(_is_step_truly_done(by_id[d]) for d in (target_step.get("depends_on") or []) if d in by_id)
         )
 
@@ -504,6 +507,79 @@ async def resume_workflow_run_endpoint(
     return {"run": resumed}
 
 
+def _extract_linked_plan_spec_path(wf_run: dict[str, Any], wf: Optional[dict[str, Any]]) -> Optional[str]:
+    """Find the linked plan file path stored on a run, its workflow, or step plan context."""
+    for source in (wf_run, wf or {}):
+        for key in ("spec_path", "plan_spec_path"):
+            raw = str(source.get(key) or "").strip()
+            if raw:
+                return raw
+
+    for steps in (wf_run.get("steps") or [], (wf or {}).get("steps") or []):
+        for step in steps:
+            prompt = str((step or {}).get("prompt") or "")
+            for line in prompt.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("- Plan file:"):
+                    cand = stripped[len("- Plan file:"):].strip()
+                    if cand:
+                        return cand
+    return None
+
+
+def _refresh_pending_run_files_from_linked_plan(run_id: str) -> None:
+    """Re-read current allowed_files from a linked plan spec and sync pending run steps."""
+    wf_run = get_workflow_run(run_id)
+    if not isinstance(wf_run, dict):
+        return
+    wf_id = str(wf_run.get("workflow_id") or "").strip()
+    if not wf_id:
+        return
+    wf = get_workflow(wf_id)
+    raw_spec_path = _extract_linked_plan_spec_path(wf_run, wf)
+    if not raw_spec_path:
+        return
+
+    from routers import specs as specs_router
+
+    expanded = Path(os.path.expanduser(raw_spec_path))
+    if expanded.is_absolute():
+        full_spec_path = expanded
+    else:
+        candidates = [specs_router._effective_repo_root() / expanded]
+        run_repo = str(wf_run.get("repo_path") or "").strip()
+        if run_repo:
+            candidates.append(Path(os.path.expanduser(run_repo)) / expanded)
+        full_spec_path = next((p for p in candidates if p.is_file()), candidates[0])
+
+    if not full_spec_path.is_file():
+        return
+
+    spec_text = full_spec_path.read_text(encoding="utf-8", errors="replace")
+    allowed_files = specs_router._parse_allowed_files(spec_text)
+    if not allowed_files:
+        return
+
+    steps = list(wf_run.get("steps") or ((wf or {}).get("steps") or []))
+    files_by_step = {
+        str(s["id"]): list(allowed_files)
+        for s in steps
+        if isinstance(s, dict) and s.get("id") and s.get("edits_files")
+    }
+    if not files_by_step:
+        return
+
+    spec_rev = specs_router.read_spec_revision(spec_text)
+    spec_title = specs_router._extract_markdown_title(spec_text, full_spec_path.stem)
+    sync_pending_run_steps_from_workflow(
+        wf_id,
+        run_id,
+        files_by_step=files_by_step,
+        spec_title=spec_title,
+        spec_revision=str(spec_rev),
+    )
+
+
 @router.post("/workflows/runs/{run_id}/approve-stage")
 async def approve_workflow_stage_endpoint(
     run_id: str,
@@ -528,6 +604,10 @@ async def approve_workflow_stage_endpoint(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (WorkflowPlanError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Re-read the linked plan file's latest allowed_files before resuming downstream stages.
+    _refresh_pending_run_files_from_linked_plan(run_id)
+    updated = get_workflow_run(run_id) or updated
 
     if (
         should_resume

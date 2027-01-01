@@ -173,6 +173,29 @@ class TestMatchForgetTrigger:
             is None
         )
 
+    def test_dedicated_forget_about_ui_or_dev_targets_are_excluded(self):
+        """R3 SHOULD 3: 'Forget about the ...' for UI/dev/task nouns must not delete memory."""
+        for phrase in (
+            "Forget about the settings page",
+            "Forget about the settings page.",
+            "Forget about the release notes",
+            "Forget about the login tests",
+            "Forget all about the settings page",
+            "Forget about those login tests",
+            "Forget about the tests",
+            "Forget about the notes",
+        ):
+            assert match_forget_trigger(phrase) is None, f"Unexpected forget match on: {phrase!r}"
+
+    def test_genuine_personal_memory_forgets_still_match(self):
+        """Genuine personal memory forgets continue to work after R3 SHOULD 3 guard."""
+        assert match_forget_trigger("forget plain language") == "plain language"
+        assert match_forget_trigger("forget Arc") == "Arc"
+        assert match_forget_trigger("forget my birthday") == "my birthday"
+        assert match_forget_trigger("forget about plain language") is not None
+        assert match_forget_trigger("forget about my birthday") is not None
+        assert match_forget_trigger("forget about my dark mode preference") is not None
+
 
 class TestRemoveBullet:
     """user_memory_store.remove_bullet(text) — single / ambiguous / no-match."""
@@ -353,3 +376,32 @@ class TestHandleForget:
         types = [c.args[0]["type"] for c in ws.send_json.call_args_list]
         assert "memory_removed" in types
         assert "Arc" not in tmp_memory_path.read_text(encoding="utf-8")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "message,saved_memory",
+        [
+            (
+                "Forget about the settings page",
+                "# Preferences\n- Always keep the settings page in dark mode\n",
+            ),
+            (
+                "Forget about the release notes",
+                "# Preferences\n- Always keep release notes short and plain\n",
+            ),
+            (
+                "Forget about the login tests",
+                "# Facts\n- We run login tests before every push\n",
+            ),
+        ],
+    )
+    async def test_dedicated_forget_about_task_targets_preserves_saved_memories(
+        self, tmp_memory_path, message, saved_memory
+    ):
+        """R3 SHOULD 3: standalone 'Forget about the ...' task phrases must not delete memories."""
+        self._seed(tmp_memory_path, saved_memory)
+        ws = AsyncMock()
+        result = await trigger_handle(message, ws)
+        assert result is False
+        ws.send_json.assert_not_called()
+        assert tmp_memory_path.read_text(encoding="utf-8") == saved_memory

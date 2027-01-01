@@ -4874,6 +4874,14 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
     expect(approveBtn.className).toContain('min-h-[44px]')
     fireEvent.click(approveBtn)
     await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        `/specs/${encodeURIComponent('docs/spec/feat-multi.md')}/build`,
+        expect.objectContaining({
+          stage_id: 'plan',
+          run_mode: 'one_stage_at_a_time',
+          approve_stage: true,
+        })
+      )
       expect(screen.getByText(/Approved stage 'Plan'/i)).toBeInTheDocument()
     })
     const statusToast = screen.getByText(/Approved stage 'Plan'/i)
@@ -4893,6 +4901,73 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
           run_mode: 'one_stage_at_a_time',
         })
       )
+    })
+    const lastBuildBody = mockedApiPost.mock.calls.at(-1)?.[1] as Record<string, unknown> | undefined
+    expect(lastBuildBody?.approve_stage).not.toBe(true)
+  })
+
+  it('Agree and start run never sends approve_stage and shows 409 detail when a stage is waiting', async () => {
+    mockedApiGet.mockImplementation((path: string) => {
+      if (path === '/specs') {
+        return Promise.resolve({
+          docs: [
+            {
+              path: 'docs/spec/feat-ud-wait.md',
+              filename: 'feat-ud-wait.md',
+              title: 'Waiting Plan Unattended',
+              spec_id: 'S321',
+              spec_revision: 1,
+              workflow_id: 'feature_development',
+              workflow_run_mode: 'until_done',
+              status: 'in-progress',
+              stage: 'in_progress',
+              created_at: '2026-12-31T12:00:00Z',
+              promoted_at: '2026-12-31T12:05:00Z',
+              body: '- [ ] Complete all stages',
+              acceptance_criteria: [{ text: 'Complete all stages', checked: false }],
+            },
+          ],
+        })
+      }
+      if (path.includes('spawn-preflight')) return Promise.resolve({ conflicts: [] })
+      if (path === '/specs/templates') return Promise.resolve({ templates: [] })
+      if (path.includes('/tasks')) return Promise.resolve({ tasks: [] })
+      return Promise.resolve({ repos: [] })
+    })
+
+    mockedApiPost.mockRejectedValueOnce(
+      new ApiError(
+        409,
+        JSON.stringify({
+          detail: 'Approve the waiting stage first before starting an unattended run.',
+          reason: 'waiting_stage_approval_required',
+        })
+      )
+    )
+
+    renderSpecs()
+    const card = await screen.findByText('Waiting Plan Unattended')
+    fireEvent.click(card.closest('[data-testid="spec-card"]')!)
+
+    fireEvent.click(await screen.findByTestId('build-button'))
+    await screen.findByTestId('run-until-done-summary-modal')
+    fireEvent.click(screen.getByTestId('agree-limits-checkbox'))
+    fireEvent.click(screen.getByTestId('confirm-run-until-done-button'))
+
+    await waitFor(() => {
+      expect(mockedApiPost).toHaveBeenCalledWith(
+        `/specs/${encodeURIComponent('docs/spec/feat-ud-wait.md')}/build`,
+        expect.objectContaining({
+          run_mode: 'until_done',
+        })
+      )
+    })
+    const sentBody = mockedApiPost.mock.calls[0]?.[1] as Record<string, unknown> | undefined
+    expect(sentBody?.approve_stage).not.toBe(true)
+    await waitFor(() => {
+      expect(
+        screen.getByText('Approve the waiting stage first before starting an unattended run.')
+      ).toBeInTheDocument()
     })
   })
 })

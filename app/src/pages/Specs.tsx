@@ -1911,19 +1911,55 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
 
     try {
       const buildStartedAt = new Date().toISOString();
-      const result = shouldAttachRevisionAndId
-        ? await buildSpec(path, undefined, undefined, {
-            startAgain: extra.startAgain,
-            expectedRevision: doc?.spec_revision,
-            clientRequestId,
-            stageId: extra.stageId,
-            runMode: extra.runMode,
-            agreedLimitsDigest: extra.agreedLimitsDigest,
-            limits: extra.limits,
-          })
-        : extra.startAgain
-          ? await buildSpec(path, undefined, undefined, { startAgain: true })
-          : await buildSpec(path);
+      const result = extra.isStageApproval
+        ? await (async () => {
+            const encodedPath = encodeURIComponent(path);
+            const approveBody: Record<string, unknown> = {
+              approve_stage: true,
+              ...(doc?.spec_revision !== undefined ? { expected_revision: doc.spec_revision } : {}),
+              ...(clientRequestId ? { request_id: clientRequestId } : {}),
+              ...(extra.stageId ? { stage_id: extra.stageId } : {}),
+              ...(extra.runMode ? { run_mode: extra.runMode } : {}),
+            };
+            const res = await api.post<{
+              agents?: string[];
+              message?: string;
+              has_unchecked_acs?: boolean;
+              journey_id?: string;
+              already_building?: boolean;
+              needs_check?: boolean;
+              requested_provider?: string;
+              actual_provider?: string;
+              provider_switch_reason?: string;
+            }>(`/specs/${encodedPath}/build`, approveBody);
+            return {
+              status: "ok" as const,
+              agents: res.agents || [],
+              message: res.message || "",
+              has_unchecked_acs: res.has_unchecked_acs,
+              journey_id: res.journey_id,
+              already_building: res.already_building,
+              needs_check: res.needs_check,
+              ...(res.requested_provider !== undefined ? { requested_provider: res.requested_provider } : {}),
+              ...(res.actual_provider !== undefined ? { actual_provider: res.actual_provider } : {}),
+              ...(res.provider_switch_reason !== undefined
+                ? { provider_switch_reason: res.provider_switch_reason }
+                : {}),
+            };
+          })()
+        : shouldAttachRevisionAndId
+          ? await buildSpec(path, undefined, undefined, {
+              startAgain: extra.startAgain,
+              expectedRevision: doc?.spec_revision,
+              clientRequestId,
+              stageId: extra.stageId,
+              runMode: extra.runMode,
+              agreedLimitsDigest: extra.agreedLimitsDigest,
+              limits: extra.limits,
+            })
+          : extra.startAgain
+            ? await buildSpec(path, undefined, undefined, { startAgain: true })
+            : await buildSpec(path);
 
       clearBuildRequestId(path);
 
@@ -2007,6 +2043,24 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
         delete next[path];
         return next;
       });
+      const errData =
+        err instanceof ApiError
+          ? (err.response.data as Record<string, unknown> | undefined)
+          : undefined;
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        errData?.reason === "waiting_stage_approval_required"
+      ) {
+        clearBuildRequestId(path);
+        showMessage(
+          typeof errData.detail === "string"
+            ? errData.detail
+            : "Approve the waiting stage first before starting an unattended run.",
+          "error"
+        );
+        return;
+      }
       if (isStalePlanBuildError(err)) {
         clearBuildRequestId(path);
         await fetchDocs();
@@ -2020,7 +2074,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
         clearBuildRequestId(path);
       }
       const detail =
-        err instanceof ApiError && err.status === 503
+        err instanceof ApiError && (err.status === 503 || err.status === 409)
           ? err.response.data?.detail
           : null;
       showMessage(
@@ -2104,6 +2158,24 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
         preview: normalizedPreview,
       });
     } catch (err) {
+      const errData =
+        err instanceof ApiError
+          ? (err.response.data as Record<string, unknown> | undefined)
+          : undefined;
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        errData?.reason === "waiting_stage_approval_required"
+      ) {
+        clearBuildRequestId(path);
+        showMessage(
+          typeof errData.detail === "string"
+            ? errData.detail
+            : "Approve the waiting stage first before starting an unattended run.",
+          "error"
+        );
+        return;
+      }
       if (isStalePlanBuildError(err)) {
         await fetchDocs();
         showMessage(
@@ -4388,9 +4460,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
           previewData.approval_action === "approve_final" ||
           Boolean(previewData.pending_final_approval);
         const isStageApproval =
-          !isFinalApproval &&
-          (previewData.approval_action === "approve_stage" ||
-            Boolean(previewData.waiting_for_approval));
+          !isFinalApproval && previewData.approval_action === "approve_stage";
 
         return (
         <div

@@ -1434,13 +1434,19 @@ async def _wait_for_step_review_and_repairs(
     *,
     verify_fn: Optional[Callable[..., Any]] = None,
     review_fn: Optional[Callable[..., Any]] = None,
+    resuming_review: bool = False,
 ) -> tuple[str, Optional[str]]:
-    """Wait while independent review is pending, follow renamed repair agents, and return ('accepted' | 'waiting_for_person', reason)."""
+    """Wait while independent review is pending, follow renamed repair agents, and return ('accepted' | 'paused' | 'stopped' | 'waiting_for_person' | ..., reason)."""
     step["reviewed"] = "pending"
     step["status"] = STEP_WAITING_FOR_REVIEW
     await _persist_plan_run(workflow_id, wf, run)
 
     if review_fn is not None:
+        halted, halt_status = _run_is_stopped_or_paused(run["run_id"])
+        if halted:
+            if halt_status in (WF_STOPPING, WF_STOPPED):
+                return "stopped", str(halt_status)
+            return "paused", str(halt_status or WF_PAUSED)
         res = review_fn(step, meta, run)
         if inspect.isawaitable(res):
             res = await res
@@ -1454,6 +1460,11 @@ async def _wait_for_step_review_and_repairs(
             step["reviewed_head_sha"] = snap["head_sha"]
             step["reviewed_tree_fingerprint"] = snap["tree_fingerprint"]
             return "accepted", None
+        halted_after, halt_status_after = _run_is_stopped_or_paused(run["run_id"])
+        if halted_after:
+            if halt_status_after in (WF_STOPPING, WF_STOPPED):
+                return "stopped", str(halt_status_after)
+            return "paused", str(halt_status_after or WF_PAUSED)
         step["reviewed"] = "changes_needed"
         return "waiting_for_person", (reason or "Review requested changes.")
 
@@ -1485,15 +1496,32 @@ async def _wait_for_step_review_and_repairs(
             current_agent = str(upstream_builder)
 
     repo_root = Path(repo_raw)
+    check_existing_first = resuming_review
 
     while True:
         halted, halt_status = _run_is_stopped_or_paused(run["run_id"])
         if halted:
-            return "waiting_for_person", f"Run is {halt_status}."
+            if halt_status in (WF_STOPPING, WF_STOPPED):
+                return "stopped", str(halt_status)
+            return "paused", str(halt_status or WF_PAUSED)
 
-        rec = await ar_mod.run_review_for_agent(current_agent, force=False)
+        rec = None
+        if check_existing_first:
+            existing = rg.load_record(repo_root, branch_name)
+            if existing is not None and existing.get("state") in (
+                "approved",
+                "pending",
+                "reviewing",
+                "revising",
+                "needs_you",
+            ):
+                rec = existing
+            check_existing_first = False
+
         if rec is None:
-            rec = rg.load_record(repo_root, branch_name)
+            rec = await ar_mod.run_review_for_agent(current_agent, force=False)
+            if rec is None:
+                rec = rg.load_record(repo_root, branch_name)
         if rec is None:
             step["reviewed"] = "changes_needed"
             return "waiting_for_person", "Independent review could not start."
@@ -1501,7 +1529,9 @@ async def _wait_for_step_review_and_repairs(
         while rec.get("state") in ("pending", "reviewing"):
             halted, halt_status = _run_is_stopped_or_paused(run["run_id"])
             if halted:
-                return "waiting_for_person", f"Run is {halt_status}."
+                if halt_status in (WF_STOPPING, WF_STOPPED):
+                    return "stopped", str(halt_status)
+                return "paused", str(halt_status or WF_PAUSED)
             await asyncio.sleep(0.02)
             rec = rg.load_record(repo_root, branch_name) or rec
 
@@ -1537,7 +1567,17 @@ async def _wait_for_step_review_and_repairs(
             run["latest_builder_agent"] = repair_agent
             await _persist_plan_run(workflow_id, wf, run)
 
-            await _wait_for_agent(repair_agent, repair_started)
+            try:
+                await _wait_for_agent(repair_agent, repair_started)
+            except Exception:
+                halted_rep, halt_status_rep = _run_is_stopped_or_paused(run["run_id"])
+                if halted_rep:
+                    if halt_status_rep in (WF_STOPPING, WF_STOPPED):
+                        return "stopped", str(halt_status_rep)
+                    step["status"] = STEP_WAITING_FOR_REVIEW
+                    step["reviewed"] = "pending"
+                    return "paused", str(halt_status_rep or WF_PAUSED)
+                raise
 
             from services import run_limits
 
@@ -1791,6 +1831,7 @@ def prepare_plan_workflow_run(
     spec_id: Optional[str] = None,
     spec_title: Optional[str] = None,
     spec_revision: str = "",
+    spec_path: Optional[str] = None,
     repo_path: Optional[str] = None,
     worktree_path: Optional[str] = None,
     branch_name: Optional[str] = None,
@@ -1849,6 +1890,8 @@ def prepare_plan_workflow_run(
                 run["spec_title"] = spec_title
             if spec_revision:
                 run["spec_revision"] = spec_revision
+            if spec_path:
+                run["spec_path"] = spec_path
         else:
             rid = f"run-{uuid.uuid4().hex[:10]}"
             locked_steps = copy.deepcopy(wf["steps"])
@@ -1876,6 +1919,7 @@ def prepare_plan_workflow_run(
                 "spec_id": spec_id,
                 "spec_title": spec_title or "",
                 "spec_revision": spec_revision,
+                "spec_path": spec_path,
                 "status": WF_RUNNING,
                 "pause_reason": None,
                 "stop_requested": False,
@@ -1974,6 +2018,8 @@ def prepare_plan_workflow_run(
                 )
                 created_limit_run = True
 
+            if spec_path:
+                wf["spec_path"] = spec_path
             wf["current_run_id"] = rid
             wf["status"] = WF_RUNNING
             wf["active_run"] = copy.deepcopy(run)
@@ -2027,324 +2073,360 @@ async def execute_prepared_plan_run(
         async def _run_one_stage(step: dict[str, Any], *, parallel_count: int = 1) -> None:
             halted, halt_status = _run_is_stopped_or_paused(rid)
             if halted:
-                run["status"] = WF_STOPPING if halt_status == "stopping" else (WF_STOPPED if halt_status == "stopped" else WF_PAUSED)
-                return
-
-            # Human-approval-only stage (such as Release readiness 'Approve')
-            if step.get("requires_human_approval") and step.get("role") == "approver":
-                step["finished"] = True
-                step["approved"] = "pending"
-                step["status"] = STEP_WAITING_FOR_APPROVAL
-                if step.get("approval_kind") == "final_result":
-                    run["pending_final_approval"] = True
-                run["status"] = WF_WAITING_FOR_APPROVAL
-                run["pause_reason"] = f"awaiting_{step.get('approval_kind') or 'human'}_approval"
-                if mode == "until_done" and run_limits.get_run(rid) is not None:
-                    try:
-                        run_limits.pause_run(rid, run["pause_reason"], waiting_for_approval=True)
-                    except Exception:
-                        pass
-                push.record_decision_alert_once(f"approval_needed:{rid}:{step['id']}")
-                await _persist_plan_run(workflow_id, wf, run)
-                return
-
-            step_files = [str(f) for f in (step.get("files") or []) if str(f).strip()]
-            if step.get("edits_files") and not step_files:
-                step["status"] = STEP_WAITING_FOR_FILE_APPROVAL
-                step["error"] = "This step edits files, so it needs a file list before starting."
-                run["status"] = WF_WAITING_FOR_FILE_APPROVAL
-                run["pause_reason"] = "missing_file_list"
-                await _persist_plan_run(workflow_id, wf, run)
-                return
-
-            task_id = _resolve_stage_task_id(
-                step,
-                wf,
-                run,
-                run.get("existing_task_ids"),
-                claimed_list_tasks,
-                task_creator=task_creator,
-            )
-
-            eff_provider = str(step.get("provider") or "claude").strip().lower()
-            reservation_id: Optional[str] = None
-            if mode == "until_done":
-                clock_state = await check_and_enforce_run_clock(rid)
-                if clock_state.get("hard_stop_due"):
-                    run["status"] = WF_LIMIT_REACHED
-                    run["pause_reason"] = "time_limit_reached"
-                    await _persist_plan_run(workflow_id, wf, run)
-                    return
-
-                lim_rec = run_limits.get_run(rid)
-                b_mode = ((lim_rec or {}).get("limits") or {}).get("billing_mode", "subscription")
-                est_cost = float(step.get("budget", 2.0)) if b_mode == "paid_key" else None
-                gate = run_limits.may_i_start_agent(
-                    rid,
-                    caller_kind="workflow_step",
-                    agent_name=step["agent_name"],
-                    provider=eff_provider,
-                    estimated_max_cost_usd=est_cost,
+                run["status"] = (
+                    WF_STOPPING
+                    if halt_status == "stopping"
+                    else (WF_STOPPED if halt_status == "stopped" else (WF_LIMIT_REACHED if halt_status == WF_LIMIT_REACHED else WF_PAUSED))
                 )
-                if not gate["allowed"]:
-                    run["status"] = WF_LIMIT_REACHED if "limit" in str(gate.get("reason") or "") else WF_PAUSED
-                    run["pause_reason"] = gate.get("reason")
-                    push.record_decision_alert_once(
-                        f"run_limit_pause:{rid}:{gate.get('reason')}:{gate.get('starts_used')}"
-                    )
-                    await _persist_plan_run(workflow_id, wf, run)
-                    return
-                reservation_id = gate["reservation_id"]
+                return
 
-            att_id = f"att-{uuid.uuid4().hex[:12]}"
-            started_ts = _now_iso()
-            _append_attempt_to_step(
-                step,
-                attempt_id=att_id,
-                agent_name=step["agent_name"],
-                started_at=started_ts,
-            )
-            run["current_step_id"] = step["id"]
-            run["current_step_name"] = step.get("name") or step["agent_name"]
-            run["current_provider"] = eff_provider
-            await _persist_plan_run(workflow_id, wf, run)
-
-            # Determine shared worktree reuse for sequential steps (parallel editing branches get separate folders).
-            shared_wt = run.get("worktree_path") if parallel_count == 1 else None
-            shared_branch = run.get("branch_name") if parallel_count == 1 else None
-            step_read_only = bool(step.get("read_only", not step.get("edits_files", False)))
-
-            from models.schemas import AgentSpawn
-
-            body = AgentSpawn(
-                name=step["agent_name"],
-                prompt=step["prompt"],
-                model=step.get("model", "sonnet"),
-                budget=float(step.get("budget", 2.0)),
-                provider=step.get("provider"),
-                read_only=step_read_only,
-                isolation="worktree" if step.get("edits_files") else (step.get("isolation") or "none"),
-                locks=step_files if step.get("edits_files") else (step_files or ["*"]),
-                task_id=task_id,
-                needle_id=task_id,
-                spec_id=run.get("spec_id"),
-                repo_path=run.get("repo_path"),
-                base_sha=run.get("base_sha"),
-                reuse_worktree_path=shared_wt,
-                reuse_branch_name=shared_branch,
-                keep_worktree=True,
-                workflow_run_id=rid,
-                workflow_step_id=step["id"],
-                attempt_id=att_id,
-                source="api",
+            resuming_review = (
+                step.get("status") == STEP_WAITING_FOR_REVIEW
+                and step.get("finished") is True
+                and bool(step.get("requires_review"))
             )
 
-            if reservation_id:
-                # Internal only. The shared spawn route must not reserve a second start.
-                body._run_limit_reserved = True
-
-            # Final pre-launch stop check right before spawning process.
-            halted_now, halt_status_now = _run_is_stopped_or_paused(rid)
-            if halted_now:
-                if reservation_id:
-                    try:
-                        run_limits.release_unused_reservation(rid, reservation_id, reason="stopped_before_launch")
-                    except Exception:
-                        pass
-                step["status"] = STEP_PENDING
-                if halt_status_now in (WF_STOPPING, WF_STOPPED):
-                    run["stop_requested"] = True
-                    run["status"] = halt_status_now
-                else:
-                    run["status"] = WF_PAUSED
-                await _persist_plan_run(workflow_id, wf, run)
-                return
-
-            earlier = active_agents.get(body.name)
-            try:
-                await start.spawn(body, run_id=rid, step_id=step["id"], attempt_id=att_id)
-            except BaseException as exc:
-                if reservation_id and body.name not in active_agents:
-                    try:
-                        run_limits.release_unused_reservation(rid, reservation_id, reason="spawn_failed")
-                    except Exception:
-                        pass
-                if isinstance(exc, start_records.UnclearLaunch):
-                    step["status"] = STEP_INTERRUPTED
-                    step["error"] = str(exc)
-                    run["status"] = WF_INTERRUPTED
-                else:
-                    step["status"] = STEP_FAILED
-                    step["error"] = str(exc)
-                    run["status"] = WF_FAILED
-                step["attempts"][-1]["status"] = step["status"]
-                step["attempts"][-1]["finished_at"] = _now_iso()
-                await _persist_plan_run(workflow_id, wf, run)
-                return
-
-            actual_name = body.name
-            step["attempts"][-1]["agent_name"] = actual_name
-            step["current_agent_name"] = actual_name
-            proc = active_agents.get(actual_name)
-            pid = getattr(proc, "pid", None) if proc is not earlier else None
-            if pid is None:
-                pid = (agent_metadata.get(actual_name) or {}).get("pid")
-            if reservation_id and isinstance(pid, int) and pid > 0:
-                try:
-                    run_limits.attach_agent_pid(rid, reservation_id, pid=pid, agent_name=actual_name)
-                except Exception:
-                    pass
-
-            try:
-                await _wait_for_agent(actual_name, started_ts, earlier)
-            except _OutcomeUnknown as exc:
-                _, halt_status_unk = _run_is_stopped_or_paused(rid)
-                if halt_status_unk in (WF_STOPPING, WF_STOPPED):
-                    if reservation_id:
-                        try:
-                            run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="stopped")
-                        except Exception:
-                            pass
-                    return
-                if halt_status_unk in (WF_LIMIT_REACHED, WF_PAUSED):
-                    if reservation_id:
-                        try:
-                            run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="paused")
-                        except Exception:
-                            pass
-                    step["status"] = STEP_PENDING
-                    step["finished"] = False
-                    step.pop("error", None)
-                    step["attempts"][-1]["status"] = WF_PAUSED
-                    step["attempts"][-1]["finished_at"] = _now_iso()
-                    run["status"] = halt_status_unk
-                    await _persist_plan_run(workflow_id, wf, run)
-                    return
-                if reservation_id:
-                    try:
-                        run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="interrupted")
-                    except Exception:
-                        pass
-                step["status"] = STEP_INTERRUPTED
-                step["error"] = str(exc)
-                step["attempts"][-1]["status"] = STEP_INTERRUPTED
-                step["attempts"][-1]["finished_at"] = _now_iso()
-                run["status"] = WF_INTERRUPTED
-                await _persist_plan_run(workflow_id, wf, run)
-                return
-            except Exception as exc:
-                start.ended(body)
-                _, halt_status_err = _run_is_stopped_or_paused(rid)
-                if halt_status_err in (WF_STOPPING, WF_STOPPED):
-                    if reservation_id:
-                        try:
-                            run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="stopped")
-                        except Exception:
-                            pass
-                    return
-                if halt_status_err in (WF_LIMIT_REACHED, WF_PAUSED):
-                    if reservation_id:
-                        try:
-                            run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="paused")
-                        except Exception:
-                            pass
-                    step["status"] = STEP_PENDING
-                    step["finished"] = False
-                    step.pop("error", None)
-                    step["attempts"][-1]["status"] = WF_PAUSED
-                    step["attempts"][-1]["finished_at"] = _now_iso()
-                    run["status"] = halt_status_err
-                    await _persist_plan_run(workflow_id, wf, run)
-                    return
-                if reservation_id:
-                    try:
-                        run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="failed")
-                    except Exception:
-                        pass
-                step["status"] = STEP_FAILED
-                step["error"] = str(exc)
-                step["attempts"][-1]["status"] = STEP_FAILED
-                step["attempts"][-1]["finished_at"] = _now_iso()
-                run["status"] = WF_FAILED
-                await _persist_plan_run(workflow_id, wf, run)
-                return
-
-            start.ended(body)
-            if reservation_id:
-                try:
-                    run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="completed")
-                except Exception:
-                    pass
-
-            # Ignore late completion if a newer attempt superseded this one, or if Stop was pressed.
-            if step.get("current_attempt_id") != att_id:
-                return
-            if _run_is_stopped_or_paused(rid)[1] in ("stopping", "stopped"):
-                return
-
-            step["finished"] = True
-            meta = agent_metadata.get(actual_name) or {}
-            if meta.get("worktree_path") and parallel_count == 1:
-                run["worktree_path"] = str(meta["worktree_path"])
-            if (meta.get("branch_name") or meta.get("worktree_branch")) and parallel_count == 1:
-                run["branch_name"] = str(meta.get("branch_name") or meta.get("worktree_branch"))
-            if meta.get("repo_path") and not run.get("repo_path"):
-                run["repo_path"] = str(meta["repo_path"])
-            if meta.get("base_sha") and not run.get("base_sha"):
-                run["base_sha"] = str(meta["base_sha"])
-            if step.get("edits_files"):
-                run["latest_builder_agent"] = actual_name
-
-            wt_for_step = meta.get("worktree_path") or run.get("worktree_path")
-            snap = _inspect_worktree_state(wt_for_step, base_sha=run.get("base_sha"))
-            if snap["head_sha"]:
-                run["head_sha"] = snap["head_sha"]
-                step["head_sha"] = snap["head_sha"]
-                step["attempts"][-1]["head_sha"] = snap["head_sha"]
-
-            # Post-step out-of-scope file check for editing steps.
-            if step.get("edits_files") and wt_for_step and Path(str(wt_for_step)).is_dir():
-                allowed_union = list(run.get("approved_cumulative_files") or []) + step_files
-                scope_res = await asyncio.to_thread(
-                    detect_out_of_scope_changes,
-                    wt_for_step,
-                    str(run.get("base_sha") or "HEAD"),
-                    allowed_union,
-                )
-                if not scope_res["ok"]:
-                    step["out_of_scope_files"] = scope_res["out_of_scope_files"]
-                    step["status"] = STEP_WAITING_FOR_FILE_APPROVAL
-                    step["finished_at"] = _now_iso()
-                    run["status"] = WF_WAITING_FOR_FILE_APPROVAL
-                    run["pause_reason"] = "out_of_scope_files"
+            if resuming_review:
+                attempts = step.get("attempts") or []
+                last_attempt_agent = str(attempts[-1].get("agent_name") or "").strip() if attempts else ""
+                actual_name = str(
+                    step.get("current_agent_name") or last_attempt_agent or step.get("agent_name") or ""
+                ).strip()
+                meta = agent_metadata.get(actual_name) or {}
+                wt_for_step = meta.get("worktree_path") or run.get("worktree_path")
+                snap = _inspect_worktree_state(wt_for_step, base_sha=run.get("base_sha"))
+                if step.get("requires_verification") and step.get("verified") != "passed":
+                    v_ok, v_err = await _evaluate_step_verification(step, meta, run, verify_fn=verify_fn)
+                    if not v_ok:
+                        step["verified"] = "failed"
+                        step["status"] = STEP_FAILED
+                        step["error"] = v_err or "Step verification failed."
+                        step["finished_at"] = _now_iso()
+                        if attempts:
+                            attempts[-1]["status"] = STEP_FAILED
+                            attempts[-1]["finished_at"] = step["finished_at"]
+                        run["status"] = WF_FAILED
+                        await _persist_plan_run(workflow_id, wf, run)
+                        return
+                    step["verified"] = "passed"
+                    step["verified_head_sha"] = snap["head_sha"]
+                    step["verified_tree_fingerprint"] = snap["tree_fingerprint"]
+            else:
+                # Human-approval-only stage (such as Release readiness 'Approve')
+                if step.get("requires_human_approval") and step.get("role") == "approver":
+                    step["finished"] = True
+                    step["approved"] = "pending"
+                    step["status"] = STEP_WAITING_FOR_APPROVAL
+                    if step.get("approval_kind") == "final_result":
+                        run["pending_final_approval"] = True
+                    run["status"] = WF_WAITING_FOR_APPROVAL
+                    run["pause_reason"] = f"awaiting_{step.get('approval_kind') or 'human'}_approval"
                     if mode == "until_done" and run_limits.get_run(rid) is not None:
                         try:
-                            run_limits.pause_run(rid, "out_of_scope_files", waiting_for_approval=True)
+                            run_limits.pause_run(rid, run["pause_reason"], waiting_for_approval=True)
                         except Exception:
                             pass
-                    push.record_decision_alert_once(f"file_scope_needed:{rid}:{step['id']}")
+                    push.record_decision_alert_once(f"approval_needed:{rid}:{step['id']}")
                     await _persist_plan_run(workflow_id, wf, run)
                     return
-                for sf in step_files:
-                    if sf not in run["approved_cumulative_files"]:
-                        run["approved_cumulative_files"].append(sf)
 
-            # Required verification gate.
-            if step.get("requires_verification"):
-                v_ok, v_err = await _evaluate_step_verification(step, meta, run, verify_fn=verify_fn)
-                if not v_ok:
-                    step["verified"] = "failed"
+                step_files = [str(f) for f in (step.get("files") or []) if str(f).strip()]
+                if step.get("edits_files") and not step_files:
+                    step["status"] = STEP_WAITING_FOR_FILE_APPROVAL
+                    step["error"] = "This step edits files, so it needs a file list before starting."
+                    run["status"] = WF_WAITING_FOR_FILE_APPROVAL
+                    run["pause_reason"] = "missing_file_list"
+                    await _persist_plan_run(workflow_id, wf, run)
+                    return
+
+                task_id = _resolve_stage_task_id(
+                    step,
+                    wf,
+                    run,
+                    run.get("existing_task_ids"),
+                    claimed_list_tasks,
+                    task_creator=task_creator,
+                )
+
+                eff_provider = str(step.get("provider") or "claude").strip().lower()
+                reservation_id: Optional[str] = None
+                if mode == "until_done":
+                    clock_state = await check_and_enforce_run_clock(rid)
+                    if clock_state.get("hard_stop_due"):
+                        run["status"] = WF_LIMIT_REACHED
+                        run["pause_reason"] = "time_limit_reached"
+                        await _persist_plan_run(workflow_id, wf, run)
+                        return
+
+                    lim_rec = run_limits.get_run(rid)
+                    b_mode = ((lim_rec or {}).get("limits") or {}).get("billing_mode", "subscription")
+                    est_cost = float(step.get("budget", 2.0)) if b_mode == "paid_key" else None
+                    gate = run_limits.may_i_start_agent(
+                        rid,
+                        caller_kind="workflow_step",
+                        agent_name=step["agent_name"],
+                        provider=eff_provider,
+                        estimated_max_cost_usd=est_cost,
+                    )
+                    if not gate["allowed"]:
+                        run["status"] = WF_LIMIT_REACHED if "limit" in str(gate.get("reason") or "") else WF_PAUSED
+                        run["pause_reason"] = gate.get("reason")
+                        push.record_decision_alert_once(
+                            f"run_limit_pause:{rid}:{gate.get('reason')}:{gate.get('starts_used')}"
+                        )
+                        await _persist_plan_run(workflow_id, wf, run)
+                        return
+                    reservation_id = gate["reservation_id"]
+
+                att_id = f"att-{uuid.uuid4().hex[:12]}"
+                started_ts = _now_iso()
+                _append_attempt_to_step(
+                    step,
+                    attempt_id=att_id,
+                    agent_name=step["agent_name"],
+                    started_at=started_ts,
+                )
+                run["current_step_id"] = step["id"]
+                run["current_step_name"] = step.get("name") or step["agent_name"]
+                run["current_provider"] = eff_provider
+                await _persist_plan_run(workflow_id, wf, run)
+
+                # Determine shared worktree reuse for sequential steps (parallel editing branches get separate folders).
+                shared_wt = run.get("worktree_path") if parallel_count == 1 else None
+                shared_branch = run.get("branch_name") if parallel_count == 1 else None
+                step_read_only = bool(step.get("read_only", not step.get("edits_files", False)))
+
+                from models.schemas import AgentSpawn
+
+                body = AgentSpawn(
+                    name=step["agent_name"],
+                    prompt=step["prompt"],
+                    model=step.get("model", "sonnet"),
+                    budget=float(step.get("budget", 2.0)),
+                    provider=step.get("provider"),
+                    read_only=step_read_only,
+                    isolation="worktree" if step.get("edits_files") else (step.get("isolation") or "none"),
+                    locks=step_files if step.get("edits_files") else (step_files or ["*"]),
+                    task_id=task_id,
+                    needle_id=task_id,
+                    spec_id=run.get("spec_id"),
+                    repo_path=run.get("repo_path"),
+                    base_sha=run.get("base_sha"),
+                    reuse_worktree_path=shared_wt,
+                    reuse_branch_name=shared_branch,
+                    keep_worktree=True,
+                    workflow_run_id=rid,
+                    workflow_step_id=step["id"],
+                    attempt_id=att_id,
+                    source="api",
+                )
+
+                if reservation_id:
+                    # Internal only. The shared spawn route must not reserve a second start.
+                    body._run_limit_reserved = True
+
+                # Final pre-launch stop check right before spawning process.
+                halted_now, halt_status_now = _run_is_stopped_or_paused(rid)
+                if halted_now:
+                    if reservation_id:
+                        try:
+                            run_limits.release_unused_reservation(rid, reservation_id, reason="stopped_before_launch")
+                        except Exception:
+                            pass
+                    step["status"] = STEP_PENDING
+                    if halt_status_now in (WF_STOPPING, WF_STOPPED):
+                        run["stop_requested"] = True
+                        run["status"] = halt_status_now
+                    else:
+                        run["status"] = WF_PAUSED
+                    await _persist_plan_run(workflow_id, wf, run)
+                    return
+
+                earlier = active_agents.get(body.name)
+                try:
+                    await start.spawn(body, run_id=rid, step_id=step["id"], attempt_id=att_id)
+                except BaseException as exc:
+                    if reservation_id and body.name not in active_agents:
+                        try:
+                            run_limits.release_unused_reservation(rid, reservation_id, reason="spawn_failed")
+                        except Exception:
+                            pass
+                    if isinstance(exc, start_records.UnclearLaunch):
+                        step["status"] = STEP_INTERRUPTED
+                        step["error"] = str(exc)
+                        run["status"] = WF_INTERRUPTED
+                    else:
+                        step["status"] = STEP_FAILED
+                        step["error"] = str(exc)
+                        run["status"] = WF_FAILED
+                    step["attempts"][-1]["status"] = step["status"]
+                    step["attempts"][-1]["finished_at"] = _now_iso()
+                    await _persist_plan_run(workflow_id, wf, run)
+                    return
+
+                actual_name = body.name
+                step["attempts"][-1]["agent_name"] = actual_name
+                step["current_agent_name"] = actual_name
+                proc = active_agents.get(actual_name)
+                pid = getattr(proc, "pid", None) if proc is not earlier else None
+                if pid is None:
+                    pid = (agent_metadata.get(actual_name) or {}).get("pid")
+                if reservation_id and isinstance(pid, int) and pid > 0:
+                    try:
+                        run_limits.attach_agent_pid(rid, reservation_id, pid=pid, agent_name=actual_name)
+                    except Exception:
+                        pass
+
+                try:
+                    await _wait_for_agent(actual_name, started_ts, earlier)
+                except _OutcomeUnknown as exc:
+                    _, halt_status_unk = _run_is_stopped_or_paused(rid)
+                    if halt_status_unk in (WF_STOPPING, WF_STOPPED):
+                        if reservation_id:
+                            try:
+                                run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="stopped")
+                            except Exception:
+                                pass
+                        return
+                    if halt_status_unk in (WF_LIMIT_REACHED, WF_PAUSED):
+                        if reservation_id:
+                            try:
+                                run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="paused")
+                            except Exception:
+                                pass
+                        step["status"] = STEP_PENDING
+                        step["finished"] = False
+                        step.pop("error", None)
+                        step["attempts"][-1]["status"] = WF_PAUSED
+                        step["attempts"][-1]["finished_at"] = _now_iso()
+                        run["status"] = halt_status_unk
+                        await _persist_plan_run(workflow_id, wf, run)
+                        return
+                    if reservation_id:
+                        try:
+                            run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="interrupted")
+                        except Exception:
+                            pass
+                    step["status"] = STEP_INTERRUPTED
+                    step["error"] = str(exc)
+                    step["attempts"][-1]["status"] = STEP_INTERRUPTED
+                    step["attempts"][-1]["finished_at"] = _now_iso()
+                    run["status"] = WF_INTERRUPTED
+                    await _persist_plan_run(workflow_id, wf, run)
+                    return
+                except Exception as exc:
+                    start.ended(body)
+                    _, halt_status_err = _run_is_stopped_or_paused(rid)
+                    if halt_status_err in (WF_STOPPING, WF_STOPPED):
+                        if reservation_id:
+                            try:
+                                run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="stopped")
+                            except Exception:
+                                pass
+                        return
+                    if halt_status_err in (WF_LIMIT_REACHED, WF_PAUSED):
+                        if reservation_id:
+                            try:
+                                run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="paused")
+                            except Exception:
+                                pass
+                        step["status"] = STEP_PENDING
+                        step["finished"] = False
+                        step.pop("error", None)
+                        step["attempts"][-1]["status"] = WF_PAUSED
+                        step["attempts"][-1]["finished_at"] = _now_iso()
+                        run["status"] = halt_status_err
+                        await _persist_plan_run(workflow_id, wf, run)
+                        return
+                    if reservation_id:
+                        try:
+                            run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="failed")
+                        except Exception:
+                            pass
                     step["status"] = STEP_FAILED
-                    step["error"] = v_err or "Step verification failed."
-                    step["finished_at"] = _now_iso()
+                    step["error"] = str(exc)
                     step["attempts"][-1]["status"] = STEP_FAILED
-                    step["attempts"][-1]["finished_at"] = step["finished_at"]
+                    step["attempts"][-1]["finished_at"] = _now_iso()
                     run["status"] = WF_FAILED
                     await _persist_plan_run(workflow_id, wf, run)
                     return
-                step["verified"] = "passed"
-                step["verified_head_sha"] = snap["head_sha"]
-                step["verified_tree_fingerprint"] = snap["tree_fingerprint"]
+
+                start.ended(body)
+                if reservation_id:
+                    try:
+                        run_limits.mark_agent_ended(rid, reservation_id=reservation_id, outcome="completed")
+                    except Exception:
+                        pass
+
+                # Ignore late completion if a newer attempt superseded this one, or if Stop was pressed.
+                if step.get("current_attempt_id") != att_id:
+                    return
+                if _run_is_stopped_or_paused(rid)[1] in ("stopping", "stopped"):
+                    return
+
+                step["finished"] = True
+                meta = agent_metadata.get(actual_name) or {}
+                if meta.get("worktree_path") and parallel_count == 1:
+                    run["worktree_path"] = str(meta["worktree_path"])
+                if (meta.get("branch_name") or meta.get("worktree_branch")) and parallel_count == 1:
+                    run["branch_name"] = str(meta.get("branch_name") or meta.get("worktree_branch"))
+                if meta.get("repo_path") and not run.get("repo_path"):
+                    run["repo_path"] = str(meta["repo_path"])
+                if meta.get("base_sha") and not run.get("base_sha"):
+                    run["base_sha"] = str(meta["base_sha"])
+                if step.get("edits_files"):
+                    run["latest_builder_agent"] = actual_name
+
+                wt_for_step = meta.get("worktree_path") or run.get("worktree_path")
+                snap = _inspect_worktree_state(wt_for_step, base_sha=run.get("base_sha"))
+                if snap["head_sha"]:
+                    run["head_sha"] = snap["head_sha"]
+                    step["head_sha"] = snap["head_sha"]
+                    step["attempts"][-1]["head_sha"] = snap["head_sha"]
+
+                # Post-step out-of-scope file check for editing steps.
+                if step.get("edits_files") and wt_for_step and Path(str(wt_for_step)).is_dir():
+                    allowed_union = list(run.get("approved_cumulative_files") or []) + step_files
+                    scope_res = await asyncio.to_thread(
+                        detect_out_of_scope_changes,
+                        wt_for_step,
+                        str(run.get("base_sha") or "HEAD"),
+                        allowed_union,
+                    )
+                    if not scope_res["ok"]:
+                        step["out_of_scope_files"] = scope_res["out_of_scope_files"]
+                        step["status"] = STEP_WAITING_FOR_FILE_APPROVAL
+                        step["finished_at"] = _now_iso()
+                        run["status"] = WF_WAITING_FOR_FILE_APPROVAL
+                        run["pause_reason"] = "out_of_scope_files"
+                        if mode == "until_done" and run_limits.get_run(rid) is not None:
+                            try:
+                                run_limits.pause_run(rid, "out_of_scope_files", waiting_for_approval=True)
+                            except Exception:
+                                pass
+                        push.record_decision_alert_once(f"file_scope_needed:{rid}:{step['id']}")
+                        await _persist_plan_run(workflow_id, wf, run)
+                        return
+                    for sf in step_files:
+                        if sf not in run["approved_cumulative_files"]:
+                            run["approved_cumulative_files"].append(sf)
+
+                # Required verification gate.
+                if step.get("requires_verification"):
+                    v_ok, v_err = await _evaluate_step_verification(step, meta, run, verify_fn=verify_fn)
+                    if not v_ok:
+                        step["verified"] = "failed"
+                        step["status"] = STEP_FAILED
+                        step["error"] = v_err or "Step verification failed."
+                        step["finished_at"] = _now_iso()
+                        step["attempts"][-1]["status"] = STEP_FAILED
+                        step["attempts"][-1]["finished_at"] = step["finished_at"]
+                        run["status"] = WF_FAILED
+                        await _persist_plan_run(workflow_id, wf, run)
+                        return
+                    step["verified"] = "passed"
+                    step["verified_head_sha"] = snap["head_sha"]
+                    step["verified_tree_fingerprint"] = snap["tree_fingerprint"]
 
             # Required independent review & repair loop.
             if step.get("requires_review"):
@@ -2357,7 +2439,27 @@ async def execute_prepared_plan_run(
                     meta,
                     verify_fn=verify_fn,
                     review_fn=review_fn,
+                    resuming_review=resuming_review,
                 )
+                if rev_outcome == "stopped":
+                    run["stop_requested"] = True
+                    if rev_reason in (WF_STOPPING, WF_STOPPED):
+                        run["status"] = rev_reason
+                    await _persist_plan_run(workflow_id, wf, run)
+                    return
+                if rev_outcome == "paused":
+                    step["status"] = STEP_WAITING_FOR_REVIEW
+                    step["reviewed"] = "pending"
+                    if rev_reason == WF_LIMIT_REACHED:
+                        run["status"] = WF_LIMIT_REACHED
+                        run["pause_reason"] = run.get("pause_reason") or "time_limit_reached"
+                    elif run.get("status") not in (WF_STOPPING, WF_STOPPED, WF_LIMIT_REACHED):
+                        run["status"] = WF_PAUSED
+                        if not run.get("pause_reason"):
+                            stored = get_workflow_run(rid)
+                            run["pause_reason"] = (stored or {}).get("pause_reason") or "user_paused"
+                    await _persist_plan_run(workflow_id, wf, run)
+                    return
                 if rev_outcome == "waiting_for_file_approval":
                     run["status"] = WF_WAITING_FOR_FILE_APPROVAL
                     run["pause_reason"] = "out_of_scope_files"
@@ -2406,8 +2508,9 @@ async def execute_prepared_plan_run(
 
             step["status"] = STEP_DONE
             step["finished_at"] = _now_iso()
-            step["attempts"][-1]["status"] = STEP_DONE
-            step["attempts"][-1]["finished_at"] = step["finished_at"]
+            if step.get("attempts"):
+                step["attempts"][-1]["status"] = STEP_DONE
+                step["attempts"][-1]["finished_at"] = step["finished_at"]
             await _persist_plan_run(workflow_id, wf, run)
 
         if mode == "one_stage_at_a_time":
@@ -2466,7 +2569,7 @@ async def execute_prepared_plan_run(
                     s
                     for s in run["steps"]
                     if s["id"] not in launched
-                    and s["status"] == STEP_PENDING
+                    and s["status"] in (STEP_PENDING, STEP_WAITING_FOR_REVIEW)
                     and all(_is_step_truly_done(by_id[d]) for d in (s.get("depends_on") or []))
                 ]
                 active_steps = [by_id[sid] for sid in in_flight]
@@ -2487,13 +2590,23 @@ async def execute_prepared_plan_run(
             if not in_flight:
                 break
 
+            wait_timeout = (
+                0.05
+                if (halted or run.get("status") in (WF_PAUSED, WF_LIMIT_REACHED))
+                else None
+            )
             done_tasks, _ = await asyncio.wait(
                 in_flight.values(),
                 return_when=asyncio.FIRST_COMPLETED,
+                timeout=wait_timeout,
             )
             for sid in [k for k, t in in_flight.items() if t in done_tasks]:
                 t = in_flight.pop(sid)
                 await t
+                # If a stage did not finish (for example refused by start limit or paused in review),
+                # remove it from launched so resuming can start or re-check it cleanly.
+                if by_id[sid]["status"] in (STEP_PENDING, STEP_WAITING_FOR_REVIEW):
+                    launched.discard(sid)
 
             halted_after_step, _ = _run_is_stopped_or_paused(rid)
             if not halted_after_step and run.get("status") in (WF_PAUSED, WF_LIMIT_REACHED):
@@ -2984,7 +3097,7 @@ async def check_and_enforce_run_clock(
             if wf is not None and stored_run is not None:
                 now_iso = _now_iso()
                 for step in stored_run.get("steps") or []:
-                    if step.get("status") in (STEP_RUNNING, STEP_WAITING_FOR_REVIEW):
+                    if step.get("status") == STEP_RUNNING:
                         step["status"] = STEP_PENDING
                         step["finished"] = False
                         step.pop("error", None)

@@ -162,9 +162,14 @@ _MEMORY_META_WORD_RE: re.Pattern[str] = re.compile(
     re.IGNORECASE,
 )
 
+_LEADING_FORGET_ABOUT_RE: re.Pattern[str] = re.compile(
+    r"^(?:all\s+)?about\s+",
+    re.IGNORECASE,
+)
+
 _NON_MEMORY_UI_OR_CODE_TARGET_RE: re.Pattern[str] = re.compile(
-    r"^(?:the|a|an|this|that)\s+(?:[\w-]+\s+){0,2}"
-    r"(?:banner|modal|dialog|popup|popover|tooltip|toast|alert|notification|badge|spinner|loader|skeleton|overlay|drawer|sidebar|navbar|header|footer|menu|dropdown|button|card|panel|tab|page|screen|view|form|input|field|checkbox|toggle|switch|slider|icon|avatar|image|thumbnail|widget|toolbar|statusbar|breadcrumbs?|pagination|table|row|column|border|shadow|placeholder|counter|indicator|settings?|defaults?|notes?|bug|bugs|issue|issues|error|errors|crash|test|tests|pr|commit|branch|diff|file|endpoint|route|query|cache|layout|styling)\b",
+    r"^(?:the|a|an|this|that|these|those)\s+(?:[\w-]+\s+){0,3}"
+    r"(?:banners?|modals?|dialogs?|popups?|popovers?|tooltips?|toasts?|alerts?|notifications?|badges?|spinners?|loaders?|skeletons?|overlays?|drawers?|sidebars?|navbars?|headers?|footers?|menus?|dropdowns?|buttons?|cards?|panels?|tabs?|pages?|screens?|views?|forms?|inputs?|fields?|checkboxes?|toggles?|switches?|sliders?|icons?|avatars?|images?|thumbnails?|widgets?|toolbars?|statusbars?|breadcrumbs?|pagination|tables?|rows?|columns?|borders?|shadows?|placeholders?|counters?|indicators?|settings?|defaults?|notes?|docs?|changelog|bugs?|issues?|errors?|crashes?|tests?|prs?|commits?|branches?|diffs?|files?|endpoints?|routes?|queries?|query|cache|layout|styling|tickets?|tasks?|builds?|deploys?|deployments?|releases?|specs?|plans?|drafts?|configs?|logs?|checks?|warnings?|patches?|fixes|changes?|features?|components?|scripts?|migrations?)\b",
     re.IGNORECASE,
 )
 
@@ -176,7 +181,7 @@ _FORGET_TASK_PIVOT_RE: re.Pattern[str] = re.compile(
 _FORGET_EXCLUSION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"^forget\s+when\b", re.IGNORECASE),
     re.compile(r"^forget\s+to\s+\w", re.IGNORECASE),
-    re.compile(r"^forget\s+(?:about\s+)?(?:it|this|that)\s*$", re.IGNORECASE),
+    re.compile(r"^forget\s+(?:(?:all\s+)?about\s+)?(?:it|this|that|them|these|those)\s*$", re.IGNORECASE),
 ]
 
 # -- false-positive guards ---------------------------------------------------
@@ -308,13 +313,28 @@ _SECRET_KEYWORD_RE: re.Pattern[str] = re.compile(
     r"|\b(?:aws|gcp|azure|openai|anthropic|claude|gemini|stripe|github|gitlab|slack|twilio|sendgrid|supabase|firebase|vercel|cloudflare|datadog|sentry|npm|pypi|docker|heroku|netlify|digitalocean|prod|production|staging|root|admin|db|database|webhook|oauth|jwt|gpg|pgp|tls|ssl)[\s_-]+keys?\b"
     r"|\bsecrets?\b"
     r"|\btokens?\b"
-    r"|\bpasswords?\b"
+    r"|\bpass[\s_-]?words?\b"
     r"|\bpasswd\b"
-    r"|\bpasscodes?\b"
-    r"|\bpassphrases?\b"
+    r"|\bpwds?\b"
+    r"|\b(?:my|our|the)\s+pw\b"
+    r"|\b(?:wi[\s-]?fi|router|network|hotspot|admin|root|sudo|ssh|vpn|login|account|email|bank|vault|db|database|guest)\s+(?:[\w-]+\s+){0,1}(?:pass|pw)\b"
+    r"|\b(?:pass|pw)\s*(?:is|are|was|were|:|=)"
+    r"|\bpass[\s_-]?codes?\b"
+    r"|\bpass[\s_-]?phrases?\b"
+    r"|\bpass[\s_-]?key\w*\b"
     r"|\bcredentials?\b"
+    r"|\bcreds\b"
+    r"|\blogins?\s*(?:is|are|was|were|:|=)"
+    r"|\blogin\s+(?:info|details|creds|credentials|password|pass|pwd|pw|code|pin|key|token)\b"
+    r"|\bsign[\s-]?ins?\s*(?:is|are|was|were|:|=)"
+    r"|\bsign[\s-]?in\s+(?:info|details|creds|credentials|code|pin|key|token)\b"
+    r"|\b(?:user(?:name)?|login)\s*(?:/|&|\band\b)\s*(?:pass(?:word|code)?|pwd|pw)\b"
     r"|\brecovery[\s_-]?(?:codes?|keys?|phrases?)\b"
     r"|\bbackup[\s_-]?codes?\b"
+    r"|\b(?:alarm|door|gate|entry|garage|keypad|lock|unlock|vault|access|verification|one[\s-]?time|otp|lockbox|keybox|locker|intercom|buzzer|mailbox)[\s_-]?codes?\b"
+    r"|\b(?:my|our|the|home|office|hotel|wall)\s+safe[\s_-]?codes?\b"
+    r"|\bsafe[\s_-]?codes?\s*(?:is|are|was|were|:|=|\d)"
+    r"|\b(?:safe|vault|lock|locker|luggage|padlock|bike\s+lock)\s+combinations?\b"
     r"|\bseed[\s_-]?phrases?\b"
     r"|\bmnemonic[\s_-]?phrases?\b"
     r"|\b(?:totp|2fa|mfa)[\s_-]?(?:codes?|secrets?|keys?|tokens?)?\b"
@@ -752,7 +772,10 @@ def _is_non_memory_dedicated_forget(raw_text: str, extracted: str) -> bool:
         return True
     if _FORGET_TASK_PIVOT_RE.search(raw_text):
         return True
-    if _NON_MEMORY_UI_OR_CODE_TARGET_RE.match(extracted) and not _MEMORY_META_WORD_RE.search(extracted):
+    target = _LEADING_FORGET_ABOUT_RE.sub("", extracted).strip()
+    if not target or _PRONOUN_ONLY_RE.match(target):
+        return True
+    if _NON_MEMORY_UI_OR_CODE_TARGET_RE.match(target) and not _MEMORY_META_WORD_RE.search(target):
         return True
     return False
 

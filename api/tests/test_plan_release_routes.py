@@ -471,10 +471,21 @@ async def test_one_stage_plan_advances_past_stage_one_approves_plan_and_refreshe
     )
     assert ai_try.status_code == 403
 
-    # Human approves Plan via /specs/.../build cleanly (200, NOT 409 or 422).
-    b3_approve = await client.post(
+    # Human approves Plan via /specs/.../build cleanly only with explicit approve_stage=True.
+    b3_missing_flag = await client.post(
         url,
         json={"workflow_id": "feature_development", "run_mode": "one_stage_at_a_time", "stage_id": "plan"},
+    )
+    assert b3_missing_flag.status_code == 409, b3_missing_flag.text
+
+    b3_approve = await client.post(
+        url,
+        json={
+            "workflow_id": "feature_development",
+            "run_mode": "one_stage_at_a_time",
+            "stage_id": "plan",
+            "approve_stage": True,
+        },
     )
     assert b3_approve.status_code == 200, b3_approve.text
     assert b3_approve.json().get("stage_approved") == "plan"
@@ -608,6 +619,234 @@ async def test_quick_change_one_stage_advances_all_three_stages_without_409(
 
     assert len(run_ids) == 1
     assert spawned == ["implement", "test", "review"]
+
+
+async def test_until_done_agree_and_start_never_silently_approves_waiting_plan(
+    client, plan, monkeypatch
+):
+    """R3 BLOCKER 2: Agree and start run must verify digest first and never silently approve waiting Plan."""
+    from unittest.mock import MagicMock
+
+    path, repo = plan
+    saved = await client.patch(
+        BASE + "/workflow",
+        json={"workflow_id": "feature_development", "run_mode": "until_done"},
+    )
+    assert saved.status_code == 200, saved.text
+    url = f"/api/specs/{path}/build"
+
+    spawned: list[str] = []
+    active = {}
+    metadata = {}
+
+    async def fake_spawn(body):
+        spawned.append(str(body.workflow_step_id))
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "verification_passed": True,
+        }
+        return {"result": "ok"}
+
+    monkeypatch.setattr(agents, "spawn_agent", fake_spawn)
+    monkeypatch.setattr(agents, "active_agents", active)
+    monkeypatch.setattr(agents, "agent_metadata", metadata)
+
+    # Start until_done run: executes research and plan, then pauses waiting for Plan approval.
+    p_start = await client.post(
+        url + "?preview=true",
+        json={"workflow_id": "feature_development", "run_mode": "until_done"},
+    )
+    assert p_start.status_code == 200, p_start.text
+    digest = p_start.json()["limits_summary"]["summary_digest"]
+
+    start_r = await client.post(
+        url,
+        json={
+            "workflow_id": "feature_development",
+            "run_mode": "until_done",
+            "agreed_summary_digest": digest,
+        },
+    )
+    assert start_r.status_code == 200, start_r.text
+    run_id = start_r.json()["run_id"]
+    await _drain_spec_bg_tasks()
+    assert spawned == ["research", "plan"]
+
+    # 1. Missing agreement digest in until_done mode MUST fail with 409 missing_agreed_summary
+    #    (never approving Plan before checking limits agreement).
+    no_digest = await client.post(
+        url,
+        json={"workflow_id": "feature_development", "run_mode": "until_done"},
+    )
+    assert no_digest.status_code == 409, no_digest.text
+    assert no_digest.json().get("reason") == "missing_agreed_summary"
+
+    # 2. Valid agreement digest from "Agree and start run" (approve_stage=False) MUST return 409
+    #    and leave Plan unapproved without starting Implement.
+    p_wait = await client.post(
+        url + "?preview=true",
+        json={"workflow_id": "feature_development", "run_mode": "until_done"},
+    )
+    wait_digest = p_wait.json()["limits_summary"]["summary_digest"]
+    agree_try = await client.post(
+        url,
+        json={
+            "workflow_id": "feature_development",
+            "run_mode": "until_done",
+            "agreed_summary_digest": wait_digest,
+        },
+    )
+    assert agree_try.status_code == 409, agree_try.text
+    assert "Approve the waiting stage first before starting an unattended run." in agree_try.json()["detail"]
+
+    run_state = (await client.get(f"/api/workflows/runs/{run_id}")).json()["run"]
+    plan_step = next(s for s in run_state["steps"] if s["id"] == "plan")
+    assert plan_step["status"] == "waiting_for_approval"
+    assert plan_step["approved"] == "pending"
+    assert spawned == ["research", "plan"]
+
+
+async def test_one_stage_build_resumes_run_paused_between_stages(
+    client, plan, monkeypatch
+):
+    """R3 SHOULD 2: Clicking Build on a one-stage run paused between stages resumes and runs the next stage."""
+    from unittest.mock import MagicMock
+
+    path, repo = plan
+    saved = await client.patch(
+        BASE + "/workflow",
+        json={"workflow_id": "feature_development", "run_mode": "one_stage_at_a_time"},
+    )
+    assert saved.status_code == 200, saved.text
+    url = f"/api/specs/{path}/build"
+
+    spawned: list[str] = []
+    active = {}
+    metadata = {}
+
+    async def fake_spawn(body):
+        spawned.append(str(body.workflow_step_id))
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "verification_passed": True,
+        }
+        return {"result": "ok"}
+
+    monkeypatch.setattr(agents, "spawn_agent", fake_spawn)
+    monkeypatch.setattr(agents, "active_agents", active)
+    monkeypatch.setattr(agents, "agent_metadata", metadata)
+
+    # Complete stage 1 (research) so run parks at waiting_for_stage_approval.
+    b1 = await client.post(
+        url,
+        json={"workflow_id": "feature_development", "run_mode": "one_stage_at_a_time", "stage_id": "research"},
+    )
+    assert b1.status_code == 200, b1.text
+    run_id = b1.json()["run_id"]
+    await _drain_spec_bg_tasks()
+    assert spawned == ["research"]
+
+    # Pause the one-stage run between stages (no step running).
+    pause_r = await client.post(f"/api/workflows/runs/{run_id}/pause", json={})
+    assert pause_r.status_code == 200, pause_r.text
+    assert pause_r.json()["run"]["status"] == "paused"
+
+    # Preview offers Plan as ready.
+    p2 = await client.post(url + "?preview=true", json={"workflow_id": "feature_development"})
+    assert p2.status_code == 200, p2.text
+    assert p2.json()["stage"]["id"] == "plan"
+
+    # Build for Plan cleanly unpauses and runs Plan on the same run (200, NOT 422).
+    b2 = await client.post(
+        url,
+        json={"workflow_id": "feature_development", "run_mode": "one_stage_at_a_time", "stage_id": "plan"},
+    )
+    assert b2.status_code == 200, b2.text
+    assert b2.json()["run_id"] == run_id
+    await _drain_spec_bg_tasks()
+    assert spawned == ["research", "plan"]
+
+
+async def test_agents_page_approve_stage_refreshes_allowed_files_from_linked_plan(
+    client, plan, monkeypatch
+):
+    """R3 SHOULD 5: Approving Plan via /api/workflows/runs/{run_id}/approve-stage refreshes allowed_files from disk."""
+    from unittest.mock import MagicMock
+    from routers import workflows as wf_router
+
+    path, repo = plan
+    saved = await client.patch(
+        BASE + "/workflow",
+        json={"workflow_id": "feature_development", "run_mode": "until_done"},
+    )
+    assert saved.status_code == 200, saved.text
+    url = f"/api/specs/{path}/build"
+
+    spawned_bodies = []
+    active = {}
+    metadata = {}
+
+    async def fake_spawn(body):
+        spawned_bodies.append(body)
+        active[body.name] = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        metadata[body.name] = {
+            "status": "completed",
+            "spawned_at": "2099-01-01T00:00:00+00:00",
+            "verification_passed": True,
+        }
+        return {"result": "ok"}
+
+    monkeypatch.setattr(agents, "spawn_agent", fake_spawn)
+    monkeypatch.setattr(agents, "active_agents", active)
+    monkeypatch.setattr(agents, "agent_metadata", metadata)
+
+    # Start until_done run with initial allowed_files: README.md.
+    p_start = await client.post(
+        url + "?preview=true",
+        json={"workflow_id": "feature_development", "run_mode": "until_done"},
+    )
+    digest = p_start.json()["limits_summary"]["summary_digest"]
+    start_r = await client.post(
+        url,
+        json={
+            "workflow_id": "feature_development",
+            "run_mode": "until_done",
+            "agreed_summary_digest": digest,
+        },
+    )
+    assert start_r.status_code == 200, start_r.text
+    run_id = start_r.json()["run_id"]
+    await _drain_spec_bg_tasks()
+    assert [b.workflow_step_id for b in spawned_bodies] == ["research", "plan"]
+
+    # Edit allowed_files on the linked plan file from README.md to src/new.py before approving Plan on Agents page.
+    updated_text = path.read_text(encoding="utf-8").replace(
+        "allowed_files: README.md", "allowed_files: src/new.py"
+    )
+    path.write_text(updated_text, encoding="utf-8")
+
+    # Approve Plan via the Agents page endpoint (/api/workflows/runs/{run_id}/approve-stage).
+    app_r = await client.post(
+        f"/api/workflows/runs/{run_id}/approve-stage",
+        json={"stage_id": "plan"},
+    )
+    assert app_r.status_code == 200, app_r.text
+
+    # Wait for workflow router background continuation tasks to finish.
+    for _ in range(30):
+        pending = [t for t in list(wf_router._BACKGROUND_TASKS) if not t.done()]
+        if not pending:
+            break
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    impl_body = next((b for b in spawned_bodies if b.workflow_step_id == "implement"), None)
+    assert impl_body is not None, [b.workflow_step_id for b in spawned_bodies]
+    assert impl_body.locks == ["src/new.py"]
+
 
 
 

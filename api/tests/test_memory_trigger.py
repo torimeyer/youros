@@ -223,6 +223,10 @@ class TestNaturalMemoryCapture:
             ("Please call me Tori", "Tori", "Facts"),
             ("My name is Tori", "Tori", "Facts"),
             ("My timezone is Central", "timezone is Central", "Facts"),
+            ("Always write safe code", "write safe code", "Preferences"),
+            ("Always make sure tests pass", "make sure tests pass", "Preferences"),
+            ("Always make sure the tests pass", "make sure the tests pass", "Preferences"),
+            ("Always test login flows before release", "test login flows", "Preferences"),
         ],
     )
     def test_natural_durable_statements_match(self, message, expected_fragment, expected_section):
@@ -369,6 +373,24 @@ class TestFalsePositiveGuards:
             "Remember my OpenAI key is demo-key-123456",
             "Remember my 2FA code is 884210",
             "Remember postgres://admin:hunter2@db.example.com/prod",
+            # R3 SHOULD 4: wifi pass, pwd, passkey, login credentials, alarm/door/gate/entry/safe/backup codes
+            "Remember my wifi pass is demo-wifi-pass-123",
+            "Keep in mind my wi-fi pass is demo-wifi-pass-123",
+            "My main wifi pass is demo-wifi-pass-123",
+            "Remember my pwd is demo-pwd-123",
+            "Remember my passkey is demo-passkey-123",
+            "Remember my passkeys are on my hardware key",
+            "Remember my login is tori / demo-cred-123",
+            "My default login is tori / demo-cred-123",
+            "Remember the alarm code is 4829",
+            "Remember my alarm code is 4829",
+            "Remember the door code is 1234",
+            "Remember the gate code is 5678",
+            "Remember the entry code is 9012",
+            "Remember the safe code is 3456",
+            "Remember my security code is 789",
+            "Remember my backup code is 1111-2222",
+            "Remember my pass is demo-pass-123",
         ],
     )
     def test_false_positives_are_rejected(self, message):
@@ -389,6 +411,16 @@ class TestFalsePositiveGuards:
             "Remember my token is " + "tok_live_" + "9876543210abcdef",
             "Remember the passwords are " + "alpha-123" + " and " + "beta-456",
             "Remember my pin number is 4829",
+            "Remember my wifi pass is demo-wifi-pass-123",
+            "Remember my pwd is demo-pwd-123",
+            "Remember my passkey is demo-passkey-123",
+            "Remember my login is tori / demo-cred-123",
+            "Remember the alarm code is 4829",
+            "Remember the door code is 1234",
+            "Remember the gate code is 5678",
+            "Remember the entry code is 9012",
+            "Remember the safe code is 3456",
+            "Remember my pass is demo-pass-123",
         ]
         for msg in samples:
             fired = await trigger.handle(msg, ws)
