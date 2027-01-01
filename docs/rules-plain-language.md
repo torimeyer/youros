@@ -287,7 +287,7 @@ These built-in rules govern **Resume Work**, **Reusable Workflows**, and **Run U
 
 **Why it exists:** Walking away from an automated run is only safe when time, retries, and costs have hard ceilings that no AI or background retry can raise on its own.
 
-**What happens when it fires:** When any limit is reached, or if a chosen AI is unavailable, the run pauses and explains why. Raising a limit always requires a fresh human approval (Touch ID or password on Mac), and Stop shows **Stopping** until every worker process is confirmed shut down while keeping all changes.
+**What happens when it fires:** When any limit is reached, or if a chosen AI is unavailable, the run pauses and explains why. Raising a limit always requires a fresh human approval on your computer (Touch ID or Mac password on macOS, Windows Hello or verified local Windows password in the Windows desktop app, or your current-user password via Polkit in the Linux `.deb` desktop app; headless servers, terminal-only Windows or Linux installs without the desktop helper, and `.AppImage` without the host Polkit policy fail closed), and Stop shows **Stopping** until every worker process is confirmed shut down while keeping all changes.
 
 ---
 

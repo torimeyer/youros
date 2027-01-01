@@ -7,6 +7,7 @@ These JSON files hold the shared test vectors that keep the Python backend (`api
 - `engine_auth_vectors.json`: Exact HMAC-SHA256 challenge vectors using the `{nonce}:{instance_id}:{port}` message format, plus tampered and invalid-nonce cases. Verified by `api/tests/test_desktop_contracts.py` and `desktop/src-tauri/src/engine_auth.rs`.
 - `bridge_gate_vectors.json`: The four allowlisted desktop bridge commands (`pickWorkspaceFolder`, `openExternalURL`, `getShellCapabilities`, `focusMainWindow`), disallowed commands, and allowed vs blocked external URL schemes. Verified by `app/src/lib/desktopBridge.test.ts` and `api/tests/test_desktop_contracts.py`.
 - `runtime_isolation_vectors.json`: Release vs development runtime defaults (port `8000` and `.youros` vs port `18765` and `.youros-dev`) plus the list of production targets that development mode must never touch. Verified by `api/tests/test_desktop_contracts.py`.
+- `owner_approval_vectors.json`: Shared cross-platform owner approval challenge/response vectors (valid receipt, tampered action/target_hash/nonce, denied/cancelled outcomes) and platform-to-device metadata (`darwin`/`local_mac`, `win32`/`local_windows`, `linux`/`local_linux`). Verified by `desktop/src-tauri/src/approval_probe.rs` and `api/tests/test_desktop_contracts.py`.
 
 ## Updating
 

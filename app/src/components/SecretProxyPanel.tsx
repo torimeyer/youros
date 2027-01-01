@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
+import { getHostPlatformCopy } from '../lib/hostPlatformCopy'
 
 export interface SecretProxyRule {
   id: string
@@ -83,7 +84,13 @@ const approvalActions: Record<string, string> = {
   'webhook.delete': 'Delete a webhook',
 }
 
-type ExceptionStatus = { supported?: boolean; action: string | null; seconds: number }
+type ExceptionStatus = {
+  supported?: boolean
+  action: string | null
+  seconds: number
+  platform_label?: string | null
+  auth_method_label?: string | null
+}
 
 function ApprovalSettings() {
   const [action, setAction] = useState('')
@@ -119,7 +126,13 @@ function ApprovalSettings() {
         grant ? { action } : {},
         { headers: { 'X-YourOS-Confirm': '1' } },
       )
-      setActive(result)
+      setActive((prev) => ({
+        ...prev,
+        ...result,
+        supported: result.supported ?? prev?.supported,
+        platform_label: result.platform_label ?? prev?.platform_label,
+        auth_method_label: result.auth_method_label ?? prev?.auth_method_label,
+      }))
       setAction('')
     } catch (err) {
       setError(extractError(err, 'Could not change approval settings.'))
@@ -128,15 +141,21 @@ function ApprovalSettings() {
     }
   }
 
+  const hostCopy = getHostPlatformCopy(active?.platform_label, active?.auth_method_label)
+
   if (active?.supported === false) {
-    return <p role="status">Sensitive changes require macOS owner verification. This host cannot approve changes to credentials, tool servers, review settings, webhooks or trust files.</p>
+    return (
+      <p role="status">
+        Sensitive changes require {hostCopy.ownerVerification}. This host cannot approve changes to credentials, tool servers, review settings, webhooks or trust files.
+      </p>
+    )
   }
 
   return (
     <section className="bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 rounded-xl space-y-3.5">
-      <h2 className="text-base font-semibold text-slate-900 dark:text-white">Mac approvals</h2>
+      <h2 className="text-base font-semibold text-slate-900 dark:text-white">{hostCopy.approvalsHeading}</h2>
       <p className="text-xs text-slate-500 dark:text-slate-400">
-        Sensitive changes require Touch ID or your Mac password. You can approve one action in advance.
+        Sensitive changes require {hostCopy.authMethod}. You can approve one action in advance.
         Any local app or agent can use it on any matching target within five minutes. Only do this when you know what will run next.
       </p>
       {active?.action ? (

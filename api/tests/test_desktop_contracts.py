@@ -164,3 +164,45 @@ def test_runtime_isolation_vectors_release_vs_dev_separation() -> None:
                     backend_label=blocked_label,
                     watchdog_label="com.youros.dev.watchdog",
                 )
+
+
+def test_owner_approval_vectors_binding_and_platform_metadata() -> None:
+    from services import native_approval
+
+    data = _load_contract("owner_approval_vectors.json")
+    assert data["schema_version"] == 1
+
+    valid = data["valid_vector"]
+    ch = valid["challenge"]
+    resp = valid["response"]
+    assert resp["outcome"] == "approved"
+    assert hmac.compare_digest(resp["action"], ch["action"])
+    assert hmac.compare_digest(resp["target_hash"], ch["target_hash"])
+    assert hmac.compare_digest(resp["nonce"], ch["nonce"])
+
+    for vec in data["tampered_vectors"]:
+        vch = vec["challenge"]
+        vresp = vec["response"]
+        expected = vec["expected_error"]
+        if expected == "binding_mismatch":
+            assert vresp["outcome"] == "approved"
+            matched = (
+                hmac.compare_digest(vresp["action"], vch["action"])
+                and hmac.compare_digest(vresp["target_hash"], vch["target_hash"])
+                and hmac.compare_digest(vresp["nonce"], vch["nonce"])
+            )
+            assert not matched, f"Tampered vector {vec['name']} unexpectedly matched"
+        elif expected in {"denied", "cancelled"}:
+            assert vresp["outcome"] == expected
+            assert vresp["outcome"] != "approved"
+        else:
+            pytest.fail(f"Unexpected expected_error in vector {vec['name']}: {expected}")
+
+    for pvec in data["platform_device_vectors"]:
+        plat = pvec["platform"]
+        assert native_approval.local_device_id(plat) == pvec["device_id"]
+        assert pvec["device_id"] in native_approval.LOCAL_HOST_DEVICES
+        assert native_approval.owner_actor_label(plat) == pvec["actor"]
+        meta = native_approval.platform_metadata(plat)
+        assert meta["platform_label"] == pvec["platform_label"]
+        assert isinstance(meta["auth_method_label"], str) and meta["auth_method_label"]

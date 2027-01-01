@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import DamagedFilesNotice from './DamagedFilesNotice'
+import { resetHostPlatformCacheForTests } from '../lib/hostPlatformCopy'
 
 vi.mock('../lib/api', () => ({ api: { get: vi.fn(), post: vi.fn() } }))
 import { api } from '../lib/api'
@@ -10,7 +11,10 @@ const post = vi.mocked(api.post)
 const damaged = (file: string) => ({ file, path: `/data/${file}`, kept_at: `/data/${file}.corrupt.1`, found_at: null })
 
 describe('DamagedFilesNotice', () => {
-  beforeEach(() => vi.resetAllMocks())
+  beforeEach(() => {
+    vi.resetAllMocks()
+    resetHostPlatformCacheForTests()
+  })
 
   it.each([
     ['an empty list', () => get.mockResolvedValue([])],
@@ -62,4 +66,36 @@ describe('DamagedFilesNotice', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Mac approval was denied or timed out.')
     expect(screen.getByTestId('damaged-file-notice')).toBeInTheDocument()
   })
+
+  it.each([
+    ['Mac', 'your Mac will ask you to approve.'],
+    ['Windows', 'your Windows PC will ask you to approve.'],
+    ['Linux', 'your Linux computer will ask you to approve.'],
+    [null, 'this computer will ask you to approve.'],
+  ] as const)(
+    'shows honest host approval wording in the confirmation modal when platform_label=%s',
+    async (platformLabel, expectedPhrase) => {
+      get.mockImplementation(async (path: string) => {
+        if (path === '/damaged-files') return [damaged('start_records.json')]
+        if (path === '/health') {
+          return {
+            status: 'ok',
+            ...(platformLabel !== null ? { platform_label: platformLabel } : {}),
+          }
+        }
+        return {}
+      })
+
+      render(<DamagedFilesNotice />)
+      const button = await screen.findByRole('button', { name: /Start fresh/ })
+      fireEvent.click(button)
+
+      const dialog = await screen.findByRole('dialog')
+      expect(dialog).toHaveTextContent(expectedPhrase)
+      if (platformLabel !== 'Mac') {
+        expect(dialog).not.toHaveTextContent(/your Mac/i)
+      }
+      expect(get).not.toHaveBeenCalledWith('/secrets/approval/status')
+    },
+  )
 })

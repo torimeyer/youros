@@ -27,6 +27,7 @@ import uuid
 
 from services.atomic_io import atomic_write_json, exclusive_file_lock
 from services.damaged_files import load_json
+from services import native_approval
 from services.settings_store import get_review_gate_max_revisions
 from services.youros_paths import data_path
 
@@ -46,7 +47,7 @@ ASKS_FOR_HELP_ON: tuple[str, ...] = (
     "repairs_exhausted",
 )
 BILLING_MODES: frozenset[str] = frozenset({"subscription", "paid_key"})
-ALLOWED_HUMAN_CONTROLLERS: frozenset[str] = frozenset({"local_mac", "paired_phone_control"})
+ALLOWED_HUMAN_CONTROLLERS: frozenset[str] = native_approval.LOCAL_HOST_DEVICES | frozenset({"paired_phone_control"})
 RAISABLE_LIMIT_FIELDS: frozenset[str] = frozenset(
     {
         "max_starts",
@@ -451,7 +452,7 @@ def create_agreed_run(
     max_spend_usd: Optional[float] = None,
     spec_revision: str = "",
     can_bound_cost: Optional[bool | dict[str, bool]] = None,
-    agreed_by: str = "local_mac",
+    agreed_by: Optional[str] = None,
     request_id: Optional[str] = None,
     dedupe_key: Optional[str] = None,
     now: Optional[float] = None,
@@ -461,10 +462,10 @@ def create_agreed_run(
     if not rid:
         raise RunLimitsError("run_id is required.")
 
-    actor = str(agreed_by or "").strip()
+    actor = native_approval.local_device_id() if agreed_by is None else str(agreed_by).strip()
     if actor not in ALLOWED_HUMAN_CONTROLLERS:
         raise UnauthorizedLimitRaiseError(
-            "Only a person on the Mac or a paired full-control phone can agree to start a run."
+            f"Only a person on {native_approval.local_host_phrase()} or a paired full-control phone can agree to start a run."
         )
 
     current_summary = build_run_limits_summary(
@@ -1392,15 +1393,15 @@ def pause_run(
 def resume_run(
     run_id: str,
     *,
-    resumed_by: str = "local_mac",
+    resumed_by: Optional[str] = None,
     codex_account_email: Optional[str] = None,
     now: Optional[float] = None,
 ) -> dict[str, Any]:
     """Resume a paused run after checking that no limit or stop prevents continuing."""
-    actor = str(resumed_by or "").strip()
+    actor = native_approval.local_device_id() if resumed_by is None else str(resumed_by).strip()
     if actor not in ALLOWED_HUMAN_CONTROLLERS:
         raise UnauthorizedLimitRaiseError(
-            "Only a person on the Mac or a paired full-control phone can resume a run."
+            f"Only a person on {native_approval.local_host_phrase()} or a paired full-control phone can resume a run."
         )
 
     rid = str(run_id or "").strip()
@@ -1727,7 +1728,7 @@ def request_limit_raise(
     actor = str(requested_by or "").strip()
     if actor not in ALLOWED_HUMAN_CONTROLLERS:
         raise UnauthorizedLimitRaiseError(
-            "Only the local Mac or a paired full-control phone may request a limit raise."
+            f"Only {native_approval.local_host_phrase()} or a paired full-control phone may request a limit raise."
         )
     if not _is_strict_int(ttl_seconds) or ttl_seconds <= 0:
         raise InvalidLimitRaiseError("ttl_seconds must be a positive whole number.")
@@ -1819,11 +1820,10 @@ def _verify_strict_raise_receipt(
                 f"Approval via '{meta_val}' cannot raise a run limit."
             )
 
-    device = str(
-        approval_receipt.get("approved_by_device")
-        or approval_receipt.get("device")
-        or "local_mac"
-    ).strip()
+    raw_device = approval_receipt.get("approved_by_device")
+    if raw_device is None:
+        raw_device = approval_receipt.get("device")
+    device = str(raw_device or "").strip()
     device_low = device.lower()
     if not device or device_low in _FORBIDDEN_APPROVAL_DEVICES:
         raise InvalidLimitRaiseApprovalError(
@@ -1832,8 +1832,12 @@ def _verify_strict_raise_receipt(
     if device_low in ("paired_phone_control", "paired_phone", "phone", "iphone"):
         if approval_receipt.get("biometric_hardware_verified") is not True:
             raise InvalidLimitRaiseApprovalError(
-                "Phone raise requests must be approved on the Mac until phone biometric signing is enabled."
+                f"Phone raise requests must be approved on {native_approval.local_host_phrase()} until phone biometric signing is enabled."
             )
+    elif device not in native_approval.LOCAL_HOST_DEVICES:
+        raise InvalidLimitRaiseApprovalError(
+            f"Device '{device}' is not permitted to approve a limit raise."
+        )
 
     if approval_receipt.get("action") != "run.raise_limit":
         raise InvalidLimitRaiseApprovalError(

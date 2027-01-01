@@ -100,6 +100,10 @@ jobs:
           npm ci
           npm run build
 
+      - name: Build Windows owner approval helper
+        working-directory: desktop/src-tauri
+        run: cargo build --release --bin youros-approval-helper
+
       - name: Assemble Windows desktop runtime bundle
         shell: pwsh
         env:
@@ -118,6 +122,7 @@ jobs:
             "--ostk-mode", $env:OSTK_MODE,
             "--version", $env:APP_VERSION,
             "--out", "desktop/src-tauri/resources/bundle",
+            "--approval-helper", "desktop/src-tauri/target/release/youros-approval-helper.exe",
             "--skip-frontend-build"
           )
           if ($env:OSTK_MODE -eq "bundle") {
@@ -140,7 +145,8 @@ jobs:
             --platform windows `
             --mode internal `
             --ostk-mode $env:OSTK_MODE `
-            --expected-version $env:APP_VERSION
+            --expected-version $env:APP_VERSION `
+            --require-approval-helper
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Rust desktop shell unit tests
@@ -429,6 +435,10 @@ jobs:
           npm ci
           npm run build
 
+      - name: Build Linux owner approval helper
+        working-directory: desktop/src-tauri
+        run: cargo build --release --bin youros-approval-helper
+
       - name: Assemble Linux desktop runtime bundle
         env:
           APP_VERSION: ${{ inputs.app_version }}
@@ -446,6 +456,7 @@ jobs:
             --ostk-mode "${OSTK_MODE}"
             --version "${APP_VERSION}"
             --out desktop/src-tauri/resources/bundle
+            --approval-helper desktop/src-tauri/target/release/youros-approval-helper
             --skip-frontend-build
           )
           if [ "${OSTK_MODE}" = "bundle" ]; then
@@ -465,7 +476,8 @@ jobs:
             --platform linux \
             --mode internal \
             --ostk-mode "${OSTK_MODE}" \
-            --expected-version "${APP_VERSION}"
+            --expected-version "${APP_VERSION}" \
+            --require-approval-helper
 
       - name: Run Rust desktop shell unit tests
         working-directory: desktop/src-tauri

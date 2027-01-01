@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from services.native_approval import authorize
+from services.native_approval import authorize, your_host_phrase
 from services.remote_access import is_remote_request
 from services.keep_awake import get_keep_awake_status, sync_keep_awake
 from services import antigravity_provider
@@ -393,7 +393,7 @@ def _contains_credentials(value) -> bool:
 
 async def _guard_settings(body: dict, current: dict):
     if is_remote_request() and (_contains_credentials(body) or "mcp_servers" in body):
-        raise HTTPException(403, "Manage credentials and tool servers on your Mac.")
+        raise HTTPException(403, f"Manage credentials and tool servers on {your_host_phrase()}.")
     changes = [key for key, value in body.items()
                if (_is_secret_name(key) or _contains_credentials(value) or _contains_credentials(current.get(key)))
                and value != current.get(key)]

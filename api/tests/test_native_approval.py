@@ -3,6 +3,10 @@ import pytest
 from fastapi import HTTPException
 from unittest.mock import AsyncMock
 
+from services import native_approval as _native_approval_mod
+
+_REAL_ACTIVE_CONSOLE = _native_approval_mod._active_console
+
 
 @pytest.mark.asyncio
 async def test_no_header_can_authorize_proxy_or_trust(client, monkeypatch, tmp_path):
@@ -486,3 +490,520 @@ async def test_consume_strict_approval_receipt_single_use_binding_and_expiry(mon
             binding_value="sha=112233",
         )
     assert exc_expired.value.status_code == 403
+
+
+def _create_fake_bundle(tmp_path, *, helper_body: str = "fake-helper-binary", tamper_digest: bool = False, relpath: str | None = None):
+    import hashlib
+    import json
+
+    bundle_root = tmp_path / "bundle"
+    helper_rel = relpath or "runtime/bin/youros-approval-helper"
+    helper_path = bundle_root / "runtime" / "bin" / "youros-approval-helper"
+    helper_path.parent.mkdir(parents=True, exist_ok=True)
+    helper_path.write_bytes(helper_body.encode("utf-8"))
+    digest = hashlib.sha256(helper_body.encode("utf-8")).hexdigest()
+    if tamper_digest:
+        digest = "0" * 64
+    manifest = {
+        "schema_version": 1,
+        "approval_helper_relpath": helper_rel,
+        "approval_helper_sha256": digest,
+    }
+    (bundle_root / "bundle-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return bundle_root, helper_path, digest
+
+
+@pytest.mark.parametrize(
+    ("plat", "expected_device", "expected_actor", "expected_label"),
+    [
+        ("darwin", "local_mac", "Mac owner", "Mac"),
+        ("win32", "local_windows", "Windows owner", "Windows"),
+        ("linux", "local_linux", "Linux owner", "Linux"),
+        ("freebsd14", "local_host", "Local owner", None),
+    ],
+)
+def test_platform_metadata_and_device_ids(plat, expected_device, expected_actor, expected_label):
+    from services import native_approval as a
+
+    assert a.local_device_id(plat) == expected_device
+    assert a.owner_actor_label(plat) == expected_actor
+    meta = a.platform_metadata(plat)
+    assert meta["platform_label"] == expected_label
+    if expected_label is None:
+        assert meta["auth_method_label"] is None
+    else:
+        assert isinstance(meta["auth_method_label"], str) and meta["auth_method_label"]
+
+
+def test_run_server_bootstrap_bundle_root(tmp_path, monkeypatch):
+    import sys
+    import run_server
+
+    bundle_root = tmp_path / "youros-bundle"
+    (bundle_root / "runtime" / "site-packages").mkdir(parents=True)
+    (bundle_root / "bundle-manifest.json").write_text('{"schema_version": 1}', encoding="utf-8")
+
+    bundle_keys = (
+        "YOUROS_BUNDLE_MODE",
+        "YOUROS_APP_INSTALL_DIR",
+        "YOUROS_BIN_DIR",
+        "YOUROS_DIST_DIR",
+        "YOUROS_APP_ASSETS_DIR",
+        "YOUROS_MIGRATIONS_DIR",
+    )
+    saved_env = {k: run_server.os.environ.get(k) for k in bundle_keys}
+    for key in bundle_keys:
+        run_server.os.environ.pop(key, None)
+
+    orig_sys_path = list(sys.path)
+    try:
+        detected = run_server._bootstrap_bundle_root(bundle_root)
+        assert detected == bundle_root.resolve()
+        assert sys.path[0] == str(bundle_root.resolve() / "runtime" / "site-packages")
+        assert run_server.os.environ["YOUROS_BUNDLE_MODE"] == "1"
+        assert run_server.os.environ["YOUROS_APP_INSTALL_DIR"] == str(bundle_root.resolve())
+        assert run_server.os.environ["YOUROS_BIN_DIR"] == str(bundle_root.resolve() / "runtime" / "bin")
+        assert run_server.os.environ["YOUROS_DIST_DIR"] == str(bundle_root.resolve() / "dist")
+        assert run_server.os.environ["YOUROS_APP_ASSETS_DIR"] == str(bundle_root.resolve() / "assets")
+        assert run_server.os.environ["YOUROS_MIGRATIONS_DIR"] == str(
+            bundle_root.resolve() / "assets" / "migrations"
+        )
+    finally:
+        sys.path[:] = orig_sys_path
+        for key, prev in saved_env.items():
+            if prev is None:
+                run_server.os.environ.pop(key, None)
+            else:
+                run_server.os.environ[key] = prev
+
+
+@pytest.mark.asyncio
+async def test_strict_remote_actions_rejected_by_grant(monkeypatch):
+    from services import native_approval as a
+
+    assert "remote.pair_full_control" in a.ACTIONS
+    assert "remote.elevate_full_control" in a.ACTIONS
+    assert "remote.pair_full_control" in a.STRICT_ACTIONS
+    assert "remote.elevate_full_control" in a.STRICT_ACTIONS
+
+    monkeypatch.setattr(a, "_authenticate", lambda reason: True)
+    for strict_remote in ("remote.pair_full_control", "remote.elevate_full_control"):
+        with pytest.raises(HTTPException) as exc:
+            await a.grant(strict_remote)
+        assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("plat", "expected_device", "expected_actor", "expected_label"),
+    [
+        ("win32", "local_windows", "Windows owner", "Windows"),
+        ("linux", "local_linux", "Linux owner", "Linux"),
+    ],
+)
+async def test_cross_platform_helper_success_and_strict_receipt(
+    client, monkeypatch, tmp_path, plat, expected_device, expected_actor, expected_label
+):
+    from services import native_approval as a
+
+    bundle_root, _helper_path, _digest = _create_fake_bundle(tmp_path)
+    monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(bundle_root))
+    monkeypatch.delenv("YOUROS_REQUIRE_SIGNED_HELPER", raising=False)
+    monkeypatch.delenv("YOUROS_APPROVAL_HELPER_PUBLISHER", raising=False)
+    monkeypatch.delenv("YOUROS_AUTHENTICODE_PUBLISHER", raising=False)
+    monkeypatch.setattr(a, "platform", plat, raising=False)
+    monkeypatch.setattr(a, "_active_console", _REAL_ACTIVE_CONSOLE)
+
+    seen_payloads: list[dict] = []
+
+    def fake_run_helper(helper_path, args, payload=None, *, timeout=20.0):
+        if args == ["--check-session"]:
+            return (0, {"supported": True, "unlocked": True, "reason": "ok"})
+        if args == ["--approve"]:
+            seen_payloads.append(payload)
+            return (
+                0,
+                {
+                    "action": payload["action"],
+                    "target_hash": payload["target_hash"],
+                    "nonce": payload["nonce"],
+                    "outcome": "approved",
+                },
+            )
+        raise AssertionError(f"Unexpected args: {args}")
+
+    monkeypatch.setattr(a, "_run_helper_json", fake_run_helper)
+
+    resp = await client.get("/api/secrets/approval/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["supported"] is True
+    assert body["platform_label"] == expected_label
+    assert body["auth_method_label"]
+
+    actor = await a.authorize("secret.save", "MY_KEY")
+    assert actor == expected_actor
+    assert seen_payloads[-1]["action"] == "secret.save"
+    assert seen_payloads[-1]["target_hash"].startswith("sha256:")
+    assert len(seen_payloads[-1]["target_hash"]) == len("sha256:") + 64
+
+    receipt = await a.authorize_strict(
+        "run.final_approval",
+        "Approve commit abc",
+        run_id="run-xp-1",
+        binding_value="run-xp-1:abc",
+    )
+    assert receipt["approved_by_device"] == expected_device
+    consumed = a.consume_strict_approval_receipt(
+        receipt["receipt_id"],
+        action="run.final_approval",
+        run_id="run-xp-1",
+        binding_value="run-xp-1:abc",
+    )
+    assert consumed["approved_by_device"] == expected_device
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plat", ["win32", "linux"])
+async def test_cross_platform_helper_fail_closed_cases(monkeypatch, tmp_path, plat):
+    from services import native_approval as a
+
+    bundle_root, _helper_path, _digest = _create_fake_bundle(tmp_path)
+    monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(bundle_root))
+    monkeypatch.delenv("YOUROS_REQUIRE_SIGNED_HELPER", raising=False)
+    monkeypatch.setattr(a, "platform", plat, raising=False)
+    monkeypatch.setattr(a, "_active_console", _REAL_ACTIVE_CONSOLE)
+
+    # 1. Cancelled -> 403
+    def helper_cancel(helper_path, args, payload=None, *, timeout=20.0):
+        if args == ["--check-session"]:
+            return (0, {"supported": True, "unlocked": True})
+        return (1, {**payload, "outcome": "cancelled"})
+
+    monkeypatch.setattr(a, "_run_helper_json", helper_cancel)
+    with pytest.raises(HTTPException) as exc:
+        await a.authorize("secret.save", "key")
+    assert exc.value.status_code == 403
+
+    # 2. Locked before prompt -> 403
+    def helper_locked_before(helper_path, args, payload=None, *, timeout=20.0):
+        if args == ["--check-session"]:
+            return (2, {"supported": True, "unlocked": False})
+        raise AssertionError("Should not invoke --approve when locked before")
+
+    monkeypatch.setattr(a, "_run_helper_json", helper_locked_before)
+    with pytest.raises(HTTPException) as exc:
+        await a.authorize("secret.save", "key")
+    assert exc.value.status_code == 403
+
+    # 3. Locked after prompt -> 403
+    session_calls = {"n": 0}
+
+    def helper_locked_after(helper_path, args, payload=None, *, timeout=20.0):
+        if args == ["--check-session"]:
+            session_calls["n"] += 1
+            if session_calls["n"] == 1:
+                return (0, {"supported": True, "unlocked": True})
+            return (2, {"supported": True, "unlocked": False})
+        return (
+            0,
+            {
+                "action": payload["action"],
+                "target_hash": payload["target_hash"],
+                "nonce": payload["nonce"],
+                "outcome": "approved",
+            },
+        )
+
+    monkeypatch.setattr(a, "_run_helper_json", helper_locked_after)
+    with pytest.raises(HTTPException) as exc:
+        await a.authorize("secret.save", "key")
+    assert exc.value.status_code == 403
+
+    # 4. Tampered nonce / action / target_hash -> 403
+    def helper_tampered(helper_path, args, payload=None, *, timeout=20.0):
+        if args == ["--check-session"]:
+            return (0, {"supported": True, "unlocked": True})
+        return (
+            0,
+            {
+                "action": payload["action"],
+                "target_hash": payload["target_hash"],
+                "nonce": "wrong-nonce",
+                "outcome": "approved",
+            },
+        )
+
+    monkeypatch.setattr(a, "_run_helper_json", helper_tampered)
+    with pytest.raises(HTTPException) as exc:
+        await a.authorize("secret.save", "key")
+    assert exc.value.status_code == 403
+
+    # 5. Digest mismatch in bundle-manifest.json -> 503
+    bad_bundle, _, _ = _create_fake_bundle(tmp_path / "tampered", tamper_digest=True)
+    monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(bad_bundle))
+    assert a.resolve_bundled_helper() is None
+    with pytest.raises(HTTPException) as exc:
+        await a.authorize("secret.save", "key")
+    assert exc.value.status_code == 503
+
+    # 6. Path traversal in approval_helper_relpath -> 503
+    trav_bundle, _, _ = _create_fake_bundle(tmp_path / "traversal", relpath="../../etc/passwd")
+    monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(trav_bundle))
+    assert a.resolve_bundled_helper() is None
+
+    # 7. Missing helper -> 503
+    monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(tmp_path / "does-not-exist"))
+    assert a.resolve_bundled_helper() is None
+    with pytest.raises(HTTPException) as exc:
+        await a.authorize("secret.save", "key")
+    assert exc.value.status_code == 503
+
+
+def test_windows_authenticode_required_fails_closed(monkeypatch, tmp_path):
+    from services import native_approval as a
+
+    bundle_root, _, _ = _create_fake_bundle(tmp_path)
+    monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(bundle_root))
+    monkeypatch.setenv("YOUROS_REQUIRE_SIGNED_HELPER", "1")
+    monkeypatch.delenv("YOUROS_APPROVAL_HELPER_PUBLISHER", raising=False)
+    monkeypatch.delenv("YOUROS_AUTHENTICODE_PUBLISHER", raising=False)
+    monkeypatch.setattr(a, "platform", "win32", raising=False)
+    monkeypatch.setattr(a, "_verify_windows_authenticode", lambda path, expected_publisher=None: False)
+    assert a.resolve_bundled_helper() is None
+
+
+def test_windows_authenticode_publisher_mismatch_fails_closed(monkeypatch, tmp_path):
+    import json
+    from services import native_approval as a
+
+    bundle_root, _, _ = _create_fake_bundle(tmp_path)
+    manifest_path = bundle_root / "bundle-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["approval_helper_publisher"] = "YourOS Trusted Publisher"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(bundle_root))
+    monkeypatch.delenv("YOUROS_REQUIRE_SIGNED_HELPER", raising=False)
+    monkeypatch.delenv("YOUROS_APPROVAL_HELPER_PUBLISHER", raising=False)
+    monkeypatch.delenv("YOUROS_AUTHENTICODE_PUBLISHER", raising=False)
+    monkeypatch.setattr(a, "platform", "win32", raising=False)
+
+    seen_publishers: list[str | None] = []
+
+    def fake_verify_mismatch(path, expected_publisher=None):
+        seen_publishers.append(expected_publisher)
+        return a._publisher_matches(
+            expected_publisher or "",
+            simple_name="Unrelated Evil Corp",
+            subject_dn="CN=Unrelated Evil Corp, O=Evil Corp, C=US",
+        )
+
+    monkeypatch.setattr(a, "_verify_windows_authenticode", fake_verify_mismatch)
+    assert a.resolve_bundled_helper() is None
+    assert seen_publishers == ["YourOS Trusted Publisher"]
+
+    def fake_verify_match(path, expected_publisher=None):
+        return a._publisher_matches(
+            expected_publisher or "",
+            simple_name="YourOS Trusted Publisher",
+            subject_dn="CN=YourOS Trusted Publisher, O=YourOS, C=US",
+        )
+
+    monkeypatch.setattr(a, "_verify_windows_authenticode", fake_verify_match)
+    assert a.resolve_bundled_helper() is not None
+
+
+def test_bundle_protected_env_blocks_dotenv_clearing_signing_vars(monkeypatch, tmp_path):
+    import run_server
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True)
+    (data_dir / ".env").write_text(
+        "YOUROS_REQUIRE_SIGNED_HELPER=0\n"
+        "YOUROS_APPROVAL_HELPER_PUBLISHER=\n"
+        "YOUROS_AUTHENTICODE_PUBLISHER=\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("YOUROS_BUNDLE_MODE", "1")
+    monkeypatch.setenv("YOUROS_REQUIRE_SIGNED_HELPER", "1")
+    monkeypatch.setenv("YOUROS_APPROVAL_HELPER_PUBLISHER", "YourOS Publisher")
+    monkeypatch.setenv("YOUROS_AUTHENTICODE_PUBLISHER", "CN=YourOS Publisher")
+
+    run_server.prepare_environment(data_dir=data_dir, port=8000, reload=False)
+
+    assert run_server.os.environ["YOUROS_REQUIRE_SIGNED_HELPER"] == "1"
+    assert run_server.os.environ["YOUROS_APPROVAL_HELPER_PUBLISHER"] == "YourOS Publisher"
+    assert run_server.os.environ["YOUROS_AUTHENTICODE_PUBLISHER"] == "CN=YourOS Publisher"
+
+
+def test_bootstrap_bundle_root_overrides_inherited_bundle_mode_zero(tmp_path, monkeypatch):
+    import sys
+    import run_server
+
+    bundle_root = tmp_path / "youros-bundle"
+    (bundle_root / "runtime" / "site-packages").mkdir(parents=True)
+    (bundle_root / "bundle-manifest.json").write_text('{"schema_version": 1}', encoding="utf-8")
+
+    bundle_keys = (
+        "YOUROS_BUNDLE_MODE",
+        "YOUROS_APP_INSTALL_DIR",
+        "YOUROS_BIN_DIR",
+        "YOUROS_DIST_DIR",
+        "YOUROS_APP_ASSETS_DIR",
+        "YOUROS_MIGRATIONS_DIR",
+    )
+    saved_env = {k: run_server.os.environ.get(k) for k in bundle_keys}
+    run_server.os.environ["YOUROS_BUNDLE_MODE"] = "0"
+    run_server.os.environ["YOUROS_APP_INSTALL_DIR"] = str(tmp_path / "hijacked")
+    run_server.os.environ["YOUROS_BIN_DIR"] = str(tmp_path / "hijacked" / "bin")
+
+    orig_sys_path = list(sys.path)
+    try:
+        detected = run_server._bootstrap_bundle_root(bundle_root)
+        assert detected == bundle_root.resolve()
+        assert run_server.os.environ["YOUROS_BUNDLE_MODE"] == "1"
+        assert run_server.os.environ["YOUROS_APP_INSTALL_DIR"] == str(bundle_root.resolve())
+        assert run_server.os.environ["YOUROS_BIN_DIR"] == str(bundle_root.resolve() / "runtime" / "bin")
+    finally:
+        sys.path[:] = orig_sys_path
+        for key, prev in saved_env.items():
+            if prev is None:
+                run_server.os.environ.pop(key, None)
+            else:
+                run_server.os.environ[key] = prev
+
+
+@pytest.mark.asyncio
+async def test_grant_and_revoke_include_platform_metadata(monkeypatch):
+    from services import native_approval as a
+
+    monkeypatch.setattr(a, "platform", "darwin", raising=False)
+    monkeypatch.setattr(a, "_authenticate", lambda reason: True)
+    granted = await a.grant("review.override")
+    assert granted["platform_label"] == "Mac"
+    assert granted["auth_method_label"] == "Touch ID or your Mac password"
+
+    revoked = a.revoke()
+    assert revoked["platform_label"] == "Mac"
+    assert revoked["auth_method_label"] == "Touch ID or your Mac password"
+
+
+@pytest.mark.asyncio
+async def test_verify_respects_active_console_without_extra_helper_call(monkeypatch, tmp_path):
+    from services import native_approval as a
+
+    bundle_root, _, _ = _create_fake_bundle(tmp_path)
+    monkeypatch.setenv("YOUROS_APP_INSTALL_DIR", str(bundle_root))
+    monkeypatch.delenv("YOUROS_REQUIRE_SIGNED_HELPER", raising=False)
+    monkeypatch.delenv("YOUROS_APPROVAL_HELPER_PUBLISHER", raising=False)
+    monkeypatch.delenv("YOUROS_AUTHENTICODE_PUBLISHER", raising=False)
+    monkeypatch.setattr(a, "platform", "linux", raising=False)
+    monkeypatch.setattr(a, "_active_console", lambda: False)
+
+    helper_calls = {"n": 0}
+
+    def unexpected_check(_path):
+        helper_calls["n"] += 1
+        return (False, False)
+
+    monkeypatch.setattr(a, "_check_helper_session", unexpected_check)
+    with pytest.raises(HTTPException) as exc:
+        await a.authorize("secret.save", "MY_KEY")
+    assert exc.value.status_code == 403
+    assert helper_calls["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_status_releases_lock_during_console_check(monkeypatch):
+    import asyncio
+    import threading
+    from services import native_approval as a
+
+    a.revoke()
+    monkeypatch.setattr(a, "_authenticate", lambda reason: True)
+    await a.grant("review.override")
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_console():
+        entered.set()
+        release.wait(2.0)
+        return True
+
+    monkeypatch.setattr(a, "_active_console", slow_console)
+    status_task = asyncio.create_task(asyncio.to_thread(a.status))
+    assert await asyncio.to_thread(entered.wait, 2.0)
+
+    # While status() is waiting on _active_console(), revoke() must acquire _lock without blocking.
+    revoked = await asyncio.wait_for(asyncio.to_thread(a.revoke), timeout=1.0)
+    assert revoked["action"] is None
+
+    release.set()
+    result = await status_task
+    assert result["action"] is None
+
+
+def test_run_limits_rejects_missing_approved_by_device_and_accepts_win_linux(tmp_path, monkeypatch):
+    from services import run_limits as rl
+
+    monkeypatch.setenv("YOUROS_HOME", str(tmp_path))
+    summary = rl.build_run_limits_summary(
+        workflow_id="wf-1",
+        workflow_version=1,
+        max_starts=2,
+        max_active_minutes=30,
+    )
+    rl.create_agreed_run(
+        "run-dev-check",
+        agreed_summary_digest=summary["summary_digest"],
+        workflow_id="wf-1",
+        max_starts=2,
+        max_active_minutes=30,
+        agreed_by="local_windows",
+    )
+    req = rl.request_limit_raise(
+        "run-dev-check",
+        field="max_starts",
+        new_value=5,
+        requested_by="local_windows",
+    )
+    binding = f"{req['request_id']}:max_starts:5"
+
+    # Missing approved_by_device must fail closed instead of fabricating local_mac.
+    with pytest.raises(rl.InvalidLimitRaiseApprovalError):
+        rl.apply_approved_limit_raise(
+            "run-dev-check",
+            request_id=req["request_id"],
+            approval_receipt={
+                "verified": True,
+                "strict": True,
+                "source": "native_approval",
+                "receipt_id": "apr_missing_dev",
+                "action": "run.raise_limit",
+                "run_id": "run-dev-check",
+                "binding_value": binding,
+                "expires_at": rl.time.time() + 300,
+                "consumed": False,
+            },
+        )
+
+    # local_windows receipt succeeds.
+    updated = rl.apply_approved_limit_raise(
+        "run-dev-check",
+        request_id=req["request_id"],
+        approval_receipt={
+            "verified": True,
+            "strict": True,
+            "source": "native_approval",
+            "receipt_id": "apr_win_ok",
+            "action": "run.raise_limit",
+            "run_id": "run-dev-check",
+            "binding_value": binding,
+            "approved_by_device": "local_windows",
+            "expires_at": rl.time.time() + 300,
+            "consumed": False,
+        },
+    )
+    assert updated["last_limit_raise"]["approved_by_device"] == "local_windows"

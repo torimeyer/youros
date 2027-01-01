@@ -12,7 +12,7 @@ from services import github as github_service
 from services import google_auth
 from services import slack as slack_service
 from services.cli_paths import augmented_subprocess_env, resolve_cli_binary
-from services.native_approval import authorize
+from services.native_approval import authorize, local_host_phrase
 from services.remote_access import is_remote_request
 from services.settings_sync import _scrub_url_credentials
 
@@ -715,7 +715,7 @@ def _format_approval_reason(entry: dict, config_value: Optional[str]) -> str:
 @router.post("/mcp/install")
 async def install_mcp(body: dict):
     if is_remote_request():
-        raise HTTPException(status_code=403, detail="This action requires the local Mac.")
+        raise HTTPException(status_code=403, detail=f"This action requires {local_host_phrase()}.")
     name: Optional[str] = body.get("name")
     if not name or not isinstance(name, str):
         return {"ok": False, "message": "No tool name provided."}

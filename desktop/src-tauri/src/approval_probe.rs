@@ -7,7 +7,14 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub const HELPER_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalError {
@@ -135,16 +142,28 @@ pub trait ApprovalHelperTransport {
 /// the OS-verified JSON response from stdout.
 pub struct StdioPipeTransport;
 
-impl ApprovalHelperTransport for StdioPipeTransport {
-    fn invoke_over_private_pipe(
-        &self,
+impl StdioPipeTransport {
+    const DEFAULT_ARGS: &'static [&'static str] = &["--approve"];
+
+    pub fn invoke_with_args_and_timeout(
         helper_path: &Path,
+        args: &[&str],
         challenge: &ApprovalChallenge,
+        timeout: Duration,
     ) -> Result<HelperPipeResponse, ApprovalError> {
-        let mut child = Command::new(helper_path)
+        let mut cmd = Command::new(helper_path);
+        cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
             .spawn()
             .map_err(|err| ApprovalError::HelperExecutionFailed(err.to_string()))?;
 
@@ -157,24 +176,86 @@ impl ApprovalHelperTransport for StdioPipeTransport {
                 .map_err(|err| ApprovalError::HelperExecutionFailed(err.to_string()))?;
         }
 
-        let mut stdout_bytes = Vec::new();
-        if let Some(mut stdout) = child.stdout.take() {
-            stdout
-                .read_to_end(&mut stdout_bytes)
-                .map_err(|err| ApprovalError::HelperExecutionFailed(err.to_string()))?;
-        }
+        let stdout_handle = child.stdout.take().map(|mut stdout| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                stdout.read_to_end(&mut buf).map(|_| buf)
+            })
+        });
 
-        let status = child
-            .wait()
-            .map_err(|err| ApprovalError::HelperExecutionFailed(err.to_string()))?;
-        if !status.success() {
-            return Err(ApprovalError::HelperExecutionFailed(format!(
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(exit_status)) => break exit_status,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        if let Some(handle) = stdout_handle {
+                            let _ = handle.join();
+                        }
+                        return Err(ApprovalError::HelperExecutionFailed(format!(
+                            "approval helper timed out after {} seconds",
+                            timeout.as_secs()
+                        )));
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ApprovalError::HelperExecutionFailed(err.to_string()));
+                }
+            }
+        };
+
+        let stdout_bytes = match stdout_handle {
+            Some(handle) => handle
+                .join()
+                .map_err(|_| {
+                    ApprovalError::HelperExecutionFailed("stdout reader thread panicked".to_string())
+                })?
+                .map_err(|err| ApprovalError::HelperExecutionFailed(err.to_string()))?,
+            None => Vec::new(),
+        };
+
+        match status.code() {
+            Some(0) | Some(1) | Some(2) => {
+                let parsed =
+                    serde_json::from_slice::<HelperPipeResponse>(&stdout_bytes).map_err(|err| {
+                        ApprovalError::HelperExecutionFailed(format!(
+                            "invalid pipe JSON (status {status}): {err}"
+                        ))
+                    })?;
+                if status.code() != Some(0) && parsed.outcome == HelperOutcome::Approved {
+                    return Err(ApprovalError::HelperExecutionFailed(format!(
+                        "helper returned approved outcome with non-zero status {status}"
+                    )));
+                }
+                Ok(parsed)
+            }
+            _ => Err(ApprovalError::HelperExecutionFailed(format!(
                 "helper exited with status {status}"
-            )));
+            ))),
         }
+    }
 
-        serde_json::from_slice::<HelperPipeResponse>(&stdout_bytes)
-            .map_err(|err| ApprovalError::HelperExecutionFailed(format!("invalid pipe JSON: {err}")))
+    fn invoke_with_timeout(
+        helper_path: &Path,
+        challenge: &ApprovalChallenge,
+        timeout: Duration,
+    ) -> Result<HelperPipeResponse, ApprovalError> {
+        Self::invoke_with_args_and_timeout(helper_path, Self::DEFAULT_ARGS, challenge, timeout)
+    }
+}
+
+impl ApprovalHelperTransport for StdioPipeTransport {
+    fn invoke_over_private_pipe(
+        &self,
+        helper_path: &Path,
+        challenge: &ApprovalChallenge,
+    ) -> Result<HelperPipeResponse, ApprovalError> {
+        Self::invoke_with_timeout(helper_path, challenge, HELPER_TIMEOUT)
     }
 }
 
@@ -620,6 +701,7 @@ mod tests {
 
         let script = concat!(
             "#!/bin/sh\n",
+            "if [ \"$1\" != \"--approve\" ]; then exit 9; fi\n",
             "python3 -c 'import json, sys; ",
             "ch = json.load(sys.stdin); ",
             "print(json.dumps({\"action\": ch[\"action\"], \"target_hash\": ch[\"target_hash\"], \"nonce\": ch[\"nonce\"], \"outcome\": \"approved\"}))'\n"
@@ -645,5 +727,199 @@ mod tests {
         assert!(receipt.os_verified);
 
         let _ = fs::remove_file(&helper);
+    }
+
+    #[derive(Deserialize)]
+    struct ValidVectorFixture {
+        challenge: ApprovalChallenge,
+        response: HelperPipeResponse,
+    }
+
+    #[derive(Deserialize)]
+    struct TamperedVectorFixture {
+        name: String,
+        challenge: ApprovalChallenge,
+        response: HelperPipeResponse,
+        expected_error: String,
+    }
+
+    #[derive(Deserialize)]
+    struct PlatformDeviceVectorFixture {
+        platform: String,
+        device_id: String,
+        actor: String,
+        platform_label: String,
+    }
+
+    #[derive(Deserialize)]
+    struct OwnerApprovalVectorsFixture {
+        schema_version: u32,
+        valid_vector: ValidVectorFixture,
+        tampered_vectors: Vec<TamperedVectorFixture>,
+        platform_device_vectors: Vec<PlatformDeviceVectorFixture>,
+    }
+
+    #[test]
+    fn shared_owner_approval_vectors_contract_passes() {
+        let raw = include_str!("../../../tests/desktop_contracts/owner_approval_vectors.json");
+        let fixture: OwnerApprovalVectorsFixture =
+            serde_json::from_str(raw).expect("parse owner_approval_vectors.json");
+        assert_eq!(fixture.schema_version, 1);
+
+        let mut gate = ApprovalGate::new("0".repeat(64));
+
+        // 1. Valid vector produces verified receipt and burns nonce.
+        gate.issued_challenges.insert(
+            fixture.valid_vector.challenge.nonce.clone(),
+            fixture.valid_vector.challenge.clone(),
+        );
+        let checker = SequenceLockChecker::new(vec![true]);
+        let receipt = gate
+            .verify_receipt(
+                &fixture.valid_vector.challenge,
+                &fixture.valid_vector.response,
+                &checker,
+            )
+            .expect("valid vector must verify");
+        assert_eq!(receipt.action, fixture.valid_vector.challenge.action);
+        assert_eq!(
+            receipt.target_hash,
+            fixture.valid_vector.challenge.target_hash
+        );
+        assert_eq!(receipt.nonce, fixture.valid_vector.challenge.nonce);
+        assert!(receipt.os_verified);
+
+        // 2. All 5 tampered vectors are rejected with the expected error.
+        assert_eq!(fixture.tampered_vectors.len(), 5);
+        for vec_item in &fixture.tampered_vectors {
+            gate.issued_challenges.insert(
+                vec_item.challenge.nonce.clone(),
+                vec_item.challenge.clone(),
+            );
+            let unlocked = SequenceLockChecker::new(vec![true]);
+            let err = gate
+                .verify_receipt(&vec_item.challenge, &vec_item.response, &unlocked)
+                .expect_err(&format!("tampered vector '{}' must fail", vec_item.name));
+            let expected = match vec_item.expected_error.as_str() {
+                "binding_mismatch" => ApprovalError::ReceiptBindingMismatch,
+                "denied" => ApprovalError::UserDenied,
+                "cancelled" => ApprovalError::UserCancelled,
+                other => panic!("unexpected expected_error '{other}'"),
+            };
+            assert_eq!(
+                err, expected,
+                "tampered vector '{}' returned wrong error",
+                vec_item.name
+            );
+        }
+
+        // 3. Platform device metadata covers darwin, win32, and linux.
+        assert_eq!(fixture.platform_device_vectors.len(), 3);
+        let expected_platforms = [
+            ("darwin", "local_mac", "Mac owner", "Mac"),
+            ("win32", "local_windows", "Windows owner", "Windows"),
+            ("linux", "local_linux", "Linux owner", "Linux"),
+        ];
+        for (idx, (plat, dev, actor, label)) in expected_platforms.iter().enumerate() {
+            let entry = &fixture.platform_device_vectors[idx];
+            assert_eq!(entry.platform, *plat);
+            assert_eq!(entry.device_id, *dev);
+            assert_eq!(entry.actor, *actor);
+            assert_eq!(entry.platform_label, *label);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdio_pipe_transport_kills_hung_helper_on_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = "#!/bin/sh\nsleep 10\n";
+        let helper = write_temp_helper("hung-helper.sh", script.as_bytes());
+        let mut perms = fs::metadata(&helper).unwrap().permissions();
+        perms.set_mode(0o700);
+        fs::set_permissions(&helper, perms).unwrap();
+
+        let challenge = ApprovalChallenge {
+            action: "secret.save".to_string(),
+            target_hash: "sha256:timeout".to_string(),
+            nonce: "nonce-timeout-test".to_string(),
+        };
+        let err = StdioPipeTransport::invoke_with_timeout(
+            &helper,
+            &challenge,
+            Duration::from_millis(100),
+        )
+        .expect_err("hung helper must time out");
+        match err {
+            ApprovalError::HelperExecutionFailed(msg) => {
+                assert!(msg.contains("timed out"), "unexpected error message: {msg}");
+            }
+            other => panic!("expected HelperExecutionFailed, got {other:?}"),
+        }
+
+        let _ = fs::remove_file(&helper);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdio_pipe_transport_parses_json_for_exit_codes_1_and_2_and_rejects_3() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let make_script = |outcome: &str, code: u8| {
+            format!(
+                "#!/bin/sh\nif [ \"$1\" != \"--approve\" ]; then exit 9; fi\n\
+                 python3 -c 'import json, sys; ch = json.load(sys.stdin); \
+                 print(json.dumps({{\"action\": ch[\"action\"], \"target_hash\": ch[\"target_hash\"], \"nonce\": ch[\"nonce\"], \"outcome\": \"{outcome}\"}}))'\n\
+                 exit {code}\n"
+            )
+        };
+
+        // Exit code 1 with cancelled JSON -> UserCancelled
+        let cancel_helper = write_temp_helper("cancel.sh", make_script("cancelled", 1).as_bytes());
+        let mut perms = fs::metadata(&cancel_helper).unwrap().permissions();
+        perms.set_mode(0o700);
+        fs::set_permissions(&cancel_helper, perms).unwrap();
+        let cancel_digest = sha256_file_hex(&cancel_helper).unwrap();
+        let mut gate = ApprovalGate::new(cancel_digest);
+        let ch = gate.issue_challenge("secret.save", "sha256:c1").unwrap();
+        let checker = SequenceLockChecker::new(vec![true, true]);
+        assert_eq!(
+            gate.run_probe(&cancel_helper, &ch, &checker, &StdioPipeTransport),
+            Err(ApprovalError::UserCancelled)
+        );
+        let _ = fs::remove_file(&cancel_helper);
+
+        // Exit code 2 (locked) with denied JSON -> parsed cleanly as UserDenied
+        let locked_helper = write_temp_helper("locked.sh", make_script("denied", 2).as_bytes());
+        let mut perms2 = fs::metadata(&locked_helper).unwrap().permissions();
+        perms2.set_mode(0o700);
+        fs::set_permissions(&locked_helper, perms2).unwrap();
+        let locked_digest = sha256_file_hex(&locked_helper).unwrap();
+        let mut gate2 = ApprovalGate::new(locked_digest);
+        let ch2 = gate2.issue_challenge("secret.save", "sha256:c2").unwrap();
+        let checker2 = SequenceLockChecker::new(vec![true, true]);
+        assert_eq!(
+            gate2.run_probe(&locked_helper, &ch2, &checker2, &StdioPipeTransport),
+            Err(ApprovalError::UserDenied)
+        );
+        let _ = fs::remove_file(&locked_helper);
+
+        // Exit code 3 (unsupported) -> HelperExecutionFailed
+        let unsup_helper = write_temp_helper("unsup.sh", make_script("denied", 3).as_bytes());
+        let mut perms3 = fs::metadata(&unsup_helper).unwrap().permissions();
+        perms3.set_mode(0o700);
+        fs::set_permissions(&unsup_helper, perms3).unwrap();
+        let unsup_digest = sha256_file_hex(&unsup_helper).unwrap();
+        let mut gate3 = ApprovalGate::new(unsup_digest);
+        let ch3 = gate3.issue_challenge("secret.save", "sha256:c3").unwrap();
+        let checker3 = SequenceLockChecker::new(vec![true, true]);
+        match gate3.run_probe(&unsup_helper, &ch3, &checker3, &StdioPipeTransport) {
+            Err(ApprovalError::HelperExecutionFailed(msg)) => {
+                assert!(msg.contains("exited with status"), "unexpected msg: {msg}");
+            }
+            other => panic!("expected HelperExecutionFailed, got {other:?}"),
+        }
+        let _ = fs::remove_file(&unsup_helper);
     }
 }

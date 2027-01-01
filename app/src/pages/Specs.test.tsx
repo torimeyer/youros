@@ -4778,7 +4778,7 @@ describe('Wave 2H: Unified delivery card, Build revision safety, Workflows, and 
       if (path === '/remote-access/session') {
         return Promise.resolve(
           phonePermission
-            ? { is_remote: true, authenticated: true, permission: phonePermission }
+            ? { is_remote: true, authenticated: true, permission: phonePermission, platform_label: 'Mac' }
             : {}
         )
       }

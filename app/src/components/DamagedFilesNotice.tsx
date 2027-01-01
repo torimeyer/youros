@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { useHostPlatformCopy } from "../lib/hostPlatformCopy";
 import ConfirmModal from "./ConfirmModal";
 import Icon from "./Icon";
 
@@ -39,6 +40,7 @@ export default function DamagedFilesNotice() {
   const [asking, setAsking] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<{ file: string; text: string } | null>(null);
+  const hostCopy = useHostPlatformCopy({ enabled: files.length > 0 });
 
   const load = useCallback(async () => {
     try {
@@ -112,7 +114,7 @@ export default function DamagedFilesNotice() {
       <ConfirmModal
         open={asking !== null}
         title="Start fresh without this file?"
-        message={`${asking ? describe(asking).title : ""}. yourOS will carry on without what was in it. The damaged original is kept, and your Mac will ask you to approve.`}
+        message={`${asking ? describe(asking).title : ""}. yourOS will carry on without what was in it. The damaged original is kept, and ${hostCopy.host} will ask you to approve.`}
         confirmLabel="Start fresh"
         onConfirm={() => void startFresh()}
         onCancel={() => setAsking(null)}

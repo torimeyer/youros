@@ -429,6 +429,8 @@ def test_remote_unauthenticated_allowed_surface(path):
 
 
 def test_remote_unauthenticated_session_returns_is_remote_and_false():
+    from services import native_approval
+
     local_client = TestClient(_build_test_app(remote_listener=False))
     remote_client = TestClient(_build_test_app(remote_listener=True))
     _enable_remote_access(local_client)
@@ -444,6 +446,7 @@ def test_remote_unauthenticated_session_returns_is_remote_and_false():
         "device_id": None,
         "label": None,
         "permission": None,
+        **native_approval.platform_metadata(),
     }
 
 
@@ -2865,4 +2868,36 @@ def test_view_only_remote_device_cannot_write_or_undo_decisions(tmp_path, monkey
         assert remote_tools_allowed() is False
     finally:
         REMOTE_REQUEST_CTX.reset(tok)
+
+
+def test_remote_session_includes_platform_metadata(monkeypatch):
+    monkeypatch.setattr("services.native_approval.platform", "win32", raising=False)
+    local_client = TestClient(_build_test_app(remote_listener=False))
+    remote_client = TestClient(_build_test_app(remote_listener=True))
+
+    # Remote session when remote access is disabled still reports host platform_label.
+    disabled_resp = remote_client.get("/api/remote-access/session")
+    assert disabled_resp.status_code == 200
+    disabled_body = disabled_resp.json()
+    assert disabled_body["platform_label"] == "Windows"
+    assert disabled_body["auth_method_label"] == "Windows Hello or your Windows password"
+
+    _enable_remote_access(local_client)
+
+    # Unauthenticated remote session reports host platform_label.
+    unauth_resp = remote_client.get("/api/remote-access/session")
+    assert unauth_resp.status_code == 200
+    unauth_body = unauth_resp.json()
+    assert unauth_body["platform_label"] == "Windows"
+    assert unauth_body["auth_method_label"] == "Windows Hello or your Windows password"
+
+    # Authenticated remote session reports host platform_label.
+    _pair_new_device(local_client, remote_client, enable_remote=False)
+    auth_resp = remote_client.get("/api/remote-access/session")
+    assert auth_resp.status_code == 200
+    auth_body = auth_resp.json()
+    assert auth_body["authenticated"] is True
+    assert auth_body["platform_label"] == "Windows"
+    assert auth_body["auth_method_label"] == "Windows Hello or your Windows password"
+
 

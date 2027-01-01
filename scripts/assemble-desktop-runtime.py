@@ -84,6 +84,13 @@ def ostk_relpath_for_platform(platform_name: str) -> str:
     return "runtime/bin/ostk"
 
 
+def approval_helper_relpath_for_platform(platform_name: str) -> str:
+    """Return the relative path to the bundled OS approval helper executable."""
+    if platform_name == "windows":
+        return "runtime/bin/youros-approval-helper.exe"
+    return "runtime/bin/youros-approval-helper"
+
+
 def compute_sha256(path: Path) -> str:
     """Compute the lowercase hex SHA-256 digest of a file."""
     digest = hashlib.sha256()
@@ -569,6 +576,29 @@ def _find_forbidden_bundle_files(out_dir: Path) -> list[str]:
     return sorted(violations)
 
 
+def _install_approval_helper(
+    *,
+    out_dir: Path,
+    platform_name: str,
+    approval_helper: str | None,
+) -> tuple[str, str] | None:
+    """Copy the compiled OS approval helper into runtime/bin and return (relpath, sha256)."""
+    if not approval_helper:
+        return None
+    src = Path(approval_helper)
+    if not src.is_file():
+        raise RuntimeError(f"Approval helper binary was not found: {src}")
+    relpath = approval_helper_relpath_for_platform(platform_name)
+    dst = out_dir / relpath
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    if os.name != "nt":
+        dst.chmod(0o755)
+    sha256_hex = compute_sha256(dst)
+    print(f"  Bundled approval helper into {relpath} (sha256={sha256_hex})")
+    return relpath, sha256_hex
+
+
 def assemble_bundle(
     *,
     repo_root: Path,
@@ -580,6 +610,8 @@ def assemble_bundle(
     ostk_bin: str | None = None,
     ostk_sha256: str | None = None,
     ostk_download_url: str | None = None,
+    approval_helper: str | None = None,
+    approval_helper_publisher: str | None = None,
     skip_frontend_build: bool = False,
     reuse_runtime: str | None = None,
     include_vertex: bool = False,
@@ -655,6 +687,12 @@ def assemble_bundle(
         version=version,
     )
 
+    helper_info = _install_approval_helper(
+        out_dir=out_dir,
+        platform_name=platform_name,
+        approval_helper=approval_helper,
+    )
+
     print("[3/5] Copying git-tracked backend source, read-only assets, and frontend dist...")
     _copy_tracked_api(repo_root, out_dir)
     _copy_tracked_assets(repo_root, out_dir / "assets", platform_name)
@@ -675,6 +713,11 @@ def assemble_bundle(
         "ostk_mode": ostk_mode,
         "python_relpath": python_relpath_for_platform(platform_name),
     }
+    if helper_info is not None:
+        manifest["approval_helper_relpath"] = helper_info[0]
+        manifest["approval_helper_sha256"] = helper_info[1]
+    if approval_helper_publisher is not None and approval_helper_publisher.strip():
+        manifest["approval_helper_publisher"] = approval_helper_publisher.strip()
     manifest_path = out_dir / "bundle-manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest_path
@@ -692,6 +735,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ostk-bin", default=os.environ.get("YOUROS_OSTK_BIN"))
     parser.add_argument("--ostk-sha256", default=os.environ.get("YOUROS_OSTK_SHA256"))
     parser.add_argument("--ostk-download-url", default=os.environ.get("YOUROS_OSTK_DOWNLOAD_URL"))
+    parser.add_argument(
+        "--approval-helper",
+        default=None,
+        help="Optional path to compiled youros-approval-helper binary to bundle into runtime/bin.",
+    )
+    parser.add_argument(
+        "--approval-helper-publisher",
+        default=None,
+        help="Optional expected Authenticode publisher subject for the bundled approval helper.",
+    )
     parser.add_argument("--skip-frontend-build", action="store_true")
     parser.add_argument("--reuse-runtime", default=None)
     parser.add_argument("--with-vertex", action="store_true")
@@ -715,6 +768,8 @@ def main(argv: list[str] | None = None) -> int:
             ostk_bin=args.ostk_bin,
             ostk_sha256=args.ostk_sha256,
             ostk_download_url=args.ostk_download_url,
+            approval_helper=args.approval_helper,
+            approval_helper_publisher=args.approval_helper_publisher,
             skip_frontend_build=args.skip_frontend_build,
             reuse_runtime=args.reuse_runtime,
             include_vertex=args.with_vertex,

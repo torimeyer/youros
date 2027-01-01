@@ -15,6 +15,8 @@ import { TodayDigestPanel, type DigestData } from './TodayDigestPanel'
 import * as agentUtils from '../lib/agentUtils'
 import { agentTitleParts } from '../lib/agentUtils'
 import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
+import { resetHostPlatformCacheForTests } from '../lib/hostPlatformCopy'
+import { setRemoteSessionActive } from '../lib/remoteCsrf'
 import { useAppStore } from '../stores/app'
 import { useNotificationStore } from '../stores/notifications'
 
@@ -8243,11 +8245,18 @@ describe('Agents page - stale lock separation, reservation details, idle state, 
 describe('Section 1.0 - Actual working AI mismatch and handoff tooltip', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetHostPlatformCacheForTests()
+    setRemoteSessionActive(false)
     window.localStorage.clear()
     window.sessionStorage.clear()
     _resetSidebarBus()
     useRunningAgentsStore.setState({ count: 0, agents: [], connected: false, lastUpdatedAt: null })
     useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
+  })
+
+  afterEach(() => {
+    resetHostPlatformCacheForTests()
+    setRemoteSessionActive(false)
   })
 
   it('formats a mismatch note only when requested and actual AI providers differ', () => {
@@ -8378,11 +8387,18 @@ describe('Section 3E - Active Workflow Runs supervision card across phone and Ma
 
   beforeEach(() => {
     vi.clearAllMocks()
+    resetHostPlatformCacheForTests()
+    setRemoteSessionActive(false)
     window.localStorage.clear()
     window.sessionStorage.clear()
     _resetSidebarBus()
     useRunningAgentsStore.setState({ count: 0, agents: [], connected: false, lastUpdatedAt: null })
     useAppStore.setState({ chatOpen: true, osName: 'yourOS', darkMode: true })
+  })
+
+  afterEach(() => {
+    resetHostPlatformCacheForTests()
+    setRemoteSessionActive(false)
   })
 
   it('hides the workflow supervision strip when active-runs returns 404 or empty', async () => {
@@ -8436,10 +8452,14 @@ describe('Section 3E - Active Workflow Runs supervision card across phone and Ma
   })
 
   it('shows read-only progress and Continue on Mac on a view-only phone with no action buttons', async () => {
+    setRemoteSessionActive(true)
     mockedApiGet.mockImplementation(async (path: string) => {
       if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
       if (path === '/remote-access/session') {
-        return { is_remote: true, authenticated: true, permission: 'view' }
+        return { is_remote: true, authenticated: true, permission: 'view', platform_label: 'Mac' }
+      }
+      if (path === '/secrets/approval/status') {
+        throw Object.assign(new Error('Forbidden'), { status: 403 })
       }
       if (path === '/workflows/active-runs') {
         return { runs: [sampleRun] }
@@ -8461,6 +8481,7 @@ describe('Section 3E - Active Workflow Runs supervision card across phone and Ma
     expect(panel).toHaveTextContent('1 of 2')
     expect(panel).toHaveTextContent('Reached repair round check. Waiting for guidance.')
     expect(panel).toHaveTextContent('Continue on Mac')
+    expect(mockedApiGet).not.toHaveBeenCalledWith('/secrets/approval/status')
 
     expect(within(panel).queryByRole('button', { name: /pause/i })).not.toBeInTheDocument()
     expect(within(panel).queryByRole('button', { name: /stop/i })).not.toBeInTheDocument()
@@ -8511,10 +8532,14 @@ describe('Section 3E - Active Workflow Runs supervision card across phone and Ma
   })
 
   it('shows pre-raise limits summary before posting raise-limit-request and Mac-only final approval note on a control phone', async () => {
+    setRemoteSessionActive(true)
     mockedApiGet.mockImplementation(async (path: string) => {
       if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
       if (path === '/remote-access/session') {
-        return { is_remote: true, authenticated: true, permission: 'control' }
+        return { is_remote: true, authenticated: true, permission: 'control', platform_label: 'Mac' }
+      }
+      if (path === '/secrets/approval/status') {
+        throw Object.assign(new Error('Forbidden'), { status: 403 })
       }
       if (path === '/workflows/active-runs') {
         return { runs: [sampleRun] }
@@ -8531,6 +8556,7 @@ describe('Section 3E - Active Workflow Runs supervision card across phone and Ma
 
     const panel = await screen.findByTestId('active-workflow-runs-panel')
     expect(panel).toHaveTextContent('Final approval requires your Mac')
+    expect(mockedApiGet).not.toHaveBeenCalledWith('/secrets/approval/status')
     expect(within(panel).queryByRole('button', { name: 'Approve final result' })).not.toBeInTheDocument()
 
     const askBtn = screen.getByTestId('ask-raise-limit-run-1')
@@ -8562,6 +8588,79 @@ describe('Section 3E - Active Workflow Runs supervision card across phone and Ma
       )
     })
   })
+
+  it.each([
+    ['Windows', 'Continue on Windows', 'Final approval requires your Windows PC', 'Approval happens on your Windows PC'],
+    ['Linux', 'Continue on Linux', 'Final approval requires your Linux computer', 'Approval happens on your Linux computer'],
+    [null, 'Continue on this computer', 'Final approval requires this computer', 'Approval happens on this computer'],
+  ] as const)(
+    'renders honest host approval copy on remote phones when platform_label=%s',
+    async (platformLabel, expectedContinue, expectedFinalApproval, expectedRaiseApproval) => {
+      setRemoteSessionActive(true)
+      const platformField = platformLabel !== null ? { platform_label: platformLabel } : {}
+
+      mockedApiGet.mockImplementation(async (path: string) => {
+        if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+        if (path === '/remote-access/session') {
+          return { is_remote: true, authenticated: true, permission: 'view', ...platformField }
+        }
+        if (path === '/secrets/approval/status') {
+          throw Object.assign(new Error('Forbidden'), { status: 403 })
+        }
+        if (path === '/workflows/active-runs') return { runs: [sampleRun] }
+        return {}
+      })
+
+      const { unmount } = render(
+        <MemoryRouter initialEntries={['/agents']}>
+          <Agents />
+        </MemoryRouter>,
+      )
+
+      const viewPanel = await screen.findByTestId('active-workflow-runs-panel')
+      expect(viewPanel).toHaveTextContent(expectedContinue)
+      expect(viewPanel).toHaveTextContent(expectedFinalApproval)
+      expect(viewPanel).not.toHaveTextContent(/your Mac|Continue on Mac/i)
+      expect(mockedApiGet).not.toHaveBeenCalledWith('/secrets/approval/status')
+      unmount()
+
+      resetHostPlatformCacheForTests()
+      mockedApiGet.mockClear()
+      mockedApiGet.mockImplementation(async (path: string) => {
+        if (path === '/agents') return { daemon_running: true, status: 'ok', active: [], agents: [] }
+        if (path === '/remote-access/session') {
+          return { is_remote: true, authenticated: true, permission: 'control', ...platformField }
+        }
+        if (path === '/secrets/approval/status') {
+          throw Object.assign(new Error('Forbidden'), { status: 403 })
+        }
+        if (path === '/workflows/active-runs') return { runs: [sampleRun] }
+        return {}
+      })
+      mockedApiPost.mockResolvedValue({ ok: true })
+
+      render(
+        <MemoryRouter initialEntries={['/agents']}>
+          <Agents />
+        </MemoryRouter>,
+      )
+
+      const controlPanel = await screen.findByTestId('active-workflow-runs-panel')
+      expect(controlPanel).toHaveTextContent(expectedFinalApproval)
+      expect(controlPanel).not.toHaveTextContent(/your Mac/i)
+      expect(mockedApiGet).not.toHaveBeenCalledWith('/secrets/approval/status')
+
+      fireEvent.click(screen.getByTestId('ask-raise-limit-run-1'))
+      const summary = await screen.findByTestId('raise-limit-summary-run-1')
+      expect(summary).toHaveTextContent(expectedRaiseApproval)
+      expect(summary).not.toHaveTextContent(/your Mac/i)
+
+      fireEvent.click(screen.getByTestId('confirm-raise-limit-request-run-1'))
+      expect(
+        await screen.findByText(`Limit raise request sent. ${expectedRaiseApproval}.`),
+      ).toBeInTheDocument()
+    },
+  )
 
   it('allows Approve limit raise and Approve final result directly on local Mac', async () => {
     mockedApiGet.mockImplementation(async (path: string) => {

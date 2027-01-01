@@ -176,7 +176,7 @@ def _reject_ai_or_agent_caller(request: Request, explicit_actor: Optional[str] =
     if explicit_actor and explicit_actor.strip().lower() in _FORBIDDEN_ACTORS:
         raise HTTPException(
             status_code=403,
-            detail="Only a person on the Mac or a paired full-control phone can perform this action.",
+            detail=f"Only a person on {native_approval.local_host_phrase()} or a paired full-control phone can perform this action.",
         )
 
 
@@ -186,10 +186,10 @@ def _resolve_human_controller(request: Request, explicit_actor: Optional[str] = 
         if remote_permission() != "control":
             raise HTTPException(
                 status_code=403,
-                detail="This action requires a paired phone with full control permission or the local Mac.",
+                detail=f"This action requires a paired phone with full control permission or {native_approval.local_host_phrase()}.",
             )
         return "paired_phone_control"
-    return "local_mac"
+    return native_approval.local_device_id()
 
 
 def _normalize_limit_field(raw_field: str) -> str:
@@ -683,7 +683,7 @@ async def approve_run_limit_raise_endpoint(
     if is_remote_request():
         raise HTTPException(
             status_code=403,
-            detail="Limit raises can only be approved on your Mac.",
+            detail=f"Limit raises can only be approved on {native_approval.your_host_phrase()}.",
         )
 
     req_id = (body.request_id or "").strip() if body.request_id else ""
@@ -699,7 +699,7 @@ async def approve_run_limit_raise_endpoint(
                 run_id,
                 field=norm_field,
                 new_value=body.new_value,
-                requested_by="local_mac",
+                requested_by=native_approval.local_device_id(),
             )
         except run_limits.RunNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -827,7 +827,7 @@ async def approve_final_run_result_endpoint(
     if is_remote_request():
         raise HTTPException(
             status_code=403,
-            detail="Final approval requires the local Mac.",
+            detail=f"Final approval requires {native_approval.local_host_phrase()}.",
         )
 
     wf_run = get_workflow_run(run_id)

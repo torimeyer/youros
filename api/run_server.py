@@ -28,6 +28,32 @@ from typing import Callable, Optional
 
 API_DIR = Path(__file__).resolve().parent
 
+
+def _bootstrap_bundle_root(bundle_root: Optional[Path] = None) -> Optional[Path]:
+    """Self-bootstrap bundle paths and env vars when running inside a packaged bundle.
+
+    Windows Scheduled Tasks launch ``run_server.py`` directly without per-task
+    environment blocks. Detecting ``bundle-manifest.json`` next to ``api/``
+    lets the server bootstrap ``sys.path`` and protected bundle variables
+    before loading ``.env`` or importing ``uvicorn``.
+    """
+    root = (bundle_root if bundle_root is not None else API_DIR.parent).resolve()
+    if not (root / "bundle-manifest.json").is_file():
+        return None
+    site_packages = str(root / "runtime" / "site-packages")
+    if site_packages not in sys.path:
+        sys.path.insert(0, site_packages)
+    os.environ["YOUROS_BUNDLE_MODE"] = "1"
+    os.environ["YOUROS_APP_INSTALL_DIR"] = str(root)
+    os.environ["YOUROS_BIN_DIR"] = str(root / "runtime" / "bin")
+    os.environ["YOUROS_DIST_DIR"] = str(root / "dist")
+    os.environ["YOUROS_APP_ASSETS_DIR"] = str(root / "assets")
+    os.environ["YOUROS_MIGRATIONS_DIR"] = str(root / "assets" / "migrations")
+    return root
+
+
+_bootstrap_bundle_root()
+
 _LOG_MAX_BYTES = 10 * 1024 * 1024
 
 # Files that background agents and tests rewrite constantly. Restarting for
@@ -158,6 +184,9 @@ _BUNDLE_PROTECTED_ENV_KEYS: tuple[str, ...] = (
     "YOUROS_OSTK_STATE_DIR",
     "YOUROS_TRANSCRIPTS_DIR",
     "YOUROS_PROTOCOL",
+    "YOUROS_REQUIRE_SIGNED_HELPER",
+    "YOUROS_APPROVAL_HELPER_PUBLISHER",
+    "YOUROS_AUTHENTICODE_PUBLISHER",
 )
 
 
@@ -291,6 +320,7 @@ def remove_pid_file(path: Optional[Path]) -> None:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    _bootstrap_bundle_root()
     from services.youros_paths import youros_home
 
     data_dir = youros_home()

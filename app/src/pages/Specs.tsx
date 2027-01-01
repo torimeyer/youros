@@ -7,6 +7,7 @@ import SpecTemplateDetailsModal, {
   type SpecTemplateDetailsValues,
 } from "../components/SpecTemplateDetailsModal";
 import { api, ApiError } from "../lib/api";
+import { useHostPlatformCopy } from "../lib/hostPlatformCopy";
 import ConfirmModal from "../components/ConfirmModal";
 import { formatRelative } from "../lib/time";
 import { reportError } from '../lib/reportError';
@@ -1078,6 +1079,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
   const pendingBuildRequestIdsRef = useRef<Record<string, string>>({});
   const [nextStepByPath, setNextStepByPath] = useState<Record<string, SpecNextStep | null>>({});
   const [remotePermission, setRemotePermission] = useState<string | null>(null);
+  const hostCopy = useHostPlatformCopy();
   const isReadOnlyPhone =
     remotePermission === "view" || remotePermission === "interact";
 
@@ -4730,7 +4732,7 @@ function PlansOfOnePlace({ embedded }: { embedded?: boolean }) {
 
             {isFinalApproval && (
               <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
-                Final result approval requires your Mac on the Agents tab.
+                Final result approval requires {hostCopy.host} on the Agents tab.
               </div>
             )}
 

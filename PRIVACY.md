@@ -84,9 +84,9 @@ When you enable local UI preview capture for pre-merge review, yourOS uses a loc
 
 ### Approving sensitive changes
 
-Starting in version 5.19.1, yourOS asks for Touch ID or your Mac password before changing credentials, proxy rules, webhook settings, tool servers, review policies, full-control phone pairing codes, or granting full control to a paired phone. Phones can never add tool servers. Signing trust files and approving review decisions also require verification. These actions are unavailable on Windows, Linux and headless hosts.
+Starting in version 5.19.1, yourOS requires native owner verification on your computer before changing credentials, proxy rules, webhook settings, tool servers, review policies, full-control phone pairing codes, or granting full control to a paired phone. Phones can never add tool servers. Signing trust files and approving review decisions also require verification. On macOS, yourOS prompts for Touch ID or your Mac password. In the Windows desktop app, yourOS prompts for Windows Hello or your verified local Windows password. In the Linux `.deb` desktop app, yourOS prompts for your current-user Linux password via Polkit. Headless servers, terminal-only Windows or Linux installs without the desktop approval helper, and Linux `.AppImage` installs without the host Polkit policy fail closed, so these sensitive actions remain unavailable there.
 
-In **Settings → Preferences → Mac approvals**, you can authorize one action in advance. Any local app or agent can use it for any matching target. The permission ends after one attempt, five minutes, revocation or a backend restart.
+In **Settings → Preferences → Owner approvals** (shown as **Mac approvals** on macOS), you can authorize one action in advance. Any local app or agent can use it for any matching target. The permission ends after one attempt, five minutes, revocation, or a backend restart.
 
 ### Webhook triggers
 

@@ -370,6 +370,7 @@ export interface RemoteSessionState {
   native_protocol_version?: number
   min_ios_version?: string
   mac_version?: string
+  platform_label?: string | null
   incompatible?: ProtocolIncompatibility
 }
 

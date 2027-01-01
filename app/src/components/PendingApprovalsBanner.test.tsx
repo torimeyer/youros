@@ -30,6 +30,8 @@ vi.mock('@capacitor/core', () => ({
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import PendingApprovalsBanner from './PendingApprovalsBanner';
 import { REMOTE_CSRF_STORAGE_KEY } from './RemotePairingScreen';
+import { resetHostPlatformCacheForTests } from '../lib/hostPlatformCopy';
+import { setRemoteSessionActive } from '../lib/remoteCsrf';
 import { resetNativeAuthForTests, saveNativePairing } from '../lib/serverOrigin';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -45,10 +47,14 @@ describe('PendingApprovalsBanner', () => {
   beforeEach(() => {
     fetchMock.mockReset();
     sessionStorage.clear();
+    resetHostPlatformCacheForTests();
+    setRemoteSessionActive(false);
     vi.stubGlobal('fetch', fetchMock);
   });
 
   afterEach(() => {
+    resetHostPlatformCacheForTests();
+    setRemoteSessionActive(false);
     vi.unstubAllGlobals();
   });
 
@@ -400,6 +406,15 @@ describe('PendingApprovalsBanner', () => {
       if (url === '/api/remote-access/session') {
         return jsonResponse({ is_remote: false, authenticated: true });
       }
+      if (url === '/api/health') {
+        return jsonResponse({
+          status: 'ok',
+          platform_label: 'Mac',
+        });
+      }
+      if (url === '/api/secrets/approval/status') {
+        return jsonResponse({ detail: 'Forbidden' }, 403);
+      }
       if (url === '/api/workflows/runs/run-42/approve-limit-raise' && init?.method === 'POST') {
         return jsonResponse({ ok: true, run_id: 'run-42' });
       }
@@ -415,8 +430,11 @@ describe('PendingApprovalsBanner', () => {
     expect(card).toHaveTextContent('60m to 90m');
     expect(card).toHaveTextContent(/unknown/i);
 
-    const approveBtn = screen.getByRole('button', { name: 'Approve on Mac' });
+    const approveBtn = await screen.findByRole('button', { name: 'Approve on Mac' });
     expect(approveBtn.className).toContain('min-h-[44px]');
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url) === '/api/secrets/approval/status'),
+    ).toBe(false);
 
     fireEvent.click(approveBtn);
 
@@ -474,11 +492,16 @@ describe('PendingApprovalsBanner', () => {
           is_remote: true,
           authenticated: true,
           permission: 'control',
+          platform_label: 'Mac',
         });
+      }
+      if (url === '/api/secrets/approval/status') {
+        return jsonResponse({ detail: 'Forbidden' }, 403);
       }
       return jsonResponse({}, 404);
     });
 
+    setRemoteSessionActive(true);
     render(<PendingApprovalsBanner pollIntervalMs={0} />);
 
     const card = await screen.findByTestId('pending-limit-raise-run-phone-7');
@@ -487,6 +510,9 @@ describe('PendingApprovalsBanner', () => {
     expect(card).toHaveTextContent('Included in your subscription');
     expect(await screen.findByText('Waiting for approval on your Mac')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Approve on Mac' })).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url) === '/api/secrets/approval/status'),
+    ).toBe(false);
   });
 
   it('ignores 404 on /api/workflows/active-runs and renders 44px tool approval buttons', async () => {
@@ -505,4 +531,83 @@ describe('PendingApprovalsBanner', () => {
     expect(approveBtn.className).toContain('min-h-[44px]');
     expect(denyBtn.className).toContain('min-h-[44px]');
   });
+
+  it.each([
+    ['Windows', 'Approve on Windows', 'Waiting for approval on your Windows PC'],
+    ['Linux', 'Approve on Linux', 'Waiting for approval on your Linux computer'],
+    [null, 'Approve on this computer', 'Waiting for approval on this computer'],
+  ] as const)(
+    'uses honest platform copy for limit raises when platform_label=%s',
+    async (platformLabel, expectedButton, expectedRemoteText) => {
+      const sampleRun = {
+        run_id: 'run-plat-1',
+        workflow_id: 'wf-build',
+        workflow_name: 'Build and check',
+        status: 'limit_reached',
+        active_elapsed_seconds: 1800,
+        max_active_minutes: 30,
+        starts_used: 10,
+        max_starts: 10,
+        repairs_used: 0,
+        max_repair_rounds: 2,
+        pending_limit_raise: {
+          request_id: 'req-plat-1',
+          field: 'max_starts',
+          old_value: 10,
+          new_value: 15,
+          likely_extra_cost: 'Included',
+        },
+      };
+
+      const makeFetch = (isRemote: boolean) => async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/chat/tool-approvals/pending') {
+          return jsonResponse({ approvals: [] });
+        }
+        if (url === '/api/workflows/active-runs') {
+          return jsonResponse({ runs: [sampleRun] });
+        }
+        if (url === '/api/remote-access/session') {
+          return jsonResponse({
+            is_remote: isRemote,
+            authenticated: true,
+            permission: 'control',
+            ...(isRemote && platformLabel !== null ? { platform_label: platformLabel } : {}),
+          });
+        }
+        if (url === '/api/health') {
+          return jsonResponse({
+            status: 'ok',
+            ...(!isRemote && platformLabel !== null ? { platform_label: platformLabel } : {}),
+          });
+        }
+        if (url === '/api/secrets/approval/status') {
+          return jsonResponse({ detail: 'Forbidden' }, 403);
+        }
+        return jsonResponse({}, 404);
+      };
+
+      resetHostPlatformCacheForTests();
+      setRemoteSessionActive(false);
+      fetchMock.mockImplementation(makeFetch(false));
+      const { unmount } = render(<PendingApprovalsBanner pollIntervalMs={0} />);
+      expect(await screen.findByRole('button', { name: expectedButton })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Approve on Mac' })).not.toBeInTheDocument();
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url) === '/api/secrets/approval/status'),
+      ).toBe(false);
+      unmount();
+
+      fetchMock.mockClear();
+      resetHostPlatformCacheForTests();
+      setRemoteSessionActive(true);
+      fetchMock.mockImplementation(makeFetch(true));
+      render(<PendingApprovalsBanner pollIntervalMs={0} />);
+      expect(await screen.findByText(expectedRemoteText)).toBeInTheDocument();
+      expect(screen.queryByText(/your Mac/i)).not.toBeInTheDocument();
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url) === '/api/secrets/approval/status'),
+      ).toBe(false);
+    },
+  );
 });

@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Icon from "./Icon";
 import { api } from "../lib/api";
+import {
+  normalizeHostPlatformLabel,
+  useHostPlatformCopy,
+  type KnownHostPlatform,
+} from "../lib/hostPlatformCopy";
 import { getServerOrigin } from "../lib/serverOrigin";
 import { formatRelative } from "../lib/time";
 import HandoffRuntimeModal, {
@@ -94,6 +99,7 @@ interface RemoteSessionInfo {
   is_remote?: boolean;
   authenticated?: boolean;
   permission?: string;
+  platform_label?: string | null;
 }
 
 interface CriterionReported {
@@ -583,11 +589,19 @@ export default function SpecDeliveryPanel({
     }
   }, [doc.delivery_state]);
 
+  const [detectedPlatformLabel, setDetectedPlatformLabel] = useState<
+    KnownHostPlatform | undefined
+  >(undefined);
   const effectivePermission = remotePermission ?? detectedRemotePermission;
   const isReadOnlyPhone =
     actionForbidden ||
     effectivePermission === "view" ||
     effectivePermission === "interact";
+  const hostCopy = useHostPlatformCopy({
+    enabled: isReadOnlyPhone && detectedPlatformLabel === undefined,
+    platformLabel: detectedPlatformLabel,
+    isRemote: isReadOnlyPhone ? true : undefined,
+  });
 
   const loadDeliveryData = async () => {
     if (!specId || doc.status === "draft") return;
@@ -659,6 +673,10 @@ export default function SpecDeliveryPanel({
         const perm = sessionSettled.value.permission;
         if (typeof perm === "string" && perm.length > 0) {
           setDetectedRemotePermission(perm);
+        }
+        const sessionPlatform = normalizeHostPlatformLabel(sessionSettled.value.platform_label);
+        if (sessionPlatform) {
+          setDetectedPlatformLabel(sessionPlatform);
         }
       }
 
@@ -1261,7 +1279,7 @@ export default function SpecDeliveryPanel({
                   className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300"
                 >
                   <Icon name="laptop_mac" size={14} />
-                  Continue on Mac
+                  Continue on {hostCopy.short}
                 </span>
               ) : nextStep?.active_owner ? (
                 <button

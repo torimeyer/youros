@@ -235,7 +235,20 @@ async def test_saved_reusable_workflow_preview_and_build_succeeds(client, plan, 
     assert plan_wf_id not in reusable_ids
 
 
-async def test_ai_or_agent_caller_refused_on_plan_workflow_build(client, plan, monkeypatch):
+@pytest.mark.parametrize(
+    ("plat", "expected_device"),
+    [
+        ("darwin", "local_mac"),
+        ("win32", "local_windows"),
+        ("linux", "local_linux"),
+    ],
+)
+async def test_ai_or_agent_caller_refused_on_plan_workflow_build(
+    client, plan, monkeypatch, plat, expected_device
+):
+    from services import native_approval
+
+    monkeypatch.setattr(native_approval, "platform", plat, raising=False)
     path, _ = plan
     selection = {"workflow_id": "quick_change", "run_mode": "until_done"}
     saved = await client.patch(BASE + "/workflow", json=selection)
@@ -284,17 +297,17 @@ async def test_ai_or_agent_caller_refused_on_plan_workflow_build(client, plan, m
 
     assert runs == []
 
-    # A human caller on the local Mac still succeeds.
+    # A human caller on the local host still succeeds.
     human = await client.post(
         url,
-        json={**preview_payload, "agreed_summary_digest": digest, "request_id": "human-1"},
+        json={**preview_payload, "agreed_summary_digest": digest, "request_id": f"human-1-{plat}"},
     )
     assert human.status_code == 200, human.text
     await asyncio.sleep(0)
     assert len(runs) == 1
     lim_record = run_limits.get_run(runs[0]["run_id"])
     assert lim_record is not None
-    assert lim_record["agreed_by"] == "local_mac"
+    assert lim_record["agreed_by"] == expected_device
 
 
 @pytest.mark.parametrize("mode", ["one_stage_at_a_time", "until_done"])

@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 from ipaddress import ip_address
@@ -295,7 +296,13 @@ class ApprovalGrant(BaseModel):
 
 @router.get("/secrets/approval/status")
 async def approval_status():
-    return {**native_approval.status(), "supported": native_approval.platform == "darwin"}
+    status_data = await asyncio.to_thread(native_approval.status)
+    supported = await asyncio.to_thread(native_approval.is_supported)
+    return {
+        **status_data,
+        "supported": supported,
+        **native_approval.platform_metadata(),
+    }
 
 
 @router.post("/secrets/approval/grant")
@@ -309,7 +316,13 @@ async def grant_approval(body: ApprovalGrant, request: Request):
             or "x-real-ip" in request.headers
             or SESSION_COOKIE_NAME in request.cookies or "authorization" in request.headers
             or "forwarded" in request.headers or "x-forwarded-for" in request.headers):
-        raise HTTPException(403, "Grant exceptions from local Mac settings only.")
+        label = native_approval.platform_metadata().get("platform_label")
+        detail = (
+            f"Grant exceptions from local {label} settings only."
+            if label
+            else "Grant exceptions from local settings on this computer only."
+        )
+        raise HTTPException(403, detail)
     return await native_approval.grant(body.action)
 
 

@@ -9,6 +9,7 @@ hardcoded personal home directory paths.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -87,6 +88,14 @@ def _is_valid_https_url(url: str) -> bool:
     return parsed.scheme == "https" and bool(parsed.netloc)
 
 
+def _compute_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _is_probably_binary(path: Path) -> bool:
     if path.suffix.lower() in BINARY_EXTENSIONS:
         return True
@@ -104,6 +113,7 @@ def _check_required_files(
     platform_name: str,
     ostk_mode: str,
     expected_version: str | None,
+    require_approval_helper: bool = False,
 ) -> list[str]:
     errors: list[str] = []
 
@@ -155,6 +165,64 @@ def _check_required_files(
                     f"bundle-manifest.json version is '{manifest.get('version')}', "
                     f"expected '{expected_version}'."
                 )
+
+            helper_rel = manifest.get("approval_helper_relpath")
+            helper_sha = manifest.get("approval_helper_sha256")
+            if require_approval_helper and helper_rel is None and helper_sha is None:
+                errors.append(
+                    "bundle-manifest.json is missing required approval_helper_relpath and "
+                    "approval_helper_sha256."
+                )
+            if (
+                require_approval_helper
+                and platform_name == "windows"
+                and manifest.get("mode") == "public-release"
+            ):
+                pub = manifest.get("approval_helper_publisher")
+                if not isinstance(pub, str) or not pub.strip():
+                    errors.append(
+                        "bundle-manifest.json must include non-empty approval_helper_publisher "
+                        "for Windows public-release builds."
+                    )
+            if helper_rel is not None or helper_sha is not None:
+                if not isinstance(helper_rel, str) or not helper_rel.strip():
+                    errors.append(
+                        "bundle-manifest.json approval_helper_relpath must be a non-empty string."
+                    )
+                if not isinstance(helper_sha, str) or not SHA256_RE.match(helper_sha):
+                    errors.append(
+                        "bundle-manifest.json approval_helper_sha256 must be a 64-character hex SHA-256."
+                    )
+                if (
+                    isinstance(helper_rel, str)
+                    and helper_rel.strip()
+                    and isinstance(helper_sha, str)
+                    and SHA256_RE.match(helper_sha)
+                ):
+                    bundle_root_resolved = bundle_dir.resolve()
+                    helper_path = (bundle_dir / helper_rel).resolve()
+                    try:
+                        helper_path.relative_to(bundle_root_resolved)
+                    except ValueError:
+                        errors.append(
+                            f"bundle-manifest.json approval_helper_relpath escapes bundle root: {helper_rel}"
+                        )
+                    else:
+                        if not helper_path.is_file():
+                            errors.append(
+                                f"Missing bundled approval helper listed in bundle-manifest.json: {helper_rel}"
+                            )
+                        else:
+                            actual_sha = _compute_sha256(helper_path)
+                            if actual_sha.lower() != helper_sha.lower():
+                                errors.append(
+                                    f"Approval helper SHA-256 mismatch for {helper_rel}: "
+                                    f"expected {helper_sha.lower()}, got {actual_sha.lower()}."
+                                )
+    elif require_approval_helper:
+        errors.append(
+            "Missing required bundle-manifest.json for approval helper verification."
+        )
 
     if ostk_mode == "bundle":
         ostk_rel = "runtime/bin/ostk.exe" if platform_name == "windows" else "runtime/bin/ostk"
@@ -256,6 +324,7 @@ def verify_bundle(
     mode: str = "internal",
     ostk_mode: str = "bundle",
     expected_version: str | None = None,
+    require_approval_helper: bool = False,
 ) -> list[str]:
     """Run all static bundle checks and return a list of plain-English errors."""
     if not bundle_dir.is_dir():
@@ -268,6 +337,7 @@ def verify_bundle(
             platform_name=platform_name,
             ostk_mode=ostk_mode,
             expected_version=expected_version,
+            require_approval_helper=require_approval_helper,
         )
     )
     errors.extend(_check_secret_hygiene(bundle_dir))
@@ -284,6 +354,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--mode", default="internal", choices=VALID_MODES)
     parser.add_argument("--ostk-mode", default="bundle", choices=VALID_OSTK_MODES)
     parser.add_argument("--expected-version", default=None, help="Expected semantic version in assets/VERSION.")
+    parser.add_argument(
+        "--require-approval-helper",
+        action="store_true",
+        help="Fail verification if bundle-manifest.json omits approval_helper_relpath or approval_helper_sha256.",
+    )
     return parser.parse_args(argv)
 
 
@@ -296,6 +371,7 @@ def main(argv: list[str] | None = None) -> int:
         mode=args.mode,
         ostk_mode=args.ostk_mode,
         expected_version=args.expected_version,
+        require_approval_helper=args.require_approval_helper,
     )
     if errors:
         print(

@@ -154,6 +154,10 @@ pub fn build_bundled_engine_spec(
     let env_vars = vec![
         ("YOUROS_BUNDLE_MODE".to_string(), "1".to_string()),
         (
+            "YOUROS_APP_INSTALL_DIR".to_string(),
+            bundle_root.to_string_lossy().into_owned(),
+        ),
+        (
             "YOUROS_INSTALL_METHOD".to_string(),
             install_method.to_string(),
         ),
@@ -721,6 +725,10 @@ mod tests {
         assert_eq!(win_spec.cwd, bundle_root.join("api"));
         let win_env: HashMap<_, _> = win_spec.env.into_iter().collect();
         assert_eq!(win_env.get("YOUROS_BUNDLE_MODE").map(String::as_str), Some("1"));
+        assert_eq!(
+            win_env.get("YOUROS_APP_INSTALL_DIR").map(String::as_str),
+            Some(bundle_root.to_string_lossy().as_ref())
+        );
         assert_eq!(
             win_env.get("YOUROS_INSTALL_METHOD").map(String::as_str),
             Some("windows_app")

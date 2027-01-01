@@ -13,6 +13,7 @@ vi.mock('../lib/api', () => ({
 }))
 
 import { api } from '../lib/api'
+import { resetHostPlatformCacheForTests } from '../lib/hostPlatformCopy'
 
 const mockedApiGet = vi.mocked(api.get)
 const mockedApiPost = vi.mocked(api.post)
@@ -39,6 +40,7 @@ const sampleCriteria = [
 describe('SpecDeliveryPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetHostPlatformCacheForTests()
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: {
@@ -495,7 +497,12 @@ describe('SpecDeliveryPanel', () => {
         return Promise.reject(err)
       }
       if (path === '/remote-access/session') {
-        return Promise.resolve({ is_remote: true, authenticated: true, permission: 'view' })
+        return Promise.resolve({
+          is_remote: true,
+          authenticated: true,
+          permission: 'view',
+          platform_label: 'Mac',
+        })
       }
       return Promise.resolve({})
     })
@@ -512,6 +519,53 @@ describe('SpecDeliveryPanel', () => {
     expect(screen.queryByTestId('save-repo-link-button')).not.toBeInTheDocument()
     expect(screen.getByTestId('view-evidence-button')).toBeInTheDocument()
   })
+
+  it.each([
+    ['Windows', 'Continue on Windows'],
+    ['Linux', 'Continue on Linux'],
+    [null, 'Continue on this computer'],
+  ] as const)(
+    'shows honest Continue on host notice on read-only phones when platform_label=%s',
+    async (platformLabel, expectedNotice) => {
+      mockedApiGet.mockImplementation((path: string) => {
+        if (path === '/specs/by-id/S042/receipts') {
+          return Promise.resolve({
+            spec_id: 'S042',
+            delivery_state: 'in_progress',
+            spec_revision: 3,
+            receipts: [],
+            next_step: {
+              row: 6,
+              kind: 'interrupted',
+              status_label: 'Interrupted',
+              summary: 'Resume in the same folder.',
+              actions: ['resume_work', 'choose_ai', 'view_evidence'],
+            },
+          })
+        }
+        if (path === '/projects/repos') {
+          const err = Object.assign(new Error('Forbidden'), { status: 403 })
+          return Promise.reject(err)
+        }
+        if (path === '/remote-access/session') {
+          return Promise.resolve({
+            is_remote: true,
+            authenticated: true,
+            permission: 'view',
+            ...(platformLabel !== null ? { platform_label: platformLabel } : {}),
+          })
+        }
+        return Promise.resolve({})
+      })
+
+      render(<SpecDeliveryPanel doc={basePromotedDoc} criteria={sampleCriteria} />)
+
+      const notice = await screen.findByTestId('continue-on-mac-notice')
+      expect(notice).toHaveTextContent(expectedNotice)
+      expect(notice).not.toHaveTextContent(/Continue on Mac/i)
+      expect(mockedApiGet).not.toHaveBeenCalledWith('/secrets/approval/status')
+    },
+  )
 
   it('clears old next_step immediately when switching plans and ignores late replies from the previous plan', async () => {
     let resolveFirstPlan!: (v: unknown) => void

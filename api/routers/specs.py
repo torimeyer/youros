@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import config
 from models.schemas import SpecDraft, SpecPromote, SpecDecompose
 from services import ostk as ostk_module
-from services import ostk_handoff, run_limits, workflows as workflows_service
+from services import native_approval, ostk_handoff, run_limits, workflows as workflows_service
 from services.atomic_io import atomic_write_text
 from services.ostk import ostk, OstkError, OstkService, SpecIdConflictError
 from services.plan_workflow_templates import (
@@ -6046,16 +6046,16 @@ def _resolve_plan_build_human_controller(
     request: Optional[Request],
     explicit_actor: Optional[str] = None,
 ) -> str:
-    """Verify a human caller on the local Mac or a paired full-control phone."""
+    """Verify a human caller on this computer or a paired full-control phone."""
     _reject_ai_or_agent_caller(request, explicit_actor=explicit_actor)
     if is_remote_request():
         if remote_permission() != "control":
             raise HTTPException(
                 status_code=403,
-                detail="This action requires a paired phone with full control permission or the local Mac.",
+                detail=f"This action requires a paired phone with full control permission or {native_approval.local_host_phrase()}.",
             )
         return "paired_phone_control"
-    return "local_mac"
+    return native_approval.local_device_id()
 
 
 class SpecBuildRequest(BaseModel):
@@ -6337,7 +6337,7 @@ def _build_workflow_stage_preview_response(
     elif approval_action == "approve_stage":
         msg = f"Stage '{stage_name}' finished and is waiting for your approval."
     elif approval_action == "approve_final":
-        msg = "Final result approval requires your Mac on the Agents tab."
+        msg = f"Final result approval requires {native_approval.your_host_phrase()} on the Agents tab."
     else:
         msg = f"Ready to run stage '{stage_name}'."
 
@@ -6570,7 +6570,7 @@ async def _dispatch_plan_workflow_build(
     request: Optional[Request] = None,
 ) -> Any:
     """Preview or dispatch a plan build through services.workflows + services.run_limits."""
-    agreed_by = "local_mac"
+    agreed_by = native_approval.local_device_id()
     if not preview:
         agreed_by = _resolve_plan_build_human_controller(request)
 
@@ -6660,11 +6660,11 @@ async def _dispatch_plan_workflow_build(
         wf_steps, active_run, explicit_stage or None
     )
 
-    # Never approve final_result via /specs/.../build; final approval stays Mac-only via /approve-final.
+    # Never approve final_result via /specs/.../build; final approval stays local-only via /approve-final.
     if approval_action == "approve_final":
         raise HTTPException(
             status_code=403,
-            detail="Final result approval requires your Mac via /approve-final.",
+            detail=f"Final result approval requires {native_approval.your_host_phrase()} via /approve-final.",
         )
 
     # Always verify agreed_summary_digest BEFORE performing any approval or starting work in until_done mode.

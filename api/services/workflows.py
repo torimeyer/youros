@@ -2027,12 +2027,15 @@ def prepare_plan_workflow_run(
     allow_paid_key: bool = False,
     max_spend_usd: Optional[float] = None,
     can_bound_cost: Optional[bool | dict[str, bool]] = None,
-    agreed_by: str = "local_mac",
+    agreed_by: Optional[str] = None,
     request_id: Optional[str] = None,
     start_again: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], start_records.Start]:
     """Validate and persist a new or advancing plan workflow run synchronously before background execution."""
-    from services import run_limits
+    from services import native_approval, run_limits
+
+    if agreed_by is None:
+        agreed_by = native_approval.local_device_id()
 
     with _changing() as data:
         wf = data.get(workflow_id)
@@ -2901,7 +2904,7 @@ async def run_plan_workflow(
     allow_paid_key: bool = False,
     max_spend_usd: Optional[float] = None,
     can_bound_cost: Optional[bool | dict[str, bool]] = None,
-    agreed_by: str = "local_mac",
+    agreed_by: Optional[str] = None,
     request_id: Optional[str] = None,
     start_again: bool = False,
     verify_fn: Optional[Callable[..., Any]] = None,
@@ -3412,16 +3415,16 @@ def _determine_resumed_waiting_state(run: dict[str, Any]) -> Optional[tuple[str,
 def resume_workflow_run(
     run_id: str,
     *,
-    resumed_by: str = "local_mac",
+    resumed_by: Optional[str] = None,
 ) -> dict[str, Any]:
     """Check what happened while paused before resuming an active clock."""
-    from services import run_limits
+    from services import native_approval, run_limits
     from services.spawn_isolation import _agent_process_is_live
 
-    actor = str(resumed_by or "").strip()
+    actor = native_approval.local_device_id() if resumed_by is None else str(resumed_by).strip()
     if actor not in run_limits.ALLOWED_HUMAN_CONTROLLERS:
         raise run_limits.UnauthorizedLimitRaiseError(
-            "Only a person on the Mac or a paired full-control phone can resume a run."
+            f"Only a person on {native_approval.local_host_phrase()} or a paired full-control phone can resume a run."
         )
 
     rid = str(run_id or "").strip()
@@ -3685,14 +3688,17 @@ def approve_workflow_run_stage(
     run_id: str,
     *,
     stage_id: Optional[str] = None,
-    approved_by: str = "local_mac",
+    approved_by: Optional[str] = None,
 ) -> dict[str, Any]:
     """Approve a waiting non-final human-approval stage (such as Plan in Feature development).
 
     Final result approvals (approval_kind == 'final_result') are strictly refused here
-    and must go through Mac-only record_run_final_approval.
+    and must go through local-only record_run_final_approval.
     """
-    from services import run_limits
+    from services import native_approval, run_limits
+
+    if approved_by is None:
+        approved_by = native_approval.local_device_id()
 
     rid = str(run_id or "").strip()
     if not rid:
@@ -3733,7 +3739,7 @@ def approve_workflow_run_stage(
                 ]
                 if waiting_final or run.get("pending_final_approval"):
                     raise PermissionError(
-                        "Final result approval requires your Mac via /approve-final."
+                        f"Final result approval requires {native_approval.your_host_phrase()} via /approve-final."
                     )
                 raise WorkflowPlanError("No stage is currently waiting for approval.")
             if len(waiting_non_final) > 1:
@@ -3744,7 +3750,7 @@ def approve_workflow_run_stage(
 
         if target.get("approval_kind") == "final_result":
             raise PermissionError(
-                "Final result approval requires your Mac via /approve-final."
+                f"Final result approval requires {native_approval.your_host_phrase()} via /approve-final."
             )
         if not target.get("requires_human_approval"):
             raise WorkflowPlanError(
@@ -3860,11 +3866,13 @@ def check_agent_run_final_approval(
         if not isinstance(fa, dict) and lim_run is not None:
             fa = lim_run.get("final_approval_receipt")
 
+        from services import native_approval
+
         if (
             isinstance(fa, dict)
             and fa.get("approved") is True
             and fa.get("action") == "run.final_approval"
-            and fa.get("approved_by_device") == "local_mac"
+            and fa.get("approved_by_device") in native_approval.LOCAL_HOST_DEVICES
             and bool(fa.get("receipt_id"))
             and fa.get("binding_value") == f"{cid}:{sha}"
             and bool(sha)
@@ -3872,9 +3880,10 @@ def check_agent_run_final_approval(
         ):
             continue
 
+        host_label = native_approval.platform_metadata().get("platform_label") or "local"
         return (
             False,
-            f"Run '{cid}' requires Mac final approval for commit {sha[:12] if sha else 'HEAD'} before merging or overriding review.",
+            f"Run '{cid}' requires {host_label} final approval for commit {sha[:12] if sha else 'HEAD'} before merging or overriding review.",
         )
 
     return True, None

@@ -640,3 +640,133 @@ def test_assemble_accepts_matching_ostk_sha256_in_internal_mode(tmp_path: Path):
     )
     assert manifest_path.is_file()
     assert (out_dir / "runtime" / "bin" / "ostk").is_file()
+
+
+@pytest.mark.parametrize("platform_name", ["windows", "linux"])
+def test_assemble_and_verify_with_approval_helper_and_tamper_detection(
+    tmp_path: Path, platform_name: str
+):
+    repo = _create_fake_git_repo(tmp_path)
+    reuse = _create_reusable_runtime(tmp_path, platform_name)
+    helper_name = "youros-approval-helper.exe" if platform_name == "windows" else "youros-approval-helper"
+    helper_src = tmp_path / helper_name
+    helper_bytes = f"compiled-helper-{platform_name}".encode("utf-8")
+    helper_src.write_bytes(helper_bytes)
+    expected_sha = hashlib.sha256(helper_bytes).hexdigest()
+    out_dir = tmp_path / f"out-{platform_name}-helper"
+
+    manifest_path = assemble_mod.assemble_bundle(
+        repo_root=repo,
+        platform_name=platform_name,
+        out_dir=out_dir,
+        version="0.9.1",
+        mode="internal",
+        ostk_mode="external",
+        approval_helper=str(helper_src),
+        skip_frontend_build=True,
+        reuse_runtime=str(reuse),
+    )
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expected_rel = f"runtime/bin/{helper_name}"
+    assert manifest["approval_helper_relpath"] == expected_rel
+    assert manifest["approval_helper_sha256"] == expected_sha
+    bundled_helper = out_dir / expected_rel
+    assert bundled_helper.is_file()
+
+    # Matching digest passes verification.
+    assert verify_mod.verify_bundle(
+        bundle_dir=out_dir,
+        platform_name=platform_name,
+        mode="internal",
+        ostk_mode="external",
+        expected_version="0.9.1",
+    ) == []
+
+    # Tampered helper binary fails verification with SHA-256 mismatch.
+    bundled_helper.write_bytes(b"tampered-helper-bytes")
+    errors = verify_mod.verify_bundle(
+        bundle_dir=out_dir,
+        platform_name=platform_name,
+        mode="internal",
+        ostk_mode="external",
+        expected_version="0.9.1",
+    )
+    assert any("Approval helper SHA-256 mismatch" in err for err in errors)
+
+    # Missing helper binary fails verification.
+    bundled_helper.unlink()
+    missing_errors = verify_mod.verify_bundle(
+        bundle_dir=out_dir,
+        platform_name=platform_name,
+        mode="internal",
+        ostk_mode="external",
+        expected_version="0.9.1",
+    )
+    assert any("Missing bundled approval helper" in err for err in missing_errors)
+
+
+def test_verify_require_approval_helper_flag_and_publisher_manifest(tmp_path: Path):
+    # Bundle without approval helper fails when --require-approval-helper is set.
+    bundle = _create_synthetic_bundle(tmp_path, platform_name="windows", version="0.5.0")
+    errors = verify_mod.verify_bundle(
+        bundle_dir=bundle,
+        platform_name="windows",
+        mode="internal",
+        ostk_mode="bundle",
+        expected_version="0.5.0",
+        require_approval_helper=True,
+    )
+    assert any("approval_helper_relpath" in err for err in errors)
+
+    rc = verify_mod.main([
+        "--bundle-dir",
+        str(bundle),
+        "--platform",
+        "windows",
+        "--mode",
+        "internal",
+        "--ostk-mode",
+        "bundle",
+        "--expected-version",
+        "0.5.0",
+        "--require-approval-helper",
+    ])
+    assert rc == 1
+
+    # Assembling with --approval-helper and --approval-helper-publisher records publisher and passes.
+    repo = _create_fake_git_repo(tmp_path)
+    reuse = _create_reusable_runtime(tmp_path, "windows")
+    helper_src = tmp_path / "youros-approval-helper.exe"
+    helper_src.write_bytes(b"signed-windows-helper")
+    out_dir = tmp_path / "out-win-publisher"
+
+    manifest_path = assemble_mod.assemble_bundle(
+        repo_root=repo,
+        platform_name="windows",
+        out_dir=out_dir,
+        version="0.9.1",
+        mode="internal",
+        ostk_mode="external",
+        approval_helper=str(helper_src),
+        approval_helper_publisher="CN=yourOS Inc.",
+        skip_frontend_build=True,
+        reuse_runtime=str(reuse),
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["approval_helper_publisher"] == "CN=yourOS Inc."
+
+    rc_ok = verify_mod.main([
+        "--bundle-dir",
+        str(out_dir),
+        "--platform",
+        "windows",
+        "--mode",
+        "internal",
+        "--ostk-mode",
+        "external",
+        "--expected-version",
+        "0.9.1",
+        "--require-approval-helper",
+    ])
+    assert rc_ok == 0

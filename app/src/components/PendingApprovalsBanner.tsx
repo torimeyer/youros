@@ -7,6 +7,11 @@ import {
 } from '../lib/remoteCsrf';
 import { followApproval, stopApproved, useApprovalsShownInChat, type ApprovalAnswer } from '../lib/approvals';
 import { formatLimitRaiseChange, type ActiveWorkflowRun } from '../lib/agentUtils';
+import {
+  normalizeHostPlatformLabel,
+  useHostPlatformCopy,
+  type KnownHostPlatform,
+} from '../lib/hostPlatformCopy';
 
 export interface PendingToolApproval {
   approval_id: string;
@@ -33,6 +38,7 @@ export interface PendingApprovalsBannerProps {
   pollIntervalMs?: number;
   csrfToken?: string | null;
   isRemote?: boolean;
+  platformLabel?: string | null;
   onDecision?: (approvalId: string, decision: 'approved' | 'denied') => void;
 }
 
@@ -71,11 +77,15 @@ export function PendingApprovalsBanner({
   pollIntervalMs = 5000,
   csrfToken = null,
   isRemote: isRemoteProp,
+  platformLabel: platformLabelProp,
   onDecision,
 }: PendingApprovalsBannerProps) {
   const [approvals, setApprovals] = useState<PendingToolApproval[]>([]);
   const [limitRaiseRuns, setLimitRaiseRuns] = useState<ActiveWorkflowRun[]>([]);
   const [detectedRemote, setDetectedRemote] = useState(false);
+  const [sessionPlatformLabel, setSessionPlatformLabel] = useState<KnownHostPlatform | undefined>(
+    undefined,
+  );
   const [inFlight, setInFlight] = useState<Record<string, 'approve' | 'deny'>>({});
   const [limitRaiseInFlight, setLimitRaiseInFlight] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
@@ -85,6 +95,11 @@ export function PendingApprovalsBanner({
   const waiting = approvals.filter((a) => !shownInChat.has(a.approval_id));
   const effectiveIsRemote =
     isRemoteProp ?? (detectedRemote || isRemoteSessionActive() || isLikelyRemoteOrigin());
+  const hostCopy = useHostPlatformCopy({
+    enabled: active && limitRaiseRuns.length > 0 && platformLabelProp === undefined,
+    platformLabel: platformLabelProp !== undefined ? platformLabelProp : sessionPlatformLabel,
+    isRemote: effectiveIsRemote,
+  });
   const totalWaiting = waiting.length + limitRaiseRuns.length;
 
   useEffect(() => {
@@ -145,16 +160,21 @@ export function PendingApprovalsBanner({
               const sessData = (await sessRes.json().catch(() => null)) as {
                 is_remote?: boolean;
                 remote?: boolean;
+                platform_label?: string | null;
               } | null;
               if (mountedRef.current && sessData) {
                 const remoteFlag = sessData.is_remote ?? sessData.remote;
                 if (typeof remoteFlag === 'boolean') {
                   setDetectedRemote(remoteFlag);
                 }
+                const sessionPlatform = normalizeHostPlatformLabel(sessData.platform_label);
+                if (sessionPlatform) {
+                  setSessionPlatformLabel(sessionPlatform);
+                }
               }
             }
           } catch {
-            // Default to local Mac when session endpoint is unavailable on localhost.
+            // Default to local host when session endpoint is unavailable on localhost.
           }
         }
       }
@@ -248,7 +268,7 @@ export function PendingApprovalsBanner({
       setFeedback({
         approvalId: id,
         kind: 'error',
-        message: 'Could not reach your Mac to approve this action.',
+        message: `Could not reach ${hostCopy.host} to approve this action.`,
       });
     } finally {
       if (mountedRef.current) {
@@ -302,7 +322,7 @@ export function PendingApprovalsBanner({
       setFeedback({
         approvalId: id,
         kind: 'error',
-        message: 'Could not reach your Mac to deny this action.',
+        message: `Could not reach ${hostCopy.host} to deny this action.`,
       });
     } finally {
       if (mountedRef.current) {
@@ -345,7 +365,7 @@ export function PendingApprovalsBanner({
           typeof body.detail === 'string'
             ? body.detail
             : res.status === 403
-              ? 'Limit raises can only be approved on your Mac.'
+              ? `Limit raises can only be approved on ${hostCopy.host}.`
               : 'Could not approve this limit raise. Please try again.';
         setFeedback({ approvalId: raise.request_id, kind: 'error', message: errMsg });
         return;
@@ -363,7 +383,7 @@ export function PendingApprovalsBanner({
       setFeedback({
         approvalId: raise.request_id,
         kind: 'error',
-        message: 'Could not reach your Mac to approve this limit raise.',
+        message: `Could not reach ${hostCopy.host} to approve this limit raise.`,
       });
     } finally {
       if (mountedRef.current) {
@@ -474,7 +494,7 @@ export function PendingApprovalsBanner({
                       data-testid={`waiting-mac-limit-raise-${run.run_id}`}
                       className="inline-flex items-center min-h-[44px] px-3 py-2 rounded-lg bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 text-xs font-medium text-amber-900 dark:text-amber-200"
                     >
-                      Waiting for approval on your Mac
+                      Waiting for approval on {hostCopy.host}
                     </span>
                   ) : (
                     <button
@@ -484,7 +504,7 @@ export function PendingApprovalsBanner({
                       onClick={() => void handleApproveLimitRaise(run)}
                       className="inline-flex items-center justify-center min-h-[44px] rounded-lg bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {isBusy ? 'Approving...' : 'Approve on Mac'}
+                      {isBusy ? 'Approving...' : `Approve on ${hostCopy.short}`}
                     </button>
                   )}
                 </div>

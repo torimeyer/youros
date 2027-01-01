@@ -1795,10 +1795,13 @@ async def notify_chat_clients_on_shutdown():
 
 @app.get("/api/health")
 async def health():
+    from services import native_approval
+
     data_dir = youros_home()
     return {
         "status": "ok",
         "service": "myos-api",
+        "platform_label": native_approval.platform_metadata()["platform_label"],
         "checks": {
             "data_dir": data_dir.exists(),
             "ostk": resolve_cli_binary("ostk") is not None,

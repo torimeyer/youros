@@ -10,6 +10,13 @@ import { useConfirm } from "../hooks/useConfirm";
 import { useNowTick } from "../hooks/useNowTick";
 import { api, ApiError, ApiTimeoutError } from "../lib/api";
 import { apiFetch, type RemoteSessionState } from "../lib/remoteCsrf";
+import {
+  getHostPlatformCopy,
+  normalizeHostPlatformLabel,
+  useHostPlatformCopy,
+  type HostPlatformCopy,
+  type KnownHostPlatform,
+} from "../lib/hostPlatformCopy";
 import { isDemoMode, useDemoMode } from "../lib/demoMode";
 import { isNativeIos } from "../lib/serverOrigin";
 import { onAgentsChange, addDismissed, isDismissed, clearDismissed } from "../lib/sidebarBus";
@@ -2303,6 +2310,7 @@ function ActiveWorkflowRunsStrip({
   runs,
   isRemote,
   remotePermission,
+  hostCopy = getHostPlatformCopy(),
   busyMap,
   notices,
   raiseDrafts,
@@ -2320,6 +2328,7 @@ function ActiveWorkflowRunsStrip({
   runs: ActiveWorkflowRunWithStage[];
   isRemote: boolean;
   remotePermission: "view" | "interact" | "control";
+  hostCopy?: HostPlatformCopy;
   busyMap: Record<string, string>;
   notices: Record<string, { kind: "info" | "error"; text: string }>;
   raiseDrafts: Record<string, RaiseLimitDraft>;
@@ -2507,7 +2516,7 @@ function ActiveWorkflowRunsStrip({
                     Likely extra usage or cost:{" "}
                     {run.pending_limit_raise.likely_extra_cost?.trim() || "unknown"}
                   </p>
-                  {isRemote && <p>Approval happens on your Mac</p>}
+                  {isRemote && <p>Approval happens on {hostCopy.host}</p>}
                 </div>
               )}
 
@@ -2527,11 +2536,11 @@ function ActiveWorkflowRunsStrip({
               {isViewPhone && (
                 <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-slate-600 dark:text-slate-300">
                   <span className="inline-flex items-center min-h-[44px] px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-medium">
-                    Continue on Mac
+                    Continue on {hostCopy.short}
                   </span>
                   {run.pending_final_approval && (
                     <span className="inline-flex items-center min-h-[44px] px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 font-medium">
-                      Final approval requires your Mac
+                      Final approval requires {hostCopy.host}
                     </span>
                   )}
                 </div>
@@ -2646,7 +2655,7 @@ function ActiveWorkflowRunsStrip({
                       data-testid={`final-approval-mac-only-${run.run_id}`}
                       className="inline-flex items-center min-h-[44px] px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-medium text-amber-900 dark:text-amber-200"
                     >
-                      Final approval requires your Mac
+                      Final approval requires {hostCopy.host}
                     </span>
                   )}
                 </div>
@@ -2663,7 +2672,7 @@ function ActiveWorkflowRunsStrip({
                     </p>
                     {isRemote && (
                       <span className="font-medium text-amber-700 dark:text-amber-300">
-                        Approval happens on your Mac
+                        Approval happens on {hostCopy.host}
                       </span>
                     )}
                   </div>
@@ -3082,10 +3091,12 @@ export default function Agents() {
   const [remoteSession, setRemoteSession] = useState<{
     isRemote: boolean;
     permission: "view" | "interact" | "control";
+    platformLabel?: KnownHostPlatform;
   }>(() => ({
     isRemote: isNativeIos(),
     permission: isNativeIos() ? "view" : "control",
   }));
+  const hostCopy = useHostPlatformCopy({ platformLabel: remoteSession.platformLabel });
   const [workflowRunBusy, setWorkflowRunBusy] = useState<Record<string, string>>({});
   const [workflowRunNotices, setWorkflowRunNotices] = useState<
     Record<string, { kind: "info" | "error"; text: string }>
@@ -3103,7 +3114,8 @@ export default function Agents() {
           : isRemote
             ? "view"
             : "control";
-      setRemoteSession({ isRemote, permission });
+      const platformLabel = normalizeHostPlatformLabel(data?.platform_label) ?? undefined;
+      setRemoteSession({ isRemote, permission, platformLabel });
     } catch {
       // Default to local Mac on localhost or view-only on native iOS when session route fails.
     }
@@ -3251,7 +3263,7 @@ export default function Agents() {
           ...prev,
           [runId]: {
             kind: "info",
-            text: "Limit raise request sent. Approval happens on your Mac.",
+            text: `Limit raise request sent. Approval happens on ${hostCopy.host}.`,
           },
         }));
       } else {
@@ -4911,6 +4923,7 @@ export default function Agents() {
           runs={workflowRuns}
           isRemote={remoteSession.isRemote}
           remotePermission={remoteSession.permission}
+          hostCopy={hostCopy}
           busyMap={workflowRunBusy}
           notices={workflowRunNotices}
           raiseDrafts={raiseDrafts}

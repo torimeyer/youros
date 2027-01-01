@@ -86,7 +86,7 @@ Nothing starts until you review and agree to the run summary:
 | **Required human approvals** | Plan approval, any sensitive action or limit raise, and final acceptance (kept separate) |
 
 - Every agent launched by a run shares the **same** start, time, repair, and spending counters.
-- An AI, script, or earlier one-time exception can never raise a limit on its own. Raising a limit always pauses and requires a person to approve that specific new limit (using Touch ID or your password on Mac).
+- An AI, script, or earlier one-time exception can never raise a limit on its own. Raising a limit always pauses and requires a person to approve that specific new limit on the host computer (Touch ID or Mac password on macOS, Windows Hello or verified local Windows password in the Windows desktop app, or your current-user password via Polkit in the Linux `.deb` desktop app; headless servers, terminal-only Windows or Linux installs without the desktop helper, and `.AppImage` without the host Polkit policy fail closed).
 
 ### Choose the AI for each step
 - Pick Claude, Codex, or Gemini for individual workflow stages, including multi-AI **Friends Review**.
@@ -104,6 +104,6 @@ Connect privately over Tailscale HTTPS from your paired iPhone or iPad:
 |---|---|---|---|---|---|
 | **View** | Yes | No | No | No | No |
 | **Interact** | Yes | Yes | No | No | No |
-| **Full control** | Yes | Yes | Yes | Yes (requests from phone, approved on Mac) | No (Mac only) |
+| **Full control** | Yes | Yes | Yes | Yes (requests from phone, approved on your computer) | No (this computer only) |
 
 - Before showing a pairing QR code in **Settings > Phone & iPad Access**, yourOS checks whether Tailscale on your computer is connected, stopped, signed out, not installed, or unconfirmed, and gives plain-English setup guidance without ever changing your network settings automatically.

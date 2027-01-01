@@ -45,7 +45,10 @@
     },
     "linux": {
       "deb": {
-        "depends": []
+        "depends": ["polkitd | policykit-1", "libglib2.0-bin"],
+        "files": {
+          "/usr/share/polkit-1/actions/com.youros.desktop.policy": "packaging/linux/com.youros.desktop.policy"
+        }
       },
       "appimage": {
         "bundleMediaFramework": false

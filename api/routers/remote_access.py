@@ -97,14 +97,22 @@ def _require_local_request(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Local access only")
 
 
-async def _require_touch_id(reason: str) -> None:
-    """Require macOS owner verification (Touch ID / password) for full-control elevation."""
+async def _require_touch_id(
+    reason: str,
+    *,
+    action: Optional[str] = None,
+    target: Optional[str] = None,
+) -> None:
+    """Require local owner verification for full-control pairing or elevation."""
     if not reason.isprintable():
         raise HTTPException(400, "The approval details contain hidden characters.")
     if len(reason) > 350:
         digest = hashlib.sha256(reason.encode()).hexdigest()
         reason = f"{reason[:205]}...{reason[-60:]} (SHA256 {digest})"
-    await asyncio.to_thread(native_approval._verify, reason)
+    if action is not None or target is not None:
+        await asyncio.to_thread(native_approval._verify, reason, action=action, target=target)
+    else:
+        await asyncio.to_thread(native_approval._verify, reason)
 
 
 def _is_https_request(request: Request) -> bool:
@@ -251,7 +259,11 @@ async def create_pairing_code(
             detail=f"Invalid permission '{payload.permission}'. Must be one of {sorted(VALID_PERMISSIONS)}",
         )
     if payload.permission == "control":
-        await _require_touch_id(f"Create a full control pairing code for {payload.label}")
+        await _require_touch_id(
+            f"Create a full control pairing code for {payload.label}",
+            action="remote.pair_full_control",
+            target=payload.label,
+        )
     try:
         result = remote_access_service.generate_pairing_code(
             label=payload.label,
@@ -313,7 +325,11 @@ async def update_device_permission(device_id: str, payload: UpdatePermissionRequ
             raise HTTPException(status_code=404, detail="Device not found")
         if existing.get("permission") != "control":
             label = existing.get("label") or device_id
-            await _require_touch_id(f"Grant full control to paired device {label}")
+            await _require_touch_id(
+                f"Grant full control to paired device {label}",
+                action="remote.elevate_full_control",
+                target=f"{device_id}:{label}",
+            )
     try:
         updated = await remote_access_service.update_device_permission(
             device_id, payload.permission
@@ -361,6 +377,7 @@ async def get_remote_session(request: Request):
         request.scope.get("youros_listener") == "remote" or is_remote_request()
     )
     enabled = bool(remote_access_service.get_config().get("enabled", False))
+    platform_meta = native_approval.platform_metadata()
     if is_remote and not enabled:
         return {
             "enabled": False,
@@ -372,6 +389,8 @@ async def get_remote_session(request: Request):
             "device_id": None,
             "label": None,
             "permission": None,
+            "platform_label": platform_meta["platform_label"],
+            "auth_method_label": platform_meta["auth_method_label"],
         }
 
     session = _authenticate_request_session(request, reject_invalid_bearer=False)
@@ -386,6 +405,8 @@ async def get_remote_session(request: Request):
             "device_id": None,
             "label": None,
             "permission": None,
+            "platform_label": platform_meta["platform_label"],
+            "auth_method_label": platform_meta["auth_method_label"],
         }
     payload: dict[str, Any] = {
         "enabled": enabled,
@@ -399,6 +420,8 @@ async def get_remote_session(request: Request):
         "permission": session["permission"],
         "csrf_token": session["csrf_token"],
         "expires_at": session["expires_at"],
+        "platform_label": platform_meta["platform_label"],
+        "auth_method_label": platform_meta["auth_method_label"],
     }
     try:
         wol_info = await asyncio.to_thread(get_wake_on_lan_info)

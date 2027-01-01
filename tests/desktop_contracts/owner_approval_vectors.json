@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "valid_vector": {
+    "challenge": {
+      "action": "secret.save",
+      "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+      "nonce": "nonce-valid-01"
+    },
+    "response": {
+      "action": "secret.save",
+      "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+      "nonce": "nonce-valid-01",
+      "outcome": "approved"
+    }
+  },
+  "tampered_vectors": [
+    {
+      "name": "tampered_action",
+      "challenge": {
+        "action": "secret.save",
+        "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+        "nonce": "nonce-tampered-action-01"
+      },
+      "response": {
+        "action": "run.final_approval",
+        "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+        "nonce": "nonce-tampered-action-01",
+        "outcome": "approved"
+      },
+      "expected_error": "binding_mismatch",
+      "reason": "response action does not match the issued challenge action"
+    },
+    {
+      "name": "tampered_target_hash",
+      "challenge": {
+        "action": "secret.save",
+        "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+        "nonce": "nonce-tampered-target-01"
+      },
+      "response": {
+        "action": "secret.save",
+        "target_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "nonce": "nonce-tampered-target-01",
+        "outcome": "approved"
+      },
+      "expected_error": "binding_mismatch",
+      "reason": "response target_hash does not match the issued challenge target_hash"
+    },
+    {
+      "name": "tampered_nonce",
+      "challenge": {
+        "action": "secret.save",
+        "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+        "nonce": "nonce-tampered-nonce-01"
+      },
+      "response": {
+        "action": "secret.save",
+        "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+        "nonce": "nonce-different-99",
+        "outcome": "approved"
+      },
+      "expected_error": "binding_mismatch",
+      "reason": "response nonce does not match the issued challenge nonce"
+    },
+    {
+      "name": "denied_outcome",
+      "challenge": {
+        "action": "secret.save",
+        "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+        "nonce": "nonce-denied-01"
+      },
+      "response": {
+        "action": "secret.save",
+        "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+        "nonce": "nonce-denied-01",
+        "outcome": "denied"
+      },
+      "expected_error": "denied",
+      "reason": "owner denied the OS approval prompt"
+    },
+    {
+      "name": "cancelled_outcome",
+      "challenge": {
+        "action": "secret.save",
+        "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+        "nonce": "nonce-cancelled-01"
+      },
+      "response": {
+        "action": "secret.save",
+        "target_hash": "sha256:4f2c9a1d7b8e0c3a5d1f6e2b4a8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+        "nonce": "nonce-cancelled-01",
+        "outcome": "cancelled"
+      },
+      "expected_error": "cancelled",
+      "reason": "owner cancelled the OS approval prompt"
+    }
+  ],
+  "platform_device_vectors": [
+    {
+      "platform": "darwin",
+      "device_id": "local_mac",
+      "actor": "Mac owner",
+      "platform_label": "Mac"
+    },
+    {
+      "platform": "win32",
+      "device_id": "local_windows",
+      "actor": "Windows owner",
+      "platform_label": "Windows"
+    },
+    {
+      "platform": "linux",
+      "device_id": "local_linux",
+      "actor": "Linux owner",
+      "platform_label": "Linux"
+    }
+  ]
+}
