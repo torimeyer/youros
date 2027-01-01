@@ -1901,6 +1901,10 @@ describe('ChatPanel', () => {
       fireEvent.mouseUp(document)
     }
 
+    const initialWidth = window.innerWidth
+    afterEach(() => {
+      Object.defineProperty(window, 'innerWidth', { value: initialWidth, configurable: true })
+    })
     beforeEach(() => {
       // Force a known viewport so the clamp math is deterministic.
       // jsdom default is 1024 but we set it explicitly for safety.
@@ -4739,7 +4743,7 @@ describe('ChatPanel', () => {
         expect(await screen.findByText('Sure, let us split the token helper.', {}, { timeout: 5000 })).toBeInTheDocument()
 
         const continueBtn = screen.getByTestId('continue-here-button')
-        expect(continueBtn).toHaveTextContent('Continue with Claude ↗')
+        expect(continueBtn).toHaveTextContent('Continue in yourOS with Claude')
         expect(screen.getByTestId('continue-here-helper')).toHaveTextContent(
           'Starts a new yourOS chat with recent messages. Files, images, and command output stay in the original chat.',
         )
@@ -4954,7 +4958,7 @@ describe('ChatPanel', () => {
         expect(overlay).toBeInTheDocument()
         expect(overlay).toHaveClass('lg:hidden', 'fixed', 'inset-0', 'z-50')
         expect(screen.getByTestId('chat-workspace-pane')).toBeInTheDocument()
-        expect(screen.getByTestId('workspace-tab-file:transcripts/plan-42.md')).toBeInTheDocument()
+        expect(screen.getByTestId('chat-workspace-reader-title')).toHaveTextContent('plan-42.md')
 
         fireEvent.click(screen.getByTestId('chat-workspace-close'))
         await waitFor(() => {
@@ -5139,7 +5143,7 @@ describe('ChatPanel', () => {
       try {
         render(<ChatPanel fullPage />)
         fireEvent.click(await screen.findByTestId('external-chat-claude:ext-split'))
-        expect(await screen.findByTestId('continue-here-button')).toHaveTextContent('Continue with Claude ↗')
+        expect(await screen.findByTestId('continue-here-button')).toHaveTextContent('Continue in yourOS with Claude')
 
         fireEvent.click(screen.getByTestId('continue-provider-menu-toggle'))
         expect(screen.getByTestId('continue-provider-menu')).toBeInTheDocument()

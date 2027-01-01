@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { announceClaudeChoice } from '../lib/claudeChoice'
 import { apiFetch } from '../lib/remoteCsrf'
@@ -9,25 +9,47 @@ import type { ModelLimitSnapshot, ModelLimitsResponse } from '../pages/usage/typ
 
 export type PickerProvider = 'claude' | 'gemini' | 'codex'
 export type ClaudeTier = 'haiku' | 'sonnet' | 'opus'
-export type ClaudePathway = 'auto' | 'claude_plan' | 'api_key'
+export type ClaudePathway = 'auto' | 'claude_plan' | 'google_plan' | 'api_key'
 export type GeminiPathway = 'auto' | 'antigravity' | 'gemini_cli' | 'api_key'
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh'
 
 export interface ChatModelOption {
   id: string
   label: string
   tier?: string
   description?: string
+  accounts?: string[]
+}
+
+export interface PathwayOption {
+  id: string
+  label: string
+  connected?: boolean
 }
 
 export interface ProviderModelOptions {
   default: string
   models: ChatModelOption[]
+  pathways?: PathwayOption[]
 }
 
 export type ChatOptionsCatalog = Record<PickerProvider, ProviderModelOptions>
 
 export const CLAUDE_PATHWAY_STORAGE_KEY = 'youros_claude_pathway'
 export const GEMINI_PATHWAY_STORAGE_KEY = 'youros_gemini_pathway'
+export const MODEL_EFFORT_STORAGE_KEY = 'youros_model_effort_by_family'
+
+export const EFFORT_ORDER: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh']
+
+export const EFFORT_LABELS: Record<EffortLevel, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+}
+
+const EFFORT_SUFFIX_RE = /-(xhigh|high|medium|low)$/i
+const LABEL_EFFORT_SUFFIX_RE = /\s*\((xhigh|extra high|high|medium|low)\)\s*$/i
 
 export function getModelStorageKey(provider: PickerProvider): string {
   return `youros_${provider}_model`
@@ -38,7 +60,12 @@ export function isPickerProvider(value: string): value is PickerProvider {
 }
 
 export function isClaudePathway(value: unknown): value is ClaudePathway {
-  return value === 'auto' || value === 'claude_plan' || value === 'api_key'
+  return (
+    value === 'auto' ||
+    value === 'claude_plan' ||
+    value === 'google_plan' ||
+    value === 'api_key'
+  )
 }
 
 export function isGeminiPathway(value: unknown): value is GeminiPathway {
@@ -50,41 +77,75 @@ export function isGeminiPathway(value: unknown): value is GeminiPathway {
   )
 }
 
+export function parseEffortVariant(
+  modelId: string,
+  label?: string,
+): { familyId: string; familyLabel: string; effort: EffortLevel } | null {
+  const trimmed = (modelId || '').trim()
+  const match = EFFORT_SUFFIX_RE.exec(trimmed)
+  if (!match) return null
+  const effort = match[1].toLowerCase() as EffortLevel
+  const familyId = trimmed.slice(0, match.index)
+  const rawLabel = (label || formatFallbackModelId(familyId)).trim()
+  let familyLabel = rawLabel.replace(LABEL_EFFORT_SUFFIX_RE, '').trim()
+  if (familyId.toLowerCase().startsWith('claude-') && /^claude\s+/i.test(familyLabel)) {
+    familyLabel = familyLabel.replace(/^claude\s+/i, '').trim()
+  }
+  return {
+    familyId,
+    familyLabel: familyLabel || formatFallbackModelId(familyId),
+    effort,
+  }
+}
+
 export const FALLBACK_CHAT_OPTIONS: ChatOptionsCatalog = {
   claude: {
     default: 'claude-sonnet-5-6',
     models: [
-      { id: 'claude-opus-5-6', label: 'Opus 5.6', tier: 'opus' },
-      { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', tier: 'sonnet' },
-      { id: 'claude-opus-5-5', label: 'Opus 5.5', tier: 'opus' },
-      { id: 'claude-fable-5-2', label: 'Fable 5.2', tier: 'opus' },
-      { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', tier: 'sonnet' },
-      { id: 'claude-haiku-5-5', label: 'Haiku 5.5', tier: 'haiku' },
-      { id: 'claude-opus-4-7', label: 'Opus 4.7', tier: 'opus' },
-      { id: 'claude-opus-4-6', label: 'Opus 4.6', tier: 'opus' },
-      { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', tier: 'sonnet' },
-      { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', tier: 'haiku' },
+      { id: 'claude-opus-5-6', label: 'Opus 5.6', tier: 'opus', accounts: ['claude_plan', 'api_key'] },
+      { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', tier: 'sonnet', accounts: ['claude_plan', 'api_key'] },
+      { id: 'claude-opus-5-5', label: 'Opus 5.5', tier: 'opus', accounts: ['claude_plan', 'api_key'] },
+      { id: 'claude-fable-5-2', label: 'Fable 5.2', tier: 'opus', accounts: ['claude_plan', 'api_key'] },
+      { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', tier: 'sonnet', accounts: ['claude_plan', 'api_key'] },
+      { id: 'claude-haiku-5-5', label: 'Haiku 5.5', tier: 'haiku', accounts: ['claude_plan', 'api_key'] },
+      { id: 'claude-opus-4-7', label: 'Opus 4.7', tier: 'opus', accounts: ['claude_plan', 'api_key'] },
+      { id: 'claude-opus-4-6', label: 'Opus 4.6', tier: 'opus', accounts: ['claude_plan', 'api_key'] },
+      { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', tier: 'sonnet', accounts: ['claude_plan', 'api_key'] },
+      { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', tier: 'haiku', accounts: ['claude_plan', 'api_key'] },
+    ],
+    pathways: [
+      { id: 'auto', label: 'Auto', connected: true },
+      { id: 'claude_plan', label: 'Claude plan', connected: true },
+      { id: 'google_plan', label: 'Google plan', connected: false },
+      { id: 'api_key', label: 'API key', connected: true },
     ],
   },
   gemini: {
     default: 'gemini-3.1-pro',
     models: [
-      { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', tier: 'pro' },
-      { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash', tier: 'flash' },
-      { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite', tier: 'flash-lite' },
-      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', tier: 'pro' },
-      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', tier: 'flash' },
+      { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', tier: 'pro', accounts: ['gemini_cli', 'api_key'] },
+      { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash', tier: 'flash', accounts: ['gemini_cli', 'api_key'] },
+      { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite', tier: 'flash-lite', accounts: ['gemini_cli', 'api_key'] },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', tier: 'pro', accounts: ['gemini_cli', 'api_key'] },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', tier: 'flash', accounts: ['gemini_cli', 'api_key'] },
+    ],
+    pathways: [
+      { id: 'auto', label: 'Auto', connected: true },
+      { id: 'antigravity', label: 'Google plan', connected: true },
+      { id: 'gemini_cli', label: 'Gemini CLI', connected: true },
+      { id: 'api_key', label: 'API key', connected: true },
     ],
   },
   codex: {
     default: 'gpt-6.3-astra',
     models: [
-      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', tier: 'default' },
-      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', tier: 'default' },
-      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', tier: 'default' },
-      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', tier: 'default' },
-      { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', tier: 'default' },
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', tier: 'default', accounts: ['chatgpt_plan'] },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', tier: 'default', accounts: ['chatgpt_plan'] },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', tier: 'default', accounts: ['chatgpt_plan'] },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', tier: 'default', accounts: ['chatgpt_plan'] },
+      { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', tier: 'default', accounts: ['chatgpt_plan'] },
     ],
+    pathways: [{ id: 'chatgpt_plan', label: 'ChatGPT plan', connected: true }],
   },
 }
 
@@ -96,19 +157,25 @@ const CLAUDE_PATHWAYS: Array<{
 }> = [
   {
     value: 'auto',
-    label: 'Auto (Claude plan first)',
-    shortLabel: 'Plan',
-    tooltip: 'Automatic: uses your Claude plan first',
+    label: 'Auto',
+    shortLabel: 'Auto',
+    tooltip: 'Uses your Claude plan. Asks before switching if it runs out.',
   },
   {
     value: 'claude_plan',
     label: 'Claude plan',
-    shortLabel: 'Plan',
+    shortLabel: 'Claude plan',
     tooltip: 'Use your Claude plan quota only',
   },
   {
+    value: 'google_plan',
+    label: 'Google plan',
+    shortLabel: 'Google plan',
+    tooltip: 'Runs through Antigravity and uses your Google plan, not your Claude plan',
+  },
+  {
     value: 'api_key',
-    label: 'API key (paid)',
+    label: 'API key',
     shortLabel: 'API key',
     tooltip: 'Use your Anthropic API key (may incur API charges)',
   },
@@ -124,7 +191,7 @@ const GEMINI_PATHWAYS: Array<{
     value: 'auto',
     label: 'Auto',
     shortLabel: 'Auto',
-    tooltip: 'Automatic: uses your Google plan first, then Gemini CLI',
+    tooltip: 'Uses your Google plan, then Gemini CLI if it runs out.',
   },
   {
     value: 'antigravity',
@@ -146,6 +213,9 @@ const GEMINI_PATHWAYS: Array<{
   },
 ]
 
+const CLAUDE_AUTO_ORDER: readonly string[] = ['claude_plan', 'google_plan', 'api_key']
+const GEMINI_AUTO_ORDER: readonly string[] = ['antigravity', 'gemini_cli', 'api_key']
+
 export function claudeTierFromModelId(
   modelId: string,
   tierHint?: string,
@@ -157,6 +227,49 @@ export function claudeTierFromModelId(
   if (lower.includes('haiku')) return 'haiku'
   if (lower.includes('opus') || lower.includes('fable')) return 'opus'
   return 'sonnet'
+}
+
+function plainModelDescription(
+  provider: PickerProvider,
+  option: ChatModelOption,
+): string | null {
+  if (option.description && option.description.trim()) {
+    return option.description.trim()
+  }
+  const lowerId = option.id.toLowerCase()
+  const tier = (option.tier || '').toLowerCase()
+
+  if (provider === 'claude') {
+    const resolvedTier = claudeTierFromModelId(option.id, tier)
+    if (resolvedTier === 'opus') return 'Smartest, slower'
+    if (resolvedTier === 'sonnet') return 'Balanced'
+    if (resolvedTier === 'haiku') return 'Fastest'
+    return null
+  }
+
+  if (provider === 'gemini') {
+    // Do not invent capability claims for Antigravity Gemini families (Neon/Carbon/Helium/Hydrogen).
+    if (
+      tier === 'plan' ||
+      lowerId.startsWith('gemini-4-neon') ||
+      lowerId.startsWith('gemini-4-carbon') ||
+      lowerId.startsWith('gemini-helium') ||
+      lowerId.startsWith('gemini-4-hydrogen')
+    ) {
+      return null
+    }
+    if (tier === 'flash-lite' || lowerId.includes('flash-lite')) {
+      return 'Fastest, for quick questions'
+    }
+    if (tier === 'flash' || lowerId.includes('-flash')) {
+      return 'Fast, good for most things'
+    }
+    if (tier === 'pro' || lowerId.includes('-pro')) {
+      return 'Smartest, slower'
+    }
+  }
+
+  return null
 }
 
 function parseProviderBlock(
@@ -184,7 +297,10 @@ function parseProviderBlock(
     const tier = typeof rec.tier === 'string' ? rec.tier : undefined
     const description =
       typeof rec.description === 'string' ? rec.description : undefined
-    parsed.push({ id, label, tier, description })
+    const accounts = Array.isArray(rec.accounts)
+      ? rec.accounts.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+      : undefined
+    parsed.push({ id, label, tier, description, accounts })
   }
   if (parsed.length === 0) return fallback
 
@@ -193,7 +309,27 @@ function parseProviderBlock(
     (typeof obj.default === 'string' && obj.default.trim()) ||
     (typeof obj.default_model === 'string' && obj.default_model.trim()) ||
     parsed[0].id
-  return { default: defaultId, models: parsed }
+
+  let pathways: PathwayOption[] | undefined = undefined
+  if (Array.isArray(obj.pathways)) {
+    const parsedPathways: PathwayOption[] = []
+    for (const p of obj.pathways) {
+      if (!p || typeof p !== 'object') continue
+      const pRec = p as Record<string, unknown>
+      const id = typeof pRec.id === 'string' ? pRec.id.trim() : ''
+      if (!id) continue
+      const label =
+        (typeof pRec.label === 'string' && pRec.label.trim()) || id
+      const connected =
+        typeof pRec.connected === 'boolean' ? pRec.connected : undefined
+      parsedPathways.push({ id, label, connected })
+    }
+    if (parsedPathways.length > 0) {
+      pathways = parsedPathways
+    }
+  }
+
+  return { default: defaultId, models: parsed, pathways }
 }
 
 function parseChatOptionsResponse(data: unknown): ChatOptionsCatalog {
@@ -212,6 +348,10 @@ function parseChatOptionsResponse(data: unknown): ChatOptionsCatalog {
 
 let cachedCatalog: ChatOptionsCatalog | null = null
 let inFlightCatalog: Promise<ChatOptionsCatalog> | null = null
+
+export function getCachedChatOptions(): ChatOptionsCatalog | null {
+  return cachedCatalog
+}
 
 export function resetChatOptionsCacheForTests(): void {
   cachedCatalog = null
@@ -324,9 +464,18 @@ function formatModelLimitHint(
     return { text: parts.join(' · '), toneClass }
   }
 
-  if (limit.five_hour.requests > 0 || limit.seven_day.requests > 0) {
+  if (limit.seven_day.requests > 0) {
+    const count = limit.seven_day.requests
     return {
-      text: `Last 5h: ${limit.five_hour.requests} req · 7d: ${limit.seven_day.requests} req`,
+      text: `Used ${count} ${count === 1 ? 'time' : 'times'} this week`,
+      toneClass: 'text-slate-500 dark:text-slate-400',
+    }
+  }
+
+  if (limit.five_hour.requests > 0) {
+    const count = limit.five_hour.requests
+    return {
+      text: `Used ${count} ${count === 1 ? 'time' : 'times'} recently`,
       toneClass: 'text-slate-500 dark:text-slate-400',
     }
   }
@@ -411,7 +560,7 @@ export function resolveModelDisplayLabel(
   return formatFallbackModelId(requestedId)
 }
 
-function loadChatOptionsOnce(): Promise<ChatOptionsCatalog> {
+export function loadChatOptionsOnce(): Promise<ChatOptionsCatalog> {
   if (cachedCatalog) return Promise.resolve(cachedCatalog)
   if (inFlightCatalog) return inFlightCatalog
   if (typeof fetch !== 'function') {
@@ -441,6 +590,191 @@ function loadChatOptionsOnce(): Promise<ChatOptionsCatalog> {
     })
 
   return inFlightCatalog
+}
+
+function readEffortMemory(): Record<string, EffortLevel> {
+  if (isDemoMode()) return {}
+  try {
+    const raw = localStorage.getItem(MODEL_EFFORT_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return {}
+    const clean: Record<string, EffortLevel> = {}
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'string' && (EFFORT_ORDER as readonly string[]).includes(v)) {
+        clean[k] = v as EffortLevel
+      }
+    }
+    return clean
+  } catch {
+    return {}
+  }
+}
+
+function writeEffortMemory(map: Record<string, EffortLevel>): void {
+  if (isDemoMode()) return
+  try {
+    localStorage.setItem(MODEL_EFFORT_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    /* ignore */
+  }
+}
+
+interface EffortVariantEntry {
+  effort: EffortLevel
+  option: ChatModelOption
+}
+
+interface ModelGroupRow {
+  familyId: string
+  label: string
+  primaryOption: ChatModelOption
+  variants: EffortVariantEntry[]
+}
+
+function groupModelsWithEffort(models: ChatModelOption[]): ModelGroupRow[] {
+  const groups: ModelGroupRow[] = []
+  const byFamily = new Map<string, ModelGroupRow>()
+
+  for (const option of models) {
+    const parsed = parseEffortVariant(option.id, option.label)
+    if (!parsed) {
+      groups.push({
+        familyId: option.id,
+        label: option.label,
+        primaryOption: option,
+        variants: [],
+      })
+      continue
+    }
+
+    const existing = byFamily.get(parsed.familyId)
+    if (existing) {
+      if (!existing.variants.some((v) => v.effort === parsed.effort)) {
+        existing.variants.push({ effort: parsed.effort, option })
+      }
+    } else {
+      const row: ModelGroupRow = {
+        familyId: parsed.familyId,
+        label: parsed.familyLabel,
+        primaryOption: option,
+        variants: [{ effort: parsed.effort, option }],
+      }
+      byFamily.set(parsed.familyId, row)
+      groups.push(row)
+    }
+  }
+
+  for (const row of groups) {
+    if (row.variants.length > 1) {
+      row.variants.sort(
+        (a, b) => EFFORT_ORDER.indexOf(a.effort) - EFFORT_ORDER.indexOf(b.effort),
+      )
+      const preferred =
+        row.variants.find((v) => v.effort === 'high') ??
+        row.variants.find((v) => v.effort === 'medium') ??
+        row.variants[0]
+      row.primaryOption = preferred.option
+    }
+  }
+
+  return groups
+}
+
+function choosePreferredVariant(
+  row: ModelGroupRow,
+  effortByFamily: Record<string, EffortLevel>,
+): ChatModelOption {
+  if (row.variants.length === 0) return row.primaryOption
+  const remembered = effortByFamily[row.familyId]
+  if (remembered) {
+    const match = row.variants.find((v) => v.effort === remembered)
+    if (match) return match.option
+  }
+  return (
+    row.variants.find((v) => v.effort === 'high')?.option ??
+    row.variants.find((v) => v.effort === 'medium')?.option ??
+    row.variants[0].option
+  )
+}
+
+function isPathwayConnected(
+  pathways: PathwayOption[] | undefined,
+  id: string,
+): boolean {
+  if (!pathways || pathways.length === 0) return true
+  const found = pathways.find((p) => p.id === id)
+  if (!found || typeof found.connected !== 'boolean') return true
+  return found.connected
+}
+
+function resolveEffectiveAccount(
+  provider: PickerProvider,
+  pathway: string,
+  pathways: PathwayOption[] | undefined,
+): string {
+  if (provider === 'codex') return 'chatgpt_plan'
+  if (pathway !== 'auto') return pathway
+  const order = provider === 'claude' ? CLAUDE_AUTO_ORDER : GEMINI_AUTO_ORDER
+  const firstConnected = order.find((acct) => isPathwayConnected(pathways, acct))
+  return firstConnected ?? order[0]
+}
+
+function filterModelsForAccount(
+  models: ChatModelOption[],
+  account: string,
+): ChatModelOption[] {
+  const matched = models.filter(
+    (m) => !m.accounts || m.accounts.length === 0 || m.accounts.includes(account),
+  )
+  return matched.length > 0 ? matched : models
+}
+
+function findMatchingModelInAccount(
+  provider: PickerProvider,
+  currentModelId: string,
+  accountModels: ChatModelOption[],
+  effortByFamily: Record<string, EffortLevel>,
+): ChatModelOption | null {
+  if (accountModels.length === 0) return null
+  const exact = accountModels.find((m) => m.id === currentModelId)
+  if (exact) return exact
+
+  const grouped = groupModelsWithEffort(accountModels)
+  if (provider === 'claude') {
+    const desiredTier = claudeTierFromModelId(currentModelId)
+    const tierMatch = grouped.find(
+      (g) => claudeTierFromModelId(g.primaryOption.id, g.primaryOption.tier) === desiredTier,
+    )
+    if (tierMatch) return choosePreferredVariant(tierMatch, effortByFamily)
+  }
+  return choosePreferredVariant(grouped[0], effortByFamily)
+}
+
+function getAutoExplanation(
+  provider: PickerProvider,
+  pathways: PathwayOption[] | undefined,
+): string | null {
+  if (provider === 'claude') {
+    return 'Uses your Claude plan. Asks before switching if it runs out.'
+  }
+  if (provider === 'gemini') {
+    const agOk = isPathwayConnected(pathways, 'antigravity')
+    const cliOk = isPathwayConnected(pathways, 'gemini_cli')
+    const apiOk = isPathwayConnected(pathways, 'api_key')
+    if (agOk && cliOk) {
+      return 'Uses your Google plan, then Gemini CLI if it runs out.'
+    }
+    if (agOk) return 'Uses your Google plan.'
+    if (cliOk) return 'Uses your Gemini CLI.'
+    if (apiOk) return 'Uses your Gemini API key.'
+    return 'Uses your Google plan, then Gemini CLI if it runs out.'
+  }
+  return null
+}
+
+function checkIsMobileViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < 1024
 }
 
 interface ChatModelPickerProps {
@@ -473,6 +807,15 @@ const ACTIVE_RADIO_ACCENT: Record<PickerProvider, string> = {
     'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35',
 }
 
+const ACTIVE_CHIP_ACCENT: Record<PickerProvider, string> = {
+  claude:
+    'bg-blue-500/20 text-blue-700 dark:text-blue-200 border-blue-500/45',
+  gemini:
+    'bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border-emerald-500/45',
+  codex:
+    'bg-amber-500/20 text-amber-700 dark:text-amber-200 border-amber-500/45',
+}
+
 export function ChatModelPicker({
   provider,
   hidden = false,
@@ -485,6 +828,8 @@ export function ChatModelPicker({
   align = 'left',
 }: ChatModelPickerProps) {
   const [open, setOpen] = useState(false)
+  const [isMobile, setIsMobile] = useState<boolean>(checkIsMobileViewport)
+  const [effortByFamily, setEffortByFamily] = useState<Record<string, EffortLevel>>(readEffortMemory)
   const [catalog, setCatalog] = useState<ChatOptionsCatalog>(
     () => cachedCatalog ?? FALLBACK_CHAT_OPTIONS,
   )
@@ -500,6 +845,12 @@ export function ChatModelPicker({
     return null
   })
   const containerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const handleResize = () => setIsMobile(checkIsMobileViewport())
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [])
 
   useEffect(() => {
     if (hidden) return
@@ -565,39 +916,131 @@ export function ChatModelPicker({
     }
   }, [open])
 
-  if (hidden || !isPickerProvider(provider)) {
+  const pickerProvider = isPickerProvider(provider) ? provider : null
+  const providerOptions = pickerProvider ? catalog[pickerProvider] : null
+  const activePathway =
+    pickerProvider === 'claude'
+      ? claudePathway
+      : pickerProvider === 'gemini'
+        ? geminiPathway
+        : 'chatgpt_plan'
+
+  const effectiveAccount = pickerProvider
+    ? resolveEffectiveAccount(pickerProvider, activePathway, providerOptions?.pathways)
+    : ''
+
+  const visibleModels = useMemo(() => {
+    if (!providerOptions) return []
+    return filterModelsForAccount(providerOptions.models, effectiveAccount)
+  }, [providerOptions, effectiveAccount])
+
+  const groupedModels = useMemo(
+    () => groupModelsWithEffort(visibleModels),
+    [visibleModels],
+  )
+
+  if (hidden || !pickerProvider || !providerOptions) {
     return null
   }
 
-  const providerOptions = catalog[provider]
-  const providerModelLimits = usageLimits?.[provider]?.model_limits ?? []
+  const providerModelLimits = usageLimits?.[pickerProvider]?.model_limits ?? []
   const modelLimitsById = new Map(providerModelLimits.map((m) => [m.model_id, m]))
-  const effectiveModelId = selectedModelId || providerOptions.default
+
+  const rawDefaultId = providerOptions.default
+  const defaultInVisible = visibleModels.find((m) => m.id === rawDefaultId)?.id
+  const effectiveModelId = selectedModelId || defaultInVisible || visibleModels[0]?.id || rawDefaultId
   const matchedModel =
+    visibleModels.find((m) => m.id === effectiveModelId) ??
     providerOptions.models.find((m) => m.id === effectiveModelId) ??
+    visibleModels[0] ??
     providerOptions.models[0]
-  const activeModelLabel = matchedModel?.label ?? effectiveModelId
+
+  const parsedActiveEffort = matchedModel
+    ? parseEffortVariant(matchedModel.id, matchedModel.label)
+    : parseEffortVariant(effectiveModelId)
 
   const accountShortLabel =
-    provider === 'claude'
-      ? (CLAUDE_PATHWAYS.find((p) => p.value === claudePathway)?.shortLabel ?? 'Plan')
-      : provider === 'gemini'
+    pickerProvider === 'claude'
+      ? (CLAUDE_PATHWAYS.find((p) => p.value === claudePathway)?.shortLabel ?? 'Auto')
+      : pickerProvider === 'gemini'
         ? (GEMINI_PATHWAYS.find((p) => p.value === geminiPathway)?.shortLabel ?? 'Auto')
         : 'ChatGPT plan'
 
+  const triggerParts: string[] = parsedActiveEffort
+    ? [parsedActiveEffort.familyLabel, EFFORT_LABELS[parsedActiveEffort.effort], accountShortLabel]
+    : [matchedModel?.label ?? effectiveModelId, accountShortLabel]
+
+  const visibleClaudePathways = CLAUDE_PATHWAYS.filter((item) =>
+    isPathwayConnected(providerOptions.pathways, item.value),
+  )
+  const visibleGeminiPathways = GEMINI_PATHWAYS.filter((item) =>
+    isPathwayConnected(providerOptions.pathways, item.value),
+  )
+
+  const hasUnconnectedAccount =
+    pickerProvider === 'claude'
+      ? CLAUDE_PATHWAYS.some(
+          (item) =>
+            item.value !== 'auto' && !isPathwayConnected(providerOptions.pathways, item.value),
+        )
+      : pickerProvider === 'gemini'
+        ? GEMINI_PATHWAYS.some(
+            (item) =>
+              item.value !== 'auto' && !isPathwayConnected(providerOptions.pathways, item.value),
+          )
+        : false
+
+  const accountNote =
+    activePathway === 'auto'
+      ? getAutoExplanation(pickerProvider, providerOptions.pathways)
+      : pickerProvider === 'claude' && claudePathway === 'google_plan'
+        ? 'Runs through Antigravity and uses your Google plan, not your Claude plan.'
+        : null
+
+  const recordEffortForOption = (option: ChatModelOption) => {
+    const parsed = parseEffortVariant(option.id, option.label)
+    if (!parsed) return
+    setEffortByFamily((prev) => {
+      if (prev[parsed.familyId] === parsed.effort) return prev
+      const next = { ...prev, [parsed.familyId]: parsed.effort }
+      writeEffortMemory(next)
+      return next
+    })
+  }
+
   const handleModelClick = (option: ChatModelOption) => {
+    recordEffortForOption(option)
     if (!isDemoMode()) {
       try {
-        localStorage.setItem(getModelStorageKey(provider), option.id)
+        localStorage.setItem(getModelStorageKey(pickerProvider), option.id)
       } catch {
         /* ignore */
       }
     }
-    const settingsField = `${provider}_model`
+    const settingsField = `${pickerProvider}_model`
     Promise.resolve(api.patch('/settings', { [settingsField]: option.id })).catch(
       () => {},
     )
     onSelectModel(option.id, option.tier)
+  }
+
+  const maybeSyncModelForAccount = (newPathway: string) => {
+    const nextAccount = resolveEffectiveAccount(
+      pickerProvider,
+      newPathway,
+      providerOptions.pathways,
+    )
+    const nextModels = filterModelsForAccount(providerOptions.models, nextAccount)
+    if (nextModels.some((m) => m.id === effectiveModelId)) return
+    const nextOption = findMatchingModelInAccount(
+      pickerProvider,
+      effectiveModelId,
+      nextModels,
+      effortByFamily,
+    )
+    if (nextOption && nextOption.id !== effectiveModelId) {
+      handleModelClick(nextOption)
+    }
   }
 
   const handleClaudePathwayClick = (pathway: ClaudePathway) => {
@@ -613,6 +1056,7 @@ export function ChatModelPicker({
     )
     onSelectClaudePathway(pathway)
     announceClaudeChoice({ pathway })
+    maybeSyncModelForAccount(pathway)
   }
 
   const handleGeminiPathwayClick = (pathway: GeminiPathway) => {
@@ -627,11 +1071,262 @@ export function ChatModelPicker({
       () => {},
     )
     onSelectGeminiPathway(pathway)
+    maybeSyncModelForAccount(pathway)
   }
+
+  const lookupGroupLimit = (group: ModelGroupRow): ModelLimitSnapshot | undefined => {
+    if (group.variants.length > 0) {
+      const activeVariant = group.variants.find((v) => v.option.id === effectiveModelId)
+      if (activeVariant) {
+        const direct = modelLimitsById.get(activeVariant.option.id)
+        if (direct) return direct
+      }
+      for (const variant of group.variants) {
+        const found = modelLimitsById.get(variant.option.id)
+        if (found) return found
+      }
+      return undefined
+    }
+    return modelLimitsById.get(group.primaryOption.id)
+  }
+
+  const renderPickerContent = () => (
+    <>
+      {isMobile && (
+        <div className="mb-2">
+          <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-600" aria-hidden="true" />
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Model &amp; account
+            </span>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              aria-label="Close model picker"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Section 1: Account tabs first at top */}
+      <div data-testid="chat-account-options">
+        <div className="px-1.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          Account
+        </div>
+
+        {pickerProvider === 'claude' && (
+          <div
+            className="flex flex-wrap gap-1"
+            data-testid="claude-pathway-switcher"
+          >
+            {visibleClaudePathways.map((item) => {
+              const active = claudePathway === item.value
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  data-testid={`claude-pathway-${item.value}`}
+                  aria-pressed={active}
+                  title={item.tooltip}
+                  onClick={() => handleClaudePathwayClick(item.value)}
+                  className={`${isMobile ? 'min-h-[44px] px-3 text-sm' : 'min-h-[32px] px-2.5 text-xs'} inline-flex items-center justify-center rounded-lg border font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300 border-blue-500/40'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {pickerProvider === 'gemini' && (
+          <div
+            className="flex flex-wrap gap-1"
+            data-testid="gemini-pathway-switcher"
+          >
+            {visibleGeminiPathways.map((item) => {
+              const active = geminiPathway === item.value
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  data-testid={`gemini-pathway-${item.value}`}
+                  aria-pressed={active}
+                  title={item.tooltip}
+                  onClick={() => handleGeminiPathwayClick(item.value)}
+                  className={`${isMobile ? 'min-h-[44px] px-3 text-sm' : 'min-h-[32px] px-2.5 text-xs'} inline-flex items-center justify-center rounded-lg border font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {pickerProvider === 'codex' && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-amber-800 dark:text-amber-300">
+            <span className="font-medium">ChatGPT plan</span>
+            {!isNativeIos() && (
+              <a
+                href="https://chatgpt.com/settings/usage"
+                target="_blank"
+                rel="noreferrer"
+                className="underline hover:opacity-80 shrink-0"
+              >
+                Manage usage
+              </a>
+            )}
+          </div>
+        )}
+
+        {accountNote && (
+          <p
+            data-testid="chat-account-explanation"
+            className="mt-1.5 px-1.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400"
+          >
+            {accountNote}
+          </p>
+        )}
+
+        {hasUnconnectedAccount && (
+          <div className="mt-1 px-1.5">
+            <a
+              href="/settings"
+              data-testid="connect-another-account-link"
+              className={`${isMobile ? 'min-h-[44px] inline-flex items-center text-xs' : 'text-[11px]'} text-blue-600 dark:text-blue-400 hover:underline`}
+            >
+              Connect another account
+            </a>
+          </div>
+        )}
+      </div>
+
+      <div className="my-2 border-t border-slate-200 dark:border-slate-800" />
+
+      {/* Section 2: Model list filtered to chosen account */}
+      <div data-testid="chat-model-options">
+        <div className="px-1.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          Model
+        </div>
+        <div
+          role="radiogroup"
+          aria-label="Model"
+          className={`${isMobile ? '' : 'max-h-72 overflow-y-auto pr-0.5'} space-y-1`}
+        >
+          {groupedModels.map((group) => {
+            const hasMultipleEfforts = group.variants.length > 1
+            const activeVariant = hasMultipleEfforts
+              ? group.variants.find((v) => v.option.id === effectiveModelId)
+              : undefined
+            const isSelected = hasMultipleEfforts
+              ? Boolean(activeVariant)
+              : group.primaryOption.id === effectiveModelId
+            const displayOption = activeVariant?.option ?? group.primaryOption
+            const description = plainModelDescription(pickerProvider, displayOption)
+            const limitHint = formatModelLimitHint(lookupGroupLimit(group))
+
+            return (
+              <div key={group.familyId} className="space-y-1">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  data-testid={
+                    hasMultipleEfforts
+                      ? `chat-model-group-${group.familyId}`
+                      : `chat-model-option-${group.primaryOption.id}`
+                  }
+                  onClick={() => {
+                    if (hasMultipleEfforts) {
+                      if (!isSelected) {
+                        handleModelClick(choosePreferredVariant(group, effortByFamily))
+                      }
+                    } else {
+                      handleModelClick(group.primaryOption)
+                    }
+                  }}
+                  className={`w-full min-h-[44px] flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                    isSelected
+                      ? ACTIVE_RADIO_ACCENT[pickerProvider]
+                      : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <span className="flex items-start gap-2 min-w-0">
+                    <span
+                      aria-hidden="true"
+                      className={`inline-block w-2 h-2 rounded-full shrink-0 mt-1.5 ${
+                        isSelected
+                          ? 'bg-current'
+                          : 'border border-slate-400 dark:border-slate-500'
+                      }`}
+                    />
+                    <span className="flex flex-col min-w-0">
+                      <span className="font-medium truncate">{group.label}</span>
+                      {description && (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {description}
+                        </span>
+                      )}
+                      {limitHint && (
+                        <span className={`text-[11px] truncate tabular-nums ${limitHint.toneClass}`}>
+                          {limitHint.text}
+                        </span>
+                      )}
+                    </span>
+                  </span>
+                </button>
+
+                {hasMultipleEfforts && isSelected && (
+                  <div
+                    role="radiogroup"
+                    aria-label={`${group.label} effort`}
+                    data-testid={`chat-model-effort-row-${group.familyId}`}
+                    className="flex flex-wrap items-center gap-1 pl-5 pb-1"
+                  >
+                    {group.variants.map((variant) => {
+                      const variantSelected = variant.option.id === effectiveModelId
+                      return (
+                        <button
+                          key={variant.option.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={variantSelected}
+                          data-testid={`chat-model-option-${variant.option.id}`}
+                          data-effort={variant.effort}
+                          onClick={() => handleModelClick(variant.option)}
+                          className={`${isMobile ? 'min-h-[44px] px-3 text-xs' : 'min-h-[28px] px-2 text-[11px]'} inline-flex items-center justify-center rounded-md border font-medium transition-colors cursor-pointer ${
+                            variantSelected
+                              ? ACTIVE_CHIP_ACCENT[pickerProvider]
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {EFFORT_LABELS[variant.effort]}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    </>
+  )
 
   return (
     <div ref={containerRef} className="relative inline-flex items-center min-w-0 max-w-full">
-      {provider === 'codex' && (
+      {pickerProvider === 'codex' && (
         <span className="sr-only" data-testid="chatgpt-plan-in-use">
           Using ChatGPT plan
         </span>
@@ -642,15 +1337,20 @@ export function ChatModelPicker({
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((prev) => !prev)}
-        title={`Choose ${provider} model and account`}
-        className={`inline-flex items-center gap-1 h-7 rounded-lg border px-2 py-1 text-xs font-medium transition-colors cursor-pointer max-w-[200px] min-w-0 ${TRIGGER_ACCENT[provider]}`}
+        title={`Choose ${pickerProvider} model and account`}
+        className={`inline-flex items-center gap-1 h-7 rounded-lg border px-2 py-1 text-xs font-medium transition-colors cursor-pointer max-w-[240px] min-w-0 ${TRIGGER_ACCENT[pickerProvider]}`}
       >
         <span className="truncate min-w-0">
-          <span>{activeModelLabel}</span>
-          <span className="mx-1 opacity-50" aria-hidden="true">
-            ·
-          </span>
-          <span>{accountShortLabel}</span>
+          {triggerParts.map((part, idx) => (
+            <span key={`${part}-${idx}`}>
+              {idx > 0 && (
+                <span className="mx-1 opacity-50" aria-hidden="true">
+                  ·
+                </span>
+              )}
+              <span>{part}</span>
+            </span>
+          ))}
         </span>
         <svg
           aria-hidden="true"
@@ -666,149 +1366,35 @@ export function ChatModelPicker({
         </svg>
       </button>
 
-      {open && (
+      {open && isMobile && (
+        <>
+          <div
+            data-testid="chat-model-picker-backdrop"
+            className="fixed inset-0 z-40 bg-slate-950/40"
+            onClick={() => setOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Model and account options"
+            data-testid="chat-model-picker-popover"
+            data-layout="bottom-sheet"
+            className="fixed inset-x-0 bottom-0 z-50 w-full max-h-[80dvh] overflow-y-auto rounded-t-2xl border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-3 pb-[max(1rem,env(safe-area-inset-bottom))] text-xs text-slate-700 dark:text-slate-200"
+          >
+            {renderPickerContent()}
+          </div>
+        </>
+      )}
+
+      {open && !isMobile && (
         <div
           role="dialog"
           aria-label="Model and account options"
           data-testid="chat-model-picker-popover"
+          data-layout="popover"
           className={`absolute bottom-full ${align === 'right' ? 'right-0' : 'left-0'} mb-1.5 z-50 w-72 sm:w-80 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-9rem)] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-xs text-slate-700 dark:text-slate-200`}
         >
-          {/* Section 1: Model */}
-          <div data-testid="chat-model-options">
-            <div className="px-1.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Model
-            </div>
-            <div
-              role="radiogroup"
-              aria-label="Model"
-              className="max-h-72 overflow-y-auto space-y-0.5 pr-0.5"
-            >
-              {providerOptions.models.map((option) => {
-                const isSelected = option.id === effectiveModelId
-                const limitHint = formatModelLimitHint(modelLimitsById.get(option.id))
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    data-testid={`chat-model-option-${option.id}`}
-                    onClick={() => handleModelClick(option)}
-                    className={`w-full min-h-[44px] flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors cursor-pointer ${
-                      isSelected
-                        ? ACTIVE_RADIO_ACCENT[provider]
-                        : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    <span className="flex items-start gap-2 min-w-0">
-                      <span
-                        aria-hidden="true"
-                        className={`inline-block w-2 h-2 rounded-full shrink-0 mt-1.5 ${
-                          isSelected
-                            ? 'bg-current'
-                            : 'border border-slate-400 dark:border-slate-500'
-                        }`}
-                      />
-                      <span className="flex flex-col min-w-0">
-                        <span className="font-medium truncate">{option.label}</span>
-                        {limitHint && (
-                          <span className={`text-xs truncate tabular-nums ${limitHint.toneClass}`}>
-                            {limitHint.text}
-                          </span>
-                        )}
-                      </span>
-                    </span>
-                    {option.tier && option.tier !== 'default' && (
-                      <span className="text-[10px] uppercase tracking-wide opacity-70 shrink-0">
-                        {option.tier}
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-
-          <div className="my-2 border-t border-slate-200 dark:border-slate-800" />
-
-          {/* Section 2: Account / Quota */}
-          <div data-testid="chat-account-options">
-            <div className="px-1.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Account / Quota
-            </div>
-
-            {provider === 'claude' && (
-              <div className="flex flex-col gap-1" data-testid="claude-pathway-switcher">
-                {CLAUDE_PATHWAYS.map((item) => {
-                  const active = claudePathway === item.value
-                  return (
-                    <button
-                      key={item.value}
-                      type="button"
-                      data-testid={`claude-pathway-${item.value}`}
-                      aria-pressed={active}
-                      title={item.tooltip}
-                      onClick={() => handleClaudePathwayClick(item.value)}
-                      className={`w-full flex items-center justify-between rounded-lg border px-2 py-1.5 text-left font-medium transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300 border-blue-500/40'
-                          : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <span>{item.label}</span>
-                      {active && (
-                        <span className="text-[10px] font-semibold uppercase">Active</span>
-                      )}
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-
-            {provider === 'gemini' && (
-              <div className="flex flex-col gap-1" data-testid="gemini-pathway-switcher">
-                {GEMINI_PATHWAYS.map((item) => {
-                  const active = geminiPathway === item.value
-                  return (
-                    <button
-                      key={item.value}
-                      type="button"
-                      data-testid={`gemini-pathway-${item.value}`}
-                      aria-pressed={active}
-                      title={item.tooltip}
-                      onClick={() => handleGeminiPathwayClick(item.value)}
-                      className={`w-full flex items-center justify-between rounded-lg border px-2 py-1.5 text-left font-medium transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
-                          : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <span>{item.label}</span>
-                      {active && (
-                        <span className="text-[10px] font-semibold uppercase">Active</span>
-                      )}
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-
-            {provider === 'codex' && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-amber-800 dark:text-amber-300">
-                <span className="font-medium">ChatGPT plan</span>
-                {!isNativeIos() && (
-                  <a
-                    href="https://chatgpt.com/settings/usage"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline hover:opacity-80 shrink-0"
-                  >
-                    Manage usage
-                  </a>
-                )}
-              </div>
-            )}
-          </div>
+          {renderPickerContent()}
         </div>
       )}
     </div>

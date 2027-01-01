@@ -149,29 +149,104 @@ async def test_models_chat_options_returns_all_three_providers_and_pathways():
     # Claude
     assert data["claude"]["default"]
     assert len(data["claude"]["models"]) > 0
-    assert data["claude"]["pathways"] == [
-        {"id": "auto", "label": "Auto (Claude plan first)"},
-        {"id": "claude_plan", "label": "Claude plan"},
-        {"id": "api_key", "label": "API key (paid)"},
+    assert all(isinstance(m.get("accounts"), list) and len(m["accounts"]) > 0 for m in data["claude"]["models"])
+    assert [(p["id"], p["label"]) for p in data["claude"]["pathways"]] == [
+        ("auto", "Auto"),
+        ("claude_plan", "Claude plan"),
+        ("google_plan", "Google plan"),
+        ("api_key", "API key"),
     ]
+    assert all(isinstance(p.get("connected"), bool) for p in data["claude"]["pathways"])
 
     # Gemini (includes Antigravity default in chat-options, while /api/models/gemini stays clean)
     gemini_ids = [m["id"] for m in data["gemini"]["models"]]
     assert ag.DEFAULT_MODEL in gemini_ids
     assert data["gemini"]["default"]
-    assert data["gemini"]["pathways"] == [
-        {"id": "auto", "label": "Auto (Google plan first)"},
-        {"id": "antigravity", "label": "Google plan"},
-        {"id": "gemini_cli", "label": "Gemini CLI"},
-        {"id": "api_key", "label": "API key (paid)"},
+    assert all(isinstance(m.get("accounts"), list) and len(m["accounts"]) > 0 for m in data["gemini"]["models"])
+    assert [(p["id"], p["label"]) for p in data["gemini"]["pathways"]] == [
+        ("auto", "Auto"),
+        ("antigravity", "Google plan"),
+        ("gemini_cli", "Gemini CLI"),
+        ("api_key", "API key"),
     ]
+    assert all(isinstance(p.get("connected"), bool) for p in data["gemini"]["pathways"])
 
     # Codex
     assert len(data["codex"]["models"]) > 0
     assert data["codex"]["default"]
-    assert data["codex"]["pathways"] == [
-        {"id": "chatgpt_plan", "label": "ChatGPT plan"},
+    assert all(m.get("accounts") == ["chatgpt_plan"] for m in data["codex"]["models"])
+    assert [(p["id"], p["label"]) for p in data["codex"]["pathways"]] == [
+        ("chatgpt_plan", "ChatGPT plan"),
     ]
+    assert all(isinstance(p.get("connected"), bool) for p in data["codex"]["pathways"])
+
+
+@pytest.mark.asyncio
+async def test_stream_and_agent_anthropic_google_plan_routes_through_antigravity_without_paid_fallback():
+    ws_ok = _ws()
+    ag_stream = AsyncMock(return_value="opus-via-google-plan")
+    key_resolver = AsyncMock(return_value="sk-paid")
+
+    with (
+        _settings(allow_paid_fallback=True),
+        patch.object(ag, "status", new=AsyncMock(return_value="ready")),
+        patch.object(ag, "stream_chat", new=ag_stream),
+        patch.object(cp, "_resolve_api_key", new=key_resolver),
+        patch.object(cp, "_get_anthropic_client", side_effect=AssertionError("must never call paid API")),
+    ):
+        out_stream = await cp.chat_service.stream_anthropic(
+            [{"role": "user", "content": "hello"}],
+            ws_ok,
+            tab_id="tab-gp1",
+            model_id="claude-opus-5-5-high",
+            claude_pathway="google_plan",
+        )
+        out_agent = await cp.chat_service.agent_anthropic(
+            [{"role": "user", "content": "hello"}],
+            ws_ok,
+            tab_id="tab-gp1",
+            model_id="claude-sonnet-5-5-medium",
+            claude_pathway="google_plan",
+        )
+
+    assert out_stream == "opus-via-google-plan"
+    assert out_agent == "opus-via-google-plan"
+    key_resolver.assert_not_awaited()
+    assert ag_stream.await_count == 2
+    assert ag_stream.await_args_list[0].kwargs.get("model") == "claude-opus-5-5-high"
+    assert ag_stream.await_args_list[0].kwargs.get("tab_id") == "tab-gp1:claude"
+    assert ag_stream.await_args_list[1].kwargs.get("model") == "claude-sonnet-5-5-medium"
+
+    # When Antigravity is signed out, google_plan returns a plain error and never touches paid API.
+    ws_out = _ws()
+    with (
+        _settings(allow_paid_fallback=True),
+        patch.object(ag, "status", new=AsyncMock(return_value="needs_sign_in")),
+        patch.object(cp, "_resolve_api_key", new=key_resolver),
+        patch.object(cp, "_get_anthropic_client", side_effect=AssertionError("must never call paid API")),
+    ):
+        out_fail = await cp.chat_service.stream_anthropic(
+            [{"role": "user", "content": "hello"}],
+            ws_out,
+            tab_id="tab-gp2",
+            model_id="claude-opus-5-5-high",
+            claude_pathway="google_plan",
+        )
+    assert out_fail == ""
+    key_resolver.assert_not_awaited()
+    events = _sent(ws_out)
+    assert events and events[-1]["type"] == "error"
+    assert "google plan" in events[-1]["data"].lower()
+
+
+@pytest.mark.asyncio
+async def test_settings_accepts_claude_pathway_google_plan():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.patch("/api/settings", json={"claude_pathway": "google_plan"})
+    assert resp.status_code == 200
+    assert cp.settings_store.get("claude_pathway") == "google_plan"
+    cp.settings_store.update({"claude_pathway": "auto"})
 
 
 # ---------------------------------------------------------------------------

@@ -301,9 +301,12 @@ it('edits, reorders and prioritises a waiting turn only after stop is confirmed'
   frame({ type: 'token', tab_id: 'one', reply_id: first.assistant_message_id, data: 'Partial reply' })
   ask('Second')
   ask('Third')
-  fireEvent.click(screen.getAllByRole('button', { name: 'Edit queued message' })[1])
-  fireEvent.change(screen.getByLabelText('Queued text'), { target: { value: 'Edited' } })
-  fireEvent.click(screen.getByText('Save edit'))
+  fireEvent.click(screen.getAllByRole('button', { name: 'Edit queued message' })[0])
+  // Editing pulls the waiting message back into the main box, like Antigravity.
+  expect(screen.getByTestId('chat-input')).toHaveValue('Second')
+  expect(screen.queryByLabelText('Queued text')).toBeNull()
+  expect(screen.queryByText('Save edit')).toBeNull()
+  ask('Edited')
   fireEvent.click(screen.getByLabelText('Move up'))
   fireEvent.click(screen.getAllByText('Send now')[0])
   expect(sent().at(-1)?.type).toBe('cancel')
@@ -493,4 +496,22 @@ it('disables provider switching while AI consent is open and sends only to the c
   expect(localStorage.getItem('youros_ai_consent_google')).toBeNull()
   expect(questions()).toHaveLength(1)
   expect(questions()[0]).toMatchObject({ model: '@claude', side_by_side: false })
+})
+
+it('keeps unsent pictures in each chat draft when switching chats', async () => {
+  await start()
+  const picker = document.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')!
+  await act(async () => {
+    fireEvent.change(picker, { target: { files: [new File(['a'], 'draft.png', { type: 'image/png' })] } })
+  })
+  await screen.findByTestId('pending-images-preview')
+  fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'look at this' } })
+
+  openChat('two')
+  expect(screen.queryByTestId('pending-images-preview')).toBeNull()
+  expect(screen.getByTestId('chat-input')).toHaveValue('')
+
+  openChat('one')
+  expect(screen.getByTestId('pending-images-preview')).toBeInTheDocument()
+  expect(screen.getByTestId('chat-input')).toHaveValue('look at this')
 })

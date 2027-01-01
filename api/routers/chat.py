@@ -862,10 +862,20 @@ def _resolve_model_display_label(provider: str, model_id: Optional[str]) -> str:
     try:
         if prov == "claude":
             from services.anthropic_models import ANTHROPIC_MODELS
+            from services.gemini_models import (
+                cached_antigravity_claude_models,
+                format_antigravity_model_label,
+            )
 
             for item in ANTHROPIC_MODELS:
                 if item.get("id") == clean_id and item.get("label"):
                     return str(item["label"])
+            for item in cached_antigravity_claude_models():
+                if item.get("id") == clean_id and item.get("label"):
+                    return str(item["label"])
+            formatted_ag_claude = format_antigravity_model_label(clean_id)
+            if formatted_ag_claude:
+                return formatted_ag_claude
         elif prov == "gemini":
             from services import antigravity_provider
             from services.gemini_models import (

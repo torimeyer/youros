@@ -190,35 +190,30 @@ describe('ChatPanel full-response Copy button and MemoryDrawer wiring', () => {
     expect(copyBtn?.textContent).toContain('Copy')
   })
 
-  it('wires MemoryPill to MemoryDrawer and bumps refreshKey on memory_added, memory_removed, and drawer mutations', () => {
+  it('does not render a permanent MemoryPill and opens MemoryDrawer from the inline memory updated note', () => {
     const { rerender } = render(<ChatPanel />)
 
-    const pill = screen.getByTestId('mock-memory-pill')
-    expect(pill).toHaveAttribute('data-refresh-key', '0')
-    expect(pill).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('mock-memory-pill')).toBeNull()
+    expect(screen.queryByTestId('chat-memory-updated-note')).toBeNull()
     expect(screen.queryByTestId('mock-memory-drawer')).toBeNull()
 
-    // Clicking MemoryPill opens MemoryDrawer.
-    fireEvent.click(pill)
-    expect(screen.getByTestId('mock-memory-drawer')).toBeInTheDocument()
-    expect(pill).toHaveAttribute('data-open', 'true')
+    // WS memory_added reveals the subtle one-line note with a Manage button.
+    mockLastMessage = { type: 'memory_added', data: 'Prefer dark mode' }
+    rerender(<ChatPanel />)
 
-    // Drawer mutation bumps refreshKey.
-    fireEvent.click(screen.getByTestId('mock-memory-mutate'))
-    expect(pill).toHaveAttribute('data-refresh-key', '1')
+    const note = screen.getByTestId('chat-memory-updated-note')
+    expect(note).toHaveTextContent('Memory updated: Prefer dark mode')
+
+    // Clicking Manage opens MemoryDrawer.
+    fireEvent.click(screen.getByTestId('chat-memory-manage-btn'))
+    expect(screen.getByTestId('mock-memory-drawer')).toBeInTheDocument()
 
     // Closing drawer hides it.
     fireEvent.click(screen.getByTestId('mock-memory-close'))
     expect(screen.queryByTestId('mock-memory-drawer')).toBeNull()
-    expect(pill).toHaveAttribute('data-open', 'false')
 
-    // WS memory_added and memory_removed bump refreshKey.
-    mockLastMessage = { type: 'memory_added', data: 'Prefer dark mode' }
-    rerender(<ChatPanel />)
-    expect(pill).toHaveAttribute('data-refresh-key', '2')
-
-    mockLastMessage = { type: 'memory_removed', data: 'Prefer dark mode' }
-    rerender(<ChatPanel />)
-    expect(pill).toHaveAttribute('data-refresh-key', '3')
+    // Dismissing hides the note cleanly.
+    fireEvent.click(screen.getByTestId('chat-memory-dismiss-btn'))
+    expect(screen.queryByTestId('chat-memory-updated-note')).toBeNull()
   })
 })

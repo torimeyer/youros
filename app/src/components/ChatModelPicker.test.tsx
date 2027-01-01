@@ -58,6 +58,7 @@ describe('ChatModelPicker', () => {
     localStorage.clear()
     resetChatOptionsCacheForTests()
     resetUsageCacheForTest()
+    Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1280 })
   })
 
   afterEach(() => {
@@ -103,7 +104,7 @@ describe('ChatModelPicker', () => {
 
     const trigger = screen.getByTestId('chat-model-picker-trigger')
     expect(trigger).toHaveTextContent('Sonnet 5.5')
-    expect(trigger).toHaveTextContent('Plan')
+    expect(trigger).toHaveTextContent('Auto')
     expect(screen.queryByTestId('chat-model-picker-popover')).toBeNull()
 
     await waitFor(() =>
@@ -118,11 +119,20 @@ describe('ChatModelPicker', () => {
     const popover = screen.getByTestId('chat-model-picker-popover')
     expect(popover).toBeInTheDocument()
 
-    // Model options
+    // Account section appears before Model section in DOM order
+    const accountSection = screen.getByTestId('chat-account-options')
     const modelSection = screen.getByTestId('chat-model-options')
+    expect(
+      Boolean(accountSection.compareDocumentPosition(modelSection) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true)
+
+    // Model options with plain descriptions and no uppercase tier tags
     expect(modelSection).toHaveTextContent('Opus 5.5')
+    expect(modelSection).toHaveTextContent('Smartest, slower')
     expect(modelSection).toHaveTextContent('Sonnet 5.5')
+    expect(modelSection).toHaveTextContent('Balanced')
     expect(modelSection).toHaveTextContent('Haiku 5.5')
+    expect(modelSection).toHaveTextContent('Fastest')
 
     // Select Opus 5.5
     fireEvent.click(screen.getByTestId('chat-model-option-claude-opus-5-5'))
@@ -131,10 +141,12 @@ describe('ChatModelPicker', () => {
     expect(api.patch).toHaveBeenCalledWith('/settings', { claude_model: 'claude-opus-5-5' })
 
     // Account options for Claude
-    const accountSection = screen.getByTestId('chat-account-options')
-    expect(accountSection).toHaveTextContent('Auto (Claude plan first)')
+    expect(accountSection).toHaveTextContent('Auto')
     expect(accountSection).toHaveTextContent('Claude plan')
-    expect(accountSection).toHaveTextContent('API key (paid)')
+    expect(accountSection).toHaveTextContent('API key')
+    expect(screen.getByTestId('chat-account-explanation')).toHaveTextContent(
+      'Uses your Claude plan. Asks before switching if it runs out.',
+    )
 
     const apiKeyBtn = screen.getByTestId('claude-pathway-api_key')
     expect((apiKeyBtn.getAttribute('title') ?? '').toLowerCase()).toContain('api charges')
@@ -198,15 +210,23 @@ describe('ChatModelPicker', () => {
     expect(api.patch).toHaveBeenCalledWith('/settings', { gemini_pathway: 'gemini_cli' })
   })
 
-  it('surfaces Gemini Neon (High) as default when Antigravity models are returned', async () => {
+  it('surfaces Gemini Neon grouped with effort chips when Antigravity models are returned', async () => {
     mockFetchOk({
       ...MOCK_CHAT_OPTIONS,
       gemini: {
         default: 'gemini-4-neon-high',
         models: [
-          { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', tier: 'plan' },
-          { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)', tier: 'plan' },
-          { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', tier: 'pro' },
+          { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', tier: 'plan', accounts: ['antigravity'] },
+          { id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)', tier: 'plan', accounts: ['antigravity'] },
+          { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)', tier: 'plan', accounts: ['antigravity'] },
+          { id: 'gemini-4-neon-low', label: 'Gemini Neon (Low)', tier: 'plan', accounts: ['antigravity'] },
+          { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', tier: 'pro', accounts: ['gemini_cli', 'api_key'] },
+        ],
+        pathways: [
+          { id: 'auto', label: 'Auto', connected: true },
+          { id: 'antigravity', label: 'Google plan', connected: true },
+          { id: 'gemini_cli', label: 'Gemini CLI', connected: true },
+          { id: 'api_key', label: 'API key', connected: false },
         ],
       },
     })
@@ -219,17 +239,29 @@ describe('ChatModelPicker', () => {
         onSelectModel={onSelectModel}
         claudePathway="auto"
         onSelectClaudePathway={vi.fn()}
-        geminiPathway="auto"
+        geminiPathway="antigravity"
         onSelectGeminiPathway={vi.fn()}
       />,
     )
 
     const trigger = screen.getByTestId('chat-model-picker-trigger')
-    await waitFor(() => expect(trigger).toHaveTextContent('Gemini Neon (High)'))
+    await waitFor(() => expect(trigger).toHaveTextContent('Gemini Neon·High·Google plan'))
 
     fireEvent.click(trigger)
-    const neonOption = await screen.findByTestId('chat-model-option-gemini-4-neon-high')
-    expect(neonOption).toHaveAttribute('aria-checked', 'true')
+    const neonGroup = await screen.findByTestId('chat-model-group-gemini-4-neon')
+    expect(neonGroup).toHaveAttribute('aria-checked', 'true')
+    expect(neonGroup).toHaveTextContent('Gemini Neon')
+    // No invented capability claims for Neon
+    expect(neonGroup).not.toHaveTextContent(/Smartest|Fastest|Balanced/i)
+    // Gemini CLI model is filtered out on Google plan
+    expect(screen.queryByTestId('chat-model-option-gemini-3.1-pro')).toBeNull()
+    // Unconnected API key tab is hidden and "Connect another account" link is shown
+    expect(screen.queryByTestId('gemini-pathway-api_key')).toBeNull()
+    expect(screen.getByTestId('connect-another-account-link')).toHaveAttribute('href', '/settings')
+
+    const neonHighChip = screen.getByTestId('chat-model-option-gemini-4-neon-high')
+    expect(neonHighChip).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('chat-model-option-gemini-4-neon-xhigh')).toHaveTextContent('Extra high')
     fireEvent.click(screen.getByTestId('chat-model-option-gemini-4-neon-medium'))
     expect(onSelectModel).toHaveBeenCalledWith('gemini-4-neon-medium', 'plan')
     expect(api.patch).toHaveBeenCalledWith('/settings', { gemini_model: 'gemini-4-neon-medium' })
@@ -319,7 +351,7 @@ describe('ChatModelPicker', () => {
     )
 
     const trigger = screen.getByTestId('chat-model-picker-trigger')
-    expect(trigger.className).toContain('max-w-[200px]')
+    expect(trigger.className).toContain('max-w-[240px]')
     fireEvent.click(trigger)
 
     const popover = screen.getByTestId('chat-model-picker-popover')
@@ -700,10 +732,10 @@ describe('ChatModelPicker', () => {
       fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
       await waitFor(() => {
         expect(screen.getByTestId('chat-model-option-gemini-3.1-pro')).toHaveTextContent(
-          'Last 5h: 2 req · 7d: 5 req',
+          'Used 5 times this week',
         )
       })
-      expect(screen.getByTestId('chat-model-option-gemini-3.5-flash')).not.toHaveTextContent('Last 5h:')
+      expect(screen.getByTestId('chat-model-option-gemini-3.5-flash')).not.toHaveTextContent('Used ')
       expect(api.get).toHaveBeenCalledTimes(1)
 
       // Changing demo mode busts the cache
@@ -831,6 +863,130 @@ describe('ChatModelPicker', () => {
       expect(opusBtn).toHaveTextContent(/7d cooldown/i)
       expect(opusBtn).toHaveTextContent('5h 25%')
       expect(opusBtn.innerHTML).toMatch(/text-(red|amber)-/)
+    })
+
+    it('shows Opus 5.5 and Sonnet 5.5 under Claude Google plan with effort memory and plain explanation', async () => {
+      mockFetchOk({
+        ...MOCK_CHAT_OPTIONS,
+        claude: {
+          default: 'claude-sonnet-5-6',
+          models: [
+            { id: 'claude-opus-5-6', label: 'Opus 5.6', tier: 'opus', accounts: ['claude_plan', 'api_key'] },
+            { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', tier: 'sonnet', accounts: ['claude_plan', 'api_key'] },
+            { id: 'claude-opus-5-5-low', label: 'Opus 5.5 (Low)', tier: 'opus', accounts: ['google_plan'] },
+            { id: 'claude-opus-5-5-medium', label: 'Opus 5.5 (Medium)', tier: 'opus', accounts: ['google_plan'] },
+            { id: 'claude-opus-5-5-high', label: 'Opus 5.5 (High)', tier: 'opus', accounts: ['google_plan'] },
+            { id: 'claude-sonnet-5-5-low', label: 'Sonnet 5.5 (Low)', tier: 'sonnet', accounts: ['google_plan'] },
+            { id: 'claude-sonnet-5-5-high', label: 'Sonnet 5.5 (High)', tier: 'sonnet', accounts: ['google_plan'] },
+          ],
+          pathways: [
+            { id: 'auto', label: 'Auto', connected: true },
+            { id: 'claude_plan', label: 'Claude plan', connected: true },
+            { id: 'google_plan', label: 'Google plan', connected: true },
+            { id: 'api_key', label: 'API key', connected: false },
+          ],
+        },
+      })
+
+      const onSelectModel = vi.fn()
+      const { rerender } = render(
+        <ChatModelPicker
+          provider="claude"
+          selectedModelId="claude-opus-5-5-high"
+          onSelectModel={onSelectModel}
+          claudePathway="google_plan"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+
+      const trigger = screen.getByTestId('chat-model-picker-trigger')
+      await waitFor(() => expect(trigger).toHaveTextContent('Opus 5.5·High·Google plan'))
+
+      fireEvent.click(trigger)
+      expect(screen.getByTestId('chat-account-explanation')).toHaveTextContent(
+        'Runs through Antigravity and uses your Google plan, not your Claude plan.',
+      )
+      expect(screen.queryByTestId('chat-model-option-claude-opus-5-6')).toBeNull()
+      expect(screen.queryByTestId('claude-pathway-api_key')).toBeNull()
+
+      // Choose Low effort for Opus 5.5
+      fireEvent.click(screen.getByTestId('chat-model-option-claude-opus-5-5-low'))
+      expect(onSelectModel).toHaveBeenCalledWith('claude-opus-5-5-low', 'opus')
+
+      // Switch to Sonnet 5.5
+      rerender(
+        <ChatModelPicker
+          provider="claude"
+          selectedModelId="claude-opus-5-5-low"
+          onSelectModel={onSelectModel}
+          claudePathway="google_plan"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+      fireEvent.click(screen.getByTestId('chat-model-group-claude-sonnet-5-5'))
+      expect(onSelectModel).toHaveBeenLastCalledWith('claude-sonnet-5-5-high', 'sonnet')
+
+      // Switch back to Opus 5.5: remembers Low effort!
+      rerender(
+        <ChatModelPicker
+          provider="claude"
+          selectedModelId="claude-sonnet-5-5-high"
+          onSelectModel={onSelectModel}
+          claudePathway="google_plan"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+      fireEvent.click(screen.getByTestId('chat-model-group-claude-opus-5-5'))
+      expect(onSelectModel).toHaveBeenLastCalledWith('claude-opus-5-5-low', 'opus')
+    })
+
+    it('renders as a bottom sheet with 44px tap targets on viewports narrower than 1024px', async () => {
+      Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 390 })
+      mockFetchOk({
+        ...MOCK_CHAT_OPTIONS,
+        gemini: {
+          default: 'gemini-4-neon-high',
+          models: [
+            { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', tier: 'plan', accounts: ['antigravity'] },
+            { id: 'gemini-4-neon-low', label: 'Gemini Neon (Low)', tier: 'plan', accounts: ['antigravity'] },
+          ],
+          pathways: [
+            { id: 'auto', label: 'Auto', connected: true },
+            { id: 'antigravity', label: 'Google plan', connected: true },
+            { id: 'gemini_cli', label: 'Gemini CLI', connected: false },
+            { id: 'api_key', label: 'API key', connected: false },
+          ],
+        },
+      })
+
+      render(
+        <ChatModelPicker
+          provider="gemini"
+          selectedModelId="gemini-4-neon-high"
+          onSelectModel={vi.fn()}
+          claudePathway="auto"
+          onSelectClaudePathway={vi.fn()}
+          geminiPathway="auto"
+          onSelectGeminiPathway={vi.fn()}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId('chat-model-picker-trigger'))
+      const sheet = await screen.findByTestId('chat-model-picker-popover')
+      expect(sheet).toHaveAttribute('data-layout', 'bottom-sheet')
+      expect(sheet.className).toContain('fixed')
+      expect(sheet.className).toContain('bottom-0')
+      expect(screen.getByTestId('chat-model-picker-backdrop')).toBeInTheDocument()
+      expect(screen.getByTestId('gemini-pathway-auto').className).toContain('min-h-[44px]')
+      expect(screen.getByTestId('chat-model-group-gemini-4-neon').className).toContain('min-h-[44px]')
+      expect(screen.getByTestId('chat-model-option-gemini-4-neon-high').className).toContain('min-h-[44px]')
+      expect(screen.getByTestId('connect-another-account-link').className).toContain('min-h-[44px]')
     })
   })
 })

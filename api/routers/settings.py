@@ -256,7 +256,7 @@ def _validate_gemini_pathway(value) -> str:
     return value.strip()
 
 
-VALID_CLAUDE_PATHWAYS: frozenset[str] = frozenset({"auto", "claude_plan", "api_key"})
+VALID_CLAUDE_PATHWAYS: frozenset[str] = frozenset({"auto", "claude_plan", "google_plan", "api_key"})
 
 
 def _claude_choice_updates(body: dict, current: dict) -> dict:
@@ -275,7 +275,7 @@ def _validate_claude_pathway(value) -> str:
     if not isinstance(value, str) or value.strip() not in VALID_CLAUDE_PATHWAYS:
         raise HTTPException(
             status_code=400,
-            detail="claude_pathway must be 'auto', 'claude_plan', or 'api_key'",
+            detail="claude_pathway must be 'auto', 'claude_plan', 'google_plan', or 'api_key'",
         )
     return value.strip()
 

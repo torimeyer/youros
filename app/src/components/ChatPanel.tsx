@@ -7,6 +7,7 @@ import Icon from './Icon'
 import ConfirmModal from './ConfirmModal'
 import { useConfirm } from '../hooks/useConfirm'
 import { SwitchNotice } from './SwitchNotice'
+import { ClaudeLimitSwitchPrompt } from './ClaudeLimitSwitchPrompt'
 import {
   ChatModelPicker,
   CLAUDE_PATHWAY_STORAGE_KEY,
@@ -58,7 +59,7 @@ import {
 } from '../lib/roadmapChatCommand'
 import { isPeerChatIntent } from '../lib/peerChatIntentDetector'
 import { PlanBanner } from './PlanBanner'
-import { LiveTaskPlan, type TaskPlan } from './TodoListPanel'
+import { TodoListPanel, LiveTaskPlan, type TaskPlan } from './TodoListPanel'
 import FileChangesPanel, { type FileChange } from './FileChangesPanel'
 import AttachmentPicker, { type AttachmentFile } from './AttachmentPicker'
 import { PeerChatTurnsPicker } from './PeerChatTurnsPicker'
@@ -67,7 +68,6 @@ import { InlineTextPrompt } from './InlineTextPrompt'
 import SlashCommandPopover from './SlashCommandPopover'
 import QuickAddTaskModal from './QuickAddTaskModal'
 import SpecWizard from './SpecWizard'
-import MemoryPill from './MemoryPill'
 import MemoryDrawer from './MemoryDrawer'
 import ReceiptsPill, { type ReceiptsStatus } from './ReceiptsPill'
 import { copyTextToClipboard } from '../lib/clipboard'
@@ -75,9 +75,14 @@ import { createSlashCommands, filterCommands } from '../lib/slashCommands'
 import { ChatSessionsBar, type ChatSessionItem } from './ChatSessionsBar'
 import { ChatList, formatDisplayTitle } from './ChatList'
 import LiveChatView, { type AntigravityArtifact } from './LiveChatView'
+import MobileChatTopBar from './MobileChatTopBar'
+import MobileChatsDrawer from './MobileChatsDrawer'
+import MobileChatFiles from './MobileChatFiles'
+import { PlanCard } from './NativeChatWork'
+import { useEdgeSwipe } from '../hooks/useEdgeSwipe'
 import { useLiveChats } from '../hooks/useLiveChats'
 import { useOlderChats } from '../hooks/useOlderChats'
-import type { LiveChat, LiveChatMessage, Provider } from '../lib/liveChats'
+import type { LiveChat, LiveChatMessage, LiveChatPage, Provider } from '../lib/liveChats'
 import { buildContinuedChatDraft, type ContinuedFromMeta } from '../lib/continueChat'
 import type { ModelLimitsResponse } from '../pages/usage/types'
 import { useMobileKeyboardOpen } from '../hooks/useMobileKeyboardOpen'
@@ -180,6 +185,167 @@ function safeChatSsRemove(key: string): void {
     sessionStorage.removeItem(key)
   } catch {
     // ignore storage access errors
+  }
+}
+
+interface ComposerDraftEntry {
+  text: string
+  images: string[]
+  attachment: AttachmentFile | null
+}
+
+// Per-origin store for unsent chat drafts (text, pictures, and file attachment)
+// so switching chats or leaving Chat for another page keeps unsent work intact.
+// Tied to a lightweight epoch marker in localStorage so clearing site data (or
+// test resets) starts clean without stale drafts bleeding across sessions.
+const COMPOSER_DRAFT_EPOCH_KEY = 'myos-chat-draft-epoch'
+const COMPOSER_DRAFT_SS_PREFIX = 'myos-chat-drafts:'
+const MAX_STORED_DRAFT_TABS = 40
+let composerDraftEpoch: string | null = null
+const composerDraftsByOrigin = new Map<string, Record<string, ComposerDraftEntry>>()
+const demoComposerDrafts: Record<string, ComposerDraftEntry> = {}
+
+function isValidAttachmentFile(value: unknown): value is AttachmentFile {
+  if (!value || typeof value !== 'object') return false
+  const rec = value as Record<string, unknown>
+  return (
+    typeof rec.id === 'string' &&
+    typeof rec.name === 'string' &&
+    (rec.source === 'agent' || rec.source === 'upload' || rec.source === 'drive')
+  )
+}
+
+function getComposerDraftBucket(): { origin: string | null; bucket: Record<string, ComposerDraftEntry> } {
+  if (isDemoMode()) {
+    return { origin: null, bucket: demoComposerDrafts }
+  }
+  const origin = getActiveChatCacheOrigin()
+  if (!origin) {
+    return { origin: null, bucket: {} }
+  }
+  const storedEpoch = safeChatLsGet(COMPOSER_DRAFT_EPOCH_KEY)
+  if (!storedEpoch) {
+    composerDraftsByOrigin.clear()
+    composerDraftEpoch = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    safeChatLsSet(COMPOSER_DRAFT_EPOCH_KEY, composerDraftEpoch)
+    safeChatSsRemove(`${COMPOSER_DRAFT_SS_PREFIX}${origin}`)
+  } else if (composerDraftEpoch !== storedEpoch) {
+    composerDraftEpoch = storedEpoch
+    composerDraftsByOrigin.clear()
+    const raw = safeChatSsGet(`${COMPOSER_DRAFT_SS_PREFIX}${origin}`)
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const restored: Record<string, ComposerDraftEntry> = {}
+          for (const [tabId, val] of Object.entries(parsed)) {
+            if (!val || typeof val !== 'object') continue
+            const rec = val as Record<string, unknown>
+            const text = typeof rec.text === 'string' ? rec.text : ''
+            const images = Array.isArray(rec.images)
+              ? rec.images.filter((img): img is string => typeof img === 'string').slice(0, MAX_PENDING_IMAGES)
+              : []
+            const attachment = isValidAttachmentFile(rec.attachment) ? rec.attachment : null
+            if (text || images.length > 0 || attachment) {
+              restored[tabId] = { text, images, attachment }
+            }
+          }
+          composerDraftsByOrigin.set(origin, restored)
+        }
+      } catch {
+        // Ignore corrupted sessionStorage payload.
+      }
+    }
+  }
+  let bucket = composerDraftsByOrigin.get(origin)
+  if (!bucket) {
+    bucket = {}
+    composerDraftsByOrigin.set(origin, bucket)
+  }
+  return { origin, bucket }
+}
+
+function mirrorComposerDraftsToSessionStorage(
+  origin: string | null,
+  bucket: Record<string, ComposerDraftEntry>,
+): void {
+  if (!origin || isDemoMode()) return
+  if (Object.keys(bucket).length === 0) {
+    safeChatSsRemove(`${COMPOSER_DRAFT_SS_PREFIX}${origin}`)
+    return
+  }
+  // Best-effort mirror for tab reloads; full-size images remain in memory even if quota is hit.
+  safeChatSsSet(`${COMPOSER_DRAFT_SS_PREFIX}${origin}`, JSON.stringify(bucket))
+}
+
+function readAllComposerDrafts(): Record<string, ComposerDraftEntry> {
+  const { bucket } = getComposerDraftBucket()
+  const copy: Record<string, ComposerDraftEntry> = {}
+  for (const [tabId, entry] of Object.entries(bucket)) {
+    copy[tabId] = { text: entry.text, images: [...entry.images], attachment: entry.attachment }
+  }
+  return copy
+}
+
+function readComposerDraft(tabId: string): ComposerDraftEntry | null {
+  if (!tabId) return null
+  const { bucket } = getComposerDraftBucket()
+  const entry = bucket[tabId]
+  if (!entry) return null
+  return { text: entry.text, images: [...entry.images], attachment: entry.attachment }
+}
+
+function writeComposerDraft(tabId: string, entry: ComposerDraftEntry): void {
+  if (!tabId) return
+  const { origin, bucket } = getComposerDraftBucket()
+  if (!entry.text && entry.images.length === 0 && !entry.attachment) {
+    if (tabId in bucket) {
+      delete bucket[tabId]
+      mirrorComposerDraftsToSessionStorage(origin, bucket)
+    }
+    return
+  }
+  bucket[tabId] = {
+    text: entry.text,
+    images: entry.images.slice(0, MAX_PENDING_IMAGES),
+    attachment: entry.attachment,
+  }
+  const keys = Object.keys(bucket)
+  if (keys.length > MAX_STORED_DRAFT_TABS) {
+    for (const staleKey of keys.slice(0, keys.length - MAX_STORED_DRAFT_TABS)) {
+      if (staleKey !== tabId) delete bucket[staleKey]
+    }
+  }
+  mirrorComposerDraftsToSessionStorage(origin, bucket)
+}
+
+function deleteComposerDraft(tabId: string): void {
+  if (!tabId) return
+  const { origin, bucket } = getComposerDraftBucket()
+  if (tabId in bucket) {
+    delete bucket[tabId]
+    mirrorComposerDraftsToSessionStorage(origin, bucket)
+  }
+}
+
+function moveComposerDraftKey(oldId: string, newId: string): void {
+  if (!oldId || !newId || oldId === newId) return
+  const { origin, bucket } = getComposerDraftBucket()
+  if (!(oldId in bucket)) return
+  bucket[newId] = bucket[oldId]
+  delete bucket[oldId]
+  mirrorComposerDraftsToSessionStorage(origin, bucket)
+}
+
+function clearAllComposerDrafts(): void {
+  if (isDemoMode()) {
+    for (const key of Object.keys(demoComposerDrafts)) delete demoComposerDrafts[key]
+    return
+  }
+  const origin = getActiveChatCacheOrigin()
+  if (origin) {
+    composerDraftsByOrigin.delete(origin)
+    safeChatSsRemove(`${COMPOSER_DRAFT_SS_PREFIX}${origin}`)
   }
 }
 
@@ -404,6 +570,7 @@ interface Message {
   gifUrl?: string
   imageUrl?: string
   imageUrls?: string[]
+  images?: string[]
   reactions?: Record<string, number>
   /** True when this bubble is rendering a WebSocket-level error. The UI
    *  shows an inline Retry button that re-sends the last user turn so
@@ -539,9 +706,23 @@ function getMessageImages(msg: Pick<Message, 'imageUrl' | 'imageUrls'>): string[
   return msg.imageUrl ? [msg.imageUrl] : []
 }
 
+function isInlineBase64Image(value: unknown): boolean {
+  if (typeof value !== 'string') return true
+  const trimmed = value.trim()
+  return trimmed.startsWith('data:') || trimmed.length > 4096
+}
+
 function stripMessageImages(msg: Message): Message {
-  if (!msg.imageUrl && !msg.imageUrls?.length) return msg
-  return { ...msg, imageUrl: undefined, imageUrls: undefined }
+  const rawImages = Array.isArray(msg.images) ? msg.images : undefined
+  const hasInlineImages = Boolean(rawImages?.some(isInlineBase64Image))
+  if (!msg.imageUrl && !msg.imageUrls?.length && !hasInlineImages) return msg
+  const keptImages = rawImages ? rawImages.filter((item) => !isInlineBase64Image(item)) : undefined
+  return {
+    ...msg,
+    imageUrl: undefined,
+    imageUrls: undefined,
+    ...(rawImages ? { images: keptImages && keptImages.length > 0 ? keptImages : undefined } : {}),
+  }
 }
 
 const MAX_PENDING_IMAGES = 10
@@ -742,43 +923,18 @@ function noteFor(msg: Message): string | null {
   return OLD_APPROVAL_TEXT.test(msg.content ?? '') ? 'Approved' : null
 }
 
-/** Trim message text for a cross-model handoff and strip @model tags so
- *  the backend routes strictly to the chosen target model. */
-function trimForHandoff(text: string, maxChars: number): string {
-  const cleaned = text
-    .replace(/@(claude|gemini|codex|anthropic|openai)\b/gi, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (cleaned.length <= maxChars) return cleaned
-  return `${cleaned.slice(0, maxChars - 3).trimEnd()}...`
-}
-
-/** Build a short, readable handoff prompt summarizing the latest turn so the
- *  next model can review it, spot gaps, and pick up cleanly. */
-function buildHandoffSummary(
-  messages: Message[],
-  sourceModelKey: string,
-  targetLabel: string,
-): string {
-  const sourceLabel = describeModel(sourceModelKey)?.label ?? sourceModelKey
-  const completedAssistant = [...messages]
-    .reverse()
-    .find((m) => m.role === 'assistant' && !m.isError && Boolean(m.content?.trim()))
-  const recentUser = [...messages]
-    .reverse()
-    .find((m) => m.role === 'user' && Boolean(m.content?.trim()))
-
-  const parts: string[] = [`Handoff from ${sourceLabel} to ${targetLabel}:`]
-  if (recentUser?.content?.trim()) {
-    parts.push(`Last ask: ${trimForHandoff(recentUser.content, 240)}`)
+/** Extract readable text from a WebSocket memory event payload. */
+function extractMemoryEventText(data: unknown): string {
+  if (typeof data === 'string') return data.trim()
+  if (data && typeof data === 'object') {
+    const rec = data as Record<string, unknown>
+    for (const key of ['text', 'bullet', 'content', 'summary']) {
+      if (typeof rec[key] === 'string' && rec[key].trim()) {
+        return rec[key].trim()
+      }
+    }
   }
-  if (completedAssistant?.content?.trim()) {
-    parts.push(`${sourceLabel} replied: ${trimForHandoff(completedAssistant.content, 500)}`)
-  }
-  parts.push(
-    `Please review what ${sourceLabel} shared, catch any gaps or mistakes, and continue from here.`,
-  )
-  return parts.join('\n\n')
+  return ''
 }
 
 /** Resolve a tool call's best-known input object.
@@ -1445,6 +1601,8 @@ interface QueuedMessage {
   targetProvider?: string
   targetModel?: string | null
   effectiveSideBySide?: boolean
+  claudePathwayOverride?: ClaudePathway
+  claudeTierOverride?: ClaudeTier
 }
 
 export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
@@ -1519,6 +1677,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const WORKSPACE_MIN_WIDTH = 320
   const WORKSPACE_MAX_WIDTH = 640
   const [workspaceOpen, setWorkspaceOpen] = useState<boolean>(() => {
+    // On a phone the reader covers the whole chat, so it never reopens by itself.
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) return false
     const saved = safeChatLsGet('myos-chat-workspace-open')
     return saved === 'true'
   })
@@ -1543,6 +1703,26 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     return () => window.removeEventListener('resize', handleViewportResize)
   }, [])
   const isCompactViewport = viewportWidth < 1024
+  // Phone and small-tablet Chat layout. Gated on window.innerWidth only, never
+  // on matchMedia alone (Sprint2ChatLayout tests fake a phone media query at 1024px).
+  const mobileChatLayout = isCompactViewport
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
+  const [mobileFilesOpen, setMobileFilesOpen] = useState(false)
+  const [mobileTools, setMobileTools] = useState(false)
+  const closeReader = () => {
+    setWorkspaceOpen(false)
+    setMobileFilesOpen(true)
+  }
+  const chatSwipe = useEdgeSwipe({
+    enabled: mobileChatLayout && !mobileDrawerOpen,
+    onSwipeRight: () => {
+      if (workspaceOpen) closeReader()
+      else if (mobileFilesOpen) setMobileFilesOpen(false)
+      else setMobileDrawerOpen(true)
+    },
+  })
+  const activeRepoPath = useAppStore((s) => s.activeRepoPath)
+  const activeProjectName = activeRepoPath ? activeRepoPath.split(/[\\/]/).filter(Boolean).pop() ?? '' : ''
 
   const toggleWorkspacePane = useCallback(() => {
     setWorkspaceOpen((prev) => {
@@ -1589,7 +1769,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const openAntigravityArtifactsInWorkspace = useCallback(
     (artifacts: AntigravityArtifact[], options?: { autoOpenDesktop?: boolean; scopeKey?: string }) => {
-      if (!fullPage || artifacts.length === 0) return
+      if ((!fullPage && !isCompactViewport) || artifacts.length === 0) return
       const scope = options?.scopeKey ?? workspaceScopeRef.current
       const nextTabs: WorkspaceFileTab[] = artifacts.map((artifact) => ({
         id: `file:${artifact.path}`,
@@ -1644,7 +1824,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }, [])
 
   const handleWorkspaceLinkClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    if (!fullPage) return
+    if (!fullPage && !isCompactViewport) return
     const target = e.target as HTMLElement | null
     const anchor = target?.closest('a[href]') as HTMLAnchorElement | null
     if (!anchor) return
@@ -1653,7 +1833,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       e.preventDefault()
       e.stopPropagation()
     }
-  }, [fullPage, openFileInWorkspace])
+  }, [fullPage, isCompactViewport, openFileInWorkspace])
 
   // One-time "New" pulse on the All pill after a Build-it feature lands.
   // Reads lastFeatureLive from the notifications store (set when the
@@ -1686,6 +1866,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           queued?: QueuedMessage
           note?: string
           followUpOf?: string
+          claudePathwayOverride?: ClaudePathway
+          claudeTierOverride?: ClaudeTier
         }
         providers: AiConsentProviderInfo[]
         targetProvider: string
@@ -1797,13 +1979,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }))
   }, [])
 
-  const [input, setInput] = useState('')
+  const [input, setInput] = useState<string>(() => readComposerDraft(activeTabId)?.text ?? '')
+  const inputValueRef = useRef<string>(input)
+  inputValueRef.current = input
   // UAT item 11: visible mirror of turnQueueRef so messages typed while a turn
   // is streaming show up as queued chips (like Claude Code / Gemini CLI). The
   // ref stays the source of truth for draining; this state is display-only.
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([])
-  const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null)
-  const [editingQueuedText, setEditingQueuedText] = useState('')
   const [queuePausedByTab, setQueuePausedByTab] = useState<Record<string, boolean>>({})
   const queuePausedByTabRef = useRef<Record<string, boolean>>({})
   const awaitingStopForSendNowRef = useRef<Record<string, boolean>>({})
@@ -1855,9 +2037,28 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const [modelByTab, setModelByTab] = useState<Record<string, string | null>>({})
   const modelByTabRef = useRef<Record<string, string | null>>({})
   modelByTabRef.current = modelByTab
-  const [draftByTab, setDraftByTab] = useState<Record<string, string>>({})
+  const [draftByTab, setDraftByTab] = useState<Record<string, string>>(() => {
+    const all = readAllComposerDrafts()
+    const texts: Record<string, string> = {}
+    for (const [tabId, entry] of Object.entries(all)) {
+      if (entry.text) texts[tabId] = entry.text
+    }
+    return texts
+  })
   const draftByTabRef = useRef<Record<string, string>>({})
   draftByTabRef.current = draftByTab
+  /** Unsent pictures and file per chat, so switching chats keeps them with their draft. */
+  const attachmentDraftByTabRef = useRef<Record<string, { images: string[]; attachment: AttachmentFile | null }> | null>(null)
+  if (attachmentDraftByTabRef.current === null) {
+    const all = readAllComposerDrafts()
+    const restored: Record<string, { images: string[]; attachment: AttachmentFile | null }> = {}
+    for (const [tabId, entry] of Object.entries(all)) {
+      if (entry.images.length > 0 || entry.attachment) {
+        restored[tabId] = { images: [...entry.images], attachment: entry.attachment }
+      }
+    }
+    attachmentDraftByTabRef.current = restored
+  }
 
   const isStreaming = Boolean(streamingByTab[activeTabId])
   const isQueued = Boolean(queuedByTab[activeTabId])
@@ -1964,10 +2165,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return { ...prev, [tabId]: value }
     })
   }, [])
-  // In-chat Memory drawer state + live refresh counter bumped by WS memory events
-  // and drawer mutations so MemoryPill updates immediately.
+  // In-chat Memory drawer state + per-tab subtle note shown only on turns where memory was saved.
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false)
-  const [memoryRefreshKey, setMemoryRefreshKey] = useState(0)
+  const [memoryNoteByTab, setMemoryNoteByTab] = useState<Record<string, string>>({})
+  const activeMemoryNote = Object.prototype.hasOwnProperty.call(memoryNoteByTab, activeTabId)
+    ? memoryNoteByTab[activeTabId]
+    : null
   // Copy button feedback state ("Copied" for 2 seconds).
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -2063,6 +2266,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       const derivedTier = claudeTierFromModelId(modelId, tier)
       setClaudeTier(derivedTier)
       safeChatSsSet('chatClaudeTier', derivedTier)
+      setTabClaudeModelOverride((prev) => {
+        if (!(activeTabId in prev)) return prev
+        const next = { ...prev }
+        delete next[activeTabId]
+        return next
+      })
     }
   }
 
@@ -2072,9 +2281,33 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const saved = safeChatLsGet(CLAUDE_PATHWAY_STORAGE_KEY)
     return isClaudePathway(saved) ? saved : 'auto'
   })
+  // Per-chat Claude overrides (used when switching a single chat to Google plan on a Claude limit).
+  // Kept strictly per tab without overwriting localStorage or /settings global defaults.
+  const [tabClaudePathwayOverride, setTabClaudePathwayOverride] = useState<
+    Record<string, ClaudePathway>
+  >({})
+  const [tabClaudeModelOverride, setTabClaudeModelOverride] = useState<
+    Record<string, string>
+  >({})
+  const effectiveClaudePathway: ClaudePathway =
+    tabClaudePathwayOverride[activeTabId] ?? claudePathway
+  const effectiveClaudeModelId: string =
+    tabClaudeModelOverride[activeTabId] ?? selectedModels.claude ?? ''
+  const effectiveClaudeTier: ClaudeTier = tabClaudeModelOverride[activeTabId]
+    ? claudeTierFromModelId(tabClaudeModelOverride[activeTabId])
+    : claudeTier
+  const getSelectedModelForProvider = (providerKey: string): string =>
+    providerKey === 'claude' ? effectiveClaudeModelId : (selectedModels[providerKey] || '')
+
   const handleSetClaudePathway = (p: ClaudePathway) => {
     claudePathwayUserEditedRef.current = true
     setClaudePathway(p)
+    setTabClaudePathwayOverride((prev) => {
+      if (!(activeTabId in prev)) return prev
+      const next = { ...prev }
+      delete next[activeTabId]
+      return next
+    })
   }
   // Settings changes this too.
   useEffect(() => onClaudeChoice(({ pathway }) => {
@@ -2094,36 +2327,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     geminiPathwayUserEditedRef.current = true
     setGeminiPathway(p)
   }
-
-  const [handoffMenuOpen, setHandoffMenuOpen] = useState(false)
-  const handoffMenuRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    setHandoffMenuOpen(false)
-  }, [defaultChatModel, sideBySideEnabled, activeTabId, isStreaming])
-
-  useEffect(() => {
-    if (!handoffMenuOpen) return
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setHandoffMenuOpen(false)
-      }
-    }
-    const handleMouseDown = (event: MouseEvent) => {
-      if (
-        handoffMenuRef.current &&
-        !handoffMenuRef.current.contains(event.target as Node)
-      ) {
-        setHandoffMenuOpen(false)
-      }
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    document.addEventListener('mousedown', handleMouseDown)
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown)
-      document.removeEventListener('mousedown', handleMouseDown)
-    }
-  }, [handoffMenuOpen])
 
   const [continueMenuOpen, setContinueMenuOpen] = useState(false)
   const continueMenuRef = useRef<HTMLDivElement>(null)
@@ -2255,7 +2458,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }, [])
   const [showGiphy, setShowGiphy] = useState(false)
   const [giphyInitialSearch, setGiphyInitialSearch] = useState('')
-  const [pendingImages, setPendingImages] = useState<string[]>([])
+  const [pendingImages, setPendingImages] = useState<string[]>(() => readComposerDraft(activeTabId)?.images ?? [])
+  const pendingImagesRef = useRef<string[]>(pendingImages)
+  pendingImagesRef.current = pendingImages
   // Slash command popover state
   const [slashQuery, setSlashQuery] = useState<string | null>(null) // null = closed, '' = open with no filter
   const [slashActiveIndex, setSlashActiveIndex] = useState(0)
@@ -2265,7 +2470,106 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // null = no data (first turn or non-caching backend). Cleared on each new send.
   const [lastCacheRatio, setLastCacheRatio] = useState<number | null>(null)
   const [showAttachmentPicker, setShowAttachmentPicker] = useState(false)
-  const [pendingAttachment, setPendingAttachment] = useState<AttachmentFile | null>(null)
+  const [pendingAttachment, setPendingAttachment] = useState<AttachmentFile | null>(
+    () => readComposerDraft(activeTabId)?.attachment ?? null,
+  )
+  const pendingAttachmentRef = useRef<AttachmentFile | null>(pendingAttachment)
+  pendingAttachmentRef.current = pendingAttachment
+
+  const syncTabDraft = useCallback(
+    (tabId: string, text: string, images: string[], attachment: AttachmentFile | null) => {
+      if (!tabId) return
+      writeComposerDraft(tabId, { text, images, attachment })
+      setDraftByTab((prev) => {
+        if (!text) {
+          if (!(tabId in prev)) return prev
+          const next = { ...prev }
+          delete next[tabId]
+          return next
+        }
+        if (prev[tabId] === text) return prev
+        return { ...prev, [tabId]: text }
+      })
+      const currentAtt = attachmentDraftByTabRef.current ?? {}
+      if (images.length > 0 || attachment) {
+        attachmentDraftByTabRef.current = {
+          ...currentAtt,
+          [tabId]: { images: [...images], attachment },
+        }
+      } else if (tabId in currentAtt) {
+        const next = { ...currentAtt }
+        delete next[tabId]
+        attachmentDraftByTabRef.current = next
+      }
+    },
+    [],
+  )
+
+  const loadTabDraftIntoComposer = useCallback((tabId: string) => {
+    const persisted = readComposerDraft(tabId)
+    const text = persisted?.text ?? draftByTabRef.current[tabId] ?? ''
+    const att = persisted
+      ? { images: persisted.images, attachment: persisted.attachment }
+      : attachmentDraftByTabRef.current?.[tabId]
+    const images = att?.images ? [...att.images] : []
+    const attachment = att?.attachment ?? null
+    inputValueRef.current = text
+    pendingImagesRef.current = images
+    pendingAttachmentRef.current = attachment
+    setInput(text)
+    setPendingImages(images)
+    setPendingAttachment(attachment)
+  }, [])
+
+  const clearTabDraft = useCallback((tabId: string) => {
+    if (!tabId) return
+    deleteComposerDraft(tabId)
+    setDraftByTab((prev) => {
+      if (!(tabId in prev)) return prev
+      const next = { ...prev }
+      delete next[tabId]
+      return next
+    })
+    const currentAtt = attachmentDraftByTabRef.current ?? {}
+    if (tabId in currentAtt) {
+      const next = { ...currentAtt }
+      delete next[tabId]
+      attachmentDraftByTabRef.current = next
+    }
+  }, [])
+
+  const setPendingImagesForActiveTab = useCallback(
+    (updater: string[] | ((prev: string[]) => string[])) => {
+      const nextImages = typeof updater === 'function' ? updater(pendingImagesRef.current) : updater
+      pendingImagesRef.current = nextImages
+      setPendingImages(nextImages)
+      syncTabDraft(activeTabIdRef.current, inputValueRef.current, nextImages, pendingAttachmentRef.current)
+    },
+    [syncTabDraft],
+  )
+
+  const setPendingAttachmentForActiveTab = useCallback(
+    (nextAttachment: AttachmentFile | null) => {
+      pendingAttachmentRef.current = nextAttachment
+      setPendingAttachment(nextAttachment)
+      syncTabDraft(activeTabIdRef.current, inputValueRef.current, pendingImagesRef.current, nextAttachment)
+    },
+    [syncTabDraft],
+  )
+
+  // Flush the active tab's unsent draft when ChatPanel unmounts (for example,
+  // navigating away to Plans or Tasks) so nothing typed or attached is lost.
+  useEffect(() => {
+    return () => {
+      const tabId = activeTabIdRef.current
+      if (!tabId) return
+      writeComposerDraft(tabId, {
+        text: inputValueRef.current,
+        images: pendingImagesRef.current,
+        attachment: pendingAttachmentRef.current,
+      })
+    }
+  }, [])
 
   /** Counts what the person themselves opened, started or sent. */
   const picksRef = useRef(0)
@@ -2280,7 +2584,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   // any in-flight WebSocket frames tagged with the old tab_id still land cleanly.
   const rekeyedTabIdRef = useRef<Record<string, string>>({})
   const draftsRef = useRef<{ writing: boolean; tabIds: string[] }>({ writing: false, tabIds: [] })
-  draftsRef.current = { writing: Boolean(input || pendingImages.length > 0 || pendingAttachment), tabIds: Object.keys(draftByTab) }
+  draftsRef.current = {
+    writing: Boolean(input || pendingImages.length > 0 || pendingAttachment),
+    tabIds: [...new Set([...Object.keys(draftByTab), ...Object.keys(attachmentDraftByTabRef.current ?? {})])],
+  }
 
   /**
    * Reconciles chats saved on the server with local state for both startup
@@ -2351,6 +2658,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       }
       draftByTabRef.current = moveRecordKey(draftByTabRef.current, oldId, freshId)
       setDraftByTab(prev => moveRecordKey(prev, oldId, freshId))
+      attachmentDraftByTabRef.current = moveRecordKey(attachmentDraftByTabRef.current ?? {}, oldId, freshId)
+      moveComposerDraftKey(oldId, freshId)
       streamingByTabRef.current = moveRecordKey(streamingByTabRef.current, oldId, freshId)
       setStreamingByTab(prev => moveRecordKey(prev, oldId, freshId))
       queuedByTabRef.current = moveRecordKey(queuedByTabRef.current, oldId, freshId)
@@ -2458,6 +2767,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           clearedEmptyRescuedIds.add(tab.id)
           draftByTabRef.current = moveRecordKey(draftByTabRef.current, tab.id, freshId)
           setDraftByTab(prev => moveRecordKey(prev, tab.id, freshId))
+          attachmentDraftByTabRef.current = moveRecordKey(attachmentDraftByTabRef.current ?? {}, tab.id, freshId)
+          moveComposerDraftKey(tab.id, freshId)
           usedHereRef.current.delete(tab.id)
           usedHereRef.current.add(freshId)
           cacheHydratedTabIdsRef.current.delete(tab.id)
@@ -2529,16 +2840,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       if (fallbackTab) {
         activeTabIdRef.current = fallbackTab.id
         setActiveTabId(fallbackTab.id)
-        setInput('')
-        setPendingImages([])
-        setPendingAttachment(null)
+        loadTabDraftIntoComposer(fallbackTab.id)
       } else if (droppedDeletedIds.has(open)) {
         const nextId = remaining[0].id
         activeTabIdRef.current = nextId
         setActiveTabId(nextId)
-        setInput(draftByTabRef.current[nextId] ?? '')
-        setPendingImages([])
-        setPendingAttachment(null)
+        loadTabDraftIntoComposer(nextId)
       } else if (effectiveOpen !== open) {
         setActiveTabId(effectiveOpen)
       }
@@ -2576,7 +2883,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
     if (matchedCachedServerId) {
       used.delete(open)
+      draftByTabRef.current = moveRecordKey(draftByTabRef.current, open, matchedCachedServerId)
       setDraftByTab(prev => moveRecordKey(prev, open, matchedCachedServerId!))
+      attachmentDraftByTabRef.current = moveRecordKey(attachmentDraftByTabRef.current ?? {}, open, matchedCachedServerId)
+      moveComposerDraftKey(open, matchedCachedServerId)
     }
 
     setTabs(prev => {
@@ -2617,9 +2927,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       activeTabIdRef.current = nextActive
       setActiveTabId(nextActive)
       if (nextActive !== open) {
-        setInput(draftByTabRef.current[nextActive] ?? '')
-        setPendingImages([])
-        setPendingAttachment(null)
+        loadTabDraftIntoComposer(nextActive)
       }
       return
     }
@@ -2639,13 +2947,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         activeTabIdRef.current = nextActive
         setActiveTabId(nextActive)
         if (nextActive !== open) {
-          setInput(draftByTabRef.current[nextActive] ?? '')
-          setPendingImages([])
-          setPendingAttachment(null)
+          loadTabDraftIntoComposer(nextActive)
         }
       }
     }
-  }, [])
+  }, [loadTabDraftIntoComposer])
 
   const takeSavedChats = useCallback(
     (data: ChatHistoryPayload, picksBefore: number) => {
@@ -2783,6 +3089,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     return allExternalChats.find((c) => c.key === selectedExternalChatKey) ?? null
   }, [allExternalChats, selectedExternalChatKey])
 
+  const [nativePage, setNativePage] = useState<LiveChatPage>()
   const workspaceScopeKey = selectedExternalChat
     ? `ext:${selectedExternalChat.key}`
     : `tab:${activeTabId}`
@@ -2791,6 +3098,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   const workspaceActiveTabId = workspaceActiveTabByChat[workspaceScopeKey] ?? 'steps'
 
   useEffect(() => {
+    setNativePage(undefined)
     setExternalMessages(null)
     setContinueConfirmEvict(null)
   }, [selectedExternalChatKey])
@@ -2826,7 +3134,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const continueDraft = useMemo(() => {
     if (!selectedExternalChat) return null
-    return buildContinuedChatDraft({
+    const context = [
+      nativePage?.cwd && 'Project folder: ' + nativePage.cwd,
+      ...(nativePage?.task_plan?.todos.map(todo => '[' + todo.status + '] ' + todo.subject) ?? []),
+      ...(nativePage?.changed_files?.files.map(file => 'Changed: ' + file.path) ?? []),
+    ].filter(Boolean).join('\n').slice(0, 6000)
+    const draft = buildContinuedChatDraft({
       chat: selectedExternalChat,
       messages: externalMessages ?? [],
       existingTabs: tabs,
@@ -2834,7 +3147,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       availableProviders,
       artifacts: externalAntigravityArtifacts,
     })
-  }, [selectedExternalChat, externalMessages, tabs, modelLimits, availableProviders, externalAntigravityArtifacts])
+    if (context && draft.kind === 'create') {
+      draft.messages.push({ id: genId(), role: 'assistant', content: context, model: selectedExternalChat.provider })
+    } else if (context && draft.kind === 'prefill_draft') {
+      draft.draftText = [draft.draftText, context].filter(Boolean).join('\n\n')
+    }
+    return draft
+  }, [selectedExternalChat, nativePage, externalMessages, tabs, modelLimits, availableProviders, externalAntigravityArtifacts])
 
   /** Why Continue has to wait, or null when there is something to carry over. */
   const continueWait = !continueDraft || continueDraft.kind === 'reopen' ? null
@@ -3327,12 +3646,21 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         ) {
           bumpCalendar()
         }
-      } else if (lastMessage.type === 'memory_added') {
-        useMemoryToastStore.getState().trigger(lastMessage.data as string)
-        setMemoryRefreshKey(k => k + 1)
+      } else if (
+        lastMessage.type === 'memory_added' ||
+        lastMessage.type === 'memory_saved' ||
+        lastMessage.type === 'memory_updated'
+      ) {
+        const savedText = extractMemoryEventText(lastMessage.data)
+        if (savedText) {
+          useMemoryToastStore.getState().trigger(savedText)
+        }
+        const noteTabId = targetTabId || activeTabIdRef.current
+        if (noteTabId) {
+          setMemoryNoteByTab((prev) => ({ ...prev, [noteTabId]: savedText }))
+        }
       } else if (lastMessage.type === 'memory_removed') {
         useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
-        setMemoryRefreshKey(k => k + 1)
       } else if (lastMessage.type === 'memory_remove_ambiguous') {
         useMemoryToastStore.getState().triggerForgotAmbiguous(lastMessage.data as unknown as string[])
       } else if (lastMessage.type === 'memory_remove_failed') {
@@ -3441,14 +3769,23 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       return
     }
 
-    if (lastMessage.type === 'memory_added') {
-      useMemoryToastStore.getState().trigger(lastMessage.data as string)
-      setMemoryRefreshKey(k => k + 1)
+    if (
+      lastMessage.type === 'memory_added' ||
+      lastMessage.type === 'memory_saved' ||
+      lastMessage.type === 'memory_updated'
+    ) {
+      const savedText = extractMemoryEventText(lastMessage.data)
+      if (savedText) {
+        useMemoryToastStore.getState().trigger(savedText)
+      }
+      const noteTabId = targetTabId || activeTabIdRef.current
+      if (noteTabId) {
+        setMemoryNoteByTab((prev) => ({ ...prev, [noteTabId]: savedText }))
+      }
       return
     }
     if (lastMessage.type === 'memory_removed') {
       useMemoryToastStore.getState().triggerForgot(lastMessage.data as string)
-      setMemoryRefreshKey(k => k + 1)
       return
     }
     if (lastMessage.type === 'memory_remove_ambiguous') {
@@ -4930,7 +5267,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (awaitingStopForSendNowRef.current[activeTabId]) return
     turnInFlightRef.current = false
     const queue = turnQueuesRef.current[activeTabId] ?? []
-    if (editingQueuedId && queue[0]?.id === editingQueuedId) return
     const next = queue[0]
     if (next === undefined) return
     let accepted = false
@@ -4952,7 +5288,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     } else {
       turnInFlightRef.current = false
     }
-  }, [isStreaming, placeholderAwaitingServer, activeTabId, queuePausedByTab, editingQueuedId])
+  }, [isStreaming, placeholderAwaitingServer, activeTabId, queuePausedByTab])
 
   // Hydrate chat history from the server on first mount. The server is
   // the source of truth, so anything it returns replaces what was in the
@@ -5089,6 +5425,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setQueuedByTab({})
     setAwaitingServerByTab({})
     setDraftByTab({})
+    setTabClaudePathwayOverride({})
+    setTabClaudeModelOverride({})
+    setMemoryNoteByTab({})
+    attachmentDraftByTabRef.current = {}
+    clearAllComposerDrafts()
+    inputValueRef.current = ''
+    pendingImagesRef.current = []
+    pendingAttachmentRef.current = null
     setInput('')
     setPendingImages([])
     setPendingAttachment(null)
@@ -5131,6 +5475,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setQueuedByTab({})
       setAwaitingServerByTab({})
       setDraftByTab({})
+      setTabClaudePathwayOverride({})
+      setTabClaudeModelOverride({})
+      setMemoryNoteByTab({})
+      attachmentDraftByTabRef.current = {}
+      clearAllComposerDrafts()
+      inputValueRef.current = ''
+      pendingImagesRef.current = []
+      pendingAttachmentRef.current = null
       setInput('')
       setPendingImages([])
       setPendingAttachment(null)
@@ -5228,6 +5580,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         })
         .then((rawSaved) => {
           if (cancelled || privacyEpoch() !== saveEpoch) return
+          setHistorySaveError(false)
           const saved: ChatHistoryPayload | undefined =
             rawSaved &&
             typeof rawSaved === 'object' &&
@@ -5323,7 +5676,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               applyServerHistory(saved, { initial: false })
             }
           } else {
-            setHistorySaveError(false)
             for (const id of savedTabIds) {
               renamedHereRef.current.delete(id)
               archivedHereRef.current.delete(id)
@@ -5644,10 +5996,23 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           }),
       ),
     ).then((loaded) => {
-      if (activeTabIdRef.current !== targetTab || privacyEpoch() !== fromEpoch) return
+      if (privacyEpoch() !== fromEpoch) return
       const valid = loaded.filter((url): url is string => Boolean(url))
       if (valid.length === 0) return
-      setPendingImages((prev) => [...prev, ...valid].slice(0, MAX_PENDING_IMAGES))
+      if (activeTabIdRef.current === targetTab) {
+        setPendingImagesForActiveTab((prev) => [...prev, ...valid].slice(0, MAX_PENDING_IMAGES))
+        return
+      }
+      const existing = readComposerDraft(targetTab)
+      const existingImages = existing?.images ?? attachmentDraftByTabRef.current?.[targetTab]?.images ?? []
+      const existingAttachment = existing?.attachment ?? attachmentDraftByTabRef.current?.[targetTab]?.attachment ?? null
+      const existingText = existing?.text ?? draftByTabRef.current[targetTab] ?? ''
+      syncTabDraft(
+        targetTab,
+        existingText,
+        [...existingImages, ...valid].slice(0, MAX_PENDING_IMAGES),
+        existingAttachment,
+      )
     })
   }
 
@@ -5704,6 +6069,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       queued?: QueuedMessage
       note?: string
       followUpOf?: string
+      claudePathwayOverride?: ClaudePathway
+      claudeTierOverride?: ClaudeTier
     },
   ): boolean => {
     // Only the composer, or a message that waited, carries a picture or file.
@@ -5757,7 +6124,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       !effectiveSideBySidePreview && isPickerProvider(previewTargetProvider)
         ? (options?.targetModel !== undefined
             ? (options.targetModel || undefined)
-            : (selectedModels[previewTargetProvider] || undefined))
+            : (getSelectedModelForProvider(previewTargetProvider) || undefined))
         : undefined
 
     // Apple Guideline 5.1.2: before sending the first chat message to a given
@@ -5792,6 +6159,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             queued,
             note: options?.note,
             followUpOf: options?.followUpOf,
+            claudePathwayOverride: options?.claudePathwayOverride,
+            claudeTierOverride: options?.claudeTierOverride,
           },
           providers: unconsented,
           targetProvider: resolvedDefaultModel,
@@ -5811,15 +6180,20 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         targetProvider: resolvedDefaultModel,
         targetModel: previewTargetModel ?? null,
         effectiveSideBySide: effectiveSideBySidePreview,
+        ...(options?.claudePathwayOverride ? { claudePathwayOverride: options.claudePathwayOverride } : {}),
+        ...(options?.claudeTierOverride ? { claudeTierOverride: options.claudeTierOverride } : {}),
       }
       const entry = queued
         ? { ...queued, ...snapshotFields, id: queued.id ?? genId() }
         : { id: genId(), text, images, attachment, note, followUpOf, replyTo: replyingTo, ...snapshotFields }
       queue.push(entry)
       setQueuedMessages([...queue])  // UAT item 11: reflect enqueue
-      if (!note) {
+      if (!queued && !note) {
+        pendingImagesRef.current = []
+        pendingAttachmentRef.current = null
         setPendingImages([])
         setPendingAttachment(null)
+        clearTabDraft(activeTabId)
       }
       return true
     }
@@ -5828,6 +6202,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setActiveTemplate(null)
     // Clear the previous-turn cache ratio so a new turn starts fresh.
     setLastCacheRatio(null)
+    // Clear any previous turn's inline memory note so normal turns stay quiet.
+    setMemoryNoteByTab((prev) => {
+      if (!(activeTabId in prev)) return prev
+      const next = { ...prev }
+      delete next[activeTabId]
+      return next
+    })
 
     const effectiveReplyingTo = options?.modelOverride ? null : queued ? queued.replyTo : replyingTo
 
@@ -5890,13 +6271,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const activeModelId = !effectiveSideBySide && isPickerProvider(targetProviderKey)
       ? (options?.targetModel !== undefined
           ? (options.targetModel || undefined)
-          : (selectedModels[targetProviderKey] || undefined))
+          : (getSelectedModelForProvider(targetProviderKey) || undefined))
       : undefined
     const optimisticProvider = mentionMatch ? detectedModel : targetProviderKey
     const optimisticModelId = !effectiveSideBySide && isPickerProvider(optimisticProvider)
       ? (optimisticProvider === targetProviderKey && options?.targetModel !== undefined
           ? (options.targetModel || undefined)
-          : (selectedModels[optimisticProvider] || undefined))
+          : (getSelectedModelForProvider(optimisticProvider) || undefined))
       : undefined
     const optimisticModelLabel =
       resolveModelDisplayLabel(optimisticProvider, optimisticModelId) ?? undefined
@@ -5919,7 +6300,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         ? broadcastModels.map((modelKey, idx) => {
             const normalizedKey = modelKey.trim().toLowerCase()
             const mId = isPickerProvider(normalizedKey)
-              ? (selectedModels[normalizedKey] || undefined)
+              ? (getSelectedModelForProvider(normalizedKey) || undefined)
               : undefined
             const mLabel = resolveModelDisplayLabel(normalizedKey, mId) ?? undefined
             return {
@@ -5965,8 +6346,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setTabModel(targetTabId, optimisticProvider)
     setReplyingTo(null)
     if (!queued && !note) {
+      pendingImagesRef.current = []
+      pendingAttachmentRef.current = null
       setPendingImages([])
       setPendingAttachment(null)
+      clearTabDraft(targetTabId)
     }
     // Reset turn-level tracking for the new message so stale state
     // from the previous turn does not leak into the new one.
@@ -6048,6 +6432,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       setActiveStreamingBubbleIds(placeholderIds)
     }
     replyIdByTabRef.current[activeTabId] = assistantMessage.id
+    const resolvedClaudePathway =
+      options?.claudePathwayOverride ?? queued?.claudePathwayOverride ?? effectiveClaudePathway
+    const resolvedClaudeTier =
+      options?.claudeTierOverride ?? queued?.claudeTierOverride ?? effectiveClaudeTier
     const outgoingPayload: Record<string, unknown> = {
       model: wsModel,
       messages: apiMessages,
@@ -6058,14 +6446,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       thread_id: replyThreadId || undefined,
       // All pill: when sideBySideEnabled is on, fan out to Claude
       // AND Gemini in parallel on the backend. Disabled when replying
-      // to a specific provider's message (→1579) or handing off.
+      // to a specific provider's message (→1579).
       side_by_side: effectiveSideBySide,
       // Active provider explicit model selection (if chosen)
       ...(activeModelId ? { model_id: activeModelId } : {}),
       // Claude tier selection (→1065): haiku / sonnet / opus (derived from selected Claude model)
-      claude_tier: claudeTier,
-      // Claude pathway selection: auto / claude_plan / api_key
-      claude_pathway: claudePathway,
+      claude_tier: resolvedClaudeTier,
+      // Claude pathway selection: auto / claude_plan / google_plan / api_key
+      claude_pathway: resolvedClaudePathway,
       // Gemini pathway selection: auto / antigravity / gemini_cli / api_key
       gemini_pathway: geminiPathway,
       // Plan mode: when on, backend asks model to write a plan first.
@@ -6100,39 +6488,66 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   const allModeLabels = modelsForAll(chatModels).map((k) => describeModel(k)?.label ?? k)
 
-  const completedAssistantMessages = messages.filter(
-    (m) => m.role === 'assistant' && !m.isError && Boolean(m.content?.trim()),
-  )
-  const latestModelAssistantMsg = [...completedAssistantMessages]
-    .reverse()
-    .find((m) => isChatModel(m.model))
-  const handoffSourceModel =
-    latestModelAssistantMsg?.model ?? (isChatModel(defaultChatModel) ? defaultChatModel : 'claude')
-  const handoffExcludedModel =
-    !sideBySideEnabled && isChatModel(defaultChatModel)
-      ? defaultChatModel
-      : handoffSourceModel
-  const handoffTargets = chatModels.filter(
-    (m) => m.state === 'ready' && m.key !== handoffExcludedModel,
-  )
-  const hasOnlyUnverifiedCachedMessages =
-    !historyHydrated &&
-    completedAssistantMessages.every((m) => Boolean(m.id) && cacheHydratedMessageIdsRef.current.has(m.id))
-  const showHandoffBar =
-    !hasOnlyUnverifiedCachedMessages &&
-    !isStreaming &&
-    !placeholderAwaitingServer &&
-    completedAssistantMessages.length > 0 &&
-    handoffTargets.length > 0
+  // Switch only this chat tab to the user's Google plan (Antigravity) and resend
+  // the user message that hit the Claude limit, without changing global settings.
+  const handleSwitchChatToGooglePlan = (
+    failedMsg: Message,
+    modelId: string,
+    tier?: string,
+  ) => {
+    const currentTabId = activeTabId
+    const resolvedTier = claudeTierFromModelId(modelId, tier)
+    setTabClaudePathwayOverride((prev) => ({ ...prev, [currentTabId]: 'google_plan' }))
+    setTabClaudeModelOverride((prev) => ({ ...prev, [currentTabId]: modelId }))
+    delete queuePausedByTabRef.current[currentTabId]
+    setQueuePausedByTab((prev) => ({ ...prev, [currentTabId]: false }))
 
-  const handleHandoff = (target: ChatModel) => {
-    if (pendingAiConsent || hasOnlyUnverifiedCachedMessages || isStreaming || placeholderAwaitingServer) return
-    setHandoffMenuOpen(false)
-    const summary = buildHandoffSummary(messages, handoffSourceModel, target.label)
-    setSideBySideEnabled(false)
-    setDefaultChatModel(target.key)
-    setReplyingTo(null)
-    sendMessage(summary, { modelOverride: target.key, forceSingleModel: true })
+    const failedIdx = messages.findIndex((m) => m.id === failedMsg.id)
+    let precedingUser: Message | undefined
+    if (failedIdx > 0) {
+      for (let i = failedIdx - 1; i >= 0; i -= 1) {
+        if (messages[i].role === 'user') {
+          precedingUser = messages[i]
+          break
+        }
+      }
+    }
+    if (!precedingUser) return
+
+    const text = precedingUser.content || ''
+    sendMessage(text, {
+      targetProvider: 'claude',
+      targetModel: modelId,
+      forceSingleModel: true,
+      claudePathwayOverride: 'google_plan',
+      claudeTierOverride: resolvedTier,
+      queued: {
+        text,
+        images: getMessageImages(precedingUser),
+        attachment: null,
+        replyTo: precedingUser.replyTo,
+        retry: { user: precedingUser, failed: failedMsg },
+        claudePathwayOverride: 'google_plan',
+        claudeTierOverride: resolvedTier,
+      },
+    })
+  }
+
+  const handleUndoMemoryNote = async () => {
+    const savedText = activeMemoryNote
+    const currentTabId = activeTabId
+    setMemoryNoteByTab((prev) => {
+      if (!(currentTabId in prev)) return prev
+      const next = { ...prev }
+      delete next[currentTabId]
+      return next
+    })
+    if (!savedText) return
+    try {
+      await api.post('/memory/user/remove-bullet', { bullet_text: savedText })
+    } catch {
+      // Ignore undo network errors so dismissing stays responsive.
+    }
   }
 
   // After the user decides on a risky tool call, tell the model in a normal
@@ -6302,7 +6717,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const gifModelId = !resolvedGifSideBySide && isPickerProvider(gifProvider)
       ? (options?.targetModel !== undefined
           ? (options.targetModel || undefined)
-          : (selectedModels[gifProvider] || undefined))
+          : (getSelectedModelForProvider(gifProvider) || undefined))
       : undefined
     if (isNativeIos() && !options?.skipConsentCheck) {
       const targetProviders = resolveAiConsentProviders({
@@ -6399,8 +6814,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       // AND Gemini in parallel on the backend.
       side_by_side: resolvedGifSideBySide,
       ...(gifModelId ? { model_id: gifModelId } : {}),
-      claude_tier: claudeTier,
-      claude_pathway: claudePathway,
+      claude_tier: effectiveClaudeTier,
+      claude_pathway: effectiveClaudePathway,
       gemini_pathway: geminiPathway,
     }
     pendingOutgoingPayloadRef.current[activeTabId] = {
@@ -6420,17 +6835,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
    * Mid-word slashes (e.g. "foo/bar") do NOT open it.
    */
   const setInputForActiveTab = (value: string) => {
+    inputValueRef.current = value
     setInput(value)
-    const tabId = activeTabIdRef.current
-    setDraftByTab(prev => {
-      if (!value) {
-        if (!(tabId in prev)) return prev
-        const next = { ...prev }
-        delete next[tabId]
-        return next
-      }
-      return { ...prev, [tabId]: value }
-    })
+    syncTabDraft(activeTabIdRef.current, value, pendingImagesRef.current, pendingAttachmentRef.current)
   }
 
   const handleInputChange = (value: string) => {
@@ -6511,9 +6918,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       (waiting?.id && (turnQueuesRef.current[activeTabId] ?? []).some((item) => item.id === waiting.id)),
     )
     if (waiting && !stillInQueue && !waiting.note && !input.trim()) {
-      setInputForActiveTab(waiting.text)
+      inputValueRef.current = waiting.text
+      pendingImagesRef.current = waiting.images
+      pendingAttachmentRef.current = waiting.attachment
+      setInput(waiting.text)
       setPendingImages(waiting.images)
       setPendingAttachment(waiting.attachment)
+      syncTabDraft(activeTabIdRef.current, waiting.text, waiting.images, waiting.attachment)
     }
     setPendingAiConsent(null)
   }
@@ -6581,31 +6992,50 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     handleStopTab(activeTabId)
   }
 
-  const handleStartEditQueued = (entry: QueuedMessage) => {
-    const id = entry.id ?? ''
-    setEditingQueuedId(id)
-    setEditingQueuedText(entry.text)
-  }
-
-  const handleSaveEditQueued = (entryId: string) => {
-    const queue = turnQueuesRef.current[activeTabId] ?? []
-    const idx = queue.findIndex((item) => item.id === entryId)
-    if (idx !== -1) {
-      queue[idx] = { ...queue[idx], text: editingQueuedText }
-      setQueuedMessages([...queue])
+  /** Edit pulls the waiting message out of the queue and back into the main box,
+   * merged with anything already typed there, so it can be changed and sent again. */
+  const handleStartEditQueued = (entryId: string) => {
+    const tabId = activeTabIdRef.current
+    const queue = turnQueuesRef.current[tabId] ?? []
+    const entryIdx = queue.findIndex((item, idx) => (item.id ?? `queued-${idx}`) === entryId)
+    if (entryIdx === -1) return
+    const entry = queue[entryIdx]
+    const next = queue.filter((_, idx) => idx !== entryIdx)
+    turnQueuesRef.current[tabId] = next
+    setQueuedMessages([...next])
+    if (next.length === 0) {
+      delete awaitingStopForSendNowRef.current[tabId]
+      if (queuePausedByTabRef.current[tabId]) {
+        delete queuePausedByTabRef.current[tabId]
+        setQueuePausedByTab((prev) => (prev[tabId] ? { ...prev, [tabId]: false } : prev))
+      }
     }
-    setEditingQueuedId(null)
-    setEditingQueuedText('')
-  }
-
-  const handleCancelEditQueued = () => {
-    setEditingQueuedId(null)
-    setEditingQueuedText('')
+    if (pendingAiConsent?.kind === 'message' && pendingAiConsent.options?.queued?.id === entry.id) {
+      setPendingAiConsent(null)
+    }
+    const currentText = inputValueRef.current
+    const mergedText = entry.text.trim()
+      ? (currentText.trim() ? `${entry.text}\n\n${currentText}` : entry.text)
+      : currentText
+    const mergedImages =
+      entry.images.length > 0
+        ? [...entry.images, ...pendingImagesRef.current].slice(0, MAX_PENDING_IMAGES)
+        : pendingImagesRef.current
+    const mergedAttachment = pendingAttachmentRef.current ?? entry.attachment ?? null
+    inputValueRef.current = mergedText
+    pendingImagesRef.current = mergedImages
+    pendingAttachmentRef.current = mergedAttachment
+    setInput(mergedText)
+    setPendingImages(mergedImages)
+    setPendingAttachment(mergedAttachment)
+    syncTabDraft(tabId, mergedText, mergedImages, mergedAttachment)
+    if (entry.replyTo) setReplyingTo((prev) => prev ?? entry.replyTo ?? null)
+    requestAnimationFrame(() => inputRef.current?.focus())
   }
 
   const handleMoveQueued = (entryId: string, delta: -1 | 1) => {
     const queue = turnQueuesRef.current[activeTabId] ?? []
-    const idx = queue.findIndex((item) => item.id === entryId)
+    const idx = queue.findIndex((item, i) => (item.id ?? `queued-${i}`) === entryId)
     const targetIdx = idx + delta
     if (idx === -1 || targetIdx < 0 || targetIdx >= queue.length) return
     const [moved] = queue.splice(idx, 1)
@@ -6614,20 +7044,20 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleRemoveQueued = (entryId: string) => {
-    const queue = turnQueuesRef.current[activeTabId] ?? []
-    const next = queue.filter((item) => item.id !== entryId)
-    turnQueuesRef.current[activeTabId] = next
+    const tabId = activeTabIdRef.current
+    const queue = turnQueuesRef.current[tabId] ?? []
+    const next = queue.filter((item, i) => (item.id ?? `queued-${i}`) !== entryId)
+    turnQueuesRef.current[tabId] = next
     setQueuedMessages([...next])
-    if (editingQueuedId === entryId) {
-      setEditingQueuedId(null)
-      setEditingQueuedText('')
+    if (next.length === 0) {
+      delete awaitingStopForSendNowRef.current[tabId]
     }
   }
 
   const handleSendQueuedNow = (entryId: string) => {
     if (queuePausedByTabRef.current[activeTabId] || queuePausedByTab[activeTabId]) return
     const queue = turnQueuesRef.current[activeTabId] ?? []
-    const idx = queue.findIndex((item) => item.id === entryId)
+    const idx = queue.findIndex((item, i) => (item.id ?? `queued-${i}`) === entryId)
     if (idx === -1) return
     if (idx > 0) {
       const [promoted] = queue.splice(idx, 1)
@@ -6746,8 +7176,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     if (e.key === 'Escape') {
       const now = Date.now()
       if (now - lastEscRef.current < 500) {
+        inputValueRef.current = ''
+        pendingImagesRef.current = []
         setInput('')
         setPendingImages([])
+        syncTabDraft(activeTabIdRef.current, '', [], pendingAttachmentRef.current)
         setReplyingTo(null)
         lastEscRef.current = 0
       } else {
@@ -6790,19 +7223,15 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setContinueConfirmEvict(null)
     setContinueMenuOpen(false)
     const prevTabId = activeTabId
-    setDraftByTab(prev => {
-      if (!input) {
-        if (!(prevTabId in prev)) return prev
-        const next = { ...prev }
-        delete next[prevTabId]
-        return next
-      }
-      return { ...prev, [prevTabId]: input }
-    })
+    syncTabDraft(prevTabId, inputValueRef.current, pendingImagesRef.current, pendingAttachmentRef.current)
     const newTab: ChatTab = { id: genId(), name: 'New Chat', messages: [], updatedAt: new Date().toISOString() }
     usedHereRef.current.add(newTab.id)
     setTabs(prev => [...prev, newTab])
+    activeTabIdRef.current = newTab.id
     setActiveTabId(newTab.id)
+    inputValueRef.current = ''
+    pendingImagesRef.current = []
+    pendingAttachmentRef.current = null
     setInput('')
     setMultiAiStatus(null)
     setActiveTemplate(null)
@@ -6853,7 +7282,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setModelByTab({})
     setBackendByTab({})
     setDraftByTab({})
+    attachmentDraftByTabRef.current = {}
+    clearAllComposerDrafts()
     receivedAnyServerEventByTabRef.current = {}
+    inputValueRef.current = ''
+    pendingImagesRef.current = []
+    pendingAttachmentRef.current = null
     setInput('')
     setPendingImages([])
     setPendingAttachment(null)
@@ -6864,23 +7298,19 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
   }
 
   const handleCloseTab = (tabId: string) => {
-    if (tabs.length <= 1) return
+    const currentTabs = tabsRef.current
+    if (currentTabs.length <= 1) return
     closedTabIdsRef.current[tabId] = new Date().toISOString()
     api.delete(`/chat/history/tabs/${encodeURIComponent(tabId)}`).catch(() => {
       /* the next save repeats it */
     })
-    let nextActiveId = activeTabId
-    setTabs(prev => {
-      const remaining = prev.filter(t => t.id !== tabId)
-      if (activeTabId === tabId) {
-        const closedIndex = prev.findIndex(t => t.id === tabId)
-        const newActive = remaining[Math.min(closedIndex, remaining.length - 1)]
-        nextActiveId = newActive.id
-        setActiveTabId(newActive.id)
-        setInput(draftByTab[newActive.id] ?? '')
-      }
-      return remaining
-    })
+    const closedIndex = currentTabs.findIndex(t => t.id === tabId)
+    const remaining = currentTabs.filter(t => t.id !== tabId)
+    const nextActiveId =
+      activeTabId === tabId && remaining.length > 0
+        ? remaining[Math.min(Math.max(closedIndex, 0), remaining.length - 1)].id
+        : activeTabId
+    setTabs(prev => prev.filter(t => t.id !== tabId))
     setHistoryTrimNoticeByTab(prev => {
       if (!(tabId in prev)) return prev
       const next = { ...prev }
@@ -6901,18 +7331,14 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setTabProgress(tabId, null)
     setTabModel(tabId, null)
     setTabBackend(tabId, null)
-    setDraftByTab(prev => {
-      if (!(tabId in prev)) return prev
-      const next = { ...prev }
-      delete next[tabId]
-      return next
-    })
+    clearTabDraft(tabId)
     delete receivedAnyServerEventByTabRef.current[tabId]
     if (tabId === activeTabId || nextActiveId !== activeTabId) {
+      activeTabIdRef.current = nextActiveId
+      setActiveTabId(nextActiveId)
+      loadTabDraftIntoComposer(nextActiveId)
       setReplyingTo(null)
       setShowGiphy(false)
-      setPendingImages([])
-      setPendingAttachment(null)
       clearAllDoneGraceTimers()
     }
   }
@@ -6978,6 +7404,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setTabModel(targetId, null)
     setTabBackend(targetId, null)
     setDraftByTab({})
+    attachmentDraftByTabRef.current = {}
+    clearAllComposerDrafts()
     delete receivedAnyServerEventByTabRef.current[targetId]
     const freshTab: ChatTab = {
       id: genId(),
@@ -6986,7 +7414,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       updatedAt: new Date().toISOString(),
     }
     setTabs([freshTab])
+    activeTabIdRef.current = freshTab.id
     setActiveTabId(freshTab.id)
+    inputValueRef.current = ''
+    pendingImagesRef.current = []
+    pendingAttachmentRef.current = null
     setInput('')
     setPendingImages([])
     setPendingAttachment(null)
@@ -7002,16 +7434,8 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setContinueMenuOpen(false)
     if (tabId === activeTabId) return
     const prevTabId = activeTabId
-    setDraftByTab(prev => {
-      if (!input) {
-        if (!(prevTabId in prev)) return prev
-        const next = { ...prev }
-        delete next[prevTabId]
-        return next
-      }
-      return { ...prev, [prevTabId]: input }
-    })
-    setInput(draftByTab[tabId] ?? '')
+    syncTabDraft(prevTabId, inputValueRef.current, pendingImagesRef.current, pendingAttachmentRef.current)
+    activeTabIdRef.current = tabId
     setActiveTabId(tabId)
     setMultiAiStatus(null)
     setActiveTemplate(null)
@@ -7021,8 +7445,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     setReplyingTo(null)
     setShowGiphy(false)
     clearAllDoneGraceTimers()
-    setPendingImages([])
-    setPendingAttachment(null)
+    loadTabDraftIntoComposer(tabId)
   }
 
   const handleRenameTab = (tabId: string, newName: string) => {
@@ -7042,6 +7465,35 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     )
   }
 
+  /** Copy the current yourOS chat into a new chat so you can try a different direction. */
+  const handleBranchTab = (tabId: string) => {
+    const source = tabsRef.current.find(t => t.id === tabId)
+    if (!source) return
+    syncTabDraft(activeTabId, inputValueRef.current, pendingImagesRef.current, pendingAttachmentRef.current)
+    const nowIso = new Date().toISOString()
+    const sourceName = formatDisplayTitle(source.name)
+    const branch: ChatTab = {
+      id: genId(),
+      name: `${sourceName} (branch)`,
+      messages: source.messages.map(msg => ({ ...msg, id: genId() })),
+      updatedAt: nowIso,
+      continued_from: { app: displayOsName, id: source.id, title: sourceName },
+    }
+    usedHereRef.current.add(branch.id)
+    picksRef.current += 1
+    setTabs(prev => [...prev, branch])
+    activeTabIdRef.current = branch.id
+    setActiveTabId(branch.id)
+    inputValueRef.current = ''
+    pendingImagesRef.current = []
+    pendingAttachmentRef.current = null
+    setInput('')
+    setPendingImages([])
+    setPendingAttachment(null)
+    const branchModel = modelByTab[source.id]
+    if (branchModel) setTabModel(branch.id, branchModel)
+  }
+
   const handleArchiveTab = (tabId: string, archived: boolean) => {
     usedHereRef.current.add(tabId)
     if (!archivedHereRef.current.has(tabId)) {
@@ -7054,15 +7506,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         handleSwitchTab(remainingUnarchived[0].id)
       } else {
         const prevTabId = activeTabId
-        setDraftByTab(prev => {
-          if (!input) {
-            if (!(prevTabId in prev)) return prev
-            const next = { ...prev }
-            delete next[prevTabId]
-            return next
-          }
-          return { ...prev, [prevTabId]: input }
-        })
+        syncTabDraft(prevTabId, inputValueRef.current, pendingImagesRef.current, pendingAttachmentRef.current)
         const newTab: ChatTab = {
           id: genId(),
           name: 'New Chat',
@@ -7077,6 +7521,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
           ),
           newTab,
         ])
+        activeTabIdRef.current = newTab.id
+        inputValueRef.current = ''
+        pendingImagesRef.current = []
+        pendingAttachmentRef.current = null
         setInput('')
         setActiveTabId(newTab.id)
         setReplyingTo(null)
@@ -7210,15 +7658,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     const nowIso = new Date().toISOString()
     const newTabId = genId()
     const prevTabId = activeTabId
-    setDraftByTab((prev) => {
-      if (!input) {
-        if (!(prevTabId in prev)) return prev
-        const next = { ...prev }
-        delete next[prevTabId]
-        return next
-      }
-      return { ...prev, [prevTabId]: input }
-    })
+    syncTabDraft(prevTabId, inputValueRef.current, pendingImagesRef.current, pendingAttachmentRef.current)
 
     const newTab: ChatTab =
       continueDraft.kind === 'prefill_draft'
@@ -7243,10 +7683,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     usedHereRef.current.add(newTabId)
     picksRef.current += 1
     setTabs((prev) => [...prev, newTab])
+    activeTabIdRef.current = newTabId
     setActiveTabId(newTabId)
     setDefaultChatModel(targetProvider)
     setTabModel(newTabId, targetProvider)
-    setInput(continueDraft.kind === 'prefill_draft' ? continueDraft.draftText : '')
+    const nextInput = continueDraft.kind === 'prefill_draft' ? continueDraft.draftText : ''
+    inputValueRef.current = nextInput
+    pendingImagesRef.current = []
+    pendingAttachmentRef.current = null
+    setInput(nextInput)
+    if (nextInput) syncTabDraft(newTabId, nextInput, [], null)
     setSelectedExternalChatKey(null)
     setContinueConfirmEvict(null)
     setContinueMenuOpen(false)
@@ -7267,6 +7713,13 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
     }
   }
 
+  const currentPlan = selectedExternalChat ? nativePage?.task_plan : plans[activeTabId]
+  const openReader = (id: string) => {
+    setWorkspaceActiveTabId(id)
+    setWorkspaceOpen(true)
+  }
+  const origin = activeTab?.continued_from
+  const sourceChat = origin && allExternalChats.find(chat => chat.id === origin.id)
   const useMobileSheetFromHeader =
     !fullPage || (typeof window !== 'undefined' && window.innerWidth < 768 && !chatListOpen)
   const headerChatsOpen = useMobileSheetFromHeader ? sessionsSheetOpen : chatListOpen
@@ -7295,6 +7748,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
 
   return (
     <div
+      {...chatSwipe}
       data-tour="chat"
       data-chat-mode={fullPage ? 'full-page' : 'panel'}
       className={
@@ -7378,6 +7832,23 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               : 'pt-[env(safe-area-inset-top,0px)] lg:pt-0'
         } border-b border-slate-200 dark:border-slate-800`}
       >
+        {mobileChatLayout ? (
+          <MobileChatTopBar key={workspaceScopeKey}
+            title={selectedExternalChat?.title || formatDisplayTitle(activeTab.name)}
+            subtitle={selectedExternalChat?.project || activeProjectName}
+            filesCount={workspaceTabs.length} drawerOpen={mobileDrawerOpen}
+            onOpenChats={() => setMobileDrawerOpen(true)}
+            onOpenFiles={() => setMobileFilesOpen(true)}
+            actions={selectedExternalChat ? {
+              onBranch: () => handleContinueExternalChat(), branchLabel: 'Continue in yourOS',
+            } : {
+              onRename: name => handleRenameTab(activeTabId, name),
+              onBranch: () => handleBranchTab(activeTabId),
+              onArchive: () => handleArchiveTab(activeTabId, true),
+              onDelete: canDeleteActiveSession ? handleDeleteActiveChat : undefined,
+              onClearHistory: handleClearHistory,
+            }} />
+        ) : (
         <div className={`flex items-center justify-between ${fullPage ? 'pl-14 pr-4 lg:px-4' : 'px-4'} py-2 sm:py-3 [@media(max-height:500px)]:py-1.5`}>
           <div className="flex items-center gap-2 min-w-0">
             {fullPage && !chatListOpen && (
@@ -7480,10 +7951,36 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             )}
           </div>
         </div>
+        )}
       </div>
 
       <div className="relative flex min-h-0 flex-1">
-        {fullPage && chatListOpen && (
+        {mobileChatLayout && (
+          <MobileChatsDrawer open={mobileDrawerOpen} onClose={() => setMobileDrawerOpen(false)} onNewChat={handleNewConversation}>
+              <ChatList
+                tabs={sessionItems}
+                activeTabId={activeTabId}
+                externalChats={allExternalChats}
+                onNeedDays={needDays}
+                loadingOlder={loadingOlder}
+                activeExternalChatKey={selectedExternalChat?.key ?? null}
+                externalUnavailable={externalUnavailable}
+                showHeader={false}
+                onSelectTab={id => { handleSwitchTab(id); setMobileDrawerOpen(false) }}
+                onSelectExternalChat={(chat) => { picksRef.current += 1; setSelectedExternalChatKey(chat.key); setMobileDrawerOpen(false) }}
+                onNewChat={handleNewConversation}
+                onRenameTab={handleRenameTab}
+                onStopTab={handleStopTab}
+                onArchiveTab={handleArchiveTab}
+                onDeleteTab={handleCloseTab}
+              />
+          </MobileChatsDrawer>
+        )}
+        {mobileChatLayout && mobileFilesOpen && !workspaceOpen && (
+          <MobileChatFiles files={workspaceTabs} onBack={() => setMobileFilesOpen(false)} onOpenFile={openReader}
+            taskCard={currentPlan?.todos.length ? <PlanCard plan={currentPlan} testId="mobile-files-task" onOpen={() => openReader('steps')} /> : undefined} />
+        )}
+        {!mobileChatLayout && fullPage && chatListOpen && (
           <>
             <aside
               data-testid="chat-page-sidebar"
@@ -7551,7 +8048,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             onCancelled={id => setParkedTasks(prev => prev.filter(t => t.id !== id))}
           />
 
-          <ChatSessionsBar
+          {!mobileChatLayout && <ChatSessionsBar
             sessions={sessionItems}
             activeSessionId={activeTabId}
             externalChats={recentExternalChats}
@@ -7571,12 +8068,26 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             onArchiveSession={handleArchiveTab}
             onDeleteSession={handleCloseTab}
             className={fullPage ? 'lg:hidden' : ''}
-          />
-
+          />}
+          {!selectedExternalChat && origin && (
+            <button data-testid="continued-from-breadcrumb" type="button"
+              className="min-h-11 truncate px-4 text-left text-sm text-blue-700 dark:text-blue-400"
+              disabled={!sourceChat && !tabs.some(tab => tab.id === origin.id)}
+              onClick={() => {
+                if (sourceChat) { picksRef.current++; setSelectedExternalChatKey(sourceChat.key) }
+                else handleSwitchTab(origin.id)
+              }}>
+              Continued from {origin.app}: {origin.title}
+            </button>
+          )}
           {selectedExternalChat && continueDraft ? (
             <LiveChatView
               key={selectedExternalChat.key}
               chat={selectedExternalChat}
+              showHeader={!mobileChatLayout}
+              onPage={setNativePage}
+              onTask={mobileChatLayout || fullPage ? () => openReader('steps') : undefined}
+              onFiles={mobileChatLayout ? () => setMobileFilesOpen(true) : undefined}
               headerRight={
                 <ChatUsagePill
                   provider={selectedExternalChat.provider}
@@ -7585,7 +8096,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 />
               }
               onMessagesChange={setExternalMessages}
-              onOpenFileInWorkspace={fullPage ? openFileInWorkspace : undefined}
+              onOpenFileInWorkspace={fullPage || mobileChatLayout ? openFileInWorkspace : undefined}
               onArtifactsChange={handleExternalArtifactsChange}
               footer={
                 <footer
@@ -7674,8 +8185,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                           onClick={() => handleContinueExternalChat()}
                           className="inline-flex min-h-[38px] items-center gap-1.5 rounded-l-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          <span>Continue with {PROVIDER_SHORT_LABEL[continueDraft.provider]}</span>{' '}
-                          <span aria-hidden="true">↗</span>
+                          <span>Continue in yourOS with {PROVIDER_SHORT_LABEL[continueDraft.provider]}</span>
                         </button>
                         <button
                           type="button"
@@ -8131,6 +8641,16 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                                 View usage
                               </a>
                             </div>
+                            {(msg.model || defaultChatModel).toLowerCase() === 'claude' && (
+                              <ClaudeLimitSwitchPrompt
+                                notice={msg.usageLimitNotice}
+                                claudePathway={effectiveClaudePathway}
+                                currentModelId={msg.model_id || effectiveClaudeModelId}
+                                onSwitchToGooglePlan={(modelId, tier) =>
+                                  handleSwitchChatToGooglePlan(msg, modelId, tier)
+                                }
+                              />
+                            )}
                           </div>
                         )}
                         {msg.isError && !msg.usageLimitNotice && globalIdx === messages.length - 1 && (
@@ -8479,7 +8999,9 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         <div ref={messagesEndRef} />
       </div>
 
-      {(historyHydrated || plans[activeTabId]) && !(fullPage && !isCompactViewport) && (
+      {mobileChatLayout && currentPlan?.todos.length ? (
+        <PlanCard plan={currentPlan} onOpen={() => openReader('steps')} />
+      ) : (historyHydrated || plans[activeTabId]) && !(fullPage && !isCompactViewport) && (
         <LiveTaskPlan key={activeTabId} kind="chat" owner={activeTabId} live={isStreaming} frame={plans[activeTabId]} />
       )}
       </div>
@@ -8497,7 +9019,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       {/* Attachment picker */}
       <AttachmentPicker
         open={showAttachmentPicker}
-        onSelect={(file) => { setPendingAttachment(file); setShowAttachmentPicker(false) }}
+        onSelect={(file) => { setPendingAttachmentForActiveTab(file); setShowAttachmentPicker(false) }}
         onClose={() => setShowAttachmentPicker(false)}
       />
       <input
@@ -8595,7 +9117,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 />
                 <button
                   type="button"
-                  onClick={() => setPendingImages((prev) => prev.filter((_, i) => i !== idx))}
+                  onClick={() => setPendingImagesForActiveTab((prev) => prev.filter((_, i) => i !== idx))}
                   aria-label={pendingImages.length === 1 ? 'Remove image' : `Remove image ${idx + 1}`}
                   className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-slate-200 dark:bg-slate-700 hover:bg-red-500 rounded-full flex items-center justify-center transition-colors"
                 >
@@ -8613,7 +9135,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             <span className="text-xs text-slate-700 dark:text-slate-300 truncate max-w-[200px]">{pendingAttachment.name}</span>
             <button
               type="button"
-              onClick={() => setPendingAttachment(null)}
+              onClick={() => setPendingAttachmentForActiveTab(null)}
               className="p-0.5 text-slate-500 hover:text-white transition-colors"
               aria-label="Remove attachment"
             >
@@ -8696,14 +9218,53 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 Asking {allModeLabels.join(', ')} side by side
               </span>
             )}
-            <div className="ml-auto shrink-0">
-              <MemoryPill
-                onOpenDrawer={() => setMemoryDrawerOpen(true)}
-                refreshKey={memoryRefreshKey}
-                isOpen={memoryDrawerOpen}
-              />
-            </div>
           </div>
+          {activeMemoryNote !== null && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="chat-memory-updated-note"
+              className="flex items-center gap-2 mb-1.5 px-2.5 py-1 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300"
+            >
+              <span className="truncate min-w-0 flex-1" title={activeMemoryNote || 'Memory updated'}>
+                {activeMemoryNote ? `Memory updated: ${activeMemoryNote}` : 'Memory updated'}
+              </span>
+              {activeMemoryNote && (
+                <button
+                  type="button"
+                  data-testid="chat-memory-undo-btn"
+                  onClick={handleUndoMemoryNote}
+                  className="shrink-0 font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:underline cursor-pointer"
+                >
+                  Undo
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="chat-memory-manage-btn"
+                onClick={() => setMemoryDrawerOpen(true)}
+                className="shrink-0 font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Manage
+              </button>
+              <button
+                type="button"
+                data-testid="chat-memory-dismiss-btn"
+                aria-label="Dismiss memory note"
+                onClick={() =>
+                  setMemoryNoteByTab((prev) => {
+                    if (!(activeTabId in prev)) return prev
+                    const next = { ...prev }
+                    delete next[activeTabId]
+                    return next
+                  })
+                }
+                className="shrink-0 p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <Icon name="close" className="text-xs" />
+              </button>
+            </div>
+          )}
           {/* UAT item 11: messages typed while a turn is streaming queue up and
               send in order when it finishes. Show them so it feels like Claude
               Code / Gemini CLI rather than silently swallowing the input. */}
@@ -8727,7 +9288,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               )}
               {queuedMessages.map((m, i) => {
                 const entryId = m.id ?? `queued-${i}`
-                const isEditing = editingQueuedId === entryId
                 return (
                   <div
                     key={entryId}
@@ -8736,31 +9296,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   >
                     <Icon name="schedule" className="text-[13px]" />
                     {m.images.length > 0 && <Icon name="image" className="text-[13px]" />}
-                    {isEditing ? (
-                      <>
-                        <input
-                          type="text"
-                          aria-label="Queued text"
-                          value={editingQueuedText}
-                          onChange={(e) => setEditingQueuedText(e.target.value)}
-                          className="rounded border border-blue-400/50 bg-white dark:bg-slate-900 px-1.5 py-0.5 text-[11px] text-slate-900 dark:text-slate-100 outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSaveEditQueued(entryId)}
-                          className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-blue-500 cursor-pointer"
-                        >
-                          Save edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleCancelEditQueued}
-                          className="rounded px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
+                    {(
                       <>
                         <span className="truncate max-w-[180px]">
                           {m.note ??
@@ -8776,7 +9312,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                             <button
                               type="button"
                               aria-label="Edit queued message"
-                              onClick={() => handleStartEditQueued({ ...m, id: entryId })}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleStartEditQueued(entryId)
+                              }}
                               className="p-0.5 rounded hover:bg-blue-500/20 cursor-pointer"
                             >
                               <Icon name="edit" className="text-[12px]" />
@@ -8865,8 +9404,11 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             data-testid="chat-composer"
             onDragOver={handleComposerDragOver}
             onDrop={handleComposerDrop}
-            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus-within:ring-2 focus-within:ring-blue-500/50 transition-shadow"
+            className="relative rounded-3xl lg:rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus-within:ring-2 focus-within:ring-blue-500/50 transition-shadow"
           >
+            {mobileChatLayout && <button type="button" aria-label="Chat tools" aria-expanded={mobileTools}
+              className="absolute left-1 top-1 z-10 h-11 w-11 rounded-full text-slate-700 dark:text-white"
+              onClick={() => setMobileTools(!mobileTools)}><Icon name={mobileTools ? 'close' : 'add'} /></button>}
             <div className="relative w-full">
               <TackAutocomplete inputValue={input} onSelect={(s) => setInput(s)} keyHandlerRef={tackKeyHandlerRef} />
               {slashQuery !== null && visibleSlashCommands.length > 0 && (
@@ -8887,20 +9429,21 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 onChange={(e) => handleInputChange(e.target.value)}
                 onKeyDown={handleInputKeyDown}
                 onPaste={handlePaste}
-                className="w-full block bg-transparent px-3.5 pt-3 pb-1.5 min-h-[56px] max-h-[160px] overflow-y-auto resize-none leading-5 text-[16px] lg:text-sm text-slate-700 dark:text-slate-100 placeholder:text-slate-400 outline-none"
+                className="w-full block bg-transparent max-lg:px-14 max-lg:pt-4 px-3.5 pt-3 pb-1.5 min-h-[56px] max-h-[160px] overflow-y-auto resize-none leading-5 text-[16px] lg:text-sm text-slate-700 dark:text-slate-100 placeholder:text-slate-400 outline-none"
                 placeholder={
                   replyingTo
                     ? 'Type your reply...'
                     : sideBySideEnabled
                       ? `Ask ${allModeLabels.join(', ')} side by side...`
-                      : 'Type / for commands, or just start chatting.'
+                      : mobileChatLayout ? 'Ask or steer...' : 'Type / for commands, or just start chatting.'
                 }
               />
             </div>
             <div
               data-testid="chat-composer-toolbar"
-              className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1.5 px-2 pb-2 pt-1"
+              className={mobileChatLayout && !mobileTools ? "" : "flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1.5 px-2 pb-2 pt-1"}
             >
+              {(!mobileChatLayout || mobileTools) && <>
               <div className="flex items-center gap-0.5 shrink-0">
                 {!isNativeIos() && !demoMode && (
                   <button
@@ -8962,71 +9505,22 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 <ChatModelPicker
                   provider={defaultChatModel}
                   hidden={sideBySideEnabled}
-                  selectedModelId={selectedModels[defaultChatModel] ?? ''}
+                  selectedModelId={
+                    defaultChatModel === 'claude'
+                      ? effectiveClaudeModelId
+                      : (selectedModels[defaultChatModel] ?? '')
+                  }
                   onSelectModel={handleSelectModel}
-                  claudePathway={claudePathway}
+                  claudePathway={effectiveClaudePathway}
                   onSelectClaudePathway={handleSetClaudePathway}
                   geminiPathway={geminiPathway}
                   onSelectGeminiPathway={handleSetGeminiPathway}
                   align="right"
                 />
-                {showHandoffBar && (
-                  <div ref={handoffMenuRef} className="relative inline-flex items-center shrink-0">
-                    <button
-                      type="button"
-                      data-testid="chat-handoff-trigger"
-                      aria-expanded={handoffMenuOpen}
-                      aria-haspopup="menu"
-                      onClick={() => setHandoffMenuOpen((prev) => !prev)}
-                      title="Send a summary of this chat to another AI"
-                      className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer shrink-0"
-                    >
-                      <Icon name="swap_horiz" className="text-sm text-slate-500 dark:text-slate-400" />
-                      <span className="whitespace-nowrap">Hand off</span>
-                      <svg
-                        aria-hidden="true"
-                        viewBox="0 0 12 12"
-                        className={`w-3 h-3 shrink-0 transition-transform ${handoffMenuOpen ? 'rotate-180' : ''}`}
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.75"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M3 4.5 6 7.5 9 4.5" />
-                      </svg>
-                    </button>
-                    {handoffMenuOpen && (
-                      <div
-                        role="menu"
-                        aria-label="Hand off conversation to another AI"
-                        data-testid="chat-handoff-menu"
-                        className="absolute bottom-full right-0 mb-1.5 z-50 min-w-[180px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-1.5 text-xs text-slate-700 dark:text-slate-200"
-                      >
-                        <div className="px-2 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                          Hand off to
-                        </div>
-                        <div className="flex flex-col gap-0.5">
-                          {handoffTargets.map((target) => (
-                            <button
-                              key={target.key}
-                              type="button"
-                              role="menuitem"
-                              onClick={() => handleHandoff(target)}
-                              data-testid={`chat-handoff-${target.key}`}
-                              title={`Switch to ${target.label} and send a summary of the conversation so far`}
-                              className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                            >
-                              <Icon name="swap_horiz" className="text-sm text-slate-500 dark:text-slate-400 shrink-0" />
-                              <span className="truncate">Hand off to {target.label}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-                {isStreaming && (
+              </div>
+              </>}
+              <div className="flex items-center gap-1 max-lg:absolute max-lg:right-1 max-lg:top-1 max-lg:[&_button]:h-11 max-lg:[&_button]:w-11 max-lg:[&_button]:rounded-full">
+                {isStreaming && (!mobileChatLayout || !(input.trim() || pendingImages.length || pendingAttachment)) && (
                   <button
                     type="button"
                     onClick={handleStopStreaming}
@@ -9092,35 +9586,29 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
             </>
           )}
         </div>
-        {fullPage && workspaceOpen && (
+        {(fullPage || mobileChatLayout) && workspaceOpen && (
           isCompactViewport ? (
             <div
               data-testid="chat-workspace-mobile-overlay"
               role="dialog"
               aria-modal="true"
               aria-label="Steps & Files"
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setWorkspaceOpen(false)
-                  safeChatLsSet('myos-chat-workspace-open', 'false')
-                }
-              }}
+              onKeyDown={e => { if (e.key === 'Escape') closeReader() }}
               className="lg:hidden fixed inset-0 z-50 flex min-h-0 bg-slate-50 dark:bg-slate-900"
             >
               <ChatWorkspacePane
+                mobileReader={{ backLabel: 'Back to files' }}
                 open={workspaceOpen}
-                onClose={() => {
-                  setWorkspaceOpen(false)
-                  safeChatLsSet('myos-chat-workspace-open', 'false')
-                }}
+                onClose={closeReader}
                 width={Math.max(280, viewportWidth - 6)}
                 minWidth={WORKSPACE_MIN_WIDTH}
                 maxWidth={WORKSPACE_MAX_WIDTH}
                 onResizeWidth={handleWorkspaceWidthChange}
                 onResetWidth={() => handleWorkspaceWidthChange(WORKSPACE_DEFAULT_WIDTH)}
-                hasSteps={Boolean(plans[activeTabId])}
+                hasSteps={Boolean(currentPlan?.todos.length)}
                 stepsNode={
-                  (historyHydrated || plans[activeTabId]) ? (
+                  currentPlan ? <TodoListPanel {...currentPlan} initiallyOpen /> :
+                  !selectedExternalChat && historyHydrated ? (
                     <LiveTaskPlan
                       key={activeTabId}
                       kind="chat"
@@ -9149,9 +9637,10 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                 maxWidth={WORKSPACE_MAX_WIDTH}
                 onResizeWidth={handleWorkspaceWidthChange}
                 onResetWidth={() => handleWorkspaceWidthChange(WORKSPACE_DEFAULT_WIDTH)}
-                hasSteps={Boolean(plans[activeTabId])}
+                hasSteps={Boolean(currentPlan?.todos.length)}
                 stepsNode={
-                  (historyHydrated || plans[activeTabId]) ? (
+                  currentPlan ? <TodoListPanel {...currentPlan} initiallyOpen /> :
+                  !selectedExternalChat && historyHydrated ? (
                     <LiveTaskPlan
                       key={activeTabId}
                       kind="chat"
@@ -9175,7 +9664,6 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         <MemoryDrawer
           open={memoryDrawerOpen}
           onClose={() => setMemoryDrawerOpen(false)}
-          onMutated={() => setMemoryRefreshKey((k) => k + 1)}
         />
       )}
       {/* Needle (task) quick-add modal triggered by /needle slash command */}

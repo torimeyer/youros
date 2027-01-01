@@ -1,5 +1,5 @@
 /** How Claude is paid for, as the chat picker and as Settings each name it. */
-export type ClaudePathway = 'auto' | 'claude_plan' | 'api_key'
+export type ClaudePathway = 'auto' | 'claude_plan' | 'google_plan' | 'api_key'
 export type ClaudePreference = 'auto' | 'claude_code' | 'anthropic_api'
 
 export interface ClaudeChoice {

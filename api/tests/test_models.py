@@ -181,12 +181,47 @@ async def test_models_gemini_and_chat_options_include_antigravity_models_when_av
         assert "gemini-3.1-pro" in opt_g_ids
         assert "claude-opus-5-5-high" not in opt_g_ids
 
-        # Claude options also include Opus 5.6 and Sonnet 5.6 at the top with 5.6 default.
+        # Claude options keep Opus 5.6 and Sonnet 5.6 at the top with 5.6 default,
+        # and also expose Antigravity Claude models under the google_plan account.
         opt_c_ids = [m["id"] for m in opt_data["claude"]["models"]]
         assert opt_c_ids[:2] == ["claude-opus-5-6", "claude-sonnet-5-6"]
         assert opt_data["claude"]["default"] == "claude-sonnet-5-6"
+        assert "claude-opus-5-5-high" in opt_c_ids
+        ag_claude = next(m for m in opt_data["claude"]["models"] if m["id"] == "claude-opus-5-5-high")
+        assert ag_claude["accounts"] == ["google_plan"]
+        assert ag_claude["tier"] == "opus"
+        std_claude = next(m for m in opt_data["claude"]["models"] if m["id"] == "claude-sonnet-5-6")
+        assert std_claude["accounts"] == ["claude_plan", "api_key"]
+        ag_gemini = next(m for m in opt_data["gemini"]["models"] if m["id"] == "gemini-4-neon-high")
+        assert ag_gemini["accounts"] == ["antigravity"]
+        cli_gemini = next(m for m in opt_data["gemini"]["models"] if m["id"] == "gemini-3.1-pro")
+        assert cli_gemini["accounts"] == ["gemini_cli", "api_key"]
     finally:
         gemini_models.clear_antigravity_models_cache()
+
+
+def test_parse_antigravity_claude_models_output():
+    """Claude parser keeps Opus/Sonnet effort models and drops Gemini and orchestrators."""
+    from services.gemini_models import parse_antigravity_claude_models_output
+
+    raw = (
+        "\rFetching available models...\rgemini-4-neon-high            Gemini Neon (High)\n"
+        "gemini-pro-orchestrator-neon  Orchestrator (Neon)\n"
+        "claude-opus-5-5-low           Claude Opus 5.5 (Low)\n"
+        "claude-opus-5-5-medium        Claude Opus 5.5 (Medium)\n"
+        "claude-opus-5-5-high          Claude Opus 5.5 (High)\n"
+        "claude-sonnet-5-5-high        Claude Sonnet 5.5 (High)\n"
+        "claude-orchestrator-high      Claude Orchestrator (High)\n"
+    )
+    parsed = parse_antigravity_claude_models_output(raw)
+    assert [m["id"] for m in parsed] == [
+        "claude-opus-5-5-low",
+        "claude-opus-5-5-medium",
+        "claude-opus-5-5-high",
+        "claude-sonnet-5-5-high",
+    ]
+    assert parsed[0] == {"id": "claude-opus-5-5-low", "label": "Opus 5.5 (Low)", "tier": "opus"}
+    assert parsed[3] == {"id": "claude-sonnet-5-5-high", "label": "Sonnet 5.5 (High)", "tier": "sonnet"}
 
 
 def test_is_antigravity_only_model_and_cold_cache_labels():

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { api } from '../lib/api'
 import { ChatPanel } from './ChatPanel'
 import { clearLiveChatCache } from './LiveChatView'
 import { clearPreviewCache } from './ChatWorkspacePane'
@@ -117,7 +118,8 @@ describe('ChatPanel per-chat workspace task.md scoping', () => {
         return { messages: [{ key: 'a1', role: 'assistant', text: 'Alpha reply', steps: [], timestamp: '2026-12-31T10:00:00Z' }], earlier: null }
       }
       if (path === '/sessions/chats/claude/conv-bbbb2222') {
-        return { messages: [{ key: 'b1', role: 'assistant', text: 'Reddit review reply', steps: [], timestamp: '2026-12-31T10:01:00Z' }], earlier: null }
+        return { can_reply: true, task_plan: { title: 'Review feedback', todos: [{ subject: 'Read comments', status: 'in_progress' }, {subject: 'Send report', status: 'pending'}] },
+          changed_files: {count:1, additions:3, deletions:1, files:[{path:'report.md'}]}, messages: [{ key: 'b1', role: 'assistant', text: 'Reddit review reply', steps: [], timestamp: '2026-12-31T10:01:00Z' }], earlier: null }
       }
       if (path === '/sessions/chats/antigravity/conv-cccc3333') {
         return { messages: [{ key: 'c1', role: 'assistant', text: 'Gamma reply', steps: [], timestamp: '2026-12-31T10:02:00Z' }], earlier: null }
@@ -158,5 +160,27 @@ describe('ChatPanel per-chat workspace task.md scoping', () => {
     fireEvent.click(screen.getByTestId(`external-chat-${AG_CHAT_C.key}`))
     await screen.findByRole('heading', { name: 'Task Gamma' })
     expect(screen.queryByRole('heading', { name: 'Task Alpha' })).toBeNull()
+  })
+
+  it('opens a live checklist from Files, replies in place and links back from a branch', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    render(<ChatPanel fullPage />)
+    await screen.findByText('Chat 1', { selector: 'h2' })
+    fireEvent.click(screen.getByTestId('mobile-chat-open-drawer'))
+    fireEvent.click(await screen.findByTestId('external-chat-' + CLAUDE_CHAT_B.key))
+    expect(screen.queryByTestId('mobile-chats-drawer')).toBeNull()
+    await screen.findByText('Reddit review reply')
+    expect(screen.getByTestId('task-checklist-card')).toHaveTextContent('Read comments')
+    fireEvent.click(screen.getByTestId('mobile-chat-files-pill'))
+    fireEvent.click(screen.getByTestId('mobile-files-task'))
+    expect(await screen.findByText(/Send report/)).toBeVisible()
+    fireEvent.click(screen.getByTestId('chat-workspace-close'))
+    fireEvent.click(screen.getByTestId('mobile-chat-files-back'))
+    fireEvent.change(screen.getByTestId('native-reply'), {target:{value:'Proceed'}})
+    fireEvent.click(screen.getByTestId('native-send'))
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/sessions/chats/claude/conv-bbbb2222/reply', { message:'Proceed' }))
+    fireEvent.click(screen.getByTestId('continue-here-button'))
+    fireEvent.click(await screen.findByTestId('continued-from-breadcrumb'))
+    expect(await screen.findByText('Reddit review reply')).toBeVisible()
   })
 })

@@ -183,6 +183,7 @@ def _log_chat_completion(
 # Labels used in the ``backend_active`` websocket event so the chat panel
 # can show which pathway is powering the response.
 _BACKEND_LABEL_CLAUDE_CODE = "Powered by your Claude subscription"
+_BACKEND_LABEL_CLAUDE_ANTIGRAVITY = "Powered by Claude (Google plan)"
 _BACKEND_LABEL_ANTHROPIC_API = "Using Anthropic API"
 _BACKEND_LABEL_CODEX = "Powered by Codex"
 _BACKEND_LABEL_GEMINI_ANTIGRAVITY = "Powered by Gemini (Google plan)"
@@ -193,6 +194,7 @@ _BACKEND_LABEL_MULTI_MODEL = "Asking models side by side"
 
 _BACKEND_LABELS: dict[str, str] = {
     "claude_code": _BACKEND_LABEL_CLAUDE_CODE,
+    "claude_antigravity": _BACKEND_LABEL_CLAUDE_ANTIGRAVITY,
     "anthropic_api": _BACKEND_LABEL_ANTHROPIC_API,
     "codex": _BACKEND_LABEL_CODEX,
     "codex_app_server": _BACKEND_LABEL_CODEX,
@@ -683,8 +685,119 @@ VALID_GEMINI_PATHWAYS: frozenset[str] = frozenset({
 VALID_CLAUDE_PATHWAYS: frozenset[str] = frozenset({
     "auto",
     "claude_plan",
+    "google_plan",
     "api_key",
 })
+
+_CLAUDE_ANTIGRAVITY_EXPLICIT_HELP = {
+    "needs_sign_in": (
+        "Your Google plan (Antigravity) is not signed in. "
+        "Sign in to Antigravity, or switch Claude to Auto or Claude plan in the chat panel."
+    ),
+    "not_installed": (
+        "Your Google plan (Antigravity) is not installed or ready. "
+        "Install and sign in to Antigravity, or switch Claude to Auto or Claude plan in the chat panel."
+    ),
+    "unknown": (
+        "Your Google plan (Antigravity) is not ready right now. "
+        "Sign in to Antigravity, or switch Claude to Auto or Claude plan in the chat panel."
+    ),
+}
+
+
+async def _resolve_antigravity_claude_model(
+    explicit_model: Optional[str],
+    claude_tier: str = "",
+) -> str:
+    """Resolve a concrete Antigravity ``claude-*`` model ID for the Google plan pathway."""
+    from services.gemini_models import (
+        DEFAULT_ANTIGRAVITY_CLAUDE_MODEL,
+        discover_antigravity_claude_models,
+        is_antigravity_claude_model,
+    )
+
+    if explicit_model and is_antigravity_claude_model(explicit_model):
+        return explicit_model
+
+    lower_hint = (explicit_model or claude_tier or "").strip().lower()
+    want_opus = "opus" in lower_hint or "fable" in lower_hint
+
+    try:
+        discovered = await discover_antigravity_claude_models()
+    except Exception:
+        discovered = []
+
+    if discovered:
+        target_family = "opus" if want_opus else "sonnet"
+        family_matches = [m["id"] for m in discovered if target_family in m.get("id", "").lower()]
+        pool = family_matches or [m["id"] for m in discovered]
+        for suffix in ("-high", "-medium", "-low"):
+            for candidate in pool:
+                if candidate.lower().endswith(suffix):
+                    return candidate
+        return pool[0]
+
+    return "claude-opus-5-5-high" if want_opus else DEFAULT_ANTIGRAVITY_CLAUDE_MODEL
+
+
+async def _reply_claude_via_antigravity(
+    messages: list[dict],
+    websocket: WebSocket,
+    *,
+    system_prompt: Optional[str] = None,
+    tab_id: str = "",
+    explicit_model: Optional[str] = None,
+    claude_tier: str = "",
+    use_tools: bool = True,
+    plan_mode: bool = False,
+) -> str:
+    """Run a Claude turn through Antigravity on the user's Google plan.
+
+    Never falls back to a paid Anthropic API key.
+    """
+    if not remote_tools_allowed():
+        await websocket.send_json({
+            "type": "error",
+            "data": (
+                "Claude via your Google plan (Antigravity) requires Full control on this device. "
+                "Change this device to Full control in Settings on your Mac, "
+                "or switch Claude to Auto or Claude plan in the chat panel."
+            ),
+        })
+        return ""
+
+    plan = await antigravity_provider.status()
+    if plan != "ready":
+        notice = _CLAUDE_ANTIGRAVITY_EXPLICIT_HELP.get(
+            plan, _CLAUDE_ANTIGRAVITY_EXPLICIT_HELP["unknown"]
+        )
+        await websocket.send_json({"type": "error", "data": notice})
+        return ""
+
+    ag_model = await _resolve_antigravity_claude_model(explicit_model, claude_tier)
+    await _emit_backend_active(
+        websocket,
+        "claude_antigravity",
+        tab_id=tab_id,
+        provider="claude",
+        model_id=ag_model,
+    )
+    ag_kwargs: dict[str, Any] = {
+        "system_prompt": system_prompt,
+        "tab_id": f"{tab_id}:claude" if tab_id else "",
+    }
+    if ag_model and _accepts_kwarg(antigravity_provider.stream_chat, "model"):
+        ag_kwargs["model"] = ag_model
+    if _accepts_kwarg(antigravity_provider.stream_chat, "use_tools"):
+        ag_kwargs["use_tools"] = use_tools
+    if _accepts_kwarg(antigravity_provider.stream_chat, "plan_mode"):
+        ag_kwargs["plan_mode"] = bool(plan_mode)
+    try:
+        return await antigravity_provider.stream_chat(messages, websocket, **ag_kwargs)
+    except antigravity_provider.AntigravityError as exc:
+        _anthropic_log.warning("Claude via Antigravity failed: %s", exc)
+        await websocket.send_json({"type": "error", "data": str(exc)})
+        return ""
 
 _SAFE_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
@@ -3050,6 +3163,30 @@ class ChatService:
         pathway = _resolve_claude_pathway(claude_pathway)
         explicit_model = _sanitize_model_id(model_id)
 
+        if pathway == "google_plan":
+            ag_system_prompt = (
+                _no_tools_system_blocks(None)[0]["text"]
+                if disable_tools
+                else (_compose_system_prompt(None, messages) if _standing_instructions_block() else None)
+            )
+            ag_messages = (
+                _strip_tool_blocks_from_messages(messages)
+                if disable_tools
+                else messages
+            )
+            ag_ws = _FakeToolXmlFilterWS(websocket) if disable_tools else websocket
+            ag_result = await _reply_claude_via_antigravity(
+                ag_messages,
+                ag_ws,
+                system_prompt=ag_system_prompt,
+                tab_id=tab_id,
+                explicit_model=explicit_model,
+                claude_tier=claude_tier,
+                use_tools=not disable_tools,
+                plan_mode=False,
+            )
+            return _strip_fake_tool_xml(ag_result) if disable_tools else ag_result
+
         if pathway == "claude_plan":
             if not await claude_code_provider.is_claude_code_available():
                 await websocket.send_json({
@@ -3671,6 +3808,23 @@ class ChatService:
 
         pathway = _resolve_claude_pathway(claude_pathway)
         explicit_model = _sanitize_model_id(model_id)
+
+        if pathway == "google_plan":
+            ag_system_prompt = (
+                _compose_system_prompt(None, messages)
+                if _standing_instructions_block()
+                else None
+            )
+            return await _reply_claude_via_antigravity(
+                messages,
+                websocket,
+                system_prompt=ag_system_prompt,
+                tab_id=tab_id,
+                explicit_model=explicit_model,
+                claude_tier=claude_tier,
+                use_tools=True,
+                plan_mode=bool(plan_mode),
+            )
 
         if pathway == "claude_plan":
             if not await claude_code_provider.is_claude_code_available():
@@ -4545,7 +4699,7 @@ class ChatService:
         )
 
         ag_base_kwargs: dict[str, Any] = {
-            "system_prompt": ro_system_instruction,
+            "system_prompt": tools_system_instruction if effective_tools else ro_system_instruction,
             "tab_id": tab_id,
         }
 
@@ -4570,6 +4724,10 @@ class ChatService:
             call_kwargs = dict(ag_base_kwargs)
             if resolved and _accepts_kwarg(antigravity_provider.stream_chat, "model"):
                 call_kwargs["model"] = resolved
+            if _accepts_kwarg(antigravity_provider.stream_chat, "use_tools"):
+                call_kwargs["use_tools"] = effective_tools
+            if _accepts_kwarg(antigravity_provider.stream_chat, "plan_mode"):
+                call_kwargs["plan_mode"] = bool(plan_mode)
             return resolved, call_kwargs
 
         cli_kwargs = dict(kwargs)

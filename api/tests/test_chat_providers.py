@@ -5190,14 +5190,28 @@ class TestGeminiApiToolLoopAndCliWiring:
         assert calls[1]["plan_mode"] is True
 
     @pytest.mark.asyncio
-    async def test_antigravity_stays_readonly_even_when_use_tools_true(self):
+    async def test_antigravity_uses_workspace_tools_when_enabled_and_readonly_when_disabled(self):
         from services import antigravity_provider, chat_providers
 
         svc = chat_providers.ChatService()
-        captured_prompt: list[str] = []
+        captured: list[dict] = []
 
-        async def _fake_ag(messages, websocket, system_prompt=None, tab_id="", **_kw):
-            captured_prompt.append(system_prompt or "")
+        async def _fake_ag(
+            messages,
+            websocket,
+            system_prompt=None,
+            tab_id="",
+            use_tools=True,
+            plan_mode=False,
+            **_kw,
+        ):
+            captured.append(
+                {
+                    "system_prompt": system_prompt or "",
+                    "use_tools": use_tools,
+                    "plan_mode": plan_mode,
+                }
+            )
             return "ok"
 
         with (
@@ -5213,9 +5227,20 @@ class TestGeminiApiToolLoopAndCliWiring:
                 use_tools=True,
                 plan_mode=False,
             )
+            await svc.stream_gemini(
+                [{"role": "user", "content": "just explain"}],
+                FakeWebSocket(),
+                gemini_pathway="antigravity",
+                use_tools=False,
+                plan_mode=False,
+            )
 
-        assert captured_prompt
-        assert "you cannot take actions" in captured_prompt[0]
+        assert len(captured) == 2
+        assert captured[0]["use_tools"] is True
+        assert captured[0]["plan_mode"] is False
+        assert "you cannot take actions" not in captured[0]["system_prompt"]
+        assert captured[1]["use_tools"] is False
+        assert "you cannot take actions" in captured[1]["system_prompt"]
 
     @pytest.mark.asyncio
     async def test_direct_gemini_api_runs_function_calling_loop_with_actor_tag(self):

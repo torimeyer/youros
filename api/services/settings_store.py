@@ -204,6 +204,23 @@ VALID_AGENT_PERMISSION_MODES: frozenset[str] = frozenset({
     "ask_before_edits",
 })
 
+DEFAULT_CLAUDE_PATHWAY = "auto"
+VALID_CLAUDE_PATHWAYS: frozenset[str] = frozenset({
+    "auto",
+    "claude_plan",
+    "google_plan",
+    "api_key",
+})
+
+
+def normalize_claude_pathway(value) -> str:
+    """Return a valid claude_pathway, falling back to 'auto'."""
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned in VALID_CLAUDE_PATHWAYS:
+            return cleaned
+    return DEFAULT_CLAUDE_PATHWAY
+
 # Retired and non-user-activatable keys stripped from settings.json on load,
 # save, and update while preserving valid dynamic keys (API keys, probe
 # results, migration flags, permission mode).
@@ -440,6 +457,9 @@ class SettingsStore:
             data["agent_permission_mode"] = normalize_agent_permission_mode(
                 data.get("agent_permission_mode")
             )
+            data["claude_pathway"] = normalize_claude_pathway(
+                data.get("claude_pathway")
+            )
             data["spec_completion_policy"] = _normalize_spec_completion_policy(
                 data.get("spec_completion_policy")
             )
@@ -500,6 +520,13 @@ class SettingsStore:
                         "agent_permission_mode must be 'autonomous' or 'ask_before_edits'"
                     )
                 patch_data["agent_permission_mode"] = raw_mode.strip()
+            if "claude_pathway" in patch_data:
+                raw_cp = patch_data["claude_pathway"]
+                if not isinstance(raw_cp, str) or raw_cp.strip() not in VALID_CLAUDE_PATHWAYS:
+                    raise ValueError(
+                        "claude_pathway must be 'auto', 'claude_plan', 'google_plan', or 'api_key'"
+                    )
+                patch_data["claude_pathway"] = raw_cp.strip()
             if "spec_completion_policy" in patch_data:
                 raw_policy = patch_data["spec_completion_policy"]
                 if (
