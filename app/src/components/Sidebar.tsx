@@ -18,6 +18,7 @@ import { CSS } from '@dnd-kit/utilities'
 import Icon from './Icon'
 import ConfirmModal from './ConfirmModal'
 import RepoSwitcher from './RepoSwitcher'
+import UpdateAvailableButton from './UpdateAvailableButton'
 import { useAppStore, TEAM_MODE_VISIBLE, DEFAULT_CORE_NAV_ORDER } from '../stores/app'
 import AdminSection from './AdminSection'
 import { api } from '../lib/api'
@@ -1072,8 +1073,9 @@ export function Sidebar() {
         </button>
       </div>
 
-      {/* Connection status indicator */}
+      {/* Connection status indicator & update button */}
       <div className="px-5 pt-3 pb-2 border-t border-slate-800/50 flex flex-col gap-1.5">
+        <UpdateAvailableButton variant="sidebar" />
         {statusDotStyle === 'badges' ? (
           <span
             data-testid="backend-status-dot"

@@ -4,6 +4,7 @@ import Icon from './Icon'
 import FocusDigestModal from './FocusDigestModal'
 import type { FocusDigestData } from './FocusDigestModal'
 import QuickCaptureModal from './QuickCaptureModal'
+import UpdateAvailableButton from './UpdateAvailableButton'
 import WhatsNew, { computeUnseenCount } from './WhatsNew'
 import { ACTIVITY_NAV_ITEM, ARCADE_NAV_ITEM } from './Sidebar'
 import { api } from '../lib/api'
@@ -581,6 +582,7 @@ export default function TopBar() {
             </div>
           )}
         </div>
+        <UpdateAvailableButton variant="topbar" />
         <button
           type="button"
           data-testid="quick-capture-btn"
