@@ -1645,6 +1645,19 @@ tr:last-child td {
   gap: 10px;
   margin: 14px 0 8px;
 }
+@media (max-width: 620px) {
+  .install-iphone-actions {
+    justify-content: center;
+  }
+  .install-iphone-actions .btn-primary {
+    width: 100%;
+    justify-content: center;
+  }
+  .install-iphone-actions .btn-secondary {
+    flex: 1 1 130px;
+    justify-content: center;
+  }
+}
 .install-iphone-actions .btn.copy-btn {
   min-height: 44px;
   padding: 10px 18px;
