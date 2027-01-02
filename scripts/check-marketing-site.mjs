@@ -782,11 +782,11 @@ try {
   } else {
     fail(`Mobile 390x844 / install CTA not above the fold: ${JSON.stringify(mobileCtaBox)}`);
   }
-  const mobilePhoneVisible = await mPage.locator('.preview-mobile-only [data-phone-demo]').isVisible();
-  if (mobilePhoneVisible) {
-    pass('Mobile 390x844 / shows the live interactive iPhone demo');
+  const mobileDemoRemoved = (await mPage.locator('#iphone-demo').count()) === 0;
+  if (mobileDemoRemoved) {
+    pass('Mobile 390x844 / omits duplicate iPhone demo (lives cleanly on /demo)');
   } else {
-    fail(`Mobile / preview swap failed (mobilePhone=${mobilePhoneVisible})`);
+    fail('Mobile 390x844 / still contains duplicate #iphone-demo section');
   }
   const mThemeToggle = mPage.locator('.theme-toggle-mobile[data-theme-toggle]');
   const mThemeBefore = await mPage.evaluate(() => document.documentElement.getAttribute('data-theme') || 'dark');
@@ -1152,10 +1152,10 @@ try {
   }
   await lightDeskCtx.close();
 
-  // Also verify homepage mobile (390x844) iPhone demo state sync AND >= 44x44px touch targets
+  // Also verify /demo mobile (390x844) iPhone demo state sync AND >= 44x44px touch targets
   const homeMobCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const homeMobPage = await homeMobCtx.newPage();
-  await homeMobPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+  await homeMobPage.goto(`${baseUrl}/demo#iphone-demo`, { waitUntil: 'networkidle' });
   await homeMobPage.locator('#iphone-demo [data-phone-approve]').click();
   await homeMobPage.locator('#iphone-demo [data-phone-tab="settings"]').click();
   const homeMobSizes = await homeMobPage.evaluate(() => {

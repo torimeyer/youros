@@ -110,6 +110,9 @@ const CLEAN_DEMO_CSS = `
   header:has([data-testid="topbar-search-btn"]) {
     top: 0px !important;
   }
+  main#main-content {
+    padding-top: 0px !important;
+  }
   aside {
     top: 0px !important;
     padding-top: 0px !important;
@@ -900,11 +903,37 @@ async function main() {
       const phonePage = await phoneCtx.newPage();
       await bootDemoMode(phonePage, origin);
       await setAppTheme(phonePage, theme);
+      const suffix = theme === 'light' ? '-light' : '';
+
+      // Capture Codex review handoff on phone first (select thread while desktop Chats sidebar is open at 1100px, then resize to 390x844!)
+      await navigateClientSide(phonePage, '/chat');
+      await phonePage.waitForTimeout(380);
+      const codexPhoneItem = phonePage.getByText('Codex review handoff', { exact: false }).first();
+      if ((await codexPhoneItem.count()) > 0 && (await codexPhoneItem.isVisible())) {
+        await codexPhoneItem.click();
+        await phonePage.waitForTimeout(320);
+      }
+      await phonePage.setViewportSize({ width: 390, height: 844 });
+      await applyCleanCss(phonePage);
+      await phonePage.waitForTimeout(320);
+      const handoffPhonePng = await capturePng(phonePage, `chat-handoff-phone-v6${suffix}`);
+      pngToWebp(handoffPhonePng, path.join(OUT_APP_DIR, `chat-handoff-phone-v6${suffix}.webp`), {
+        width: 520,
+        height: 1125,
+        quality: 84,
+      });
+
+      // Switch back to Pine & Peak booking calendar (which has the Approve / Deny card) for chat-phone-v6 & Step 5!
+      await phonePage.setViewportSize({ width: 1100, height: 844 });
+      await phonePage.waitForTimeout(240);
+      const approvalPhoneItem = phonePage.getByText('Pine & Peak booking calendar', { exact: false }).first();
+      if ((await approvalPhoneItem.count()) > 0 && (await approvalPhoneItem.isVisible())) {
+        await approvalPhoneItem.click();
+        await phonePage.waitForTimeout(320);
+      }
       await phonePage.setViewportSize({ width: 390, height: 844 });
       await applyCleanCss(phonePage);
       await phonePage.waitForTimeout(350);
-
-      const suffix = theme === 'light' ? '-light' : '';
 
       const phoneRoutes = [
         { name: 'dashboard-phone-v6', route: '/' },
@@ -931,6 +960,9 @@ async function main() {
           await dismissPageExplainerIfPresent(phonePage);
         }
         const pPng = await capturePng(phonePage, `${item.name}${suffix}`);
+        if (item.name === 'chat-phone-v6') {
+          pngStore[`phone-approval-${theme}`] = pPng;
+        }
         if (item.name === 'tasks-phone-v6') {
           pngStore[`phone-tasks-${theme}`] = pPng;
         }
@@ -973,12 +1005,12 @@ async function main() {
     }
     }
 
-    // 5. Step 05 Composite (Paired iPhone Companion + Local Synced Tasks Board, dark + light)
+    // 5. Step 05 Composite (Paired iPhone Companion Approve/Deny + Local Synced Tasks Board, dark + light)
     for (const theme of ['dark', 'light']) {
       const suffix = theme === 'light' ? '-light' : '';
-      const phoneImgUri = pngStore[`phone-tasks-${theme}`]
-        ? fileToDataUri(pngStore[`phone-tasks-${theme}`], 'image/png')
-        : fileToDataUri(path.join(OUT_APP_DIR, `tasks-phone-v6${suffix}.webp`), 'image/webp');
+      const phoneImgUri = pngStore[`phone-approval-${theme}`]
+        ? fileToDataUri(pngStore[`phone-approval-${theme}`], 'image/png')
+        : fileToDataUri(path.join(OUT_APP_DIR, `chat-phone-v6${suffix}.webp`), 'image/webp');
       const compHtml = buildStep5PhoneDesktopCompositeHtml({
         tasksCropDataUri: fileToDataUri(pngStore[`tasks-crop-${theme}`], 'image/png'),
         phoneTasksDataUri: phoneImgUri,
