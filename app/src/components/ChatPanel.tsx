@@ -8798,7 +8798,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
       <div className="chat-work flex flex-1 min-h-0 flex-col">
       <div ref={chatWorkInnerRef} className="chat-work-inner flex flex-1 min-h-0 flex-col">
       <div
-        className="chat-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 lg:px-10 py-5 space-y-5"
+        className="chat-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 lg:px-10 py-3 space-y-3"
         onScroll={(e) => {
           const el = e.currentTarget
           const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
@@ -9338,7 +9338,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
                   )}
 
                   {/* Reply and reaction buttons on hover */}
-                  <div className={`${msg.role === 'user' ? 'flex justify-end' : 'flex justify-start'} opacity-0 group-hover:opacity-100 mt-0.5 transition-all`}>
+                  <div className={`${msg.role === 'user' ? 'flex justify-end' : 'flex justify-start'} h-0 overflow-hidden opacity-0 group-hover:h-7 group-hover:mt-1 group-hover:overflow-visible group-hover:opacity-100 group-focus-within:h-7 group-focus-within:mt-1 group-focus-within:overflow-visible group-focus-within:opacity-100 transition-all`}>
                     <div className="flex items-center gap-0.5 z-10">
                       <button
                         onClick={() => handleReply(msg.id)}

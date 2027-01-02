@@ -113,6 +113,9 @@ const CLEAN_DEMO_CSS = `
   main#main-content {
     padding-top: 0px !important;
   }
+  [data-tour="chat"] {
+    top: 0px !important;
+  }
   aside {
     top: 0px !important;
     padding-top: 0px !important;
