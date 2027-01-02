@@ -1127,11 +1127,11 @@ try {
   const lightDeskPage = await lightDeskCtx.newPage();
   const lightHeroReqs = [];
   lightDeskPage.on('request', (req) => {
-    if (req.url().includes('hero-handoff-crop-v6')) lightHeroReqs.push(new URL(req.url()).pathname);
+    if (req.url().includes('hero-handoff-tight-v7')) lightHeroReqs.push(new URL(req.url()).pathname);
   });
   await lightDeskPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
-  const loadedDarkInLight = lightHeroReqs.some((u) => u.endsWith('hero-handoff-crop-v6.webp'));
-  const loadedLightInLight = lightHeroReqs.some((u) => u.endsWith('hero-handoff-crop-v6-light.webp'));
+  const loadedDarkInLight = lightHeroReqs.some((u) => u.endsWith('hero-handoff-tight-v7.webp'));
+  const loadedLightInLight = lightHeroReqs.some((u) => u.endsWith('hero-handoff-tight-v7-light.webp'));
   if (!loadedDarkInLight && loadedLightInLight) {
     pass('Light-mode desktop / downloads only light hero image (skips hidden dark hero)');
   } else {
