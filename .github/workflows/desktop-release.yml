@@ -534,6 +534,10 @@ jobs:
         run: |
           set -euo pipefail
           DEB_FILE="$(find desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' | head -n 1)"
+          if [ -z "${DEB_FILE}" ]; then
+            echo "No .deb package found for Ubuntu GUI smoke test." >&2
+            exit 1
+          fi
           DEB_ABS="$(realpath "${DEB_FILE}")"
           PKG_NAME="$(dpkg-deb -f "${DEB_ABS}" Package)"
           echo "Installing real Debian package '${PKG_NAME}' from ${DEB_ABS}"
@@ -637,6 +641,7 @@ jobs:
             export XDG_CONFIG_HOME="$1/.config"
             export XDG_DATA_HOME="$1/.local/share"
             export XDG_CACHE_HOME="$1/.cache"
+            unset XDG_RUNTIME_DIR
             export LIBGL_ALWAYS_SOFTWARE=1
             export WEBKIT_DISABLE_COMPOSITING_MODE=1
             export WEBKIT_DISABLE_DMABUF_RENDERER=1
@@ -650,11 +655,21 @@ jobs:
             APP_PID=$!
 
             cleanup() {
+              local exit_status=$?
+              if [ "${exit_status}" -ne 0 ] && [ -f "$2" ]; then
+                echo "=== youros-desktop.log (tail) ===" >&2
+                tail -n 60 "$2" >&2 || true
+              fi
+              if [ -f "$1/.youros/engine_owner.json" ]; then
+                ENGINE_PID="$(python3 -c '\''import json, sys; d=json.load(open(sys.argv[1])); p=d.get("pid"); print(p if isinstance(p, int) and p > 1 else "")'\'' "$1/.youros/engine_owner.json" 2>/dev/null || true)"
+                if [ -n "${ENGINE_PID}" ]; then
+                  kill "${ENGINE_PID}" 2>/dev/null || true
+                fi
+              fi
               kill "${APP_PID}" 2>/dev/null || true
               sleep 1
               kill -9 "${APP_PID}" 2>/dev/null || true
               kill "${WM_PID}" 2>/dev/null || true
-              pkill -f "run_server.py" 2>/dev/null || true
             }
             trap cleanup EXIT
 
@@ -683,9 +698,9 @@ jobs:
             fi
           ' _ "${SMOKE_HOME}" "${APP_LOG}" "${SCREENSHOT_PATH}" "${CHECK_SCRIPT}"
 
-          # Verify clean uninstall executes prerm without error.
+          # Verify clean package removal succeeds without error.
           sudo apt-get remove -y "${PKG_NAME}"
-          echo "Verified real Ubuntu .deb install, desktop launch, Polkit registration, screenshot capture, and clean uninstall."
+          echo "Verified real Ubuntu .deb install, desktop launch, Polkit registration, screenshot capture, and clean package removal."
 
       - name: Upload Ubuntu desktop GUI smoke screenshot
         if: always()
@@ -772,24 +787,32 @@ jobs:
           )
 
           if [ -n "${RELEASE_SIGNING_PRIVATE_KEY}" ]; then
-            uv run --with cryptography python - <<'PY' "${OUT_DIR}/SHA256SUMS-linux.txt" "${OUT_DIR}/SHA256SUMS-linux.txt.sig"
+            uv run --with cryptography python - <<'PY' "${OUT_DIR}/SHA256SUMS-linux.txt" "${OUT_DIR}/SHA256SUMS-linux.txt.sig" "desktop/src-tauri/src/updater.rs"
           import base64
           import json
           import os
           import pathlib
+          import re
           import sys
           from cryptography.hazmat.primitives import serialization
           from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
           sums_path = pathlib.Path(sys.argv[1])
           sig_path = pathlib.Path(sys.argv[2])
+          updater_rs = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
           raw_key = os.environ["RELEASE_SIGNING_PRIVATE_KEY"].strip()
-          key_id = os.environ.get("RELEASE_SIGNING_KEY_ID", "").strip() or "youros-release-2026"
+          should_publish = os.environ.get("SHOULD_PUBLISH", "").strip().lower() == "true"
+          raw_key_id = os.environ.get("RELEASE_SIGNING_KEY_ID", "").strip()
+          if should_publish and not raw_key_id:
+              raise SystemExit("Refusing Linux release publication: RELEASE_SIGNING_KEY_ID secret must be explicitly set.")
+          key_id = raw_key_id or "youros-release-2027"
           tag = os.environ["RELEASE_TAG"].strip()
           channel = os.environ["RELEASE_CHANNEL"].strip()
 
           if "BEGIN PRIVATE KEY" in raw_key:
               priv = serialization.load_pem_private_key(raw_key.encode("utf-8"), password=None)
+              if not isinstance(priv, Ed25519PrivateKey):
+                  raise SystemExit("RELEASE_SIGNING_PRIVATE_KEY PEM must be an Ed25519 private key.")
           else:
               try:
                   key_bytes = bytes.fromhex(raw_key)
@@ -799,7 +822,23 @@ jobs:
                   key_bytes = key_bytes[:32]
               priv = Ed25519PrivateKey.from_private_bytes(key_bytes)
 
-          signature_hex = priv.sign(sums_path.read_bytes()).hex()
+          derived_pub_hex = priv.public_key().public_bytes(
+              encoding=serialization.Encoding.Raw,
+              format=serialization.PublicFormat.Raw,
+          ).hex()
+          embedded_keys = re.findall(
+              r'\(\s*"([^"]+)"\s*,\s*"([0-9a-fA-F]{64})"\s*,\s*KeyStatus::Active\s*,?\s*\)',
+              updater_rs,
+          )
+          if (key_id, derived_pub_hex) not in [(k, p.lower()) for k, p in embedded_keys]:
+              raise SystemExit(
+                  f"Refusing to sign release: ({key_id!r}, {derived_pub_hex}) does not match any Active key in PRODUCTION_RELEASE_KEYS."
+              )
+
+          sums_bytes = sums_path.read_bytes()
+          signature_bytes = priv.sign(sums_bytes)
+          priv.public_key().verify(signature_bytes, sums_bytes)
+          signature_hex = signature_bytes.hex()
           envelope = {
               "key_id": key_id,
               "signature_hex": signature_hex,
@@ -808,7 +847,7 @@ jobs:
               "allowed_channel": channel,
           }
           sig_path.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
-          print(f"Signed {sums_path.name} (binding tag={tag}, channel={channel}, checksums) with Ed25519 key_id={key_id}")
+          print(f"Signed and verified {sums_path.name} (binding tag={tag}, channel={channel}, checksums) against embedded Active Ed25519 key_id={key_id}")
           PY
           elif [ "${SHOULD_PUBLISH}" = "true" ]; then
             echo "Refusing Linux release publication: RELEASE_SIGNING_PRIVATE_KEY is required to produce SHA256SUMS-linux.txt.sig." >&2
@@ -1647,19 +1686,27 @@ jobs:
           import json
           import os
           import pathlib
+          import re
           import sys
           from cryptography.hazmat.primitives import serialization
           from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
           sums_path = pathlib.Path(sys.argv[1])
           sig_path = pathlib.Path(sys.argv[2])
+          updater_rs = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
           raw_key = os.environ["RELEASE_SIGNING_PRIVATE_KEY"].strip()
-          key_id = os.environ.get("RELEASE_SIGNING_KEY_ID", "").strip() or "youros-release-2026"
+          should_publish = os.environ.get("SHOULD_PUBLISH", "").strip().lower() == "true"
+          raw_key_id = os.environ.get("RELEASE_SIGNING_KEY_ID", "").strip()
+          if should_publish and not raw_key_id:
+              raise SystemExit("Refusing Windows release publication: RELEASE_SIGNING_KEY_ID secret must be explicitly set.")
+          key_id = raw_key_id or "youros-release-2027"
           tag = os.environ["RELEASE_TAG"].strip()
           channel = os.environ["RELEASE_CHANNEL"].strip()
 
           if "BEGIN PRIVATE KEY" in raw_key:
               priv = serialization.load_pem_private_key(raw_key.encode("utf-8"), password=None)
+              if not isinstance(priv, Ed25519PrivateKey):
+                  raise SystemExit("RELEASE_SIGNING_PRIVATE_KEY PEM must be an Ed25519 private key.")
           else:
               try:
                   key_bytes = bytes.fromhex(raw_key)
@@ -1669,7 +1716,23 @@ jobs:
                   key_bytes = key_bytes[:32]
               priv = Ed25519PrivateKey.from_private_bytes(key_bytes)
 
-          signature_hex = priv.sign(sums_path.read_bytes()).hex()
+          derived_pub_hex = priv.public_key().public_bytes(
+              encoding=serialization.Encoding.Raw,
+              format=serialization.PublicFormat.Raw,
+          ).hex()
+          embedded_keys = re.findall(
+              r'\(\s*"([^"]+)"\s*,\s*"([0-9a-fA-F]{64})"\s*,\s*KeyStatus::Active\s*,?\s*\)',
+              updater_rs,
+          )
+          if (key_id, derived_pub_hex) not in [(k, p.lower()) for k, p in embedded_keys]:
+              raise SystemExit(
+                  f"Refusing to sign release: ({key_id!r}, {derived_pub_hex}) does not match any Active key in PRODUCTION_RELEASE_KEYS."
+              )
+
+          sums_bytes = sums_path.read_bytes()
+          signature_bytes = priv.sign(sums_bytes)
+          priv.public_key().verify(signature_bytes, sums_bytes)
+          signature_hex = signature_bytes.hex()
           envelope = {
               "key_id": key_id,
               "signature_hex": signature_hex,
@@ -1678,9 +1741,9 @@ jobs:
               "allowed_channel": channel,
           }
           sig_path.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
-          print(f"Signed {sums_path.name} (binding tag={tag}, channel={channel}, checksums) with Ed25519 key_id={key_id}")
+          print(f"Signed and verified {sums_path.name} (binding tag={tag}, channel={channel}, checksums) against embedded Active Ed25519 key_id={key_id}")
           '@ | Set-Content -Path $signScript -Encoding utf8
-            uv run --with cryptography python $signScript $sumsPath (Join-Path $outDir "SHA256SUMS-windows.txt.sig")
+            uv run --with cryptography python $signScript $sumsPath (Join-Path $outDir "SHA256SUMS-windows.txt.sig") "desktop/src-tauri/src/updater.rs"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } elseif ($env:SHOULD_PUBLISH -eq "true") {
             throw "Refusing Windows release publication: RELEASE_SIGNING_PRIVATE_KEY is required to produce SHA256SUMS-windows.txt.sig."

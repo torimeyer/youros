@@ -582,11 +582,20 @@
     (function () {
       "use strict";
 
+      const isDiagnosticsMode =
+        new URLSearchParams(window.location.search).get("diagnostics") === "1";
       let verifiedUrl = null;
       let activePdfBlobUrl = null;
-      let autoLaunchAttempted = false;
-      let autoOpenAttempted = false;
+      let autoLaunchAttempted = isDiagnosticsMode;
+      let autoOpenAttempted = isDiagnosticsMode;
       let autoPollTimer = null;
+
+      if (isDiagnosticsMode) {
+        const diagDetails = document.querySelector("details.diagnostics");
+        if (diagDetails) {
+          diagDetails.open = true;
+        }
+      }
 
       const enginePill = document.getElementById("engine-pill");
       const enginePillText = document.getElementById("engine-pill-text");
@@ -605,8 +614,11 @@
         enginePillText.textContent = text;
       }
 
-      async function probeEngine(pollAttemptsRemaining) {
-        const remaining = typeof pollAttemptsRemaining === "number" ? pollAttemptsRemaining : 0;
+      async function probeEngine(options) {
+        const opts = options && typeof options === "object" ? options : {};
+        const allowAuto = opts.allowAuto !== false && !isDiagnosticsMode;
+        const remaining =
+          typeof opts.pollAttemptsRemaining === "number" ? opts.pollAttemptsRemaining : 0;
         if (autoPollTimer) {
           clearTimeout(autoPollTimer);
           autoPollTimer = null;
@@ -640,7 +652,9 @@
           fieldProcess.textContent = status.instanceId
             ? "Process " + status.pid + " (" + status.instanceId + ")"
             : "Not verified yet";
-          engineMessage.textContent = status.message;
+          if (remaining <= 0 || status.ready || status.portConflict) {
+            engineMessage.textContent = status.message;
+          }
 
           if (status.ready && status.verifiedUrl) {
             verifiedUrl = status.verifiedUrl;
@@ -648,7 +662,7 @@
             btnLaunch.disabled = false;
             btnStartEngine.hidden = true;
             btnStartEngine.disabled = false;
-            if (!autoOpenAttempted) {
+            if (allowAuto && !autoOpenAttempted) {
               autoOpenAttempted = true;
               try {
                 await internals.invoke("open_verified_engine");
@@ -657,7 +671,17 @@
                 engineMessage.textContent = String(openErr);
               }
             }
-          } else if (!autoLaunchAttempted) {
+          } else if (status.portConflict) {
+            setPill("status-err", "Local engine verification blocked");
+            btnStartEngine.hidden = true;
+            btnStartEngine.disabled = false;
+          } else if (status.intentionalStop && remaining <= 0) {
+            setPill("status-warn", "Engine is stopped");
+            engineMessage.textContent =
+              "The local engine was stopped from the tray. Click Start Engine whenever you are ready to resume.";
+            btnStartEngine.hidden = false;
+            btnStartEngine.disabled = false;
+          } else if (allowAuto && !autoLaunchAttempted) {
             autoLaunchAttempted = true;
             setPill("status-warn", "Starting local engine...");
             engineMessage.textContent = "Starting your local yourOS engine in the background...";
@@ -666,7 +690,7 @@
             try {
               await internals.invoke("launch_bundled_engine");
               autoPollTimer = setTimeout(function () {
-                probeEngine(35);
+                probeEngine({ allowAuto: true, pollAttemptsRemaining: 35 });
               }, 1200);
             } catch (launchErr) {
               btnStartEngine.hidden = false;
@@ -677,7 +701,7 @@
           } else if (remaining > 0) {
             setPill("status-warn", "Starting local engine...");
             autoPollTimer = setTimeout(function () {
-              probeEngine(remaining - 1);
+              probeEngine({ allowAuto: allowAuto, pollAttemptsRemaining: remaining - 1 });
             }, 1200);
           } else {
             setPill("status-err", "Local engine is not running");
@@ -692,7 +716,9 @@
         }
       }
 
-      btnRecheck.addEventListener("click", probeEngine);
+      btnRecheck.addEventListener("click", function () {
+        probeEngine({ allowAuto: false });
+      });
 
       btnStartEngine.addEventListener("click", async function () {
         const internals = window.__TAURI_INTERNALS__;
@@ -700,13 +726,13 @@
           return;
         }
         setPill("status-warn", "Starting local engine...");
+        engineMessage.textContent = "Starting your local yourOS engine in the background...";
         btnStartEngine.disabled = true;
         try {
           await internals.invoke("launch_bundled_engine");
-          setTimeout(function () {
-            btnStartEngine.disabled = false;
-            probeEngine();
-          }, 1500);
+          autoPollTimer = setTimeout(function () {
+            probeEngine({ allowAuto: !isDiagnosticsMode, pollAttemptsRemaining: 35 });
+          }, 1200);
         } catch (err) {
           btnStartEngine.disabled = false;
           setPill("status-err", "Could not start engine");
@@ -1010,7 +1036,7 @@
           const result = await internals.invoke("migrate_terminal_engine");
           migrationActionResult.textContent =
             (result && result.message) || "Migration step completed.";
-          probeEngine();
+          probeEngine({ allowAuto: false });
           loadReadinessTools();
         } catch (err) {
           migrationActionResult.textContent = "Could not switch engine: " + String(err);
@@ -1035,7 +1061,7 @@
           const result = await internals.invoke("revert_to_terminal_engine");
           migrationActionResult.textContent =
             (result && result.message) || "Reverted to terminal engine.";
-          probeEngine();
+          probeEngine({ allowAuto: false });
           loadReadinessTools();
         } catch (err) {
           migrationActionResult.textContent = "Could not revert engine: " + String(err);
@@ -1107,7 +1133,7 @@
           repairRuntimeResult.textContent =
             (result && result.message) || "Bundled runtime check completed.";
           if (result && result.ok) {
-            probeEngine();
+            probeEngine({ allowAuto: false });
           }
         } catch (err) {
           repairRuntimeResult.textContent = "Runtime check failed: " + String(err);

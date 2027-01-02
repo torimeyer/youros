@@ -385,11 +385,8 @@ impl ReleaseKeyRegistry {
         Self { keys }
     }
 
-    /// Returns the embedded production Ed25519 release key registry.
-    ///
-    /// Fails closed (returns an empty registry that rejects every signature with
-    /// [`UpdateIntegrityError::UnknownSigningKey`]) until real production Ed25519
-    /// public keys are embedded in [`PRODUCTION_RELEASE_KEYS`] at release time.
+    /// Returns the embedded production Ed25519 release key registry loaded from
+    /// [`PRODUCTION_RELEASE_KEYS`]. Any unknown or revoked key fails closed.
     pub fn embedded_production() -> Self {
         let keys = PRODUCTION_RELEASE_KEYS
             .iter()

@@ -655,6 +655,8 @@ pub struct EngineProbeStatus {
     pub verified_url: Option<String>,
     pub auth_secret_present: bool,
     pub owner_record_present: bool,
+    pub intentional_stop: bool,
+    pub port_conflict: bool,
     pub instance_id: Option<String>,
     pub pid: Option<u32>,
     pub port: u16,
@@ -668,6 +670,7 @@ fn probe_local_engine_blocking(profile: &RuntimeProfile) -> (EngineProbeStatus, 
     let owner_path = profile.engine_owner_record_path();
     let auth_secret_present = secret_path.is_file();
     let owner_record_present = owner_path.is_file();
+    let intentional_stop = has_intentional_stop_marker(profile);
     let expected_url = profile.origin_url(None).to_string();
     let profile_mode = match profile.mode {
         RuntimeMode::Release => "release".to_string(),
@@ -685,6 +688,8 @@ fn probe_local_engine_blocking(profile: &RuntimeProfile) -> (EngineProbeStatus, 
                     verified_url: None,
                     auth_secret_present,
                     owner_record_present,
+                    intentional_stop,
+                    port_conflict: false,
                     instance_id: None,
                     pid: None,
                     port: profile.port,
@@ -707,6 +712,8 @@ fn probe_local_engine_blocking(profile: &RuntimeProfile) -> (EngineProbeStatus, 
                     verified_url: None,
                     auth_secret_present,
                     owner_record_present,
+                    intentional_stop,
+                    port_conflict: false,
                     instance_id: None,
                     pid: None,
                     port: profile.port,
@@ -742,6 +749,7 @@ fn probe_local_engine_blocking(profile: &RuntimeProfile) -> (EngineProbeStatus, 
     let response = match probe_result {
         Ok(resp) => resp,
         Err(err) => {
+            let port_conflict = !matches!(err, EngineAuthError::NetworkError(_));
             return (
                 EngineProbeStatus {
                     ready: false,
@@ -750,6 +758,8 @@ fn probe_local_engine_blocking(profile: &RuntimeProfile) -> (EngineProbeStatus, 
                     verified_url: None,
                     auth_secret_present,
                     owner_record_present,
+                    intentional_stop,
+                    port_conflict,
                     instance_id: Some(owner.instance_id),
                     pid: Some(owner.pid),
                     port: profile.port,
@@ -773,6 +783,8 @@ fn probe_local_engine_blocking(profile: &RuntimeProfile) -> (EngineProbeStatus, 
                     verified_url: Some(verified_url.to_string()),
                     auth_secret_present,
                     owner_record_present,
+                    intentional_stop,
+                    port_conflict: false,
                     instance_id: Some(verified.instance_id),
                     pid: Some(verified.pid),
                     port: verified.port,
@@ -790,6 +802,8 @@ fn probe_local_engine_blocking(profile: &RuntimeProfile) -> (EngineProbeStatus, 
                 verified_url: None,
                 auth_secret_present,
                 owner_record_present,
+                intentional_stop,
+                port_conflict: true,
                 instance_id: Some(owner.instance_id),
                 pid: Some(owner.pid),
                 port: profile.port,
@@ -815,6 +829,8 @@ async fn probe_local_engine(state: State<'_, ShellState>) -> Result<EngineProbeS
                 verified_url: None,
                 auth_secret_present: false,
                 owner_record_present: false,
+                intentional_stop: false,
+                port_conflict: true,
                 instance_id: None,
                 pid: None,
                 port: 0,
@@ -867,13 +883,18 @@ pub(crate) fn resolve_local_engine_target(
 }
 
 pub(crate) fn show_startup_diagnostics_window(app: &AppHandle, focus_action: Option<&str>) {
+    let url_path = if focus_action.is_some() {
+        "index.html?diagnostics=1"
+    } else {
+        "index.html"
+    };
     let window = if let Some(existing) = app.get_webview_window("main") {
         let _ = existing.show();
         let _ = existing.unminimize();
         let _ = existing.set_focus();
         Some(existing)
     } else {
-        WebviewWindowBuilder::new(app, "main", WebviewUrl::App(PathBuf::from("index.html")))
+        WebviewWindowBuilder::new(app, "main", WebviewUrl::App(PathBuf::from(url_path)))
             .title("yourOS")
             .inner_size(1280.0, 820.0)
             .min_inner_size(920.0, 620.0)
@@ -3566,6 +3587,7 @@ mod tests {
             DesktopPlatform::Linux,
         );
         assert_eq!(no_candidate["signatureVerified"], json!(false));
+        assert_eq!(no_candidate["reason"], json!("no_signed_manifest_provided"));
 
         // Populated registry verifies a valid signed manifest + newer version.
         let sk = SigningKey::from_bytes(&[0x99u8; 32]);
