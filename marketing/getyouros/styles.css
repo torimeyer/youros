@@ -3207,12 +3207,19 @@ html[data-theme="light"] .shot-light {
   }
 
   .workflow-step {
-    gap: 18px;
+    gap: 16px;
     padding: 24px 0;
   }
 
+  .workflow-step-copy {
+    order: -1;
+  }
+
+  .workflow-step-media,
   .workflow-step:nth-child(even) .workflow-step-media {
     order: 0;
+    max-width: 260px;
+    margin: 0 auto;
   }
 }
 
