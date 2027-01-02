@@ -626,15 +626,33 @@ jobs:
 
           if not owner_file.is_file():
               raise SystemExit(f"Missing engine_owner.json at {owner_file}")
-          owner = json.loads(owner_file.read_text(encoding="utf-8"))
-          secret = owner.get("ownership_secret") or ""
+          secret_file = home / ".youros" / "engine_auth_secret"
+          if not secret_file.is_file():
+              raise SystemExit(f"Missing engine_auth_secret at {secret_file}")
+          secret = secret_file.read_text(encoding="utf-8").strip()
           if len(secret) < 16:
-              raise SystemExit("Invalid ownership_secret in engine_owner.json")
-          nonce = secrets.token_hex(16)
-          with urllib.request.urlopen(f"{base_url}/api/auth/engine-challenge?nonce={nonce}", timeout=5) as resp:
+              raise SystemExit("Invalid engine_auth_secret")
+          with urllib.request.urlopen(f"{base_url}/api/engine/identity", timeout=5) as resp:
+              identity = json.loads(resp.read().decode("utf-8"))
+          owner = json.loads(owner_file.read_text(encoding="utf-8"))
+          for field in ("service", "instance_id", "pid", "port", "protocol"):
+              if owner.get(field) != identity.get(field):
+                  raise SystemExit(f"engine_owner.json mismatch on {field}: {owner.get(field)!r} vs {identity.get(field)!r}")
+          nonce = secrets.token_hex(32)
+          req = urllib.request.Request(
+              f"{base_url}/api/engine/verify-challenge",
+              data=json.dumps({"nonce": nonce}).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=5) as resp:
               chal = json.loads(resp.read().decode("utf-8"))
-          expected_sig = hmac.new(secret.encode("utf-8"), nonce.encode("utf-8"), hashlib.sha256).hexdigest()
-          if not hmac.compare_digest(chal.get("signature", ""), expected_sig):
+          expected_sig = hmac.new(
+              secret.encode("utf-8"),
+              f"{nonce}:{identity['instance_id']}:8000".encode("utf-8"),
+              hashlib.sha256,
+          ).hexdigest()
+          if not hmac.compare_digest(str(chal.get("hmac_sha256", "")), expected_sig):
               raise SystemExit("Engine ownership HMAC challenge failed on installed Ubuntu .deb app")
           print("Installed Ubuntu .deb desktop app booted bundled engine and passed HMAC challenge.")
           PY
