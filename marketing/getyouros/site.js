@@ -41,9 +41,12 @@
     }
     var metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute("content", normalized === "light" ? "#f8fafc" : "#0e1320");
+      metaTheme.setAttribute("content", normalized === "light" ? "#f8fafc" : "#131a2a");
     }
     var isLight = normalized === "light";
+    Array.prototype.slice.call(document.querySelectorAll("source[data-light-media]")).forEach(function (srcEl) {
+      srcEl.setAttribute("media", isLight ? "all" : "not all");
+    });
     var label = isLight ? "Switch to dark mode" : "Switch to light mode";
     themeButtons.forEach(function (btn) {
       btn.setAttribute("aria-label", label);
@@ -955,9 +958,9 @@
     var addTaskBtn = root.querySelector("[data-phone-add-task]");
     var initialTaskListHtml = taskList ? taskList.innerHTML : "";
     var sampleTasks = [
-      { title: "Test back-to-back checkout and check-in dates", pri: "P1" },
-      { title: "Confirm Cedar Ridge mobile calendar layout", pri: "P2" },
-      { title: "Run Pine & Peak booking regression suite", pri: "P2" }
+      { title: "Test plate engraving across all 4 keycap colorways", pri: "P1" },
+      { title: "Confirm 44px swatch tap targets on 390px phone", pri: "P2" },
+      { title: "Run 48-combination KeyCraft pricing test suite", pri: "P2" }
     ];
     var sampleIdx = 0;
 
@@ -1003,9 +1006,9 @@
 
     var MODEL_NAMES = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
     var MODEL_NOTES = {
-      claude: "Switched to Claude with your Pine & Peak Cabins booking context attached.",
+      claude: "Switched to Claude with your KeyCraft 65 keyboard studio context attached.",
       codex: "Continued in Codex (ChatGPT plan) with your Claude Code conversation attached.",
-      gemini: "Switched to Gemini with your Pine & Peak Cabins booking context attached."
+      gemini: "Switched to Gemini with your KeyCraft 65 keyboard studio context attached."
     };
 
     function getMoreItem(key) {
@@ -1016,14 +1019,14 @@
       if (normalized === "dashboard") {
         var approvalDetail =
           state.approvalState === "approved"
-            ? "0 waiting approvals (overlap fix approved)"
+            ? "0 waiting approvals (colorway pricing fix approved)"
             : state.approvalState === "declined"
             ? "0 waiting approvals (commit declined)"
             : "1 commit waiting for approval";
         return {
           title: "Dashboard",
           body:
-            "Morning summary: Pine & Peak Cabins has 2 active agents, " +
+            "Morning summary: KeyCraft 65 has 2 active agents, " +
             openCount +
             " open " +
             taskWord +
@@ -1035,7 +1038,7 @@
       if (normalized === "specs") {
         return {
           title: "Plans",
-          body: "cabin-booking-calendar.md: 4 of 5 acceptance checks complete. Shared across Claude, Codex, and Gemini."
+          body: "keycraft-65-studio-plan.md: 4 of 5 acceptance checks complete. Shared across Claude, Codex, and Gemini."
         };
       }
       if (normalized === "recall") {
@@ -1106,7 +1109,7 @@
         if (state.approvalState === "approved") {
           reviewCard.classList.add("is-confirmed");
           reviewCard.classList.remove("is-merged");
-          reviewBadge.textContent = "Codex review ready · 6/6 reservation tests pass";
+          reviewBadge.textContent = "Gemini review ready · 48/48 configurator tests pass";
         } else if (state.approvalState === "declined") {
           reviewCard.classList.remove("is-confirmed", "is-merged");
           reviewBadge.textContent = "Commit declined · Review waiting";
@@ -1268,7 +1271,7 @@
         if (promptKind === "status") {
           var reviewLine =
             state.approvalState === "approved"
-              ? "Codex Review Gate is ready on your computer."
+              ? "Gemini Review Gate is ready on your computer."
               : state.approvalState === "declined"
               ? "Commit was declined; waiting for your next instruction."
               : "Review Gate is waiting for commit approval.";
@@ -1276,7 +1279,7 @@
           appendMessage(
             "ai",
             currentModelName,
-            "2 Pine & Peak Cabins agents active in isolated copies: booking-calendar (Claude Code, 6/6 reservation tests pass) and booking-tests (Claude Code, checking overlap edge cases). " +
+            "2 KeyCraft 65 agents active in isolated copies: keyboard-preview-ui (Claude Code, KeyboardPreview.tsx lock) and pricing-contrast-guard (Codex handoff, 48/48 combination tests pass). " +
               state.openTasksCount +
               " open " +
               (state.openTasksCount === 1 ? "task" : "tasks") +
@@ -1288,12 +1291,12 @@
           appendMessage(
             "ai",
             "Codex",
-            "Caught an overlapping-date double-booking bug on Cedar Ridge. Tightened the range check to block partial and full overlaps cleanly while keeping same-day turnover open."
+            "Updated applyColorway() in src/keyboard/configurator.ts to preserve plateLabel and compute totals with calculateTotal(next) across all 48 case, keycap, and switch builds."
           );
           appendMessage(
             "ai",
             "Gemini",
-            "Verified Codex's updated range check against the 390px mobile calendar and unavailable-dates alert. Inspect the diff in Agents, then finish review on your computer."
+            "Verified 48/48 pricing combinations, 10.9:1 WCAG key-legend contrast, and 44px phone swatch targets. Inspect the diff in Agents, then finish review on your computer."
           );
         }
       });
@@ -1493,33 +1496,94 @@
 
     var prevBtn = root.querySelector("[data-sim-prev]");
     var nextBtn = root.querySelector("[data-sim-next]");
+    var gotoButtons = Array.prototype.slice.call(root.querySelectorAll("[data-sim-goto]"));
     var progressEl = root.querySelector("[data-sim-progress]");
-    var approveBtn = root.querySelector("[data-sim-approve]");
+    var progressFillEl = root.querySelector("[data-sim-progress-fill]");
     var resetBtn = root.querySelector("[data-sim-reset]");
-    var reviewBadges = Array.prototype.slice.call(root.querySelectorAll("[data-sim-review-badge]"));
-    var finalStatusEl = root.querySelector("[data-sim-final-status]");
-    var finalSummaryEl = root.querySelector("[data-sim-final-summary]");
-    var approveNowBtn = root.querySelector("[data-sim-approve-now]");
 
-    var approved = false;
-    var initialApproveText = approveBtn ? approveBtn.textContent.trim() : "Approve & merge";
+    // Step 01 controls
+    var promptButtons = Array.prototype.slice.call(root.querySelectorAll("[data-sim-prompt]"));
+    var promptReplyEl = root.querySelector("[data-sim-prompt-reply]");
+
+    // Step 02 controls
+    var planFocusRows = Array.prototype.slice.call(root.querySelectorAll("[data-sim-plan-focus]"));
+    var planCheckInputs = Array.prototype.slice.call(root.querySelectorAll("[data-sim-plan-check]"));
+    var initialPlanChecks = planCheckInputs.map(function (cb) {
+      return Boolean(cb.checked);
+    });
+    var planBadgeEl = root.querySelector("[data-sim-plan-badge]");
+    var approvePlanBtn = root.querySelector("[data-sim-approve-plan]");
+    var initialApprovePlanText = approvePlanBtn
+      ? approvePlanBtn.textContent.trim()
+      : "Approve plan & queue tasks";
+
+    // Step 03 controls
+    var agentButtons = Array.prototype.slice.call(root.querySelectorAll("[data-sim-agent]"));
+    var agentDetailEl = root.querySelector("[data-sim-agent-detail]");
+    var queueStatusEl = root.querySelector("[data-sim-queue-status]");
+
+    // Step 04 controls
+    var flagToggleBtn = root.querySelector("[data-sim-flag-toggle]");
+    var flagDetailEl = root.querySelector("[data-sim-flag-detail]");
+
+    // Step 05 controls
+    var approveBtn = root.querySelector("[data-sim-approve]");
+    var reviewBadges = Array.prototype.slice.call(root.querySelectorAll("[data-sim-review-badge]"));
+    var initialApproveText = approveBtn ? approveBtn.textContent.trim() : "Approve & merge fix";
     var initialBadges = reviewBadges.map(function (el) {
       return el.textContent.trim();
     });
-    var rawFinalSummary = finalSummaryEl ? finalSummaryEl.textContent.trim() : "";
-    var attrMergedSummary = finalSummaryEl ? finalSummaryEl.getAttribute("data-merged-text") : null;
-    var attrPendingSummary = finalSummaryEl ? finalSummaryEl.getAttribute("data-pending-text") : null;
-    var rawLooksPending = /waiting|pending|approve/i.test(rawFinalSummary);
-    var mergedFinalSummary =
-      attrMergedSummary ||
-      (!rawLooksPending && rawFinalSummary
-        ? rawFinalSummary
-        : "Merged calendar-ui and overlap-guard into main. All 5 checks in cabin-booking-calendar.md are complete.");
-    var pendingFinalSummary =
-      attrPendingSummary ||
-      (rawLooksPending && rawFinalSummary
-        ? rawFinalSummary
-        : "Review Gate passed 6/6 reservation tests. Approve Step 05 to merge into main.");
+
+    // Step 06 controls
+    var presetButtons = Array.prototype.slice.call(root.querySelectorAll("[data-sim-preset]"));
+    var presetSummaryEl = root.querySelector("[data-sim-preset-summary]");
+    var shipStatusEl = root.querySelector("[data-sim-ship-status]");
+    var finalStatusEl = root.querySelector("[data-sim-final-status]");
+    var approveNowBtn = root.querySelector("[data-sim-approve-now]");
+    var openAppLink = root.querySelector("[data-sim-open-app]");
+
+    // Per-panel stateful status pills
+    function getPanelStateEl(panelKey) {
+      var panel = root.querySelector('[data-sim-panel="' + panelKey + '"]');
+      return panel ? panel.querySelector("[data-sim-step-state]") : null;
+    }
+
+    var selectedPrompt = "engraving";
+    var planApproved = false;
+    var selectedAgent = "claude";
+    var flagExpanded = false;
+    var approved = false;
+    var selectedPreset = "tokyo";
+
+    var PROMPT_REPLIES = {
+      engraving:
+        "Claude drafted plans/keycraft-65-studio-plan.md with 68-key layout, live brass plate engraving, and 48-build pricing.",
+      contrast:
+        "Claude added >= 10.9:1 WCAG key-legend contrast checks across all 4 PBT keycap colorways to plans/keycraft-65-studio-plan.md."
+    };
+
+    var AGENT_DETAILS = {
+      claude:
+        "Branch worktree/keyboard-preview-ui \u00b7 KeyboardPreview.tsx file lock \u00b7 68-key layout & plate UI.",
+      codex:
+        "Branch worktree/pricing-contrast-guard \u00b7 Codex Keep context on src/keyboard/configurator.ts \u00b7 48/48 tests."
+    };
+
+    var PRESET_DATA = {
+      tokyo: {
+        shortLabel: "Tokyo Night ($189)",
+        summary: 'KEYCRAFT // 01 plate preserved \u00b7 Tokyo Night PBT \u00b7 $189 total.'
+      },
+      matcha: {
+        shortLabel: "Matcha ($199)",
+        summary: 'KEYCRAFT // 01 plate preserved \u00b7 Matcha Cream (+$10) \u00b7 $199 total.'
+      },
+      "silver-silent": {
+        shortLabel: "Silver + Silent ($229)",
+        summary:
+          'KEYCRAFT // 01 plate preserved \u00b7 Silver (+$20) + Matcha (+$10) + Silent (+$10) \u00b7 $229 total.'
+      }
+    };
 
     function getStepKey(btn, idx) {
       if (!btn) return String(idx);
@@ -1548,47 +1612,183 @@
       }
     }
 
-    function renderApprovalState() {
+    function renderSimState() {
       var lastIndex = stepButtons.length - 1;
       var isLast = stepButtons.length > 0 && activeIndex >= lastIndex;
 
+      if (progressFillEl && stepButtons.length > 0) {
+        var fillPct = ((activeIndex + 1) / stepButtons.length) * 100;
+        progressFillEl.style.width = fillPct.toFixed(3) + "%";
+      }
+
+      // Step 01: starter prompt picker
+      promptButtons.forEach(function (btn) {
+        var key = btn.getAttribute("data-sim-prompt");
+        var isCurrent = key === selectedPrompt;
+        btn.classList.toggle("is-active", isCurrent);
+        btn.setAttribute("aria-pressed", String(isCurrent));
+      });
+      if (promptReplyEl && PROMPT_REPLIES[selectedPrompt]) {
+        promptReplyEl.textContent = PROMPT_REPLIES[selectedPrompt];
+      }
+      var step0StateEl = getPanelStateEl("0");
+      if (step0StateEl) {
+        step0StateEl.textContent =
+          selectedPrompt === "contrast"
+            ? "Focus: >= 10.9:1 WCAG key-legend contrast across 48 builds"
+            : "Focus: 65% staggered layout + custom brass plate engraving";
+      }
+
+      // Step 02: shared plan focus, interactive checkboxes, and plan approval
+      planFocusRows.forEach(function (row) {
+        var rowKey = row.getAttribute("data-sim-plan-focus");
+        var focused = rowKey === selectedPrompt;
+        row.classList.toggle("is-highlighted", focused);
+        row.classList.toggle("is-focused", focused);
+        row.setAttribute("data-highlighted", String(focused));
+      });
+
+      var checkedCount = 0;
+      planCheckInputs.forEach(function (cb) {
+        if (cb.checked) checkedCount += 1;
+        var parentRow =
+          typeof cb.closest === "function"
+            ? cb.closest(".sim-plan-check, .sim-check-item")
+            : cb.parentElement;
+        if (parentRow) {
+          parentRow.classList.toggle("is-done", Boolean(cb.checked));
+        }
+      });
+
+      if (planBadgeEl) {
+        planBadgeEl.textContent = planApproved ? "Approved \u00b7 2 agents queued" : "Draft";
+        planBadgeEl.classList.toggle("is-approved", planApproved);
+      }
+      if (approvePlanBtn) {
+        approvePlanBtn.classList.toggle("is-approved", planApproved);
+        approvePlanBtn.setAttribute("aria-pressed", String(planApproved));
+        approvePlanBtn.textContent = planApproved
+          ? "Approved \u00b7 2 tasks queued"
+          : initialApprovePlanText;
+      }
+      var step1StateEl = getPanelStateEl("1");
+      if (step1StateEl) {
+        var totalChecks = planCheckInputs.length || 3;
+        step1StateEl.textContent = planApproved
+          ? "Approved \u00b7 2 isolated agents queued (" + checkedCount + " of " + totalChecks + " checks)"
+          : "Plan draft \u00b7 " + checkedCount + " of " + totalChecks + " checks marked";
+      }
+
+      // Step 03: parallel agents & Codex handoff
+      agentButtons.forEach(function (btn) {
+        var key = btn.getAttribute("data-sim-agent");
+        var isCurrent = key === selectedAgent;
+        btn.classList.toggle("is-active", isCurrent);
+        btn.setAttribute("aria-pressed", String(isCurrent));
+      });
+      if (agentDetailEl && AGENT_DETAILS[selectedAgent]) {
+        agentDetailEl.textContent = AGENT_DETAILS[selectedAgent];
+      }
+      if (queueStatusEl) {
+        queueStatusEl.textContent = planApproved
+          ? "Approved \u00b7 2 agents queued"
+          : "Draft plan \u00b7 2 agents previewed";
+        queueStatusEl.classList.toggle("is-approved", planApproved);
+      }
+      var step2StateEl = getPanelStateEl("2");
+      if (step2StateEl) {
+        var queuePrefix = planApproved ? "Plan approved \u00b7 " : "Previewing queue \u00b7 ";
+        step2StateEl.textContent =
+          queuePrefix +
+          (selectedAgent === "codex"
+            ? "Viewing pricing-contrast-guard (Codex handoff \u00b7 48/48 tests)"
+            : "Viewing keyboard-preview-ui (Claude \u00b7 KeyboardPreview.tsx lock)");
+      }
+
+      // Step 04: Gemini Review Gate flagged line toggle
+      if (flagToggleBtn) {
+        flagToggleBtn.setAttribute("aria-expanded", String(flagExpanded));
+        flagToggleBtn.classList.toggle("is-active", flagExpanded);
+        flagToggleBtn.textContent = flagExpanded ? "Hide flagged line" : "Inspect flagged line";
+      }
+      if (flagDetailEl) {
+        flagDetailEl.hidden = !flagExpanded;
+      }
+      var step3StateEl = getPanelStateEl("3");
+      if (step3StateEl) {
+        step3StateEl.textContent = approved
+          ? "Resolved \u00b7 Step 05 calculateTotal() fix approved and merged"
+          : flagExpanded
+          ? "Inspecting applyColorway() state overwrite in configurator.ts"
+          : "1 merge blocker caught by Gemini Review Gate";
+      }
+
+      // Step 05: diff approval
       if (approveBtn) {
         approveBtn.classList.toggle("is-approved", approved);
         approveBtn.setAttribute("aria-pressed", String(approved));
         approveBtn.textContent = approved ? "Approved & merged" : initialApproveText;
       }
-
       reviewBadges.forEach(function (badge, idx) {
         badge.classList.toggle("is-approved", approved);
-        badge.textContent = approved ? "Merged \u00b7 6/6 checks green" : initialBadges[idx];
+        badge.textContent = approved
+          ? "Approved & merged to main"
+          : initialBadges[idx] || "Waiting for your approval";
       });
-
       if (nextBtn) {
         nextBtn.classList.toggle("is-highlighted", approved && !isLast);
       }
-
       if (lastIndex >= 0 && stepButtons[lastIndex]) {
         stepButtons[lastIndex].classList.toggle("is-ready", approved && !isLast);
       }
+      var step4StateEl = getPanelStateEl("4");
+      if (step4StateEl) {
+        step4StateEl.textContent = approved
+          ? "Approved & merged to main \u00b7 48/48 configurator tests green"
+          : "Waiting for your approval \u00b7 48/48 configurator tests passing";
+      }
 
-      if (finalStatusEl) {
-        finalStatusEl.textContent = approved ? "Merged into main" : "Waiting for Step 05 approval";
+      // Step 06: preset switcher, merge status, inline approve, and always-unlocked app CTA
+      var activePresetInfo = PRESET_DATA[selectedPreset] || PRESET_DATA.tokyo;
+      presetButtons.forEach(function (btn) {
+        var key = btn.getAttribute("data-sim-preset");
+        var isCurrent = key === selectedPreset;
+        btn.classList.toggle("is-active", isCurrent);
+        btn.setAttribute("aria-pressed", String(isCurrent));
+      });
+      if (presetSummaryEl) {
+        presetSummaryEl.textContent = activePresetInfo.summary;
+      }
+      var shipText = approved
+        ? "Merged to main \u00b7 48/48 builds verified"
+        : "Preview ready \u00b7 Waiting for Step 05";
+      if (shipStatusEl) {
+        shipStatusEl.textContent = shipText;
+        shipStatusEl.classList.toggle("is-approved", approved);
+        shipStatusEl.classList.toggle("is-pending", !approved);
+      }
+      if (finalStatusEl && finalStatusEl !== shipStatusEl) {
+        finalStatusEl.textContent = shipText;
         finalStatusEl.classList.toggle("is-approved", approved);
         finalStatusEl.classList.toggle("is-pending", !approved);
       }
-
-      if (finalSummaryEl) {
-        finalSummaryEl.textContent = approved ? mergedFinalSummary : pendingFinalSummary;
-      }
-
       if (approveNowBtn) {
         approveNowBtn.hidden = approved;
         approveNowBtn.setAttribute("aria-pressed", String(approved));
         approveNowBtn.classList.toggle("is-approved", approved);
       }
+      if (openAppLink) {
+        openAppLink.hidden = false;
+        openAppLink.removeAttribute("disabled");
+        openAppLink.removeAttribute("aria-disabled");
+      }
+      var step5StateEl = getPanelStateEl("5");
+      if (step5StateEl) {
+        step5StateEl.textContent = approved
+          ? "Merged to main \u00b7 " + activePresetInfo.shortLabel + " keeps KEYCRAFT // 01 engraving"
+          : "Preview ready (Step 05 unmerged) \u00b7 " + activePresetInfo.shortLabel;
+      }
     }
-
-    var updateApprovalUI = renderApprovalState;
 
     function activateStep(targetIndex, shouldFocus) {
       if (stepButtons.length > 0) {
@@ -1633,7 +1833,7 @@
         progressEl.textContent = "Step " + (activeIndex + 1) + " of " + stepButtons.length;
       }
 
-      renderApprovalState();
+      renderSimState();
 
       if (shouldFocus && stepButtons[activeIndex] && typeof stepButtons[activeIndex].focus === "function") {
         stepButtons[activeIndex].focus();
@@ -1659,6 +1859,16 @@
       });
     });
 
+    gotoButtons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (btn.disabled) return;
+        var targetKey = btn.getAttribute("data-sim-goto");
+        if (targetKey !== null && targetKey !== "") {
+          activateStep(getStepIndexByKey(targetKey), false);
+        }
+      });
+    });
+
     if (prevBtn) {
       prevBtn.addEventListener("click", function () {
         if (activeIndex > 0) {
@@ -1675,13 +1885,51 @@
       });
     }
 
+    promptButtons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var key = btn.getAttribute("data-sim-prompt");
+        if (!key || !PROMPT_REPLIES[key]) return;
+        selectedPrompt = key;
+        renderSimState();
+      });
+    });
+
+    planCheckInputs.forEach(function (cb) {
+      cb.addEventListener("change", function () {
+        renderSimState();
+      });
+    });
+
+    if (approvePlanBtn) {
+      approvePlanBtn.addEventListener("click", function () {
+        planApproved = true;
+        renderSimState();
+      });
+    }
+
+    agentButtons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var key = btn.getAttribute("data-sim-agent");
+        if (!key || !AGENT_DETAILS[key]) return;
+        selectedAgent = key;
+        renderSimState();
+      });
+    });
+
+    if (flagToggleBtn) {
+      flagToggleBtn.addEventListener("click", function () {
+        flagExpanded = !flagExpanded;
+        renderSimState();
+      });
+    }
+
     function applyApprovalTransition() {
       approved = true;
       if (nextBtn && activeIndex < stepButtons.length - 1) {
         nextBtn.disabled = false;
         nextBtn.hidden = false;
       }
-      updateApprovalUI();
+      renderSimState();
     }
 
     if (approveBtn) {
@@ -1692,9 +1940,26 @@
       approveNowBtn.addEventListener("click", applyApprovalTransition);
     }
 
+    presetButtons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var key = btn.getAttribute("data-sim-preset");
+        if (!key || !PRESET_DATA[key]) return;
+        selectedPreset = key;
+        renderSimState();
+      });
+    });
+
     if (resetBtn) {
       resetBtn.addEventListener("click", function () {
+        selectedPrompt = "engraving";
+        planApproved = false;
+        planCheckInputs.forEach(function (cb, idx) {
+          cb.checked = Boolean(initialPlanChecks[idx]);
+        });
+        selectedAgent = "claude";
+        flagExpanded = false;
         approved = false;
+        selectedPreset = "tokyo";
         activateStep(getStepIndexByKey("0"), false);
       });
     }

@@ -17,8 +17,8 @@ import { chromium } from '/Users/torimeyer/claude/torios/app/node_modules/playwr
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const APP_ASSETS_DIR = path.join(REPO_ROOT, 'marketing/getyouros/assets/app');
-const OUTPUT_MP4 = path.join(REPO_ROOT, 'marketing/getyouros/assets/demo/youros-tour-v7.mp4');
-const PREVIEW_DIR = '/tmp/tour-v7-frames';
+const OUTPUT_MP4 = path.join(REPO_ROOT, 'marketing/getyouros/assets/demo/youros-tour-v8.mp4');
+const PREVIEW_DIR = '/tmp/tour-v8-frames';
 
 const WIDTH = 1280;
 const HEIGHT = 720;
@@ -677,24 +677,24 @@ function buildHtml(images) {
       <div class="cc-header">
         <span class="cc-model-pill"><span class="cm-dot cm-dot-codex"></span>Codex</span>
         <div class="cc-header-meta">
-          <div class="cc-title">Build cabin booking calendar</div>
-          <div class="cc-subtitle">New chat · Continued from Claude · pine-and-peak</div>
+          <div class="cc-title">Build KeyCraft 65 keyboard studio</div>
+          <div class="cc-subtitle">New chat · Continued from Claude · keycraft-65</div>
         </div>
       </div>
       <div class="cc-body">
         <div class="cc-handoff-banner">
           <div class="cc-handoff-label"><span class="cm-dot cm-dot-claude"></span>Context carried from Claude</div>
-          <div>Built the Pine &amp; Peak cabin booking calendar and availability grid. Next: overlap guard and regression tests.</div>
+          <div>Built the KeyCraft 65 staggered layout and plate engraving preview. Next: centralized 48-combination pricing and contrast tests.</div>
         </div>
         <div class="cc-msg-user" id="cc-msg-user">
           <span class="cc-msg-user-label">You</span>
-          Finish the overlap guard, have Claude and Gemini review it, fix anything they catch, and deploy.
+          Finish centralized build pricing, have Claude and Gemini review it, fix anything they catch, and deploy.
         </div>
         <div class="cc-msg-codex" id="cc-msg-codex">
           <div class="cc-msg-codex-head"><span class="cm-dot cm-dot-codex"></span>Codex</div>
-          <div id="cc-codex-reply-text">On it. Finishing the overlap guard now, then handing it to Claude and Gemini for review.</div>
+          <div id="cc-codex-reply-text">On it. Finishing centralized 48-combination pricing now, then handing it to Claude and Gemini for review.</div>
           <div class="cc-status-chips">
-            <span class="cc-chip">Overlap guard</span>
+            <span class="cc-chip">Pricing &amp; contrast</span>
             <span class="cc-chip">Claude + Gemini review</span>
             <span class="cc-chip">Auto-fix &amp; deploy</span>
           </div>
@@ -723,11 +723,11 @@ function buildHtml(images) {
           <img class="iphone-app-img" src="${images.phone}" alt="" />
           <div id="phone-handoff-card">
             <div class="phc-top">
-              <span class="phc-sender"><span class="cm-dot cm-dot-codex"></span>Codex · Pine &amp; Peak</span>
+              <span class="phc-sender"><span class="cm-dot cm-dot-codex"></span>Codex · KeyCraft 65</span>
               <span class="phc-live-pill">Live</span>
             </div>
-            <div class="phc-title">Booking overlap guard shipped</div>
-            <div class="phc-body">Claude and Gemini reviewed the changes and caught two edge cases. I fixed both, verified the tests, and deployed Pine &amp; Peak live.</div>
+            <div class="phc-title">KeyCraft 65 configurator shipped</div>
+            <div class="phc-body">Claude and Gemini reviewed the changes and caught the colorway state-reset bug. I preserved plate engraving, verified all 48 build combinations, and deployed KeyCraft 65 live.</div>
             <div class="phc-pills">
               <span class="phc-pill">✓ Claude reviewed</span>
               <span class="phc-pill">✓ Gemini reviewed</span>
@@ -1227,7 +1227,7 @@ function buildHtml(images) {
   const phoneHandoffCard = document.getElementById('phone-handoff-card');
   const planRowHighlight = document.getElementById('plan-row-highlight');
 
-  const CODEX_PROMPT = 'Finish the overlap guard, have Claude and Gemini review it, fix anything they catch, and deploy.';
+  const CODEX_PROMPT = 'Finish centralized build pricing, have Claude and Gemini review it, fix anything they catch, and deploy.';
   const taskCheckGroup = document.getElementById('task-check-group');
   const taskCheckHalo = document.getElementById('task-check-halo');
   const ringGroup = document.getElementById('ring-group');
@@ -1528,13 +1528,13 @@ function buildHtml(images) {
 
 async function main() {
   const images = {
-    home: loadImageDataUri('home-v4.webp'),
-    chat: loadImageDataUri('chat-workspace-v4.webp'),
-    plans: loadImageDataUri('plans-v4.webp'),
-    tasks: loadImageDataUri('tasks-v4.webp'),
-    agents: loadImageDataUri('agents-v4.webp'),
-    usage: loadImageDataUri('usage-overview-v4.webp'),
-    phone: loadImageDataUri('agents-phone-v4.webp'),
+    home: loadImageDataUri('dashboard-v6.webp'),
+    chat: loadImageDataUri('chat-workspace-v6.webp'),
+    plans: loadImageDataUri('plans-v6.webp'),
+    tasks: loadImageDataUri('tasks-v6.webp'),
+    agents: loadImageDataUri('agents-v6.webp'),
+    usage: loadImageDataUri('usage-overview-v6.webp'),
+    phone: loadImageDataUri('agents-phone-v6.webp'),
   };
 
   const browser = await chromium.launch({ headless: true });

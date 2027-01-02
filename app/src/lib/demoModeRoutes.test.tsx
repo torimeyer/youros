@@ -223,7 +223,7 @@ describe('Demo Mode route smoke test', () => {
     expect(afterStorage).toEqual(beforeStorage)
   })
 
-  it('populates Recall transcripts, displays named Agents locks, connects all Settings providers, and keeps DemoModeBanner non-overlapping with TopBar', async () => {
+  it('populates Recall transcripts, displays named Agents locks, connects all Settings providers, and keeps DemoModeBanner stacked cleanly above TopBar', async () => {
     enterDemoMode()
 
     // 1. Recall / Transcripts renders non-empty sample conversations with crisp titles and singular grammar
@@ -236,9 +236,9 @@ describe('Demo Mode route smoke test', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
-    expect(screen.getByText('Pine & Peak booking calendar')).toBeInTheDocument()
-    expect(screen.getByText('Double-booking overlap review')).toBeInTheDocument()
-    expect(screen.getByText('Seasonal cabin rate check')).toBeInTheDocument()
+    expect(screen.getByText('KeyCraft 65 keyboard studio')).toBeInTheDocument()
+    expect(screen.getByText('Colorway surcharge & plate reset fix')).toBeInTheDocument()
+    expect(screen.getByText('Keycap legend WCAG contrast audit')).toBeInTheDocument()
     expect(screen.getByText('1 tool call')).toBeInTheDocument()
     expect(screen.queryByText('1 tool calls')).toBeNull()
     recallView.unmount()
@@ -254,8 +254,8 @@ describe('Demo Mode route smoke test', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
-    expect(screen.getByText('Pine & Peak Cabins booking calendar')).toBeInTheDocument()
-    expect(screen.getByText('Cabin photo gallery & seasonal rates')).toBeInTheDocument()
+    expect(screen.getByText('KeyCraft 65 Custom Keyboard Studio')).toBeInTheDocument()
+    expect(screen.getByText('Switch Sound & Plate Engraving Guide')).toBeInTheDocument()
     expect(screen.queryByText('No specs yet')).toBeNull()
     dashboardView.unmount()
 
@@ -286,7 +286,7 @@ describe('Demo Mode route smoke test', () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
     expect(screen.getByText('Agents working on shared items')).toBeInTheDocument()
-    expect(screen.getByText('BookingCalendar.tsx (booking calendar)')).toBeInTheDocument()
+    expect(screen.getByText('KeyboardPreview.tsx (keyboard preview)')).toBeInTheDocument()
     agentsView.unmount()
     useLocksStore.setState({ locks: [] })
 

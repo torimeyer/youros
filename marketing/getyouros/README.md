@@ -4,12 +4,12 @@ Static marketing site for `getyouros.com`, designed to (a) rank for "youros" on 
 
 ## Site structure
 
-- `index.html` (`/`): main landing page with the Converging Threads mark, split desktop hero, interactive mobile iPhone preview, and Pine & Peak workflow walkthrough.
+- `index.html` (`/`): main landing page with the Converging Threads mark, split desktop hero, and KeyCraft 65 multi-AI workflow walkthrough.
 - `DESIGN.md`: authoritative visual rules, pink/purple/blue color tokens, self-hosted typography, and anti-drift guardrails. Read before editing any page.
 - `install.html` (`/install`): platform-specific installation instructions for macOS, Windows, Linux, and iPhone/iPad.
 - `privacy.html` (`/privacy`): local-first architecture and privacy commitments.
 - `about.html`, `youros-vs-claude-code.html`, `guides.html` (`/guides`), and three workflow guide pages: answer the questions people type into search engines and AI assistants.
-- `pine-and-peak.html` & `pine-and-peak.js` (`/pine-and-peak`): simulated sample cabin-booking web app (`noindex`) used in the Pine & Peak workflow demo.
+- `keycraft.html` & `keycraft.js` (`/keycraft`): interactive KeyCraft 65 custom 65% mechanical keyboard studio sample web app (`noindex`) used in the KeyCraft 65 workflow demo.
 - `release-manifest.json`: canonical source of truth for the shipped Mac `.dmg` version/URL, platform download gates, tour video duration, asset cache versions, and AI capability matrix (checked via `node scripts/sync-marketing-release.mjs --check`).
 - `llms.txt`: plain fact sheet for AI assistants. Keep it in step with the pages.
 - `<32 characters>.txt`: public key file for IndexNow. After publishing, run `node scripts/indexnow-ping-site.mjs` to tell Bing and others what changed.
@@ -18,8 +18,8 @@ Static marketing site for `getyouros.com`, designed to (a) rank for "youros" on 
 - `styles.css`: shared dark and light stylesheet for all pages.
 - `site.js`: shared client behavior (theme toggle, mobile navigation, accessible tab switching, lightbox viewer, copy-to-clipboard buttons, and unified 5-tab iPhone Companion simulation).
 - `_headers`: Cloudflare Pages security headers (`Strict-Transport-Security`, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`, `Content-Security-Policy`) plus long-lived cache headers for `/assets/*` and `/favicon.svg`.
-- `_redirects`: Cloudflare Pages redirects, including `/install.sh` and `/install.ps1` to the hosted installer scripts and `/roadmap` to `/features`.
-- `assets/`: social preview image (`share-card-v3.png`), Apple touch icon (`apple-touch-icon.png`), self-hosted display fonts (`fonts/`), real app screenshots (`app/`), and the tour video (`demo/`). These are cached for a year, so give a changed file a new name.
+- `_redirects`: Cloudflare Pages redirects, including `/install.sh` and `/install.ps1` to the hosted installer scripts, `/roadmap` to `/features`, and 301 redirects from retired sample-app routes to `/keycraft`.
+- `assets/`: social preview image (`share-card-v4.png`), Apple touch icon (`apple-touch-icon.png`), self-hosted display fonts (`fonts/`), real app screenshots (`app/`), and the tour video (`demo/youros-tour-v8.mp4`). These are cached for a year, so give a changed file a new name.
 - `favicon.svg`: Converging Threads mark icon.
 - `robots.txt`: allows all crawlers and points to `https://getyouros.com/sitemap.xml`.
 - `sitemap.xml`: every indexed public page.

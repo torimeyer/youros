@@ -14,6 +14,7 @@ import { chromium } from '../app/node_modules/playwright/index.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 const siteRoot = path.join(repoRoot, 'marketing', 'getyouros');
+const releaseManifest = JSON.parse(fs.readFileSync(path.join(siteRoot, 'release-manifest.json'), 'utf8'));
 
 const args = process.argv.slice(2);
 const shotsIdx = args.indexOf('--screenshots-dir');
@@ -279,9 +280,9 @@ try {
     if (
       !meta.title
       || meta.canonical !== `https://getyouros.com${route}`
-      || meta.ogImage !== 'https://getyouros.com/assets/share-card-v3.png'
-      || meta.twitterImage !== 'https://getyouros.com/assets/share-card-v3.png'
-      || meta.favicon !== '/favicon.svg?v=2'
+      || meta.ogImage !== releaseManifest.assetVersions.shareCard
+      || meta.twitterImage !== releaseManifest.assetVersions.shareCard
+      || meta.favicon !== releaseManifest.assetVersions.favicon
       || meta.appleTouchIcon !== '/assets/apple-touch-icon.png'
       || !meta.themeInitSrc
       || !meta.desc
@@ -444,33 +445,72 @@ try {
     fail(`/demo entry check failed (defaultSimTab=${defaultSimTab}, jumpLinks=${jumpBarCount})`);
   }
 
-  // Verify Phase 2 Interactive 6-step Guided Desktop Simulation on /demo
-  const desktopSim = page.locator('[data-desktop-sim]');
+  // Verify Stateful, Layered 6-Step Interactive Desktop Walkthrough on /demo
+  const desktopSim = page.locator('#guided-sim');
   if (await desktopSim.isVisible()) {
+    // Step 01: prompt picker updates reply & Step 02 emphasis
+    const promptReplyBefore = (await desktopSim.locator('[data-sim-prompt-reply]').textContent())?.trim() || '';
+    await desktopSim.locator('[data-sim-prompt="contrast"]').click();
+    const promptReplyAfter = (await desktopSim.locator('[data-sim-prompt-reply]').textContent())?.trim() || '';
+
+    // Step 02: approve plan & queue tasks updates plan badge and Step 03 queue state
+    await desktopSim.locator('[data-sim-step="1"]').click();
+    const step2Visible = await desktopSim.locator('[data-sim-panel="1"]').isVisible();
+    await desktopSim.locator('[data-sim-approve-plan]').click();
+    const planBadgeText = (await desktopSim.locator('[data-sim-plan-badge]').textContent())?.trim() || '';
+
+    // Step 03: agent switcher switches between Claude and Codex handoff detail
+    await desktopSim.locator('[data-sim-step="2"]').click();
+    const agentBefore = (await desktopSim.locator('[data-sim-agent-detail]').textContent())?.trim() || '';
+    await desktopSim.locator('[data-sim-agent="codex"]').click();
+    const agentAfter = (await desktopSim.locator('[data-sim-agent-detail]').textContent())?.trim() || '';
+
+    // Step 04: Gemini Review Gate flagged-line toggle
+    await desktopSim.locator('[data-sim-step="3"]').click();
+    await desktopSim.locator('[data-sim-flag-toggle]').click();
+    const flagVisible = await desktopSim.locator('[data-sim-flag-detail]').isVisible();
+
+    // Step 05: Approve & merge centralized calculateTotal() fix
     await desktopSim.locator('[data-sim-step="4"]').click();
     const step5Visible = await desktopSim.locator('[data-sim-panel="4"]').isVisible();
     await desktopSim.locator('[data-sim-approve]').click();
     const simBadgeText = (await desktopSim.locator('[data-sim-review-badge]').textContent())?.trim() || '';
-    await desktopSim.locator('[data-sim-next]').click();
+
+    // Step 06: Live preset switcher + always-unlocked /keycraft link
+    await desktopSim.locator('[data-sim-step="5"]').click();
     const step6Visible = await desktopSim.locator('[data-sim-panel="5"]').isVisible();
-    const pineLinkVisible = await desktopSim.locator('[data-sim-panel="5"] a[href="/pine-and-peak"]').isVisible();
+    await desktopSim.locator('[data-sim-preset="silver-silent"]').click();
+    const presetSummary = (await desktopSim.locator('[data-sim-preset-summary]').textContent())?.trim() || '';
+    const keycraftLinkVisible = await desktopSim.locator('[data-sim-panel="5"] a[href="/keycraft"]').isVisible();
+
+    // Reset walkthrough restores all 6 stateful controls and returns to Step 01
     await desktopSim.locator('[data-sim-reset]').click();
     const step1Restored = await desktopSim.locator('[data-sim-panel="0"]').isVisible();
+    const promptRestored = (await desktopSim.locator('[data-sim-prompt-reply]').textContent())?.trim() || '';
     const simBadgeReset = (await desktopSim.locator('[data-sim-review-badge]').textContent())?.trim() || '';
+    const planBadgeReset = (await desktopSim.locator('[data-sim-plan-badge]').textContent())?.trim() || '';
     if (
-      step5Visible
-      && /Merged/i.test(simBadgeText)
+      promptReplyBefore !== promptReplyAfter
+      && step2Visible
+      && /Approved/i.test(planBadgeText)
+      && agentBefore !== agentAfter
+      && flagVisible
+      && step5Visible
+      && /Approved|Merged/i.test(simBadgeText)
       && step6Visible
-      && pineLinkVisible
+      && /\$229/.test(presetSummary)
+      && keycraftLinkVisible
       && step1Restored
-      && /Review required/i.test(simBadgeReset)
+      && promptRestored === promptReplyBefore
+      && /Waiting|Review required/i.test(simBadgeReset)
+      && /Draft/i.test(planBadgeReset)
     ) {
-      pass('/demo 6-step Guided Desktop Simulation steps, approves diff, links Pine & Peak, and resets cleanly');
+      pass('/demo stateful 6-step layered walkthrough exercises all 6 controls, links /keycraft, and resets all state cleanly');
     } else {
-      fail(`/demo Guided Desktop Simulation failed (step5=${step5Visible}, badge="${simBadgeText}", step6=${step6Visible}, link=${pineLinkVisible}, reset=${step1Restored}, badgeReset="${simBadgeReset}")`);
+      fail(`/demo stateful walkthrough failed (promptChanged=${promptReplyBefore !== promptReplyAfter}, step2=${step2Visible}, planBadge="${planBadgeText}", agentChanged=${agentBefore !== agentAfter}, flag=${flagVisible}, step5=${step5Visible}, badge="${simBadgeText}", step6=${step6Visible}, preset="${presetSummary}", link=${keycraftLinkVisible}, reset=${step1Restored}, badgeReset="${simBadgeReset}", planReset="${planBadgeReset}")`);
     }
   } else {
-    fail('Missing [data-desktop-sim] on /demo');
+    fail('Missing #guided-sim on /demo');
   }
 
   await page.locator('.nav-desktop [data-theme-toggle]').click();
@@ -597,37 +637,41 @@ try {
     fail('Interactive iPhone Companion demo [data-phone-demo] is missing on /demo');
   }
 
-  // Verify /pine-and-peak sample booking app renders cabins and interactive calendar under real production CSP
-  const pineErrors = [];
-  const onPineConsole = (msg) => {
-    if (msg.type() === 'error') pineErrors.push(msg.text());
+  // Verify /keycraft sample custom 65% mechanical keyboard studio renders 68 staggered keys under real production CSP
+  const kcErrors = [];
+  const onKcConsole = (msg) => {
+    if (msg.type() === 'error') kcErrors.push(msg.text());
   };
-  const onPineError = (err) => pineErrors.push(String(err));
-  page.on('console', onPineConsole);
-  page.on('pageerror', onPineError);
-  const pineRes = await page.goto(`${baseUrl}/pine-and-peak`, { waitUntil: 'networkidle' });
-  const pineState = await page.evaluate(() => ({
+  const onKcError = (err) => kcErrors.push(String(err));
+  page.on('console', onKcConsole);
+  page.on('pageerror', onKcError);
+  const kcRes = await page.goto(`${baseUrl}/keycraft`, { waitUntil: 'networkidle' });
+  const kcState = await page.evaluate(() => ({
     robots: document.querySelector('meta[name="robots"]')?.getAttribute('content') || '',
-    cabins: document.querySelectorAll('.cabin-card').length,
-    days: document.querySelectorAll('#calendar-grid .day-cell').length,
+    keys: document.querySelectorAll('[data-key-code]').length,
+    cases: document.querySelectorAll('[data-case]').length,
+    colorways: document.querySelectorAll('[data-colorway]').length,
+    switches: document.querySelectorAll('[data-switch]').length,
     backHref: document.querySelector('.demo-back-link')?.getAttribute('href') || '',
-    inputFontPx: parseFloat(getComputedStyle(document.getElementById('guest-name')).fontSize),
+    inputFontPx: parseFloat(getComputedStyle(document.getElementById('plate-label-input')).fontSize),
   }));
   if (
-    pineRes && pineRes.status() === 200
-    && pineErrors.length === 0
-    && pineState.robots.includes('noindex')
-    && pineState.cabins === 3
-    && pineState.days >= 28
-    && pineState.backHref === '/demo'
-    && pineState.inputFontPx >= 16
+    kcRes && kcRes.status() === 200
+    && kcErrors.length === 0
+    && kcState.robots.includes('noindex')
+    && kcState.keys === 68
+    && kcState.cases === 4
+    && kcState.colorways === 4
+    && kcState.switches === 3
+    && kcState.backHref === '/demo'
+    && kcState.inputFontPx >= 16
   ) {
-    pass('Pine & Peak sample app renders 3 cabins and interactive calendar under production CSP with zero errors');
+    pass('KeyCraft 65 sample app renders 68-key staggered 65% keyboard and swatches under production CSP with zero errors');
   } else {
-    fail(`Pine & Peak check failed: status=${pineRes?.status()}, errors=${pineErrors.join('; ')}, state=${JSON.stringify(pineState)}`);
+    fail(`KeyCraft 65 CSP check failed: status=${kcRes?.status()}, errors=${kcErrors.join('; ')}, state=${JSON.stringify(kcState)}`);
   }
-  page.off('console', onPineConsole);
-  page.off('pageerror', onPineError);
+  page.off('console', onKcConsole);
+  page.off('pageerror', onKcError);
 
   if (demoErrors.length === 0) pass('iPhone demo interaction produced zero console errors');
   else fail(`iPhone demo console errors: ${demoErrors.join('; ')}`);
@@ -928,29 +972,112 @@ try {
     }
   }
 
-  // Verify /demo #guided-sim Step 06 reflects pending approval until Step 05 is approved
+  // Verify /demo #guided-sim Step 06 keeps /keycraft link unlocked immediately AND updates merge status when approved
   await dPage.goto(`${baseUrl}/demo`, { waitUntil: 'networkidle' });
   await dPage.locator('[data-sim-step="5"]').click();
   const unapprovedStep6 = await dPage.evaluate(() => {
-    const status = document.querySelector('[data-sim-final-status]')?.textContent || '';
+    const statusEl = document.querySelector('[data-sim-ship-status], [data-sim-final-status]');
+    const status = statusEl?.textContent || '';
     const approveNowBtn = document.querySelector('[data-sim-approve-now]');
+    const openLink = document.querySelector('[data-sim-panel="5"] a[href="/keycraft"]');
+    const linkCs = openLink ? getComputedStyle(openLink) : null;
     return {
-      pending: /waiting|pending/i.test(status),
+      pending: /waiting|pending|unmerged/i.test(status),
       approveBtnVisible: Boolean(approveNowBtn && !approveNowBtn.hidden),
+      openLinkImmediatelyAvailable: Boolean(openLink && !openLink.hidden && linkCs && linkCs.display !== 'none'),
     };
   });
-  if (unapprovedStep6.pending && unapprovedStep6.approveBtnVisible) {
+  if (unapprovedStep6.pending && unapprovedStep6.approveBtnVisible && unapprovedStep6.openLinkImmediatelyAvailable) {
     await dPage.locator('[data-sim-approve-now]').click();
     const afterApprove6 = await dPage.evaluate(
-      () => document.querySelector('[data-sim-final-status]')?.textContent || '',
+      () => document.querySelector('[data-sim-ship-status], [data-sim-final-status]')?.textContent || '',
     );
-    if (/merged/i.test(afterApprove6)) {
-      pass('/demo Guided Desktop Simulation gates Step 06 merge status until diff is approved');
+    if (/merged|approved/i.test(afterApprove6)) {
+      pass('/demo Step 06 keeps /keycraft link unlocked on direct visits and transitions merge status on approval');
     } else {
       fail(`/demo Step 06 failed to transition to Merged after approval: ${afterApprove6}`);
     }
   } else {
-    fail(`/demo Step 06 reported merged before approval: ${JSON.stringify(unapprovedStep6)}`);
+    fail(`/demo Step 06 unmerged state or unlocked link check failed: ${JSON.stringify(unapprovedStep6)}`);
+  }
+
+  // Verify every step (0..5) of /demo #guided-sim at 1440px AND 1120px keeps screenshot scale >= 0.45 and >= 65% height unobstructed by floating callout
+  for (const simWidth of [1440, 1120]) {
+    await dPage.setViewportSize({ width: simWidth, height: 900 });
+    await dPage.goto(`${baseUrl}/demo`, { waitUntil: 'networkidle' });
+    const stepGeometryIssues = [];
+    for (let stepIdx = 0; stepIdx < 6; stepIdx++) {
+      await dPage.locator(`[data-sim-step="${stepIdx}"]`).click();
+      await dPage.waitForTimeout(60);
+      const geom = await dPage.evaluate((idx) => {
+        const panel = document.querySelector(`[data-sim-panel="${idx}"]`);
+        const img = panel?.querySelector('.sim-base-frame img');
+        const callout = panel?.querySelector('.sim-floating-callout');
+        if (!img || !callout) return { ok: false, reason: 'missing img or callout' };
+        const ir = img.getBoundingClientRect();
+        const cr = callout.getBoundingClientRect();
+        const scale = img.naturalWidth > 0 ? ir.width / img.naturalWidth : 0;
+        const overlapTop = Math.max(ir.top, cr.top);
+        const overlapBottom = Math.min(ir.bottom, cr.bottom);
+        const overlapH = Math.max(0, overlapBottom - overlapTop);
+        const unobstructedRatio = ir.height > 0 ? 1 - overlapH / ir.height : 0;
+        return { ok: true, scale, unobstructedRatio };
+      }, stepIdx);
+      if (!geom.ok || geom.scale < 0.45 || geom.unobstructedRatio < 0.65) {
+        stepGeometryIssues.push(`step ${stepIdx}@${simWidth}px: ${JSON.stringify(geom)}`);
+      }
+    }
+    if (stepGeometryIssues.length === 0) {
+      pass(`/demo #guided-sim @ ${simWidth}px keeps all 6 base screenshots >= 0.45 scale and >= 65% height unobstructed`);
+    } else {
+      fail(`/demo #guided-sim @ ${simWidth}px geometry failed: ${stepGeometryIssues.join('; ')}`);
+    }
+  }
+  await dPage.setViewportSize({ width: 1440, height: 900 });
+
+  // Verify subpage sidebar-free inline crops (/features all 4 tabs, /install, and 3 guides) have zero CSS clipping and >= 0.45 scale
+  const subpageCropIssues = [];
+  for (const subRoute of [
+    '/features',
+    '/install',
+    '/claude-and-gemini-together',
+    '/claude-code-memory',
+    '/parallel-claude-code-agents',
+  ]) {
+    await dPage.goto(`${baseUrl}${subRoute}`, { waitUntil: 'networkidle' });
+    const tabCount = subRoute === '/features' ? await dPage.locator('#usage-tabs [role="tab"]').count() : 1;
+    for (let t = 0; t < Math.max(1, tabCount); t++) {
+      if (subRoute === '/features' && tabCount > 0) {
+        await dPage.locator('#usage-tabs [role="tab"]').nth(t).click();
+        await dPage.waitForTimeout(80);
+      }
+      const issues = await dPage.evaluate(() => {
+        const imgs = Array.from(document.querySelectorAll('.desktop-preview-frame img, .showcase-frame img')).filter((img) => {
+          const cs = getComputedStyle(img);
+          const panel = img.closest('[role="tabpanel"]');
+          if (panel && panel.hidden) return false;
+          return cs.display !== 'none' && img.getBoundingClientRect().width > 0;
+        });
+        const out = [];
+        for (const img of imgs) {
+          const cs = getComputedStyle(img);
+          const r = img.getBoundingClientRect();
+          const natRatio = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 0;
+          const boxRatio = r.height > 0 ? r.width / r.height : 0;
+          const scale = img.naturalWidth > 0 ? r.width / img.naturalWidth : 0;
+          if (cs.objectFit === 'cover' || Math.abs(natRatio - boxRatio) > 0.03 || scale < 0.45) {
+            out.push(`${img.getAttribute('src')} (fit=${cs.objectFit}, nat=${natRatio.toFixed(3)}, box=${boxRatio.toFixed(3)}, scale=${scale.toFixed(2)})`);
+          }
+        }
+        return out;
+      });
+      for (const iss of issues) subpageCropIssues.push(`${subRoute}[tab=${t}]: ${iss}`);
+    }
+  }
+  if (subpageCropIssues.length === 0) {
+    pass('All subpage sidebar-free inline crops (/features 4 tabs, /install, and 3 guides) render unclipped at >= 0.45 scale');
+  } else {
+    fail(`Subpage inline crop legibility issues: ${subpageCropIssues.join('; ')}`);
   }
 
   // Verify legacy /install#panel-mac-linux and /install#install-steps deep links
@@ -972,72 +1099,79 @@ try {
   if (installStepsOpen) pass('/install#install-steps legacy deep link opens installer details disclosure');
   else fail('/install#install-steps failed to open installer details disclosure');
 
-  // Verify /pine-and-peak completes a booking on adjacent open dates (date-independent!) and keeps >= 4.5:1 contrast on hovered selected date
-  await dPage.goto(`${baseUrl}/pine-and-peak`, { waitUntil: 'networkidle' });
-  // Advance to next month so seeded mid-month reservations or month-end boundaries never cause wall-clock date flakiness
-  const nextMonthBtn = dPage.locator('#next-month');
-  if (await nextMonthBtn.isVisible()) {
-    await nextMonthBtn.click();
-    await dPage.waitForTimeout(80);
-  }
-  const bookingAudit = await dPage.evaluate(async () => {
-    const allCells = Array.from(document.querySelectorAll('.day-cell:not(.is-empty)'));
-    let pair = null;
-    for (let i = 0; i < allCells.length - 1; i++) {
-      const a = allCells[i];
-      const b = allCells[i + 1];
-      const aOk = !a.classList.contains('is-unavailable') && !a.classList.contains('is-past');
-      const bOk = !b.classList.contains('is-unavailable') && !b.classList.contains('is-past');
-      if (aOk && bOk) {
-        pair = [a, b];
-        break;
+  // Verify /keycraft exhaustive 48-combination centralized pricing, plate engraving preservation across orders, physical key travel, hover contrast, and build save
+  await dPage.goto(`${baseUrl}/keycraft`, { waitUntil: 'networkidle' });
+  const keycraftAudit = await dPage.evaluate(async () => {
+    const CASE_PRICES = { midnight: 0, espresso: 15, sage: 15, silver: 20 };
+    const COLORWAY_PRICES = { 'tokyo-night': 0, 'matcha-cream': 10, 'deep-forest': 10, 'beige-90s': 5 };
+    const SWITCH_PRICES = { tactile: 0, linear: 0, 'silent-tactile': 10 };
+    const input = document.getElementById('plate-label-input');
+    input.value = 'TORI // STUDIO';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+
+    const mismatches = [];
+    // Order 1: case -> switch -> colorway across all 48 combinations
+    for (const [caseId, cPrice] of Object.entries(CASE_PRICES)) {
+      document.querySelector(`[data-case="${caseId}"]`)?.click();
+      for (const [swId, sPrice] of Object.entries(SWITCH_PRICES)) {
+        document.querySelector(`[data-switch="${swId}"]`)?.click();
+        for (const [colId, kPrice] of Object.entries(COLORWAY_PRICES)) {
+          document.querySelector(`[data-colorway="${colId}"]`)?.click();
+          const expected = `$${189 + cPrice + sPrice + kPrice}`;
+          const actual = (document.getElementById('total-price')?.textContent || '').trim();
+          const plate = (document.querySelector('[data-plate-preview]')?.textContent || '').trim();
+          if (actual !== expected || plate !== 'TORI // STUDIO') {
+            mismatches.push(`${caseId}+${swId}+${colId}: got ${actual} / "${plate}", expected ${expected}`);
+          }
+        }
       }
     }
-    if (!pair) return { ok: false, reason: 'no adjacent open date pair found' };
-    pair[0].click();
-    pair[1].click();
-    await new Promise((r) => setTimeout(r, 80));
-    const edge = document.querySelector('.day-cell.is-edge');
-    if (!edge) return { ok: false, reason: 'missing .is-edge after selecting adjacent range' };
-    return { ok: true };
+    // Reverse mutation check: colorway -> case -> switch
+    document.querySelector('[data-colorway="matcha-cream"]')?.click();
+    document.querySelector('[data-case="silver"]')?.click();
+    document.querySelector('[data-switch="silent-tactile"]')?.click();
+    const revPrice = (document.getElementById('total-price')?.textContent || '').trim();
+    if (revPrice !== '$229') mismatches.push(`reverse silver+matcha+silent got ${revPrice}`);
+
+    // Physical keydown/keyup travel check
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true }));
+    const pressedDuring = document.querySelectorAll('.is-pressed').length;
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ', bubbles: true }));
+
+    // Save custom build
+    document.getElementById('save-build-btn')?.click();
+    const conf = document.getElementById('build-confirmation');
+    const confirmedOk = Boolean(conf && !conf.hidden && /TORI \/\/ STUDIO/i.test(conf.textContent || ''));
+
+    return { mismatches, pressedDuring, confirmedOk };
   });
-  if (bookingAudit.ok) {
-    const edgeLocator = dPage.locator('.day-cell.is-edge').first();
-    await edgeLocator.hover();
-    await dPage.waitForTimeout(60);
-    const hoverContrast = await edgeLocator.evaluate((el) => {
-      function relLum(rgbStr) {
-        const m = rgbStr.match(/[\d.]+/g);
-        if (!m || m.length < 3) return 0;
-        const [r, g, b] = m.slice(0, 3).map((n) => {
-          const v = Number(n) / 255;
-          return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-        });
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      }
-      const cs = getComputedStyle(el);
-      const l1 = relLum(cs.color);
-      const l2 = relLum(cs.backgroundColor);
-      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-    });
-    // Also submit the sample reservation end-to-end
-    const guestInput = dPage.locator('#guest-name');
-    if (await guestInput.isVisible()) {
-      await guestInput.fill('Alex Rivera');
-      const bookBtn = dPage.locator('#book-btn, button[type="submit"]').first();
-      if ((await bookBtn.count()) > 0 && (await bookBtn.isVisible())) {
-        await bookBtn.click();
-        await dPage.waitForTimeout(80);
-      }
+  const activeSwatch = dPage.locator('[data-colorway="matcha-cream"]').first();
+  await activeSwatch.hover();
+  await dPage.waitForTimeout(50);
+  const swatchHoverContrast = await activeSwatch.evaluate((el) => {
+    function relLum(rgbStr) {
+      const m = rgbStr.match(/[\d.]+/g);
+      if (!m || m.length < 3) return 0;
+      const [r, g, b] = m.slice(0, 3).map((n) => {
+        const v = Number(n) / 255;
+        return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     }
-    const confirmedVisible = await dPage.evaluate(() => /confirmed|reserved|alex rivera/i.test(document.body.innerText));
-    if (hoverContrast >= 4.5 && confirmedVisible) {
-      pass(`/pine-and-peak completes end-to-end booking and keeps hovered .is-edge contrast (${hoverContrast.toFixed(2)}:1 >= 4.5:1)`);
-    } else {
-      fail(`/pine-and-peak booking or hover contrast failed (contrast=${hoverContrast.toFixed(2)}:1, confirmed=${confirmedVisible})`);
-    }
+    const cs = getComputedStyle(el);
+    const l1 = relLum(cs.color);
+    const l2 = relLum(cs.backgroundColor);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  });
+  if (
+    keycraftAudit.mismatches.length === 0
+    && keycraftAudit.pressedDuring >= 1
+    && keycraftAudit.confirmedOk
+    && swatchHoverContrast >= 4.5
+  ) {
+    pass(`/keycraft passes all 48 centralized pricing combinations, preserves plate engraving, animates physical keypresses, saves build, and keeps hovered swatch contrast (${swatchHoverContrast.toFixed(2)}:1 >= 4.5:1)`);
   } else {
-    fail(`/pine-and-peak range selection failed: ${bookingAudit.reason}`);
+    fail(`/keycraft E2E audit failed: mismatches=${keycraftAudit.mismatches.slice(0, 4).join(', ')}, pressed=${keycraftAudit.pressedDuring}, confirmed=${keycraftAudit.confirmedOk}, contrast=${swatchHoverContrast.toFixed(2)}:1`);
   }
 
   // Verify every internal #fragment across all HTML pages resolves to a real #id or registered JS hash alias

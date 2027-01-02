@@ -29,6 +29,8 @@ rsync -a \
   --exclude='DESIGN.md' \
   --exclude='release-manifest.json' \
   --exclude='assets/share-card.png' \
+  --exclude='assets/share-card-v3.png' \
+  --exclude='assets/demo/youros-tour-v7.mp4' \
   --exclude='assets/app/*-v4.webp' \
   "$SITE_SRC/" "$STAGE_DIR/"
 

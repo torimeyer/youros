@@ -4696,6 +4696,51 @@ describe('ChatPanel', () => {
       expect(screen.queryByRole('button', { name: 'Close chat' })).toBeNull()
     })
 
+    it('renders one accessible caret on chat-header-switcher without redundant chat-list-open and toggles chat-page-sidebar open and closed', () => {
+      const prevWidth = window.innerWidth
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 })
+      try {
+        render(<ChatPanel fullPage />)
+
+        const switcher = screen.getByTestId('chat-header-switcher')
+        expect(switcher.tagName).toBe('BUTTON')
+        expect(switcher.getAttribute('type')).toBe('button')
+        expect(screen.queryByTestId('chat-list-open')).toBeNull()
+
+        const sidebar = screen.getByTestId('chat-page-sidebar')
+        expect(sidebar.getAttribute('id')).toBe('chat-page-sidebar')
+        expect(switcher.getAttribute('aria-expanded')).toBe('true')
+        expect(switcher.getAttribute('aria-label')).toBe('Hide chats')
+        expect(switcher.getAttribute('aria-controls')).toBe('chat-page-sidebar')
+
+        // Single expand_more chevron inside switcher without lg:hidden override
+        const chevron = Array.from(switcher.querySelectorAll('.material-symbols-outlined')).find(
+          (el) => el.textContent === 'expand_more',
+        )
+        expect(chevron).toBeTruthy()
+        expect(chevron?.className).not.toContain('lg:hidden')
+        expect(chevron?.className).toContain('rotate-180')
+
+        // Clicking chat-header-switcher collapses the sidebar and never renders a second chat-list-open button
+        fireEvent.click(switcher)
+        expect(screen.queryByTestId('chat-page-sidebar')).toBeNull()
+        expect(screen.queryByTestId('chat-list-open')).toBeNull()
+        expect(switcher.getAttribute('aria-expanded')).toBe('false')
+        expect(switcher.getAttribute('aria-label')).toBe('Show chats')
+        expect(switcher.getAttribute('aria-controls')).toBeNull()
+        expect(chevron?.className).not.toContain('rotate-180')
+
+        // Clicking chat-header-switcher again reopens the sidebar
+        fireEvent.click(switcher)
+        expect(screen.getByTestId('chat-page-sidebar')).toBeInTheDocument()
+        expect(switcher.getAttribute('aria-expanded')).toBe('true')
+        expect(switcher.getAttribute('aria-label')).toBe('Hide chats')
+        expect(switcher.getAttribute('aria-controls')).toBe('chat-page-sidebar')
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: prevWidth })
+      }
+    })
+
     it('opens an outside chat read-only, continues it in yourOS with company name, and reopens on second press', async () => {
       const { api } = await import('../lib/api')
       const getMock = vi.mocked(api.get)

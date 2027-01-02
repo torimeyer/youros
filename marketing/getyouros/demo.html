@@ -6,14 +6,14 @@
 <title>Interactive demo: try yourOS iPhone Companion and tour</title>
 <meta name="description" content="Try the interactive 5-tab yourOS iPhone Companion in your browser, watch the desktop workspace tour, and browse the main screens.">
 <link rel="canonical" href="https://getyouros.com/demo">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=3">
 <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
-<meta name="theme-color" content="#0e1320">
+<meta name="theme-color" content="#131a2a">
 <meta property="og:title" content="yourOS interactive demo: try it right in your browser">
 <meta property="og:description" content="Try the interactive 5-tab yourOS iPhone Companion in your browser, watch the desktop workspace tour, and browse the main screens.">
 <meta property="og:url" content="https://getyouros.com/demo">
 <meta property="og:type" content="website">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v4.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:site_name" content="yourOS">
@@ -21,11 +21,11 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Interactive demo: try yourOS iPhone Companion and tour">
 <meta name="twitter:description" content="Try the interactive 5-tab yourOS iPhone Companion in your browser, watch the desktop workspace tour, and browse the main screens.">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
-<script src="/theme-init.js?v=1"></script>
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v4.png">
+<script src="/theme-init.js?v=2"></script>
 <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=30">
-<script src="/site.js?v=16" defer></script>
+<link rel="stylesheet" href="/styles.css?v=31">
+<script src="/site.js?v=17" defer></script>
 </head>
 <body>
 
@@ -130,237 +130,308 @@
     <div class="container">
       <div class="section-header">
         <h2 class="section-title" id="guided-sim-title">Multi-AI desktop walkthrough</h2>
-        <p class="section-subtitle">See how one Pine &amp; Peak Cabins feature moves from Claude to Codex to Gemini Review Gate without losing context or overwriting files.</p>
+        <p class="section-subtitle">See how one KeyCraft 65 custom mechanical keyboard studio feature moves from Claude to Codex to Gemini Review Gate without losing context or overwriting files.</p>
       </div>
 
       <div class="desktop-sim" data-desktop-sim>
         <div class="sim-window-bar">
-          <div class="sim-window-left">
-            <span class="sim-window-dots" aria-hidden="true"><span></span><span></span><span></span></span>
-            <span class="sim-window-title">pine-and-peak</span>
-            <span class="sim-status-pill">Simulated walkthrough · No account required</span>
+          <div class="sim-window-left sim-brand-cluster">
+            <svg class="sim-brand-mark" width="24" height="24" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <rect x="6" y="6" width="88" height="88" rx="22" class="brand-icon-bg" stroke-width="3"/>
+              <path d="M22 30H42C51 30 55 44 65 44H78" stroke="#ec4899" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M22 50H78" stroke="#8b5cf6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M22 70H42C51 70 55 56 65 56H78" stroke="#3b82f6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span class="sim-brand-word">yourOS</span>
+            <span class="sim-project-pill">keycraft-65</span>
           </div>
           <div class="sim-window-right">
             <button type="button" class="sim-reset-btn" data-sim-reset>Reset walkthrough</button>
           </div>
         </div>
+        <p class="sim-disclosure-line">Interactive product walkthrough using sample data. No account required.</p>
+        <div class="sim-progress-track" aria-hidden="true"><div class="sim-progress-fill" data-sim-progress-fill style="width: 16.666%"></div></div>
 
         <div class="sim-stepper" role="tablist" aria-label="Guided desktop workflow steps">
           <button type="button" class="sim-step-btn is-active" role="tab" id="sim-tab-0" data-sim-step="0" aria-selected="true" aria-controls="sim-panel-0" tabindex="0"><span>Step 01</span><strong>Ask Claude</strong></button>
           <button type="button" class="sim-step-btn" role="tab" id="sim-tab-1" data-sim-step="1" aria-selected="false" aria-controls="sim-panel-1" tabindex="-1"><span>Step 02</span><strong>Shared Plan</strong></button>
-          <button type="button" class="sim-step-btn" role="tab" id="sim-tab-2" data-sim-step="2" aria-selected="false" aria-controls="sim-panel-2" tabindex="-1"><span>Step 03</span><strong>Continue in Codex</strong></button>
+          <button type="button" class="sim-step-btn" role="tab" id="sim-tab-2" data-sim-step="2" aria-selected="false" aria-controls="sim-panel-2" tabindex="-1"><span>Step 03</span><strong>Parallel Agents</strong></button>
           <button type="button" class="sim-step-btn" role="tab" id="sim-tab-3" data-sim-step="3" aria-selected="false" aria-controls="sim-panel-3" tabindex="-1"><span>Step 04</span><strong>Gemini Review</strong></button>
           <button type="button" class="sim-step-btn" role="tab" id="sim-tab-4" data-sim-step="4" aria-selected="false" aria-controls="sim-panel-4" tabindex="-1"><span>Step 05</span><strong>Inspect &amp; Approve</strong></button>
           <button type="button" class="sim-step-btn" role="tab" id="sim-tab-5" data-sim-step="5" aria-selected="false" aria-controls="sim-panel-5" tabindex="-1"><span>Step 06</span><strong>Working App</strong></button>
         </div>
 
         <div class="sim-stage">
-          <div class="desktop-sim-panel is-active" role="tabpanel" id="sim-panel-0" aria-labelledby="sim-tab-0" data-sim-panel="0">
-            <div class="sim-panel-grid">
-              <div class="sim-chat-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Multi-AI Chat</span>
-                  <span class="sim-model-badge is-claude">Claude</span>
-                </div>
-                <div class="sim-msg-list">
-                  <div class="sim-bubble sim-bubble-user">
-                    <div class="sim-bubble-head"><strong>You</strong></div>
-                    <p>Build the cabin booking calendar with date-range selection and double-booking protection.</p>
-                  </div>
-                  <div class="sim-bubble sim-bubble-ai">
-                    <div class="sim-bubble-head"><span class="sim-model-badge is-claude">Claude</span></div>
-                    <p>Drafted <code>cabin-booking-calendar.md</code> in Workspace with 5 acceptance checks covering 3 cabins, overlap blocking, same-day turnover, conflict alerts, and mobile 390px layout tests. Approve to split into isolated parallel tasks.</p>
-                  </div>
+          <section class="sim-panel is-active" id="sim-panel-0" role="tabpanel" aria-labelledby="sim-tab-0" data-sim-panel="0">
+            <div class="sim-panel-grid sim-layered-grid">
+              <div class="sim-story-pane">
+                <span class="sim-model-badge sim-story-eyebrow is-claude">Step 01 · Claude</span>
+                <h3>Start in Claude and shape the spec</h3>
+                <p>Pick a starter prompt for the KeyCraft 65 mechanical keyboard studio. Claude drafts one structured Workspace plan that Codex and Gemini share automatically.</p>
+                <div class="sim-step-state" data-sim-step-state>Focus: 65% staggered layout + custom brass plate engraving</div>
+                <div class="sim-step-nav">
+                  <button type="button" class="sim-nav-btn" data-sim-goto="0" disabled>Back</button>
+                  <button type="button" class="sim-nav-btn is-highlighted" data-sim-goto="1">Next: Shared Plan &#8594;</button>
                 </div>
               </div>
-              <div class="sim-workspace-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Workspace · Plans</span>
-                  <span class="sim-model-badge is-youros">cabin-booking-calendar.md</span>
+              <div class="sim-visual-stage">
+                <div class="showcase-frame desktop-preview-frame sim-base-frame">
+                  <button
+                    type="button"
+                    class="showcase-zoom-btn"
+                    data-zoom-src="/assets/app/chat-workspace-v6.webp?v=5"
+                    data-zoom-light-src="/assets/app/chat-workspace-v6-light.webp?v=5"
+                    aria-label="Zoom full yourOS multi-AI Chat and Workspace screenshot"
+                  >
+                    <picture>
+                      <source data-light-media="(prefers-color-scheme: light)" media="not all" srcset="/assets/app/step1-chat-crop-v6-light.webp?v=5">
+                      <img src="/assets/app/step1-chat-crop-v6.webp?v=5" width="1320" height="848" loading="lazy" decoding="async" alt="yourOS Chat showing KeyCraft 65 starter prompt, Keep context banner, and Claude, Codex, Gemini, and All model switcher.">
+                    </picture>
+                  </button>
                 </div>
-                <ul class="sim-checklist">
-                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Select check-in and check-out dates across 3 cabins</span></li>
-                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Block overlapping stays on the same cabin</span></li>
-                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Allow same-day turnover (11am checkout, 3pm check-in)</span></li>
-                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Show unavailable-dates alert on conflict</span></li>
-                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Pass unit tests and 390px mobile layout check</span></li>
-                </ul>
-              </div>
-            </div>
-          </div>
-
-          <div class="desktop-sim-panel" role="tabpanel" id="sim-panel-1" aria-labelledby="sim-tab-1" data-sim-panel="1" hidden>
-            <div class="sim-panel-grid">
-              <div class="sim-chat-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Multi-AI Chat</span>
-                  <span class="sim-model-badge is-claude">Claude Code · 2 Agents</span>
-                </div>
-                <div class="sim-msg-list">
-                  <div class="sim-bubble sim-bubble-user">
-                    <div class="sim-bubble-head"><strong>You</strong></div>
-                    <p>Approve the plan and run the calendar UI and overlap guard in parallel.</p>
+                <div class="sim-floating-callout" data-sim-callout="0">
+                  <div class="sim-callout-head">
+                    <span class="sim-callout-kicker">Starter prompt</span>
+                    <span class="sim-model-badge is-claude">Claude</span>
                   </div>
-                  <div class="sim-bubble sim-bubble-ai">
-                    <div class="sim-bubble-head"><span class="sim-model-badge is-claude">Claude</span></div>
-                    <p>Plan approved once in Plans. Started 2 isolated background copies (<code>calendar-ui</code> and <code>overlap-guard</code>) so neither task edits the same folder. Claude, Codex, and Gemini all read the same approved spec.</p>
+                  <div class="sim-pill-group" role="group" aria-label="Choose starter prompt">
+                    <button type="button" class="sim-choice-btn is-active" data-sim-prompt="engraving" aria-pressed="true">65% keyboard + plate engraving</button>
+                    <button type="button" class="sim-choice-btn" data-sim-prompt="contrast" aria-pressed="false">Add WCAG legend contrast check</button>
                   </div>
-                </div>
-              </div>
-              <div class="sim-workspace-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Workspace · Parallel Agents</span>
-                  <span class="sim-status-pill">2 isolated copies running</span>
-                </div>
-                <ul class="sim-checklist">
-                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span><strong>calendar-ui:</strong> Claude Code · Isolated Git copy · Date-range grid and cabin picker</span></li>
-                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span><strong>overlap-guard:</strong> Claude Code · Isolated Git copy · Conflict check and alert banner</span></li>
-                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Shared plan synced locally for Claude, Codex, and Gemini</span></li>
-                </ul>
-              </div>
-            </div>
-          </div>
-
-          <div class="desktop-sim-panel" role="tabpanel" id="sim-panel-2" aria-labelledby="sim-tab-2" data-sim-panel="2" hidden>
-            <div class="sim-panel-grid">
-              <div class="sim-chat-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Multi-AI Chat</span>
-                  <span class="sim-model-badge is-codex">Codex (ChatGPT plan)</span>
-                </div>
-                <div class="sim-msg-list">
-                  <div class="sim-bubble sim-bubble-user">
-                    <div class="sim-bubble-head"><strong>You</strong><span class="sim-model-badge is-codex">Switched mid-thread</span></div>
-                    <p>Implement <code>isRangeAvailable()</code> and write the reservation unit tests.</p>
-                  </div>
-                  <div class="sim-bubble sim-bubble-ai">
-                    <div class="sim-bubble-head"><span class="sim-model-badge is-codex">Codex</span></div>
-                    <p>Picked up your existing thread with zero re-explaining. Implemented <code>isRangeAvailable()</code> in <code>src/booking/availability.ts</code> and added unit tests covering multi-night stays and back-to-back reservations.</p>
-                  </div>
-                </div>
-              </div>
-              <div class="sim-workspace-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Workspace · Active Context</span>
-                  <span class="sim-model-badge is-codex">ChatGPT subscription</span>
-                </div>
-                <ul class="sim-checklist">
-                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span>Model switched mid-thread from Claude to Codex</span></li>
-                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span>Attached shared spec: <code>cabin-booking-calendar.md</code></span></li>
-                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span>Updated <code>src/booking/availability.ts</code> + overlap tests</span></li>
-                </ul>
-              </div>
-            </div>
-          </div>
-
-          <div class="desktop-sim-panel" role="tabpanel" id="sim-panel-3" aria-labelledby="sim-tab-3" data-sim-panel="3" hidden>
-            <div class="sim-panel-grid">
-              <div class="sim-chat-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Multi-AI Chat</span>
-                  <span class="sim-model-badge is-gemini">Review Gate · Gemini</span>
-                </div>
-                <div class="sim-msg-list">
-                  <div class="sim-bubble sim-bubble-ai">
-                    <div class="sim-bubble-head"><span class="sim-model-badge is-gemini">Gemini (Independent Review)</span></div>
-                    <p>Edge case caught before merge: same-day turnover fails when Cabin A checks out at 11am and the next guest checks in at 3pm (<code>checkout === nextCheckin</code>). Switching from inclusive to strict boundary checks allows turnover while still blocking overlaps.</p>
-                  </div>
-                </div>
-              </div>
-              <div class="sim-workspace-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Workspace · Review Gate</span>
-                  <span class="sim-badge">1 edge case flagged</span>
-                </div>
-                <div class="sim-bubble">
-                  <p><strong>Finding in <code>src/booking/availability.ts</code>:</strong> Same-day turnover fails when Cabin A checks out at 11am and the next guest checks in at 3pm (<code>checkout === nextCheckin</code>). Review Gate paused merge until fixed and re-tested.</p>
+                  <p class="sim-callout-body" data-sim-prompt-reply>Claude drafted <code>plans/keycraft-65-studio-plan.md</code> with 68-key layout, live brass plate engraving, and 48-build pricing.</p>
                 </div>
               </div>
             </div>
-          </div>
+          </section>
 
-          <div class="desktop-sim-panel" role="tabpanel" id="sim-panel-4" aria-labelledby="sim-tab-4" data-sim-panel="4" hidden>
-            <div class="sim-panel-grid">
-              <div class="sim-chat-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Multi-AI Chat</span>
-                  <span class="sim-model-badge is-codex">Codex + Gemini</span>
-                </div>
-                <div class="sim-msg-list">
-                  <div class="sim-bubble sim-bubble-ai">
-                    <div class="sim-bubble-head"><span class="sim-model-badge is-codex">Codex</span></div>
-                    <p>Applied the strict interval comparison <code>end &gt; existing.start &amp;&amp; start &lt; existing.end</code> and added an 11am-out / 3pm-in turnover test.</p>
-                  </div>
-                  <div class="sim-bubble sim-bubble-ai">
-                    <div class="sim-bubble-head"><span class="sim-model-badge is-gemini">Gemini</span></div>
-                    <p>Confirmed: 6/6 reservation tests pass and same-day turnover succeeds cleanly. Ready for your final merge approval.</p>
-                  </div>
+          <section class="sim-panel" id="sim-panel-1" role="tabpanel" aria-labelledby="sim-tab-1" data-sim-panel="1" hidden>
+            <div class="sim-panel-grid sim-layered-grid">
+              <div class="sim-story-pane">
+                <span class="sim-model-badge sim-story-eyebrow is-youros">Step 02 · Shared Plan</span>
+                <h3>Approve one plan for every connected AI</h3>
+                <p>Your prompt focus from Step 01 highlights the matching acceptance check in <code>plans/keycraft-65-studio-plan.md</code>. Approving queues two isolated background agents.</p>
+                <div class="sim-step-state" data-sim-step-state>Plan draft · 2 of 3 checks marked</div>
+                <div class="sim-step-nav">
+                  <button type="button" class="sim-nav-btn" data-sim-goto="0">Back</button>
+                  <button type="button" class="sim-nav-btn is-highlighted" data-sim-goto="2">Next: Parallel Agents &#8594;</button>
                 </div>
               </div>
-              <div class="sim-workspace-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Workspace · Diff &amp; Approval</span>
-                  <span class="sim-badge" data-sim-review-badge>Review required</span>
+              <div class="sim-visual-stage">
+                <div class="showcase-frame desktop-preview-frame sim-base-frame">
+                  <button
+                    type="button"
+                    class="showcase-zoom-btn"
+                    data-zoom-src="/assets/app/plans-v6.webp?v=5"
+                    data-zoom-light-src="/assets/app/plans-v6-light.webp?v=5"
+                    aria-label="Zoom full yourOS Plans workspace screenshot"
+                  >
+                    <picture>
+                      <source data-light-media="(prefers-color-scheme: light)" media="not all" srcset="/assets/app/step2-plans-crop-v6-light.webp?v=5">
+                      <img src="/assets/app/step2-plans-crop-v6.webp?v=5" width="1320" height="848" loading="lazy" decoding="async" alt="yourOS Plans view showing KeyCraft 65 Custom Keyboard Studio acceptance checklist and tracked task dependencies.">
+                    </picture>
+                  </button>
                 </div>
-                <div class="sim-diff">
-                  <div class="sim-diff-head">src/booking/availability.ts · 6/6 tests passing</div>
-                  <pre class="sim-diff-body"><span class="sim-diff-del">- const conflicts = end &gt;= existing.start &amp;&amp; start &lt;= existing.end;</span><span class="sim-diff-add">+ const conflicts = end &gt; existing.start &amp;&amp; start &lt; existing.end;</span><span class="sim-diff-ctx">  return !conflicts;</span></pre>
-                </div>
-                <div class="sim-review-bar">
-                  <button type="button" class="sim-approve-btn" data-sim-approve aria-pressed="false">Approve &amp; merge fix</button>
-                  <span>Final review decisions stay on your computer.</span>
+                <div class="sim-floating-callout" data-sim-callout="1">
+                  <div class="sim-callout-head">
+                    <code class="sim-callout-kicker">plans/keycraft-65-studio-plan.md</code>
+                    <span class="sim-badge" data-sim-plan-badge>Draft</span>
+                  </div>
+                  <ul class="sim-mini-checks">
+                    <li>
+                      <label class="sim-plan-check is-done is-highlighted" data-sim-plan-focus="engraving" data-highlighted="true">
+                        <input type="checkbox" data-sim-plan-check checked>
+                        <span>68-key 65% layout + <code>plateLabel</code></span>
+                      </label>
+                    </li>
+                    <li>
+                      <label class="sim-plan-check is-done">
+                        <input type="checkbox" data-sim-plan-check checked>
+                        <span>Centralized <code>calculateTotal()</code> (48x)</span>
+                      </label>
+                    </li>
+                    <li>
+                      <label class="sim-plan-check" data-sim-plan-focus="contrast" data-highlighted="false">
+                        <input type="checkbox" data-sim-plan-check>
+                        <span>WCAG &gt;= 10.9:1 legend contrast</span>
+                      </label>
+                    </li>
+                  </ul>
+                  <button type="button" class="btn btn-primary sim-action-btn" data-sim-approve-plan aria-pressed="false">Approve plan &amp; queue tasks</button>
                 </div>
               </div>
             </div>
-          </div>
+          </section>
 
-          <div class="desktop-sim-panel" role="tabpanel" id="sim-panel-5" aria-labelledby="sim-tab-5" data-sim-panel="5" hidden>
-            <div class="sim-panel-grid">
-              <div class="sim-chat-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Multi-AI Chat</span>
-                  <span class="sim-model-badge is-gemini">All checks green</span>
-                </div>
-                <div class="sim-msg-list">
-                  <div class="sim-bubble sim-bubble-ai">
-                    <div class="sim-bubble-head"><span class="sim-model-badge is-claude">Claude</span></div>
-                    <p data-sim-final-summary>Merged <code>calendar-ui</code> and <code>overlap-guard</code> into main. All 5 checks in <code>cabin-booking-calendar.md</code> are complete.</p>
-                  </div>
-                  <div class="sim-bubble sim-bubble-ai">
-                    <div class="sim-bubble-head"><span class="sim-model-badge is-codex">Codex</span></div>
-                    <p><code>isRangeAvailable()</code> verified with 6/6 reservation tests passing.</p>
-                  </div>
-                  <div class="sim-bubble sim-bubble-ai">
-                    <div class="sim-bubble-head"><span class="sim-model-badge is-gemini">Gemini</span></div>
-                    <p>Review Gate signed off and 390px iPhone layout verified.</p>
-                  </div>
+          <section class="sim-panel" id="sim-panel-2" role="tabpanel" aria-labelledby="sim-tab-2" data-sim-panel="2" hidden>
+            <div class="sim-panel-grid sim-layered-grid">
+              <div class="sim-story-pane">
+                <span class="sim-model-badge sim-story-eyebrow is-codex">Step 03 · Claude + Codex</span>
+                <h3>Build in parallel and hand off mid-task</h3>
+                <p>Claude builds <code>KeyboardPreview.tsx</code> in one isolated Git worktree while Codex continues <code>src/keyboard/configurator.ts</code> in a second worktree with full context attached.</p>
+                <div class="sim-step-state" data-sim-step-state>Previewing queue · Viewing keyboard-preview-ui (Claude)</div>
+                <div class="sim-step-nav">
+                  <button type="button" class="sim-nav-btn" data-sim-goto="1">Back</button>
+                  <button type="button" class="sim-nav-btn is-highlighted" data-sim-goto="3">Next: Gemini Review &#8594;</button>
                 </div>
               </div>
-              <div class="sim-workspace-pane">
-                <div class="sim-pane-head">
-                  <span class="sim-pane-title">Workspace · Completed App</span>
-                  <span class="sim-status-pill" data-sim-final-status>Merged into main</span>
+              <div class="sim-visual-stage">
+                <div class="showcase-frame desktop-preview-frame sim-base-frame">
+                  <button
+                    type="button"
+                    class="showcase-zoom-btn"
+                    data-zoom-src="/assets/app/agents-v6.webp?v=5"
+                    data-zoom-light-src="/assets/app/agents-v6-light.webp?v=5"
+                    aria-label="Zoom full yourOS parallel Agents workspace screenshot"
+                  >
+                    <picture>
+                      <source data-light-media="(prefers-color-scheme: light)" media="not all" srcset="/assets/app/step3-agents-crop-v6-light.webp?v=5">
+                      <img src="/assets/app/step3-agents-crop-v6.webp?v=5" width="1320" height="848" loading="lazy" decoding="async" alt="yourOS Agents screen showing KeyboardPreview.tsx file lock, parallel isolated Git copies, and Continue with another AI handoff controls.">
+                    </picture>
+                  </button>
                 </div>
-                <ul class="sim-checklist">
-                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span><strong>Claude:</strong> Drafted plan and built 3-cabin calendar UI</span></li>
-                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span><strong>Codex:</strong> Implemented <code>isRangeAvailable()</code> and 6 unit tests</span></li>
-                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span><strong>Gemini:</strong> Caught same-day turnover edge case in Review Gate</span></li>
-                </ul>
-                <div class="sim-review-bar">
-                  <button type="button" class="btn btn-secondary" data-sim-approve-now hidden>Approve Step 05 diff &amp; merge</button>
-                  <a class="btn btn-primary" href="/pine-and-peak">Open working Pine &amp; Peak booking calendar &#8594;</a>
+                <div class="sim-floating-callout" data-sim-callout="2">
+                  <div class="sim-callout-head">
+                    <span class="sim-callout-kicker">Isolated Git copies</span>
+                    <span class="sim-badge" data-sim-queue-status>Draft plan · 2 agents previewed</span>
+                  </div>
+                  <div class="sim-pill-group" role="group" aria-label="Inspect running agent">
+                    <button type="button" class="sim-choice-btn is-active" data-sim-agent="claude" aria-pressed="true">keyboard-preview-ui · Claude</button>
+                    <button type="button" class="sim-choice-btn" data-sim-agent="codex" aria-pressed="false">pricing-contrast-guard · Codex</button>
+                  </div>
+                  <p class="sim-callout-body" data-sim-agent-detail>Branch <code>worktree/keyboard-preview-ui</code> · <code>KeyboardPreview.tsx</code> file lock · 68-key layout &amp; plate UI.</p>
                 </div>
               </div>
             </div>
-          </div>
-        </div>
+          </section>
 
-        <div class="sim-footer">
-          <span class="sim-progress" data-sim-progress aria-live="polite">Step 1 of 6</span>
-          <div class="sim-footer-actions">
-            <button type="button" class="sim-nav-btn" data-sim-prev disabled>Previous</button>
-            <button type="button" class="sim-nav-btn is-highlighted" data-sim-next>Next step &#8594;</button>
-          </div>
+          <section class="sim-panel" id="sim-panel-3" role="tabpanel" aria-labelledby="sim-tab-3" data-sim-panel="3" hidden>
+            <div class="sim-panel-grid sim-layered-grid">
+              <div class="sim-story-pane">
+                <span class="sim-model-badge sim-story-eyebrow is-gemini">Step 04 · Gemini Review Gate</span>
+                <h3>Catch a state bug before merge</h3>
+                <p>Independent pre-merge review runs a different AI provider over the diff and catches <code>applyColorway()</code> wiping custom builds when shoppers swap keycaps.</p>
+                <div class="sim-step-state" data-sim-step-state>1 merge blocker caught by Gemini Review Gate</div>
+                <div class="sim-step-nav">
+                  <button type="button" class="sim-nav-btn" data-sim-goto="2">Back</button>
+                  <button type="button" class="sim-nav-btn is-highlighted" data-sim-goto="4">Next: Inspect &amp; Approve &#8594;</button>
+                </div>
+              </div>
+              <div class="sim-visual-stage">
+                <div class="showcase-frame desktop-preview-frame sim-base-frame">
+                  <button
+                    type="button"
+                    class="showcase-zoom-btn"
+                    data-zoom-src="/assets/app/settings-safety-v6.webp?v=5"
+                    data-zoom-light-src="/assets/app/settings-safety-v6-light.webp?v=5"
+                    aria-label="Zoom full yourOS Permissions and Review Gate settings screenshot"
+                  >
+                    <picture>
+                      <source data-light-media="(prefers-color-scheme: light)" media="not all" srcset="/assets/app/step4-review-crop-v6-light.webp?v=5">
+                      <img src="/assets/app/step4-review-crop-v6.webp?v=5" width="1320" height="848" loading="lazy" decoding="async" alt="yourOS Permissions and Safety controls showing Independent review before merge enabled.">
+                    </picture>
+                  </button>
+                </div>
+                <div class="sim-floating-callout" data-sim-callout="3">
+                  <div class="sim-callout-head">
+                    <span class="sim-model-badge is-gemini">Gemini Review Gate</span>
+                    <span class="sim-badge">1 blocker flagged</span>
+                  </div>
+                  <p class="sim-callout-body">Merge paused on <code>src/keyboard/configurator.ts</code> across the 48 case, keycap, and switch combinations.</p>
+                  <button type="button" class="btn btn-secondary sim-action-btn" data-sim-flag-toggle aria-expanded="false">Inspect flagged line</button>
+                  <div class="sim-callout-body" data-sim-flag-detail hidden>
+                    <code>applyColorway()</code> bypassed <code>calculateTotal()</code>, wiping custom <code>plateLabel</code> engraving plus <code>+$20</code> Anodized Silver case and <code>+$10</code> Silent Tactile switch pricing.
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="sim-panel" id="sim-panel-4" role="tabpanel" aria-labelledby="sim-tab-4" data-sim-panel="4" hidden>
+            <div class="sim-panel-grid sim-layered-grid">
+              <div class="sim-story-pane">
+                <span class="sim-model-badge sim-story-eyebrow is-codex">Step 05 · Codex + You</span>
+                <h3>Inspect the 3-line fix and approve merge</h3>
+                <p>Codex updates only the colorway fields on <code>state</code> and routes the build total through <code>calculateTotal(next)</code>, passing all 48 combination tests.</p>
+                <div class="sim-step-state" data-sim-step-state>Waiting for your approval · 48/48 configurator tests passing</div>
+                <div class="sim-step-nav">
+                  <button type="button" class="sim-nav-btn" data-sim-goto="3">Back</button>
+                  <button type="button" class="sim-nav-btn is-highlighted" data-sim-goto="5">Next: Working App &#8594;</button>
+                </div>
+              </div>
+              <div class="sim-visual-stage">
+                <div class="showcase-frame desktop-preview-frame sim-base-frame">
+                  <button
+                    type="button"
+                    class="showcase-zoom-btn"
+                    data-zoom-src="/assets/app/chat-workspace-v6.webp?v=5"
+                    data-zoom-light-src="/assets/app/chat-workspace-v6-light.webp?v=5"
+                    aria-label="Zoom full yourOS Codex handoff and shared Workspace plan screenshot"
+                  >
+                    <picture>
+                      <source data-light-media="(prefers-color-scheme: light)" media="not all" srcset="/assets/app/hero-handoff-crop-v6-light.webp?v=5">
+                      <img src="/assets/app/hero-handoff-crop-v6.webp?v=5" width="1440" height="926" loading="lazy" decoding="async" alt="yourOS split view showing Codex continuing Claude session beside the KeyCraft 65 shared plan checklist.">
+                    </picture>
+                  </button>
+                </div>
+                <div class="sim-floating-callout" data-sim-callout="4">
+                  <div class="sim-callout-head">
+                    <code class="sim-callout-kicker">src/keyboard/configurator.ts · 48/48 tests</code>
+                    <span class="sim-badge" data-sim-review-badge>Waiting for your approval</span>
+                  </div>
+                  <div class="sim-diff">
+                    <pre class="sim-diff-body"><span class="sim-diff-del">- return { ...preset, total: BASE_PRICE + preset.price };</span><span class="sim-diff-add">+ const next = { ...state, colorwayId: preset.id, colorwayPrice: preset.price };</span><span class="sim-diff-add">+ return { ...next, total: calculateTotal(next) };</span></pre>
+                  </div>
+                  <button type="button" class="btn btn-primary sim-approve-btn" data-sim-approve aria-pressed="false">Approve &amp; merge fix</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="sim-panel" id="sim-panel-5" role="tabpanel" aria-labelledby="sim-tab-5" data-sim-panel="5" hidden>
+            <div class="sim-panel-grid sim-layered-grid">
+              <div class="sim-story-pane">
+                <span class="sim-model-badge sim-story-eyebrow is-youros">Step 06 · Live Sample App</span>
+                <h3>Try the finished KeyCraft 65 keyboard studio</h3>
+                <p>Switch presets below to confirm custom brass plate engraving and case or switch surcharges stay intact, or open the working 68-key configurator in your browser.</p>
+                <div class="sim-step-state" data-sim-step-state>Preview ready (Step 05 unmerged) · Tokyo Night ($189)</div>
+                <div class="sim-step-nav">
+                  <button type="button" class="sim-nav-btn" data-sim-goto="4">Back</button>
+                </div>
+              </div>
+              <div class="sim-visual-stage">
+                <div class="showcase-frame desktop-preview-frame sim-base-frame">
+                  <button
+                    type="button"
+                    class="showcase-zoom-btn"
+                    data-zoom-src="/assets/app/keycraft-studio-crop-v6.webp?v=5"
+                    data-zoom-light-src="/assets/app/keycraft-studio-crop-v6-light.webp?v=5"
+                    aria-label="Zoom KeyCraft 65 custom mechanical keyboard studio screenshot"
+                  >
+                    <picture>
+                      <source data-light-media="(prefers-color-scheme: light)" media="not all" srcset="/assets/app/keycraft-studio-crop-v6-light.webp?v=5">
+                      <img src="/assets/app/keycraft-studio-crop-v6.webp?v=5" width="1320" height="848" loading="lazy" decoding="async" alt="KeyCraft 65 interactive 65% mechanical keyboard configurator with staggered 68-key preview, brass plate engraving, case and switch swatches, and WCAG contrast badge.">
+                    </picture>
+                  </button>
+                </div>
+                <div class="sim-floating-callout" data-sim-callout="5">
+                  <div class="sim-callout-head">
+                    <span class="sim-callout-kicker">Preset check</span>
+                    <span class="sim-badge is-pending" data-sim-ship-status data-sim-final-status>Preview ready · Waiting for Step 05</span>
+                  </div>
+                  <div class="sim-pill-group" role="group" aria-label="Choose KeyCraft 65 preset">
+                    <button type="button" class="sim-choice-btn is-active" data-sim-preset="tokyo" aria-pressed="true">Tokyo Night · $189</button>
+                    <button type="button" class="sim-choice-btn" data-sim-preset="matcha" aria-pressed="false">Matcha · $199</button>
+                    <button type="button" class="sim-choice-btn" data-sim-preset="silver-silent" aria-pressed="false">Silver + Silent · $229</button>
+                  </div>
+                  <p class="sim-callout-body" data-sim-preset-summary><code>KEYCRAFT // 01</code> plate preserved · Tokyo Night PBT · $189 total.</p>
+                  <div class="sim-pill-group">
+                    <button type="button" class="sim-inline-approve" data-sim-approve-now>Approve Step 05 fix</button>
+                    <a href="/keycraft" class="btn btn-primary sim-open-app-link" data-sim-open-app>Open working KeyCraft 65 keyboard studio</a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
       </div>
     </div>
@@ -371,7 +442,7 @@
       <div class="phone-demo-grid">
         <div class="phone-demo-copy">
           <h2 class="section-title" id="iphone-demo-title">Talk to Claude, Codex, and Gemini in one chat</h2>
-          <p class="section-subtitle">Tap through this interactive preview to choose a sample prompt, check agent status, or switch tabs. Runs on simulated sample data with no real AI requests or account required.</p>
+          <p class="section-subtitle">Tap through this interactive preview to choose a prompt, check agent status, inspect the Review Gate diff, or switch tabs away from your desk.</p>
 
           <ul class="phone-demo-highlights">
             <li>
@@ -431,18 +502,18 @@
                   </div>
 
                   <div class="phone-chat-log" data-phone-chat-log aria-live="polite">
-                    <div class="phone-bubble phone-bubble-user">Check Pine &amp; Peak booking before we ship.</div>
-                    <div class="phone-bubble phone-bubble-ai phone-bubble-claude"><span class="phone-bubble-meta">Claude</span>Overlap fix is in and 6/6 tests pass. @Codex edge cases?</div>
-                    <div class="phone-bubble phone-bubble-ai phone-bubble-codex"><span class="phone-bubble-meta">Codex</span>Fixed same-day checkout and check-in boundary.</div>
-                    <div class="phone-bubble phone-bubble-ai phone-bubble-gemini"><span class="phone-bubble-meta">Gemini</span>390px iPhone layout looks clean. Ready to approve.</div>
+                    <div class="phone-bubble phone-bubble-user">Check KeyCraft 65 configurator before we ship.</div>
+                    <div class="phone-bubble phone-bubble-ai phone-bubble-claude"><span class="phone-bubble-meta">Claude</span>68-key preview and brass plate engraving are ready. @Codex pricing tests?</div>
+                    <div class="phone-bubble phone-bubble-ai phone-bubble-codex"><span class="phone-bubble-meta">Codex</span>Routed applyColorway() through calculateTotal() across all 48 builds.</div>
+                    <div class="phone-bubble phone-bubble-ai phone-bubble-gemini"><span class="phone-bubble-meta">Gemini</span>10.9:1 key-legend contrast and 44px phone swatches verified. Ready to approve.</div>
                   </div>
 
                   <div class="phone-approval-card" data-phone-approval>
                     <div class="phone-approval-head">
                       <span class="phone-approval-tag" data-phone-approval-status>Approval required</span>
-                      <span class="phone-approval-tool">git_commit · booking-calendar</span>
+                      <span class="phone-approval-tool">git_commit · keycraft-65</span>
                     </div>
-                    <p class="phone-approval-desc">Full control: commit double-booking overlap fix and 6/6 reservation tests for Pine &amp; Peak Cabins on branch <code>booking-calendar</code>.</p>
+                    <p class="phone-approval-desc">Full control: commit centralized <code>calculateTotal()</code> colorway fix and 48/48 configurator tests for KeyCraft 65 on branch <code>pricing-contrast-guard</code>.</p>
                     <div class="phone-approval-actions" data-phone-approval-actions>
                       <button type="button" class="phone-btn phone-btn-approve" data-phone-approve>Approve</button>
                       <button type="button" class="phone-btn phone-btn-decline" data-phone-decline>Decline</button>
@@ -467,18 +538,18 @@
                   <div class="phone-agent-list">
                     <div class="phone-agent-card">
                       <div class="phone-agent-row">
-                        <strong>booking-calendar</strong>
+                        <strong>keyboard-preview-ui</strong>
                         <span class="phone-status-dot is-green">Passing</span>
                       </div>
-                      <p class="phone-agent-meta">Claude Code · isolated copy · 6/6 reservation tests</p>
+                      <p class="phone-agent-meta">Claude Code · isolated copy · KeyboardPreview.tsx &amp; plate input</p>
                     </div>
 
                     <div class="phone-agent-card">
                       <div class="phone-agent-row">
-                        <strong>booking-tests</strong>
+                        <strong>pricing-contrast-guard</strong>
                         <span class="phone-status-dot is-sky">Running</span>
                       </div>
-                      <p class="phone-agent-meta">Claude Code · isolated copy · overlap edge cases</p>
+                      <p class="phone-agent-meta">Codex handoff · isolated copy · 48/48 combination tests</p>
                     </div>
                   </div>
 
@@ -487,13 +558,13 @@
                       <span class="phone-review-title">Review Gate</span>
                       <span class="phone-review-badge" data-phone-review-badge>Waiting for commit approval in Chat</span>
                     </div>
-                    <p class="phone-review-req">Requirement: Block overlapping dates so two guests cannot book the same cabin.</p>
+                    <p class="phone-review-req">Requirement: Preserve custom plate engraving and case or switch surcharges across all 48 keyboard combinations.</p>
 
                     <div class="phone-diff-box" data-phone-diff-view hidden>
-                      <div class="phone-diff-file">src/booking/availability.ts</div>
-                      <pre class="phone-diff-code"><span class="diff-del">- const conflicts = end &gt;= existing.start &amp;&amp; start &lt;= existing.end;</span>
-<span class="diff-add">+ const conflicts = end &gt; existing.start &amp;&amp; start &lt; existing.end;</span>
-<span class="diff-ctx">  return !conflicts;</span></pre>
+                      <div class="phone-diff-file">src/keyboard/configurator.ts</div>
+                      <pre class="phone-diff-code"><span class="diff-del">- return { ...preset, total: BASE_PRICE + preset.price };</span>
+<span class="diff-add">+ const next = { ...state, colorwayId: preset.id, colorwayPrice: preset.price };</span>
+<span class="diff-add">+ return { ...next, total: calculateTotal(next) };</span></pre>
                     </div>
 
                     <div class="phone-review-actions">
@@ -515,17 +586,17 @@
                   <div class="phone-task-list" data-phone-task-list>
                     <button type="button" class="phone-task-item" role="checkbox" aria-checked="false" data-phone-task-item>
                       <span class="phone-check" aria-hidden="true"></span>
-                      <span class="phone-task-text">Review double-booking fix in booking-calendar</span>
+                      <span class="phone-task-text">Review calculateTotal() colorway fix in configurator.ts</span>
                       <span class="phone-task-pri">P1</span>
                     </button>
                     <button type="button" class="phone-task-item" role="checkbox" aria-checked="false" data-phone-task-item>
                       <span class="phone-check" aria-hidden="true"></span>
-                      <span class="phone-task-text">Verify unavailable-dates alert on Pine &amp; Peak</span>
+                      <span class="phone-task-text">Verify 10.9:1 key-legend contrast across 4 PBT colorways</span>
                       <span class="phone-task-pri">P1</span>
                     </button>
                     <button type="button" class="phone-task-item is-done" role="checkbox" aria-checked="true" data-phone-task-item>
                       <span class="phone-check" aria-hidden="true"></span>
-                      <span class="phone-task-text">Build 3-cabin availability calendar UI</span>
+                      <span class="phone-task-text">Build 68-key staggered 65% layout and plate engraving input</span>
                       <span class="phone-task-pri">P2</span>
                     </button>
                   </div>
@@ -612,7 +683,7 @@
 
                   <div class="phone-more-preview" data-phone-more-preview aria-live="polite">
                     <strong>Dashboard</strong>
-                    <p>Morning Briefing: Pine &amp; Peak Cabins has 2 active agents, 1 commit waiting for approval, and 2 open P1 tasks.</p>
+                    <p>Morning summary: KeyCraft 65 has 2 active agents, 2 open tasks, and 1 commit waiting for approval.</p>
                   </div>
                 </div>
               </div>
@@ -651,12 +722,12 @@
   <section class="section cta-band" aria-labelledby="demo-cta-title">
     <div class="container container-narrow">
       <div class="section-header">
-        <h2 class="section-title" id="demo-cta-title">Install yourOS or inspect the sample project</h2>
-        <p class="section-subtitle">Run Claude, Gemini, and Codex together on your own computer, or try the simulated Pine &amp; Peak Cabins booking app built in this walkthrough.</p>
+        <h2 class="section-title" id="demo-cta-title">Install yourOS or try the KeyCraft 65 studio</h2>
+        <p class="section-subtitle">Run Claude, Gemini, and Codex together on your own computer, or customize a mechanical keyboard in the live KeyCraft 65 app built in this walkthrough.</p>
       </div>
       <div class="hero-actions">
         <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
-        <a class="btn btn-secondary btn-lg" href="/pine-and-peak">Open Pine &amp; Peak sample app</a>
+        <a class="btn btn-secondary btn-lg" href="/keycraft">Open KeyCraft 65 keyboard studio</a>
       </div>
     </div>
   </section>

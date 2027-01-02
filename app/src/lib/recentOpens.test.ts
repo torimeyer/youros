@@ -123,17 +123,17 @@ describe('recentOpens', () => {
       {
         id: 'demo-1',
         kind: 'task',
-        title: 'Demo cabin booking task',
+        title: 'Demo KeyCraft 65 configurator task',
         to: '/tasks?focus=demo-1',
       },
-      '/demo/cabins'
+      '/demo/keycraft-65'
     )
     expect(afterDemoRecord).toHaveLength(1)
-    expect(loadRecentOpens('/demo/cabins')).toHaveLength(1)
+    expect(loadRecentOpens('/demo/keycraft-65')).toHaveLength(1)
 
     // Clearing in Demo Mode clears only demo memory
-    clearRecentOpens('/demo/cabins')
-    expect(loadRecentOpens('/demo/cabins')).toEqual([])
+    clearRecentOpens('/demo/keycraft-65')
+    expect(loadRecentOpens('/demo/keycraft-65')).toEqual([])
     clearRecentOpens()
 
     // Zero real localStorage reads, writes, or removals during Demo Mode

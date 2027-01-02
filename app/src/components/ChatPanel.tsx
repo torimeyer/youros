@@ -8353,23 +8353,12 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         ) : (
         <div className={`flex items-center justify-between ${fullPage ? 'pl-14 pr-4 lg:px-4' : 'px-4'} py-2 sm:py-3 [@media(max-height:500px)]:py-1.5`}>
           <div className="flex items-center gap-2 min-w-0">
-            {fullPage && !chatListOpen && (
-              <button
-                type="button"
-                onClick={() => setChatListOpen(true)}
-                aria-label="Show chats"
-                title="Show chats"
-                data-testid="chat-list-open"
-                className="-ml-2 inline-flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white transition-colors cursor-pointer"
-              >
-                <Icon name="chevron_right" className="text-xl" />
-              </button>
-            )}
             <button
               type="button"
               onClick={handleToggleHeaderChats}
               aria-expanded={headerChatsOpen}
-              aria-label="Open chats"
+              aria-controls={!useMobileSheetFromHeader && headerChatsOpen ? 'chat-page-sidebar' : undefined}
+              aria-label={headerChatsOpen ? 'Hide chats' : 'Show chats'}
               title="Show or hide chats"
               data-testid="chat-header-switcher"
               className="-ml-1.5 inline-flex min-h-[44px] lg:min-h-[32px] min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors cursor-pointer"
@@ -8378,7 +8367,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
               <span className="truncate font-bold text-slate-900 dark:text-white">{displayOsName} Chat</span>
               <Icon
                 name="expand_more"
-                className={`${fullPage ? 'lg:hidden ' : ''}shrink-0 text-base text-slate-500 dark:text-slate-400 transition-transform ${
+                className={`shrink-0 text-base text-slate-500 dark:text-slate-400 transition-transform ${
                   headerChatsOpen ? 'rotate-180' : ''
                 }`}
               />
@@ -8485,6 +8474,7 @@ export function ChatPanel({ fullPage = false }: ChatPanelProps = {}) {
         {!mobileChatLayout && fullPage && chatListOpen && (
           <>
             <aside
+              id="chat-page-sidebar"
               data-testid="chat-page-sidebar"
               style={{ width: chatListWidth }}
               className="flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/95 dark:bg-[#101522] min-h-0 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:w-[min(88vw,340px)]! max-md:shadow-2xl"

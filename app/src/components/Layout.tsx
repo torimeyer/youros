@@ -578,8 +578,8 @@ export function Layout() {
 
   // Apply font size as a CSS variable on :root
   useEffect(() => {
-    const sizeMap: Record<string, string> = { small: '14px', medium: '16px', large: '18px' }
-    document.documentElement.style.setProperty('--app-font-size', sizeMap[fontSize] || '16px')
+    const sizeMap: Record<string, string> = { small: '15.5px', medium: '16.5px', large: '18.5px' }
+    document.documentElement.style.setProperty('--app-font-size', sizeMap[fontSize] || '16.5px')
     document.documentElement.setAttribute('data-font-size', fontSize)
   }, [fontSize])
 

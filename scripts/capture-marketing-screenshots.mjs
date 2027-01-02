@@ -5,10 +5,10 @@
  * Serves pre-built `app/dist/` on an ephemeral localhost port in client-side Demo Mode,
  * hides the Demo Mode pairing banner so captures show clean app UI with the Converging Threads
  * sidebar mark, and exports:
- *   - 10 full-workspace desktop views (1440x810 WebP, dark + light)
- *   - 10 phone views (780x1688 WebP, dark + light)
- *   - 6 focused, high-legibility homepage crops (1120x720 WebP, dark + light)
- *   - Refreshed 1200x630 social share card (`assets/share-card-v3.png`)
+ *   - 10 full-workspace desktop views (2240x1260 WebP, dark + light)
+ *   - 10 phone views (780x1688 / 520x1125 WebP, dark + light)
+ *   - 11 sidebar-free focused desktop crops (1320x848 / 1440x926 WebP, dark + light)
+ *   - Refreshed 1200x630 social share card (`assets/share-card-v4.png`)
  */
 
 import fs from 'node:fs';
@@ -24,8 +24,9 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const appRequire = createRequire(path.join(REPO_ROOT, 'app/package.json'));
 const { chromium } = appRequire('playwright');
 const DIST_DIR = path.join(REPO_ROOT, 'app/dist');
+const SITE_DIR = path.join(REPO_ROOT, 'marketing/getyouros');
 const OUT_APP_DIR = path.join(REPO_ROOT, 'marketing/getyouros/assets/app');
-const OUT_SHARE_CARD = path.join(REPO_ROOT, 'marketing/getyouros/assets/share-card-v3.png');
+const OUT_SHARE_CARD = path.join(REPO_ROOT, 'marketing/getyouros/assets/share-card-v4.png');
 const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'youros-mkt-shots-'));
 const CWEBP = fs.existsSync('/opt/homebrew/bin/cwebp') ? '/opt/homebrew/bin/cwebp' : 'cwebp';
 
@@ -64,6 +65,28 @@ function startDistServer() {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end('{}');
         return;
+      }
+
+      const siteRoutes = new Map([
+        ['/keycraft', 'keycraft.html'],
+        ['/keycraft.html', 'keycraft.html'],
+        ['/keycraft.js', 'keycraft.js'],
+        ['/theme-init.js', 'theme-init.js'],
+        ['/styles.css', 'styles.css'],
+        ['/favicon.svg', 'favicon.svg'],
+      ]);
+      if (siteRoutes.has(parsed.pathname) || parsed.pathname.startsWith('/assets/fonts/')) {
+        const siteRel = siteRoutes.get(parsed.pathname) || decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+        const siteCandidate = path.join(SITE_DIR, siteRel);
+        if (siteCandidate.startsWith(SITE_DIR) && fs.existsSync(siteCandidate) && fs.statSync(siteCandidate).isFile()) {
+          const siteExt = path.extname(siteCandidate).toLowerCase();
+          res.writeHead(200, {
+            'Content-Type': MIME_TYPES[siteExt] || 'application/octet-stream',
+            'Cache-Control': 'no-store',
+          });
+          fs.createReadStream(siteCandidate).pipe(res);
+          return;
+        }
       }
 
       const relPath = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
@@ -199,10 +222,10 @@ async function openCodexHandoffWithPlan(page) {
     await page.waitForTimeout(260);
   }
 
-  // Open Pine & Peak Cabins Booking Calendar from /specs -> "Open in Workspace" so the full plan checklist renders side-by-side!
+  // Open KeyCraft 65 Custom Keyboard Studio from /specs -> "Open in Workspace" so the full plan checklist renders side-by-side!
   await navigateClientSide(page, '/specs');
   await page.waitForTimeout(320);
-  const planRow = page.getByText('Pine & Peak Cabins Booking Calendar', { exact: false }).first();
+  const planRow = page.getByText('KeyCraft 65 Custom Keyboard Studio', { exact: false }).first();
   if ((await planRow.count()) > 0 && (await planRow.isVisible())) {
     await planRow.click();
     await page.waitForTimeout(240);
@@ -355,12 +378,12 @@ function buildStep5PhoneDesktopCompositeHtml({ tasksCropDataUri, phoneTasksDataU
   const isLight = theme === 'light';
   const bg = isLight
     ? 'linear-gradient(145deg, #e2e8f0 0%, #cbd5e1 100%)'
-    : 'linear-gradient(145deg, #090d18 0%, #131c31 100%)';
-  const cardBorder = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.24)';
+    : 'linear-gradient(145deg, #131a2a 0%, #1b2438 100%)';
+  const cardBorder = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.30)';
   const cardShadow = isLight
     ? '0 18px 40px rgba(15, 23, 42, 0.14)'
     : '0 22px 48px rgba(0, 0, 0, 0.62)';
-  const pillBg = isLight ? 'rgba(255, 255, 255, 0.96)' : 'rgba(15, 23, 42, 0.95)';
+  const pillBg = isLight ? 'rgba(255, 255, 255, 0.96)' : 'rgba(24, 33, 52, 0.96)';
   const pillText = isLight ? '#0f172a' : '#f8fafc';
   const pillBorder = isLight ? 'rgba(5, 150, 105, 0.5)' : 'rgba(52, 211, 153, 0.5)';
 
@@ -523,7 +546,7 @@ function buildShareCardHtml(heroCropDataUri) {
     width: 1200px;
     height: 630px;
     overflow: hidden;
-    background: #0e1320;
+    background: #131a2a;
     color: #f8fafc;
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
     -webkit-font-smoothing: antialiased;
@@ -536,7 +559,7 @@ function buildShareCardHtml(heroCropDataUri) {
     gap: 28px;
     align-items: center;
     padding: 44px 44px 44px 50px;
-    background: #0e1320;
+    background: #131a2a;
   }
   .brand {
     display: flex;
@@ -582,16 +605,16 @@ function buildShareCardHtml(heroCropDataUri) {
     color: #e2e8f0;
     padding: 7px 13px;
     border-radius: 999px;
-    border: 1px solid rgba(148, 163, 184, 0.28);
-    background: rgba(21, 29, 48, 0.9);
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    background: rgba(27, 36, 56, 0.92);
   }
   .shot-wrap {
     width: 642px;
     height: 428px;
     border-radius: 18px;
     padding: 8px;
-    background: #151d30;
-    border: 1.5px solid rgba(148, 163, 184, 0.26);
+    background: #1b2438;
+    border: 1.5px solid rgba(148, 163, 184, 0.30);
     box-shadow: 0 28px 64px rgba(0, 0, 0, 0.58);
     overflow: hidden;
   }
@@ -610,7 +633,7 @@ function buildShareCardHtml(heroCropDataUri) {
     <div>
       <div class="brand">
         <svg width="50" height="50" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <rect x="6" y="6" width="88" height="88" rx="22" fill="#151d30" stroke="#334155" stroke-width="3"/>
+          <rect x="6" y="6" width="88" height="88" rx="22" fill="#1b2438" stroke="#334155" stroke-width="3"/>
           <path d="M22 30H42C51 30 55 44 65 44H78" stroke="#ec4899" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
           <path d="M22 50H78" stroke="#8b5cf6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
           <path d="M22 70H42C51 70 55 56 65 56H78" stroke="#3b82f6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -783,7 +806,7 @@ async function main() {
         quality: 90,
       });
 
-      // Step 02: Plans crop (/specs, dismiss "What are Plans?" explainer so header + all 4 Pine & Peak plans fit cleanly!)
+      // Step 02: Plans crop (/specs, dismiss "What are Plans?" explainer so header + all KeyCraft 65 plans fit cleanly!)
       await navigateClientSide(cropPage, '/specs');
       await cropPage.waitForTimeout(350);
       await dismissPageExplainerIfPresent(cropPage);
@@ -808,25 +831,82 @@ async function main() {
         quality: 90,
       });
 
-      // Step 04: Permissions & Review Gate crop (/settings -> Permissions & Safety, 1120x720 exact aspect ratio fitting both Agent & Chat Permissions AND Independent review before merge -> Codex!)
-      await cropPage.setViewportSize({ width: 1344, height: 780 });
+      // Usage subpage sidebar-free crops (/costs?tab=plans, overview, history)
+      for (const [cropName, usageRoute] of [
+        ['usage-plans-crop-v6', '/costs?tab=plans'],
+        ['usage-overview-crop-v6', '/costs?tab=overview'],
+        ['usage-history-crop-v6', '/costs?tab=history'],
+      ]) {
+        await cropPage.setViewportSize({ width: 1040, height: 540 });
+        await navigateClientSide(cropPage, usageRoute);
+        await cropPage.waitForTimeout(380);
+        await hideGlobalTopBarForCrop(cropPage);
+        await scrollMainContentBy(cropPage, 0);
+        const usageClip = await getCleanContentClip(cropPage);
+        const usagePng = await capturePng(cropPage, `${cropName}${suffix}`, usageClip);
+        pngToWebp(usagePng, path.join(OUT_APP_DIR, `${cropName}${suffix}.webp`), {
+          width: 1320,
+          height: 848,
+          quality: 90,
+        });
+      }
+
+      // Settings: AI Accounts tight card crop (/settings -> AI accounts, zero outer sidebar, zero Settings sub-nav, zero top update banner or right dead space)
+      await cropPage.setViewportSize({ width: 1280, height: 1100 });
+      await openSettingsSection(cropPage, 'AI accounts');
+      await hideGlobalTopBarForCrop(cropPage);
+      await cropPage.waitForTimeout(180);
+      const accountsClip = await cropPage.evaluate(() => {
+        for (const el of Array.from(document.querySelectorAll('*'))) {
+          if (el.scrollTop > 0) el.scrollTop = 0;
+        }
+        window.scrollTo(0, 0);
+        const accHeading = Array.from(document.querySelectorAll('h3, h2, h1, div')).find(
+          (el) => (el.textContent || '').trim() === 'AI Accounts',
+        );
+        const accCard =
+          accHeading?.closest('div[class*="rounded-2xl"], div[class*="rounded-xl"], section')
+          || accHeading?.closest('div[class*="rounded"]');
+        if (!accCard) {
+          throw new Error('Could not locate AI Accounts card');
+        }
+        const r = accCard.getBoundingClientRect();
+        const pad = 14;
+        const x = Math.max(0, Math.floor(r.left) - pad);
+        const y = Math.max(0, Math.floor(r.top) - pad);
+        const width = Math.min(window.innerWidth - x, Math.ceil(r.width) + pad * 2);
+        const height = Math.round((width * 720) / 1120);
+        return { x, y, width, height };
+      });
+      const accountsCropPng = await capturePng(cropPage, `settings-accounts-crop-v6${suffix}`, accountsClip);
+      pngToWebp(accountsCropPng, path.join(OUT_APP_DIR, `settings-accounts-crop-v6${suffix}.webp`), {
+        width: 1320,
+        height: 848,
+        quality: 90,
+      });
+
+      // Step 04: Independent review before merge tight card crop (/settings -> Permissions & Safety, zero cut-off card above, zero right dead space)
+      await cropPage.setViewportSize({ width: 1280, height: 1200 });
       await openSettingsSection(cropPage, 'Permissions & Safety');
       await hideGlobalTopBarForCrop(cropPage);
-      await scrollMainContentBy(cropPage, 0);
+      await cropPage.waitForTimeout(180);
       const step4Clip = await cropPage.evaluate(() => {
-        const aside = document.querySelector('aside');
-        const left = aside ? Math.ceil(aside.getBoundingClientRect().right) : 224;
-        const width = window.innerWidth - left; // ~1120px
-        const height = Math.round((width * 720) / 1120); // ~720px
-
-        // Position scroll so "Independent review before merge" sits cleanly near the top of the card
-        // (skipping the empty "Agent Guardrails: No rules available." box above it).
+        for (const el of Array.from(document.querySelectorAll('*'))) {
+          if (el.scrollTop > 0) el.scrollTop = 0;
+        }
+        window.scrollTo(0, 0);
         const reviewCardHeading = Array.from(document.querySelectorAll('h3, h2, div')).find(
           (el) => (el.textContent || '').trim() === 'Independent review before merge',
         );
-        const permCard = reviewCardHeading?.closest('div[class*="rounded"]');
-        if (permCard) {
-          let scroller = permCard.parentElement;
+        const reviewCard =
+          reviewCardHeading?.closest('div[class*="rounded-2xl"], div[class*="rounded-xl"], section')
+          || reviewCardHeading?.closest('div[class*="rounded"]');
+        if (!reviewCard) {
+          throw new Error('Could not locate Independent review before merge card');
+        }
+        const r0 = reviewCard.getBoundingClientRect();
+        if (r0.top > 340) {
+          let scroller = reviewCard.parentElement;
           while (scroller) {
             const cs = getComputedStyle(scroller);
             if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && scroller.scrollHeight > scroller.clientHeight) {
@@ -834,34 +914,16 @@ async function main() {
             }
             scroller = scroller.parentElement;
           }
-          const r0 = permCard.getBoundingClientRect();
-          if (scroller && r0.top > 24) {
-            scroller.scrollTop += Math.round(r0.top - 20);
-          } else if (r0.top > 24) {
-            window.scrollBy(0, Math.round(r0.top - 20));
-          }
+          if (scroller) scroller.scrollTop += Math.round(r0.top - 40);
+          else window.scrollBy(0, Math.round(r0.top - 40));
         }
-
-        const permRect = permCard?.getBoundingClientRect();
-        const reviewHeading = Array.from(document.querySelectorAll('h3, h2, div')).find(
-          (el) => (el.textContent || '').trim() === 'Independent review before merge',
-        );
-        const reviewCard = reviewHeading?.closest('div[class*="rounded"]');
-        const codexSpan = reviewCard
-          ? Array.from(reviewCard.querySelectorAll('label, span, div')).find(
-              (el) => (el.textContent || '').trim() === 'Codex',
-            )
-          : null;
-        const codexRow = codexSpan?.closest('label, button, div[class*="rounded"]') || codexSpan;
-        const codexRect = codexRow?.getBoundingClientRect();
-
-        if (!permRect || permRect.top < 4) {
-          throw new Error(`Step 4 top card clipped: permRect=${JSON.stringify(permRect)}`);
-        }
-        if (!codexRect || codexRect.bottom > height - 4) {
-          throw new Error(`Step 4 Codex reviewer row clipped: codexBottom=${codexRect?.bottom} vs height=${height}`);
-        }
-        return { x: left, y: 0, width, height };
+        const r = reviewCard.getBoundingClientRect();
+        const pad = 14;
+        const x = Math.max(0, Math.floor(r.left) - pad);
+        const y = Math.max(0, Math.floor(r.top) - pad);
+        const width = Math.min(window.innerWidth - x, Math.ceil(r.width) + pad * 2);
+        const height = Math.round((width * 720) / 1120);
+        return { x, y, width, height };
       });
       const step4Png = await capturePng(cropPage, `step4-review-crop-v6${suffix}`, step4Clip);
       pngToWebp(step4Png, path.join(OUT_APP_DIR, `step4-review-crop-v6${suffix}.webp`), {
@@ -926,10 +988,10 @@ async function main() {
         quality: 84,
       });
 
-      // Switch back to Pine & Peak booking calendar (which has the Approve / Deny card) for chat-phone-v6 & Step 5!
+      // Switch back to KeyCraft 65 keyboard studio (which has the Approve / Deny card) for chat-phone-v6 & Step 5!
       await phonePage.setViewportSize({ width: 1100, height: 844 });
       await phonePage.waitForTimeout(240);
-      const approvalPhoneItem = phonePage.getByText('Pine & Peak booking calendar', { exact: false }).first();
+      const approvalPhoneItem = phonePage.getByText('KeyCraft 65 keyboard studio', { exact: false }).first();
       if ((await approvalPhoneItem.count()) > 0 && (await approvalPhoneItem.isVisible())) {
         await approvalPhoneItem.click();
         await phonePage.waitForTimeout(320);
@@ -1027,8 +1089,32 @@ async function main() {
       });
     }
 
+    // 5b. KeyCraft 65 live sample studio crop (1320x848 @ 2x -> 1320x848 WebP, dark + light)
+    const kcCtx = await browser.newContext({
+      viewport: { width: 1320, height: 848 },
+      deviceScaleFactor: 2,
+    });
+    const kcPage = await kcCtx.newPage();
+    for (const theme of ['dark', 'light']) {
+      const suffix = theme === 'light' ? '-light' : '';
+      await kcPage.goto(`${origin}/keycraft`, { waitUntil: 'networkidle' });
+      await kcPage.evaluate((t) => {
+        localStorage.setItem('youros-site-theme', t);
+        document.documentElement.setAttribute('data-theme', t);
+      }, theme);
+      await kcPage.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve()));
+      await kcPage.waitForTimeout(220);
+      const kcPng = await capturePng(kcPage, `keycraft-studio-crop-v6${suffix}`);
+      pngToWebp(kcPng, path.join(OUT_APP_DIR, `keycraft-studio-crop-v6${suffix}.webp`), {
+        width: 1320,
+        height: 848,
+        quality: 90,
+      });
+    }
+    await kcCtx.close();
+
     if (!cropsOnly) {
-    // 6. Refreshed 1200x630 Social Share Card (`share-card-v3.png`, 1x exact 1200x630 PNG)
+    // 6. Refreshed 1200x630 Social Share Card (`share-card-v4.png`, 1x exact 1200x630 PNG)
     const shareCtx = await browser.newContext({
       viewport: { width: 1200, height: 630 },
       deviceScaleFactor: 1,
@@ -1040,9 +1126,13 @@ async function main() {
     await sharePage.waitForTimeout(150);
     await sharePage.screenshot({ path: OUT_SHARE_CARD, fullPage: false });
     await shareCtx.close();
+    const retiredShareCard = path.join(SITE_DIR, 'assets/share-card-v3.png');
+    if (fs.existsSync(retiredShareCard)) {
+      fs.rmSync(retiredShareCard, { force: true });
+    }
     }
 
-    console.log('Successfully generated all v6 dark/light full views, phone views, focused homepage crops, and share-card-v3.png.');
+    console.log('Successfully generated all v6 dark/light full views, phone views, sidebar-free crops, and share-card-v4.png.');
   } finally {
     await browser.close();
     server.close();

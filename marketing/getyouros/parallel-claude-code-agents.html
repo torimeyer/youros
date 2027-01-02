@@ -6,26 +6,26 @@
 <title>How to run several Claude Code agents at once | yourOS</title>
 <meta name="description" content="How to run several Claude Code agents at once without them overwriting each other: worktrees, agent view, and how to keep track of the work.">
 <link rel="canonical" href="https://getyouros.com/parallel-claude-code-agents">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=3">
 <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta property="og:site_name" content="yourOS">
 <meta property="og:title" content="How to run several Claude Code agents at once | yourOS">
 <meta property="og:description" content="How to run several Claude Code agents at once without them overwriting each other: worktrees, agent view, and how to keep track of the work.">
 <meta property="og:url" content="https://getyouros.com/parallel-claude-code-agents">
 <meta property="og:type" content="article">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v4.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="How to run several Claude Code agents at once | yourOS">
 <meta name="twitter:description" content="How to run several Claude Code agents at once without them overwriting each other: worktrees, agent view, and how to keep track of the work.">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
-<meta name="theme-color" content="#0e1320">
-<script src="/theme-init.js?v=1"></script>
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v4.png">
+<meta name="theme-color" content="#131a2a">
+<script src="/theme-init.js?v=2"></script>
 <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=30">
-<script src="/site.js?v=16" defer></script>
+<link rel="stylesheet" href="/styles.css?v=31">
+<script src="/site.js?v=17" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -59,7 +59,7 @@
   "headline": "How to run several Claude Code agents at once",
   "description": "How to run several Claude Code agents at once without them overwriting each other: worktrees, agent view, and how to keep track of the work.",
   "url": "https://getyouros.com/parallel-claude-code-agents",
-  "image": "https://getyouros.com/assets/share-card-v3.png",
+  "image": "https://getyouros.com/assets/share-card-v4.png",
   "datePublished": "2026-12-25",
   "dateModified": "2027-01-01",
   "author": {
@@ -134,7 +134,7 @@
   <section class="page-hero">
     <div class="container container-narrow">
       <h1>How to run several Claude Code agents at once</h1>
-      <p>Give each agent its own copy of the project, split the work so the jobs do not overlap, and check each result before you combine them.</p>
+      <p>Give each agent its own copy of the project, split file ownership so the jobs stay separate, and check each result before you combine them.</p>
     </div>
   </section>
 
@@ -147,8 +147,8 @@
           <span>Terminal (Agent A and Agent B)</span>
           <button class="copy-btn" type="button" data-copy-target="#worktree-launch-cmd" aria-label="Copy Git worktree launch commands">Copy</button>
         </div>
-        <pre><code id="worktree-launch-cmd">claude --worktree worktree-booking-ui
-claude --worktree worktree-overlap-guard</code></pre>
+        <pre><code id="worktree-launch-cmd">claude --worktree keyboard-preview-ui
+claude --worktree pricing-contrast-guard</code></pre>
       </div>
       <p>Run each command in its own terminal window with a distinct name. See Anthropic's <a href="https://code.claude.com/docs/en/worktrees" target="_blank" rel="noopener noreferrer">worktree guide</a>.</p>
     </div>
@@ -164,12 +164,12 @@ claude --worktree worktree-overlap-guard</code></pre>
         <li>Start with two or three agents. Each one uses tokens and needs your review.</li>
       </ul>
 
-      <h3>Walkthrough: Pine &amp; Peak Cabins 2-agent split</h3>
-      <p>Here is how to split a booking calendar update across two Claude Code agents without file collisions:</p>
+      <h3>Walkthrough: KeyCraft 65 2-agent split</h3>
+      <p>Here is how to split the KeyCraft 65 custom mechanical keyboard studio update (<code>keycraft-65</code>) across two agents without file collisions:</p>
       <ul>
-        <li><strong>Shared plan &amp; acceptance criteria:</strong> Same-day turnover is allowed (<code>checkout === next checkin</code>), while overlapping stays are blocked.</li>
-        <li><strong>Agent A (<code>worktree-booking-ui</code>):</strong> Owns <code>calendar-ui.js</code> and date-picker styles; acceptance check: keyboard-accessible date range selection.</li>
-        <li><strong>Agent B (<code>worktree-overlap-guard</code>):</strong> Owns <code>availability.js</code> and unit tests; acceptance check: <code>6/6</code> boundary overlap tests pass.</li>
+        <li><strong>Shared plan &amp; acceptance criteria:</strong> Defined in <code>plans/keycraft-65-studio-plan.md</code>: swapping keycap colorways preserves custom plate engraving (<code>plateLabel</code>) and computes totals through centralized <code>calculateTotal()</code> across all 48 case, colorway, and switch combinations.</li>
+        <li><strong>Agent A (<code>keyboard-preview-ui</code>):</strong> Owns <code>KeyboardPreview.tsx</code> (staggered 68-key 65% layout, 44px mobile swatches, and plate engraving input); acceptance check: live key travel and custom engraving render cleanly on desktop and 390px phones.</li>
+        <li><strong>Agent B (<code>pricing-contrast-guard</code>):</strong> Owns <code>src/keyboard/configurator.ts</code> and configurator unit tests; acceptance check: <code>48/48</code> case, colorway, and switch pricing combinations and <code>&gt;= 10.9:1</code> WCAG key-legend contrast checks pass.</li>
       </ul>
 
       <h3>Copyable parallel-agent assignment brief</h3>
@@ -179,21 +179,21 @@ claude --worktree worktree-overlap-guard</code></pre>
           <span>Parallel-agent assignment brief</span>
           <button class="copy-btn" type="button" data-copy-target="#parallel-brief-template" aria-label="Copy parallel-agent assignment brief">Copy</button>
         </div>
-        <pre><code id="parallel-brief-template"># Parallel Agent Brief: Pine &amp; Peak Cabins Booking Fix
+        <pre><code id="parallel-brief-template"># Parallel Agent Brief: KeyCraft 65 Custom Keyboard Studio
 
 ## Shared rule (do not change)
-Same-day turnover is allowed (checkout === next checkin).
-Any overlapping stay for the same cabin must be blocked.
+Every colorway, case, and switch update must preserve plateLabel and compute
+the build price through centralized calculateTotal() across all 48 combinations.
 
-## Agent A (worktree-booking-ui)
-- Owns: calendar-ui.js and date-picker styles only.
-- Do not edit: availability.js or overlap tests.
-- Acceptance check: keyboard-accessible date range selection works end to end.
+## Agent A (keyboard-preview-ui)
+- Owns: KeyboardPreview.tsx only (staggered 68-key 65% layout, 44px swatches, plateLabel input).
+- Do not edit: src/keyboard/configurator.ts or configurator unit tests.
+- Acceptance check: custom plate engraving and 44px mobile swatch controls work end to end.
 
-## Agent B (worktree-overlap-guard)
-- Owns: availability.js and unit tests only.
-- Do not edit: calendar-ui.js or CSS files.
-- Acceptance check: 6/6 boundary overlap tests pass.</code></pre>
+## Agent B (pricing-contrast-guard)
+- Owns: src/keyboard/configurator.ts and configurator unit tests only.
+- Do not edit: KeyboardPreview.tsx.
+- Acceptance check: 48/48 pricing combination tests and &gt;= 10.9:1 legend contrast checks pass.</code></pre>
       </div>
     </div>
   </section>
@@ -202,17 +202,17 @@ Any overlapping stay for the same cabin must be blocked.
     <div class="container container-narrow">
       <h2>Step 3: what worktrees solve (and what still needs review)</h2>
       <p>Claude Code has a built-in <a href="https://code.claude.com/docs/en/agent-view" target="_blank" rel="noopener noreferrer">agent view</a>, opened with <code>claude agents</code>. It shows background sessions and which ones need your input. Anthropic labels it a research preview. For many tasks, that is enough.</p>
-      <p>Keep in mind what isolation does and does not fix: <strong>isolated Git worktrees stop simultaneous edits from clobbering the same working folder</strong>, while <strong>shared dependencies or overlapping contracts can still conflict at merge time</strong> (for example, if Agent A expects a different function signature than Agent B wrote). That is why running an independent AI review and full integration tests before human approval and merge matters.</p>
+      <p>Keep in mind what isolation does and does not fix: <strong>isolated Git worktrees stop simultaneous edits from clobbering the same working folder</strong>, while <strong>shared dependencies or mismatched contracts between files can still conflict at merge time</strong> (for example, if Agent A expects a different function signature than Agent B wrote). That is why running an independent AI review and full integration tests before human approval and merge matters.</p>
       <div class="code-block">
         <div class="code-block-header">
           <span>Terminal: review and test before merge</span>
           <button class="copy-btn" type="button" data-copy-target="#worktree-merge-check-cmd" aria-label="Copy pre-merge branch review and test commands">Copy</button>
         </div>
-        <pre><code id="worktree-merge-check-cmd">git diff main...worktree-booking-ui
-git diff main...worktree-overlap-guard
+        <pre><code id="worktree-merge-check-cmd">git diff main...keyboard-preview-ui
+git diff main...pricing-contrast-guard
 
-git switch -c integration-booking-check main
-git merge worktree-booking-ui worktree-overlap-guard
+git switch -c integration-keycraft-check main
+git merge keyboard-preview-ui pricing-contrast-guard
 npm test</code></pre>
       </div>
     </div>
@@ -227,17 +227,17 @@ npm test</code></pre>
         <button
           type="button"
           class="showcase-zoom-btn"
-          data-zoom-src="/assets/app/agents-v6.webp?v=4"
-          data-zoom-light-src="/assets/app/agents-v6-light.webp?v=4"
+          data-zoom-src="/assets/app/agents-v6.webp?v=5"
+          data-zoom-light-src="/assets/app/agents-v6-light.webp?v=5"
           aria-label="Zoom yourOS Agents screen screenshot"
         >
           <picture class="shot-dark">
-            <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v6.webp?v=4" width="780" height="1688">
-            <img src="/assets/app/agents-v6.webp?v=4" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons">
+            <source media="(max-width: 767px)" srcset="/assets/app/agents-phone-v6.webp?v=5" width="520" height="1125">
+            <img class="shot-dark" src="/assets/app/step3-agents-crop-v6.webp?v=5" width="1320" height="848" loading="lazy" decoding="async" alt="yourOS Agents screen showing KeyboardPreview.tsx file lock, parallel running agents, and Continue with another AI handoff buttons">
           </picture>
           <picture class="shot-light">
-            <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v6-light.webp?v=4" width="780" height="1688">
-            <img src="/assets/app/agents-v6-light.webp?v=4" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Agents screen in light mode showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons">
+            <source media="(max-width: 767px)" srcset="/assets/app/agents-phone-v6-light.webp?v=5" width="520" height="1125">
+            <img class="shot-light" src="/assets/app/step3-agents-crop-v6-light.webp?v=5" width="1320" height="848" loading="lazy" decoding="async" alt="yourOS Agents screen in light mode showing KeyboardPreview.tsx file lock, parallel running agents, and Continue with another AI handoff buttons">
           </picture>
         </button>
       </div>

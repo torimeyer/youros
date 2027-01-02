@@ -6,6 +6,6 @@
     }
     document.documentElement.setAttribute("data-theme", t);
     var m = document.querySelector('meta[name="theme-color"]');
-    if (m) m.setAttribute("content", t === "light" ? "#f8fafc" : "#0e1320");
+    if (m) m.setAttribute("content", t === "light" ? "#f8fafc" : "#131a2a");
   } catch (e) {}
 })();

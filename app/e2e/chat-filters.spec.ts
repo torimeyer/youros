@@ -30,28 +30,35 @@ async function openChats(page: Page, width: number, height: number) {
 for (const [name, width, height] of [['desktop', 1440, 900], ['phone', 390, 844], ['phone on its side', 844, 390]] as const) {
   test(`${name}: one arrow opens and closes the list, and the filters fit`, async ({ page }) => {
     await openChats(page, width, height)
-    const list = page.getByTestId('chat-page-sidebar')
-    const open = page.getByTestId('chat-list-open')
-    if (width < 768) {
+    const compact = width < 1024
+    const list = page.getByTestId(compact ? 'mobile-chats-drawer-panel' : 'chat-page-sidebar')
+    const open = page.getByTestId(compact ? 'mobile-chat-open-drawer' : 'chat-header-switcher')
+    const closeId = compact ? 'mobile-chats-drawer-close' : 'chat-list-close'
+    const close = page.getByTestId(closeId)
+
+    if (compact) {
       await expect(list).toBeHidden()
+      await expect(open).toHaveAttribute('aria-expanded', 'false')
       await open.click()
     }
     await expect(list).toBeVisible()
-    await expect(open).toBeHidden()
+    await expect(open).toHaveAttribute('aria-expanded', 'true')
 
     const inside = (await list.boundingBox())!
     await page.getByTestId('chat-filter-period').selectOption('dates')
-    for (const id of ['chat-filter-app', 'chat-filter-period', 'chat-filter-from', 'chat-filter-to', 'chat-list-close']) {
+    for (const id of ['chat-filter-app', 'chat-filter-period', 'chat-filter-from', 'chat-filter-to', closeId]) {
       const box = (await page.getByTestId(id).boundingBox())!
       expect(box.x, id).toBeGreaterThanOrEqual(inside.x)
       expect(box.x + box.width, id).toBeLessThanOrEqual(inside.x + inside.width + 1)
     }
     if (process.env.CHAT_SHOTS) await page.screenshot({ path: `${process.env.CHAT_SHOTS}/chats-${name.replace(/ /g, '-')}.png` })
 
-    await page.getByTestId('chat-list-close').click()
+    await close.click()
     await expect(list).toBeHidden()
+    await expect(open).toHaveAttribute('aria-expanded', 'false')
     await open.click()
     await expect(list).toBeVisible()
+    await expect(open).toHaveAttribute('aria-expanded', 'true')
   })
 }
 
@@ -74,7 +81,8 @@ test('Tasks switch between list and board, and Templates keep favorites first', 
     await page.setViewportSize({ width, height: 844 })
     await page.goto('/tasks')
     await page.getByRole('button', { name: 'List view' }).click()
-    await expect(page.getByTestId('quick-add-task-input')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByRole('button', { name: 'New Task' })).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('board-view')).toBeHidden()
     if (process.env.CHAT_SHOTS) await page.screenshot({ path: `${process.env.CHAT_SHOTS}/tasks-list-${width}.png` })
     await page.getByRole('button', { name: 'Board view' }).click()
     await expect(page.getByTestId('board-view')).toBeVisible()

@@ -40,20 +40,20 @@ const DARK_BG_EXCLUSIONS = [
 ]
 
 describe('Typography root scale and light-mode dark-button contrast', () => {
-  it('sets desktop html font-size to 14px (13/14/16px) and lifts mobile (<1024px) scale to 16px (15/16/18px) in index.css', () => {
+  it('sets desktop html font-size to 15px (14/15/17px) and lifts mobile (<1024px) scale to 16.5px (15.5/16.5/18.5px) in index.css', () => {
     const css = readFileSync(indexCssPath, 'utf8')
-    expect(css).toMatch(/html\s*\{\s*font-size:\s*14px;\s*\}/)
-    expect(css).toMatch(/html\[data-font-size="small"\]\s*\{\s*font-size:\s*13px;\s*\}/)
-    expect(css).toMatch(/html\[data-font-size="medium"\]\s*\{\s*font-size:\s*14px;\s*\}/)
-    expect(css).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*16px;\s*\}/)
+    expect(css).toMatch(/html\s*\{\s*font-size:\s*15px;\s*\}/)
+    expect(css).toMatch(/html\[data-font-size="small"\]\s*\{\s*font-size:\s*14px;\s*\}/)
+    expect(css).toMatch(/html\[data-font-size="medium"\]\s*\{\s*font-size:\s*15px;\s*\}/)
+    expect(css).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*17px;\s*\}/)
 
     const mobileBlock = css.match(/@media\s*\(max-width:\s*1023px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
     expect(mobileBlock).not.toBe('')
     expect(mobileBlock).toMatch(/--text-xs:\s*max\(0\.75rem,\s*12px\);/)
-    expect(mobileBlock).toMatch(/html\s*\{\s*font-size:\s*16px;\s*\}/)
-    expect(mobileBlock).toMatch(/html\[data-font-size="small"\]\s*\{\s*font-size:\s*15px;\s*\}/)
-    expect(mobileBlock).toMatch(/html\[data-font-size="medium"\]\s*\{\s*font-size:\s*16px;\s*\}/)
-    expect(mobileBlock).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*18px;\s*\}/)
+    expect(mobileBlock).toMatch(/html\s*\{\s*font-size:\s*16\.5px;\s*\}/)
+    expect(mobileBlock).toMatch(/html\[data-font-size="small"\]\s*\{\s*font-size:\s*15\.5px;\s*\}/)
+    expect(mobileBlock).toMatch(/html\[data-font-size="medium"\]\s*\{\s*font-size:\s*16\.5px;\s*\}/)
+    expect(mobileBlock).toMatch(/html\[data-font-size="large"\]\s*\{\s*font-size:\s*18\.5px;\s*\}/)
   })
 
   it('keeps the smallest text step at 11px or larger on desktop and 12px or larger on mobile at every font size setting', () => {
@@ -67,7 +67,7 @@ describe('Typography root scale and light-mode dark-button contrast', () => {
     }
     const mobileBlock = css.match(/@media\s*\(max-width:\s*1023px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
     const mobileRoots = [...mobileBlock.matchAll(/html\[data-font-size="\w+"\]\s*\{\s*font-size:\s*([\d.]+)px;/g)].map((m) => Number(m[1]))
-    expect(mobileRoots).toEqual([15, 16, 18])
+    expect(mobileRoots).toEqual([15.5, 16.5, 18.5])
     for (const root of mobileRoots) {
       expect(Math.max(0.75 * root, 12)).toBeGreaterThanOrEqual(12)
     }

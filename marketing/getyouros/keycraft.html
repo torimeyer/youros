@@ -1,0 +1,1442 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#131a2a">
+<title>KeyCraft 65 Custom Keyboard Studio (Sample Demo App) | yourOS</title>
+<meta name="description" content="Interactive 65% mechanical keyboard studio built in the yourOS multi-AI workspace walkthrough. Configure anodized aluminum cases, PBT keycaps, hot-swap switches, and brass plate engraving.">
+<link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<script src="/theme-init.js?v=2"></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+  @font-face {
+    font-family: "Bricolage Grotesque";
+    src: url("/assets/fonts/bricolage-grotesque-600-v1.woff2") format("woff2");
+    font-weight: 600;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  @font-face {
+    font-family: "Bricolage Grotesque";
+    src: url("/assets/fonts/bricolage-grotesque-700-v1.woff2") format("woff2");
+    font-weight: 700;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  :root,
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #131a2a;
+    --bg-elevated: #182134;
+    --surface: #1b2438;
+    --surface-hover: #24304a;
+    --surface-selected: #1f2d4a;
+    --surface-selected-hover: #28395c;
+    --surface-input: #141c2e;
+    --border: rgba(148, 163, 184, 0.30);
+    --border-solid: #33415c;
+    --border-selected: #f472b6;
+    --text: #f8fafc;
+    --text-secondary: #cbd5e1;
+    --text-muted: #a8b6ca;
+    --accent-pink: #ec4899;
+    --cta-bg: #db2777;
+    --cta-bg-hover: #be185d;
+    --cta-text: #ffffff;
+    --badge-bg: #212c44;
+    --badge-text: #e2e8f0;
+    --badge-border: #38496c;
+    --contrast-bg: #0d2e24;
+    --contrast-text: #6ee7b7;
+    --contrast-border: #10b981;
+    --sound-on-bg: #132a46;
+    --sound-on-text: #e0f2fe;
+    --sound-on-border: #38bdf8;
+    --confirm-bg: #0f2922;
+    --confirm-text: #ecfdf5;
+    --confirm-sub: #a7f3d0;
+    --confirm-border: #10b981;
+    --deskmat-bg: #161f32;
+    --deskmat-border: #2c3a57;
+    --focus-ring: #f472b6;
+    --topbar-bg: #161e31;
+    --font-display: "Bricolage Grotesque", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  }
+
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg: #f8fafc;
+    --bg-elevated: #f1f5f9;
+    --surface: #ffffff;
+    --surface-hover: #eef2f7;
+    --surface-selected: #fdf2f8;
+    --surface-selected-hover: #fce7f3;
+    --surface-input: #ffffff;
+    --border: rgba(15, 23, 42, 0.14);
+    --border-solid: #cbd5e1;
+    --border-selected: #db2777;
+    --text: #0f172a;
+    --text-secondary: #334155;
+    --text-muted: #475569;
+    --accent-pink: #db2777;
+    --cta-bg: #db2777;
+    --cta-bg-hover: #be185d;
+    --cta-text: #ffffff;
+    --badge-bg: #f1f5f9;
+    --badge-text: #1e293b;
+    --badge-border: #cbd5e1;
+    --contrast-bg: #ecfdf5;
+    --contrast-text: #065f46;
+    --contrast-border: #34d399;
+    --sound-on-bg: #e0f2fe;
+    --sound-on-text: #0c4a6e;
+    --sound-on-border: #0284c7;
+    --confirm-bg: #ecfdf5;
+    --confirm-text: #064e3b;
+    --confirm-sub: #065f46;
+    --confirm-border: #059669;
+    --deskmat-bg: #eef2f7;
+    --deskmat-border: #cbd5e1;
+    --focus-ring: #be185d;
+    --topbar-bg: #ffffff;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  .page {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .skip-link {
+    position: absolute;
+    left: -9999px;
+    top: 8px;
+    z-index: 100;
+    background-color: #be185d;
+    color: #ffffff;
+    padding: 10px 16px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .skip-link:focus,
+  .skip-link:focus-visible {
+    left: 12px;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible {
+    outline: 2.5px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  #main-content:focus {
+    outline: none;
+  }
+
+  /* Top studio bar */
+  .topbar {
+    background-color: var(--topbar-bg);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .topbar-inner {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 8px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    flex-wrap: wrap;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px 14px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .demo-back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 10px;
+    background-color: var(--surface);
+    border: 1px solid var(--border-solid);
+    color: var(--text);
+    font-size: 13.5px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: border-color 0.12s ease;
+  }
+
+  .demo-back-link:hover {
+    background-color: var(--surface-hover);
+    border-color: var(--border-selected);
+    color: var(--text);
+  }
+
+  .brand-cluster {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--border-solid);
+    display: grid;
+    place-items: center;
+    color: var(--text);
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    font-family: var(--font-display);
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+
+  .sample-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background-color: var(--badge-bg);
+    border: 1px solid var(--badge-border);
+    color: var(--badge-text);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .top-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 13px;
+    border-radius: 10px;
+    background-color: var(--surface);
+    border: 1px solid var(--border-solid);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 0.12s ease;
+  }
+
+  .top-action-btn:hover {
+    background-color: var(--surface-hover);
+    border-color: var(--text-muted);
+  }
+
+  #sound-toggle-btn[aria-pressed="true"] {
+    background-color: var(--sound-on-bg);
+    border-color: var(--sound-on-border);
+    color: var(--sound-on-text);
+  }
+
+  #sound-toggle-btn[aria-pressed="true"]:hover {
+    background-color: var(--sound-on-bg);
+    border-color: var(--text);
+  }
+
+  .theme-icon-sun {
+    display: inline-block;
+  }
+
+  .theme-icon-moon {
+    display: none;
+  }
+
+  [data-theme="light"] .theme-icon-sun {
+    display: none;
+  }
+
+  [data-theme="light"] .theme-icon-moon {
+    display: inline-block;
+  }
+
+  /* Main layout */
+  .main {
+    flex: 1;
+    width: 100%;
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 10px 20px 20px;
+  }
+
+  .page-header {
+    text-align: center;
+    padding-bottom: 8px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .page-header h1 {
+    margin: 0 0 3px;
+    font-family: var(--font-display);
+    font-size: clamp(1.3rem, 2.05vw, 1.7rem);
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.18;
+    color: var(--text);
+  }
+
+  .page-header p {
+    margin: 0 auto;
+    max-width: 880px;
+    font-size: 13.5px;
+    color: var(--text-secondary);
+  }
+
+  /* Keyboard studio stage */
+  .studio-stage {
+    background-color: var(--deskmat-bg);
+    border: 1px solid var(--deskmat-border);
+    border-radius: 16px;
+    padding: 10px 14px 12px;
+    margin-bottom: 12px;
+  }
+
+  .stage-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+
+  .key-readout {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background-color: var(--surface);
+    border: 1px solid var(--border-solid);
+    border-radius: 8px;
+    padding: 5px 10px;
+  }
+
+  .stage-badges {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .contrast-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 8px;
+    background-color: var(--contrast-bg);
+    border: 1px solid var(--contrast-border);
+    color: var(--contrast-text);
+    font-size: 12.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  /* CNC Anodized Aluminum Case Variants */
+  .kb-chassis {
+    --case-outer: #1d273b;
+    --case-lip: #2e3c59;
+    --case-well: #0c101a;
+    --case-stamp: #cbd5e1;
+    --cap-alpha-bg: #1a2033;
+    --cap-alpha-fg: #e6eefc;
+    --cap-alpha-side: #0e121f;
+    --cap-mod-bg: #131827;
+    --cap-mod-fg: #bae6fd;
+    --cap-mod-side: #090c15;
+    --cap-acc-bg: #f9afd8;
+    --cap-acc-fg: #070b14;
+    --cap-acc-side: #c2739e;
+
+    max-width: 1020px;
+    margin: 0 auto;
+    background-color: var(--case-outer);
+    border: 2px solid var(--case-lip);
+    border-radius: 16px;
+    padding: 10px 14px 14px;
+    box-shadow: 0 14px 28px -14px rgba(0, 0, 0, 0.55);
+  }
+
+  .kb-chassis[data-active-case="midnight"] {
+    --case-outer: #1b2538;
+    --case-lip: #31415f;
+    --case-well: #0b0f18;
+    --case-stamp: #cbd5e1;
+  }
+
+  .kb-chassis[data-active-case="espresso"] {
+    --case-outer: #36241e;
+    --case-lip: #573b32;
+    --case-well: #140d0a;
+    --case-stamp: #f5ebe6;
+  }
+
+  .kb-chassis[data-active-case="sage"] {
+    --case-outer: #263b32;
+    --case-lip: #3f5e50;
+    --case-well: #0d1712;
+    --case-stamp: #e2f2ea;
+  }
+
+  .kb-chassis[data-active-case="silver"] {
+    --case-outer: #cbd5e1;
+    --case-lip: #94a3b8;
+    --case-well: #1e293b;
+    --case-stamp: #1e293b;
+  }
+
+  /* PBT Keycap Colorways (all legends verified >= 10.9:1 WCAG AAA contrast) */
+  .kb-chassis[data-active-colorway="tokyo-night"] {
+    --cap-alpha-bg: #1a2033;
+    --cap-alpha-fg: #e6eefc;
+    --cap-alpha-side: #0d111d;
+    --cap-mod-bg: #131827;
+    --cap-mod-fg: #bae6fd;
+    --cap-mod-side: #080b13;
+    --cap-acc-bg: #f9afd8;
+    --cap-acc-fg: #070b14;
+    --cap-acc-side: #b86b96;
+  }
+
+  .kb-chassis[data-active-colorway="matcha-cream"] {
+    --cap-alpha-bg: #f4efe2;
+    --cap-alpha-fg: #18261d;
+    --cap-alpha-side: #c8c0ad;
+    --cap-mod-bg: #c6dec0;
+    --cap-mod-fg: #08130c;
+    --cap-mod-side: #89a681;
+    --cap-acc-bg: #1b3424;
+    --cap-acc-fg: #f7f3e8;
+    --cap-acc-side: #0e1d13;
+  }
+
+  .kb-chassis[data-active-colorway="deep-forest"] {
+    --cap-alpha-bg: #15241e;
+    --cap-alpha-fg: #e2f5ea;
+    --cap-alpha-side: #0a130f;
+    --cap-mod-bg: #0f1b16;
+    --cap-mod-fg: #b9f6d8;
+    --cap-mod-side: #070d0b;
+    --cap-acc-bg: #6ee7b7;
+    --cap-acc-fg: #06140e;
+    --cap-acc-side: #38a97d;
+  }
+
+  .kb-chassis[data-active-colorway="beige-90s"] {
+    --cap-alpha-bg: #ebe5d5;
+    --cap-alpha-fg: #171614;
+    --cap-alpha-side: #bfb7a3;
+    --cap-mod-bg: #d5cebc;
+    --cap-mod-fg: #0c0b09;
+    --cap-mod-side: #9e9683;
+    --cap-acc-bg: #5c1212;
+    --cap-acc-fg: #faf6ee;
+    --cap-acc-side: #3d0a0a;
+  }
+
+  .kb-bezel-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    padding: 0 4px;
+  }
+
+  .kb-indicators {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--case-stamp);
+  }
+
+  .kb-led {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: #34d399;
+    display: inline-block;
+  }
+
+  /* Machined Brushed Brass Engraving Badge */
+  .brass-plate {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 11px;
+    border-radius: 6px;
+    background-color: #d6b25e;
+    border: 1px solid #9a782c;
+    color: #1a1206;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    max-width: 260px;
+  }
+
+  .brass-screw {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background-color: #7c5f1e;
+    flex-shrink: 0;
+  }
+
+  .brass-plate-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 68-key staggered 65% switch plate (64 x 0.25u precision grid = 16.00u per row) */
+  .kb-well {
+    background-color: var(--case-well);
+    border-radius: 10px;
+    padding: 5px;
+    display: grid;
+    grid-template-columns: repeat(64, minmax(0, 1fr));
+    gap: 0;
+  }
+
+  .kb-key {
+    grid-column: span 4;
+    min-width: 0;
+    height: 40px;
+    margin: 2px;
+    padding: 3px 5px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    background-color: var(--cap-alpha-bg);
+    color: var(--cap-alpha-fg);
+    box-shadow: 0 3px 0 var(--cap-alpha-side);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 700;
+    line-height: 1.05;
+    cursor: pointer;
+    user-select: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    transition: transform 0.05s ease, box-shadow 0.05s ease;
+  }
+
+  .kb-key--mod {
+    background-color: var(--cap-mod-bg);
+    color: var(--cap-mod-fg);
+    box-shadow: 0 3px 0 var(--cap-mod-side);
+    font-size: 10.5px;
+  }
+
+  .kb-key--acc {
+    background-color: var(--cap-acc-bg);
+    color: var(--cap-acc-fg);
+    box-shadow: 0 3px 0 var(--cap-acc-side);
+  }
+
+  .kb-key:hover {
+    filter: brightness(1.05);
+  }
+
+  .kb-key:active,
+  .kb-key.is-pressed {
+    transform: translateY(2.5px);
+    box-shadow: 0 0.5px 0 var(--cap-alpha-side);
+  }
+
+  .kb-key--mod:active,
+  .kb-key--mod.is-pressed {
+    box-shadow: 0 0.5px 0 var(--cap-mod-side);
+  }
+
+  .kb-key--acc:active,
+  .kb-key--acc.is-pressed {
+    box-shadow: 0 0.5px 0 var(--cap-acc-side);
+  }
+
+  /* Standard 65% key unit spans (4 tracks = 1.00u) */
+  .u-100 { grid-column: span 4; }
+  .u-125 { grid-column: span 5; }
+  .u-150 { grid-column: span 6; }
+  .u-175 { grid-column: span 7; }
+  .u-200 { grid-column: span 8; }
+  .u-225 { grid-column: span 9; }
+  .u-625 { grid-column: span 25; }
+
+  .key-sub {
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1;
+    margin-bottom: 2px;
+  }
+
+  .key-main {
+    line-height: 1;
+  }
+
+  .key-homing::after {
+    content: "";
+    position: absolute;
+    bottom: 4px;
+    width: 10px;
+    height: 1.5px;
+    border-radius: 2px;
+    background-color: currentColor;
+    opacity: 0.7;
+  }
+
+  .key-space-bar {
+    width: 34%;
+    height: 2px;
+    border-radius: 2px;
+    background-color: currentColor;
+    opacity: 0.35;
+  }
+
+  /* Configurator 4-panel grid */
+  .config-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    align-items: stretch;
+  }
+
+  .config-panel {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 12px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .panel-heading {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .panel-step {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+
+  .option-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .option-btn {
+    width: 100%;
+    min-height: 44px;
+    padding: 7px 11px;
+    border-radius: 10px;
+    border: 1.5px solid var(--border-solid);
+    background-color: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+    transition: border-color 0.12s ease;
+  }
+
+  .option-btn:hover {
+    background-color: var(--surface-hover);
+    border-color: var(--text-muted);
+  }
+
+  .option-btn[aria-pressed="true"] {
+    background-color: var(--surface-selected);
+    border-color: var(--border-selected);
+  }
+
+  .option-btn[aria-pressed="true"]:hover {
+    background-color: var(--surface-selected-hover);
+    border-color: var(--border-selected);
+  }
+
+  .option-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .option-name {
+    color: var(--text);
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  .option-meta {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+    line-height: 1.2;
+  }
+
+  .option-price {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .option-btn[aria-pressed="true"] .option-price {
+    color: var(--text);
+  }
+
+  /* Swatch chips */
+  .swatch-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 1px solid rgba(148, 163, 184, 0.55);
+    flex-shrink: 0;
+  }
+
+  .swatch-case-midnight { background-color: #1b2538; }
+  .swatch-case-espresso { background-color: #3b261f; }
+  .swatch-case-sage { background-color: #294036; }
+  .swatch-case-silver { background-color: #cbd5e1; }
+
+  .swatch-duo {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.55);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .swatch-duo span {
+    display: block;
+    height: 100%;
+  }
+
+  .duo-tokyo-a { background-color: #1a2033; }
+  .duo-tokyo-b { background-color: #f9afd8; }
+  .duo-matcha-a { background-color: #f4efe2; }
+  .duo-matcha-b { background-color: #bdd6b5; }
+  .duo-forest-a { background-color: #15241e; }
+  .duo-forest-b { background-color: #6ee7b7; }
+  .duo-beige-a { background-color: #ebe5d5; }
+  .duo-beige-b { background-color: #6b1616; }
+
+  /* Plate engraving input */
+  .plate-field {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+
+  .plate-field label {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    margin-bottom: 5px;
+  }
+
+  .plate-input {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1.5px solid var(--border-solid);
+    background-color: var(--surface-input);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .plate-input:focus {
+    border-color: var(--border-selected);
+  }
+
+  /* Summary & save panel */
+  .summary-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+  }
+
+  .summary-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--text-secondary);
+  }
+
+  .summary-row strong {
+    color: var(--text);
+    font-weight: 600;
+    text-align: right;
+  }
+
+  .total-box {
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .total-label {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-secondary);
+  }
+
+  .total-price {
+    font-family: var(--font-display);
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1;
+    color: var(--text);
+  }
+
+  .summary-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 7px;
+  }
+
+  .save-btn {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 0;
+    background-color: var(--cta-bg);
+    color: var(--cta-text);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .save-btn:hover {
+    background-color: var(--cta-bg-hover);
+  }
+
+  .reset-btn {
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border-solid);
+    background-color: var(--surface);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 0.12s ease;
+  }
+
+  .reset-btn:hover {
+    background-color: var(--surface-hover);
+    border-color: var(--text-muted);
+    color: var(--text);
+  }
+
+  .build-confirmation {
+    margin-top: 12px;
+    padding: 13px 16px;
+    border-radius: 12px;
+    background-color: var(--confirm-bg);
+    border: 1.5px solid var(--confirm-border);
+    color: var(--confirm-text);
+    font-size: 13.5px;
+  }
+
+  .build-confirmation[hidden] {
+    display: none;
+  }
+
+  .confirm-title {
+    display: block;
+    font-weight: 700;
+    margin-bottom: 3px;
+    color: var(--confirm-text);
+  }
+
+  .confirm-body {
+    margin: 0;
+    color: var(--confirm-sub);
+  }
+
+  .footer {
+    border-top: 1px solid var(--border);
+    background-color: var(--topbar-bg);
+    margin-top: auto;
+  }
+
+  .footer-inner {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+
+  @media (max-width: 1060px) {
+    .config-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 680px) {
+    .topbar-inner,
+    .main,
+    .footer-inner {
+      padding-left: 12px;
+      padding-right: 12px;
+    }
+
+    .studio-stage {
+      padding: 10px 8px 12px;
+    }
+
+    .kb-chassis {
+      padding: 8px 6px 10px;
+      border-radius: 12px;
+    }
+
+    .kb-bezel-top {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .brass-plate {
+      font-size: 10px;
+      padding: 2px 8px;
+      max-width: 200px;
+    }
+
+    .kb-well {
+      padding: 3px;
+    }
+
+    .kb-key {
+      height: 31px;
+      margin: 1px;
+      padding: 1px;
+      border-radius: 4px;
+      font-size: 8.5px;
+      box-shadow: 0 2px 0 var(--cap-alpha-side);
+    }
+
+    .kb-key--mod {
+      font-size: 6.5px;
+      letter-spacing: -0.02em;
+      box-shadow: 0 2px 0 var(--cap-mod-side);
+    }
+
+    .kb-key--acc {
+      font-size: 7.5px;
+      box-shadow: 0 2px 0 var(--cap-acc-side);
+    }
+
+    .key-sub {
+      display: none;
+    }
+
+    .config-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation: none !important;
+      transition: none !important;
+      scroll-behavior: auto !important;
+    }
+
+    .kb-key:active,
+    .kb-key.is-pressed {
+      transform: none;
+      outline: 2px solid var(--focus-ring);
+      outline-offset: -2px;
+    }
+  }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main-content">Skip to keyboard studio</a>
+<div class="page">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a class="demo-back-link" href="/demo">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+          <span>Back to yourOS demo</span>
+        </a>
+        <div class="brand-cluster">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="5" width="20" height="14" rx="2.5"/>
+              <line x1="6" y1="9" x2="6.01" y2="9"/>
+              <line x1="10" y1="9" x2="10.01" y2="9"/>
+              <line x1="14" y1="9" x2="14.01" y2="9"/>
+              <line x1="18" y1="9" x2="18.01" y2="9"/>
+              <line x1="6" y1="13" x2="6.01" y2="13"/>
+              <line x1="18" y1="13" x2="18.01" y2="13"/>
+              <line x1="8" y1="15" x2="16" y2="15"/>
+            </svg>
+          </div>
+          <span class="brand-title">KeyCraft 65</span>
+          <span class="sample-badge">Sample app built in the yourOS walkthrough</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" id="sound-toggle-btn" class="top-action-btn" aria-pressed="false">Sound: Off</button>
+        <button type="button" id="theme-toggle-btn" class="top-action-btn" data-theme-toggle aria-label="Toggle color theme" aria-pressed="false">
+          <svg class="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <line x1="12" y1="2" x2="12" y2="4"/>
+            <line x1="12" y1="20" x2="12" y2="22"/>
+            <line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/>
+            <line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/>
+            <line x1="2" y1="12" x2="4" y2="12"/>
+            <line x1="20" y1="12" x2="22" y2="12"/>
+            <line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/>
+            <line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/>
+          </svg>
+          <svg class="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <span data-theme-label>Theme</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main" id="main-content" tabindex="-1">
+    <header class="page-header">
+      <h1>KeyCraft 65 Custom Keyboard Studio</h1>
+      <p>Configure your CNC aluminum case, double-shot PBT keycaps, hot-swap switches, and engraved brass plate. Click any key or type to test.</p>
+    </header>
+
+    <section class="studio-stage" aria-label="Interactive 65% mechanical keyboard preview">
+      <div class="stage-bar">
+        <div class="key-readout" data-last-key aria-live="polite">Last tested: Ready · Tactile 55g</div>
+        <div class="stage-badges">
+          <span class="contrast-badge" id="contrast-badge">Legend contrast: 12.4:1 AAA</span>
+        </div>
+      </div>
+
+      <div class="kb-chassis" id="keyboard-chassis" data-active-case="midnight" data-active-colorway="tokyo-night">
+        <div class="kb-bezel-top">
+          <div class="kb-indicators" aria-hidden="true">
+            <span class="kb-led"></span>
+            <span>KC-65 // 68-KEY HOT-SWAP</span>
+          </div>
+          <div class="brass-plate" aria-label="Engraved brass plate preview">
+            <span class="brass-screw" aria-hidden="true"></span>
+            <span class="brass-plate-text" data-plate-preview>KEYCRAFT // 01</span>
+            <span class="brass-screw" aria-hidden="true"></span>
+          </div>
+        </div>
+
+        <div class="kb-well" id="keyboard-well" role="group" aria-label="68-key 65% mechanical keyboard">
+          <!-- Row 1: 15 keys (64 x 0.25u = 16.00u) -->
+          <button type="button" class="kb-key kb-key--acc u-100" data-key-code="Escape" data-key-name="Esc"><span class="key-main">Esc</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Digit1" data-key-name="1"><span class="key-sub">!</span><span class="key-main">1</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Digit2" data-key-name="2"><span class="key-sub">@</span><span class="key-main">2</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Digit3" data-key-name="3"><span class="key-sub">#</span><span class="key-main">3</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Digit4" data-key-name="4"><span class="key-sub">$</span><span class="key-main">4</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Digit5" data-key-name="5"><span class="key-sub">%</span><span class="key-main">5</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Digit6" data-key-name="6"><span class="key-sub">^</span><span class="key-main">6</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Digit7" data-key-name="7"><span class="key-sub">&amp;</span><span class="key-main">7</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Digit8" data-key-name="8"><span class="key-sub">*</span><span class="key-main">8</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Digit9" data-key-name="9"><span class="key-sub">(</span><span class="key-main">9</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Digit0" data-key-name="0"><span class="key-sub">)</span><span class="key-main">0</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Minus" data-key-name="-"><span class="key-sub">_</span><span class="key-main">-</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Equal" data-key-name="="><span class="key-sub">+</span><span class="key-main">=</span></button>
+          <button type="button" class="kb-key kb-key--mod u-200" data-key-code="Backspace" data-key-name="Backspace"><span class="key-main">Backspace</span></button>
+          <button type="button" class="kb-key kb-key--mod u-100" data-key-code="Delete" data-key-name="Del"><span class="key-main">Del</span></button>
+
+          <!-- Row 2: 15 keys (64 x 0.25u = 16.00u) -->
+          <button type="button" class="kb-key kb-key--mod u-150" data-key-code="Tab" data-key-name="Tab"><span class="key-main">Tab</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyQ" data-key-name="Q"><span class="key-main">Q</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyW" data-key-name="W"><span class="key-main">W</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyE" data-key-name="E"><span class="key-main">E</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyR" data-key-name="R"><span class="key-main">R</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyT" data-key-name="T"><span class="key-main">T</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyY" data-key-name="Y"><span class="key-main">Y</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyU" data-key-name="U"><span class="key-main">U</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyI" data-key-name="I"><span class="key-main">I</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyO" data-key-name="O"><span class="key-main">O</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyP" data-key-name="P"><span class="key-main">P</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="BracketLeft" data-key-name="["><span class="key-sub">{</span><span class="key-main">[</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="BracketRight" data-key-name="]"><span class="key-sub">}</span><span class="key-main">]</span></button>
+          <button type="button" class="kb-key kb-key--mod u-150" data-key-code="Backslash" data-key-name="\"><span class="key-sub">|</span><span class="key-main">\</span></button>
+          <button type="button" class="kb-key kb-key--mod u-100" data-key-code="PageUp" data-key-name="PgUp"><span class="key-main">PgUp</span></button>
+
+          <!-- Row 3: 14 keys (64 x 0.25u = 16.00u) -->
+          <button type="button" class="kb-key kb-key--mod u-175" data-key-code="CapsLock" data-key-name="Caps"><span class="key-main">Caps</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyA" data-key-name="A"><span class="key-main">A</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyS" data-key-name="S"><span class="key-main">S</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyD" data-key-name="D"><span class="key-main">D</span></button>
+          <button type="button" class="kb-key key-homing u-100" data-key-code="KeyF" data-key-name="F"><span class="key-main">F</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyG" data-key-name="G"><span class="key-main">G</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyH" data-key-name="H"><span class="key-main">H</span></button>
+          <button type="button" class="kb-key key-homing u-100" data-key-code="KeyJ" data-key-name="J"><span class="key-main">J</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyK" data-key-name="K"><span class="key-main">K</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyL" data-key-name="L"><span class="key-main">L</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Semicolon" data-key-name=";"><span class="key-sub">:</span><span class="key-main">;</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Quote" data-key-name="'"><span class="key-sub">&quot;</span><span class="key-main">'</span></button>
+          <button type="button" class="kb-key kb-key--acc u-225" data-key-code="Enter" data-key-name="Enter"><span class="key-main">Enter</span></button>
+          <button type="button" class="kb-key kb-key--mod u-100" data-key-code="PageDown" data-key-name="PgDn"><span class="key-main">PgDn</span></button>
+
+          <!-- Row 4: 14 keys (64 x 0.25u = 16.00u) -->
+          <button type="button" class="kb-key kb-key--mod u-225" data-key-code="ShiftLeft" data-key-name="Shift"><span class="key-main">Shift</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyZ" data-key-name="Z"><span class="key-main">Z</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyX" data-key-name="X"><span class="key-main">X</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyC" data-key-name="C"><span class="key-main">C</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyV" data-key-name="V"><span class="key-main">V</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyB" data-key-name="B"><span class="key-main">B</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyN" data-key-name="N"><span class="key-main">N</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="KeyM" data-key-name="M"><span class="key-main">M</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Comma" data-key-name=","><span class="key-sub">&lt;</span><span class="key-main">,</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Period" data-key-name="."><span class="key-sub">&gt;</span><span class="key-main">.</span></button>
+          <button type="button" class="kb-key u-100" data-key-code="Slash" data-key-name="/"><span class="key-sub">?</span><span class="key-main">/</span></button>
+          <button type="button" class="kb-key kb-key--mod u-175" data-key-code="ShiftRight" data-key-name="RShift"><span class="key-main">Shift</span></button>
+          <button type="button" class="kb-key kb-key--acc u-100" data-key-code="ArrowUp" data-key-name="Up" aria-label="Up arrow"><span class="key-main">&uarr;</span></button>
+          <button type="button" class="kb-key kb-key--mod u-100" data-key-code="Fn" data-key-name="Fn"><span class="key-main">Fn</span></button>
+
+          <!-- Row 5: 10 keys (64 x 0.25u = 16.00u, Total = 68 keys) -->
+          <button type="button" class="kb-key kb-key--mod u-125" data-key-code="ControlLeft" data-key-name="Ctrl"><span class="key-main">Ctrl</span></button>
+          <button type="button" class="kb-key kb-key--mod u-125" data-key-code="MetaLeft" data-key-name="Meta"><span class="key-main">Meta</span></button>
+          <button type="button" class="kb-key kb-key--mod u-125" data-key-code="AltLeft" data-key-name="Alt"><span class="key-main">Alt</span></button>
+          <button type="button" class="kb-key u-625" data-key-code="Space" data-key-name="Space" aria-label="Space"><span class="key-space-bar" aria-hidden="true"></span></button>
+          <button type="button" class="kb-key kb-key--mod u-100" data-key-code="AltRight" data-key-name="Alt"><span class="key-main">Alt</span></button>
+          <button type="button" class="kb-key kb-key--mod u-100" data-key-code="ContextMenu" data-key-name="Menu"><span class="key-main">Menu</span></button>
+          <button type="button" class="kb-key kb-key--mod u-100" data-key-code="ControlRight" data-key-name="Ctrl"><span class="key-main">Ctrl</span></button>
+          <button type="button" class="kb-key kb-key--acc u-100" data-key-code="ArrowLeft" data-key-name="Left" aria-label="Left arrow"><span class="key-main">&larr;</span></button>
+          <button type="button" class="kb-key kb-key--acc u-100" data-key-code="ArrowDown" data-key-name="Down" aria-label="Down arrow"><span class="key-main">&darr;</span></button>
+          <button type="button" class="kb-key kb-key--acc u-100" data-key-code="ArrowRight" data-key-name="Right" aria-label="Right arrow"><span class="key-main">&rarr;</span></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="config-grid" aria-label="Custom keyboard build configurator">
+      <!-- Panel 1: 4 Anodized Aluminum Cases -->
+      <div class="config-panel">
+        <h2 class="panel-heading">
+          <span>Anodized Case</span>
+          <span class="panel-step">01</span>
+        </h2>
+        <div class="option-list" role="group" aria-label="Select anodized aluminum case">
+          <button type="button" class="option-btn" data-case="midnight" aria-pressed="true">
+            <span class="option-left">
+              <span class="swatch-dot swatch-case-midnight" aria-hidden="true"></span>
+              <span>
+                <span class="option-name">Midnight</span>
+                <span class="option-meta">6063 CNC aluminum</span>
+              </span>
+            </span>
+            <span class="option-price">+$0</span>
+          </button>
+
+          <button type="button" class="option-btn" data-case="espresso" aria-pressed="false">
+            <span class="option-left">
+              <span class="swatch-dot swatch-case-espresso" aria-hidden="true"></span>
+              <span>
+                <span class="option-name">Espresso</span>
+                <span class="option-meta">Warm bronze anodize</span>
+              </span>
+            </span>
+            <span class="option-price">+$15</span>
+          </button>
+
+          <button type="button" class="option-btn" data-case="sage" aria-pressed="false">
+            <span class="option-left">
+              <span class="swatch-dot swatch-case-sage" aria-hidden="true"></span>
+              <span>
+                <span class="option-name">Sage</span>
+                <span class="option-meta">Satin botanical green</span>
+              </span>
+            </span>
+            <span class="option-price">+$15</span>
+          </button>
+
+          <button type="button" class="option-btn" data-case="silver" aria-pressed="false">
+            <span class="option-left">
+              <span class="swatch-dot swatch-case-silver" aria-hidden="true"></span>
+              <span>
+                <span class="option-name">Anodized Silver</span>
+                <span class="option-meta">Bead-blasted raw finish</span>
+              </span>
+            </span>
+            <span class="option-price">+$20</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Panel 2: 4 PBT Keycap Colorways -->
+      <div class="config-panel">
+        <h2 class="panel-heading">
+          <span>PBT Keycaps</span>
+          <span class="panel-step">02</span>
+        </h2>
+        <div class="option-list" role="group" aria-label="Select PBT keycap colorway">
+          <button type="button" class="option-btn" data-colorway="tokyo-night" aria-pressed="true">
+            <span class="option-left">
+              <span class="swatch-duo" aria-hidden="true"><span class="duo-tokyo-a"></span><span class="duo-tokyo-b"></span></span>
+              <span>
+                <span class="option-name">Tokyo Night</span>
+                <span class="option-meta">12.4:1 AAA legends</span>
+              </span>
+            </span>
+            <span class="option-price">+$0</span>
+          </button>
+
+          <button type="button" class="option-btn" data-colorway="matcha-cream" aria-pressed="false">
+            <span class="option-left">
+              <span class="swatch-duo" aria-hidden="true"><span class="duo-matcha-a"></span><span class="duo-matcha-b"></span></span>
+              <span>
+                <span class="option-name">Matcha Cream</span>
+                <span class="option-meta">11.8:1 AAA legends</span>
+              </span>
+            </span>
+            <span class="option-price">+$10</span>
+          </button>
+
+          <button type="button" class="option-btn" data-colorway="deep-forest" aria-pressed="false">
+            <span class="option-left">
+              <span class="swatch-duo" aria-hidden="true"><span class="duo-forest-a"></span><span class="duo-forest-b"></span></span>
+              <span>
+                <span class="option-name">Deep Forest</span>
+                <span class="option-meta">11.2:1 AAA legends</span>
+              </span>
+            </span>
+            <span class="option-price">+$10</span>
+          </button>
+
+          <button type="button" class="option-btn" data-colorway="beige-90s" aria-pressed="false">
+            <span class="option-left">
+              <span class="swatch-duo" aria-hidden="true"><span class="duo-beige-a"></span><span class="duo-beige-b"></span></span>
+              <span>
+                <span class="option-name">90s Beige</span>
+                <span class="option-meta">10.9:1 AAA legends</span>
+              </span>
+            </span>
+            <span class="option-price">+$5</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Panel 3: 3 Hot-Swap Switches + Custom Brass Plate Engraving -->
+      <div class="config-panel">
+        <h2 class="panel-heading">
+          <span>Switches &amp; Plate</span>
+          <span class="panel-step">03</span>
+        </h2>
+        <div class="option-list" role="group" aria-label="Select hot-swap mechanical switches">
+          <button type="button" class="option-btn" data-switch="tactile" aria-pressed="true">
+            <span class="option-left">
+              <span>
+                <span class="option-name">Tactile</span>
+                <span class="option-meta">55g crisp bump</span>
+              </span>
+            </span>
+            <span class="option-price">+$0</span>
+          </button>
+
+          <button type="button" class="option-btn" data-switch="linear" aria-pressed="false">
+            <span class="option-left">
+              <span>
+                <span class="option-name">Linear</span>
+                <span class="option-meta">45g smooth travel</span>
+              </span>
+            </span>
+            <span class="option-price">+$0</span>
+          </button>
+
+          <button type="button" class="option-btn" data-switch="silent-tactile" aria-pressed="false">
+            <span class="option-left">
+              <span>
+                <span class="option-name">Silent Tactile</span>
+                <span class="option-meta">55g damped studio</span>
+              </span>
+            </span>
+            <span class="option-price">+$10</span>
+          </button>
+        </div>
+
+        <div class="plate-field">
+          <label for="plate-label-input">Brass plate engraving</label>
+          <input type="text" id="plate-label-input" class="plate-input" maxlength="22" value="KEYCRAFT // 01" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+
+      <!-- Panel 4: Live Centralized Build Summary & Save -->
+      <div class="config-panel">
+        <h2 class="panel-heading">
+          <span>Build Summary</span>
+          <span class="panel-step">04</span>
+        </h2>
+        <div class="summary-rows" aria-live="polite">
+          <div class="summary-row">
+            <span>Base kit (65% PCB)</span>
+            <strong>$189</strong>
+          </div>
+          <div class="summary-row">
+            <span>Case</span>
+            <strong id="summary-case">Midnight (+$0)</strong>
+          </div>
+          <div class="summary-row">
+            <span>Keycaps</span>
+            <strong id="summary-colorway">Tokyo Night (+$0)</strong>
+          </div>
+          <div class="summary-row">
+            <span>Switches</span>
+            <strong id="summary-switch">Tactile (+$0)</strong>
+          </div>
+          <div class="summary-row">
+            <span>Brass plate</span>
+            <strong id="summary-plate">KEYCRAFT // 01</strong>
+          </div>
+        </div>
+
+        <div class="total-box">
+          <span class="total-label">Total build</span>
+          <span class="total-price" id="total-price">$189</span>
+        </div>
+
+        <div class="summary-actions">
+          <button type="button" id="save-build-btn" class="save-btn">Save custom build</button>
+          <button type="button" id="reset-build-btn" class="reset-btn">Reset</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="build-confirmation" class="build-confirmation" role="status" aria-live="polite" hidden>
+      <span class="confirm-title" id="confirm-title">Custom build saved locally</span>
+      <p class="confirm-body" id="confirm-body"></p>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>KeyCraft 65 · Sample mechanical keyboard studio built for the yourOS interactive walkthrough</span>
+      <span>48 build combinations · WCAG AAA verified keycap legends</span>
+    </div>
+  </footer>
+</div>
+
+<script src="/keycraft.js" defer></script>
+</body>
+</html>

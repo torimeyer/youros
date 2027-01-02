@@ -24,13 +24,17 @@ const applyVersions = args.includes('--apply-versions');
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
 if (applyVersions) {
-  const allHtml = fs.readdirSync(siteRoot).filter((f) => f.endsWith('.html') && f !== 'pine-and-peak.html');
+  const allHtml = fs.readdirSync(siteRoot).filter((f) => f.endsWith('.html') && f !== 'keycraft.html');
   for (const name of allHtml) {
     const fp = path.join(siteRoot, name);
     const before = fs.readFileSync(fp, 'utf8');
     const after = before
       .replace(/href="\/styles\.css\?v=\d+"/g, `href="${manifest.assetVersions.css}"`)
-      .replace(/src="\/site\.js\?v=\d+"/g, `src="${manifest.assetVersions.js}"`);
+      .replace(/src="\/site\.js\?v=\d+"/g, `src="${manifest.assetVersions.js}"`)
+      .replace(/src="\/theme-init\.js\?v=\d+"/g, `src="${manifest.assetVersions.themeInit}"`)
+      .replace(/href="\/favicon\.svg\?v=\d+"/g, `href="${manifest.assetVersions.favicon}"`)
+      .replace(/https:\/\/getyouros\.com\/assets\/share-card-v\d+\.png/g, manifest.assetVersions.shareCard)
+      .replace(/<meta name="theme-color" content="#0e1320"\s*\/?>/gi, '<meta name="theme-color" content="#131a2a">');
     if (after !== before) {
       fs.writeFileSync(fp, after);
       console.log(`Synced asset versions in ${name}`);
@@ -70,7 +74,7 @@ if (bumpIdx !== -1 && args[bumpIdx + 1]) {
 }
 
 const errors = [];
-const htmlFiles = fs.readdirSync(siteRoot).filter((f) => f.endsWith('.html') && f !== 'pine-and-peak.html');
+const htmlFiles = fs.readdirSync(siteRoot).filter((f) => f.endsWith('.html') && f !== 'keycraft.html');
 
 // 1. Verify DMG URL and version parity across index.html, install.html, support.html, and llms.txt
 const expectedDmgFile = `yourOS-${manifest.latestMacRelease.version}-arm64.dmg`;
@@ -94,7 +98,10 @@ if (!llmsTxt.includes(manifest.latestMacRelease.version)) {
 if (/\btorios\b|treehouse hideaway/i.test(llmsTxt)) {
   errors.push('llms.txt contains forbidden personal toriOS / Treehouse branding');
 }
-for (const name of [...htmlFiles, 'pine-and-peak.html']) {
+const brandingCheckFiles = fs.existsSync(path.join(siteRoot, 'keycraft.html'))
+  ? [...htmlFiles, 'keycraft.html']
+  : htmlFiles;
+for (const name of brandingCheckFiles) {
   const raw = fs.readFileSync(path.join(siteRoot, name), 'utf8');
   if (/\btorios\b|treehouse hideaway/i.test(raw)) {
     errors.push(`${name} contains forbidden personal toriOS / Treehouse branding`);

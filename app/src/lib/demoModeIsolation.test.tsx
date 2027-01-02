@@ -169,8 +169,8 @@ describe('Demo Mode complete storage & network isolation', () => {
 
     // Wait for Demo Mode fixtures to hydrate into Tasks, Agents, and ChatPanel.
     await waitFor(() => {
-      expect(container.textContent).toContain('Build Pine & Peak Cabins booking calendar UI')
-      expect(container.textContent).toContain('Build Pine & Peak Cabins date-range booking calendar')
+      expect(container.textContent).toContain('Build KeyCraft 65 staggered 68-key keyboard preview UI')
+      expect(container.textContent).toContain('Build KeyCraft 65 68-key preview and plate engraving')
       expect(container.textContent).toContain('demo workspace snapshot')
     })
 

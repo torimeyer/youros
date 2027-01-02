@@ -8,10 +8,13 @@ Read this file before editing any HTML or CSS in `marketing/getyouros/`.
 
 ## Color Tokens (Flat, Intentional Pink / Purple / Blue)
 - **Dark mode (default):**
-  - Canvas: `#0E1320`
-  - Surface: `#151C2C`
-  - Elevated / hover surface: `#1C253A`
-  - Hairline border: `rgba(148, 163, 184, 0.22)`
+  - Canvas (`--bg`): `#131a2a`
+  - Elevated canvas (`--bg-elevated`): `#182134`
+  - Surface (`--surface`): `#1b2438`
+  - Hover / active surface (`--surface-hover`): `#24304a`
+  - Code block surface (`--surface-code`): `#151e30`
+  - Chrome / bar surface (`--surface-bar`): `#212c44`
+  - Hairline border (`--border`): `rgba(148, 163, 184, 0.30)`
   - Primary text: `#F8FAFC`, secondary: `#CBD5E1`, muted: `#94A3B8`
   - Primary button: flat `#DB2777` (hover `#BE185D`), zero neon glow shadow
   - Semantic accents: pink `#EC4899`, purple `#A78BFA` (Claude), blue `#60A5FA` (Codex / active states), emerald `#34D399` (Gemini / passing checks)

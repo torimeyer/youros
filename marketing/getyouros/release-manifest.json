@@ -19,15 +19,15 @@
   "tourVideo": {
     "durationSeconds": 51,
     "isoDuration": "PT51S",
-    "asset": "/assets/demo/youros-tour-v7.mp4",
+    "asset": "/assets/demo/youros-tour-v8.mp4",
     "desktopScreenCount": 7
   },
   "assetVersions": {
-    "css": "/styles.css?v=30",
-    "js": "/site.js?v=16",
-    "themeInit": "/theme-init.js?v=1",
-    "favicon": "/favicon.svg?v=2",
-    "shareCard": "https://getyouros.com/assets/share-card-v3.png"
+    "css": "/styles.css?v=31",
+    "js": "/site.js?v=17",
+    "themeInit": "/theme-init.js?v=2",
+    "favicon": "/favicon.svg?v=3",
+    "shareCard": "https://getyouros.com/assets/share-card-v4.png"
   },
   "providers": [
     {
