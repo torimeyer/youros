@@ -1638,6 +1638,10 @@ tr:last-child td {
 .install-guide p, .requirements-list { margin: 0 0 12px; color: var(--text-secondary); }
 .install-iphone-section ol { margin: 0 0 14px; padding-left: 22px; color: var(--text-secondary); }
 .install-iphone-section li + li { margin-top: 6px; }
+.install-download-actions {
+  justify-content: flex-start;
+  margin: 1rem 0 0.75rem;
+}
 .install-iphone-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1646,9 +1650,11 @@ tr:last-child td {
   margin: 14px 0 8px;
 }
 @media (max-width: 620px) {
+  .install-download-actions,
   .install-iphone-actions {
     justify-content: center;
   }
+  .install-download-actions .btn,
   .install-iphone-actions .btn-primary {
     width: 100%;
     justify-content: center;
