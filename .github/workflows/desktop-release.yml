@@ -569,34 +569,9 @@ jobs:
 
           SCREENSHOT_PATH="${SMOKE_OUT}/linux-ubuntu-launch.png"
           APP_LOG="${SMOKE_OUT}/youros-desktop.log"
+          CHECK_SCRIPT="${SMOKE_OUT}/check_engine.py"
 
-          xvfb-run -a -s "-screen 0 1280x820x24" dbus-run-session -- bash -euo pipefail -c '
-            export HOME="$1"
-            export XDG_CONFIG_HOME="$1/.config"
-            export XDG_DATA_HOME="$1/.local/share"
-            export XDG_CACHE_HOME="$1/.cache"
-            export LIBGL_ALWAYS_SOFTWARE=1
-            export WEBKIT_DISABLE_COMPOSITING_MODE=1
-            export WEBKIT_DISABLE_DMABUF_RENDERER=1
-            export GDK_BACKEND=x11
-
-            openbox >/dev/null 2>&1 &
-            WM_PID=$!
-            sleep 1
-
-            /usr/bin/youros-desktop >"$2" 2>&1 &
-            APP_PID=$!
-
-            cleanup() {
-              kill "${APP_PID}" 2>/dev/null || true
-              sleep 1
-              kill -9 "${APP_PID}" 2>/dev/null || true
-              kill "${WM_PID}" 2>/dev/null || true
-              pkill -f "run_server.py" 2>/dev/null || true
-            }
-            trap cleanup EXIT
-
-            python3 - "$1" <<'"'"'PY'"'"'
+          cat <<'PY' > "${CHECK_SCRIPT}"
           import hashlib
           import hmac
           import json
@@ -608,6 +583,7 @@ jobs:
 
           home = pathlib.Path(sys.argv[1])
           owner_file = home / ".youros" / "engine_owner.json"
+          secret_file = home / ".youros" / "engine_auth_secret"
           base_url = "http://127.0.0.1:8000"
           deadline = time.time() + 60.0
           healthy = False
@@ -626,7 +602,6 @@ jobs:
 
           if not owner_file.is_file():
               raise SystemExit(f"Missing engine_owner.json at {owner_file}")
-          secret_file = home / ".youros" / "engine_auth_secret"
           if not secret_file.is_file():
               raise SystemExit(f"Missing engine_auth_secret at {secret_file}")
           secret = secret_file.read_text(encoding="utf-8").strip()
@@ -657,6 +632,34 @@ jobs:
           print("Installed Ubuntu .deb desktop app booted bundled engine and passed HMAC challenge.")
           PY
 
+          xvfb-run -a -s "-screen 0 1280x820x24" dbus-run-session -- bash -euo pipefail -c '
+            export HOME="$1"
+            export XDG_CONFIG_HOME="$1/.config"
+            export XDG_DATA_HOME="$1/.local/share"
+            export XDG_CACHE_HOME="$1/.cache"
+            export LIBGL_ALWAYS_SOFTWARE=1
+            export WEBKIT_DISABLE_COMPOSITING_MODE=1
+            export WEBKIT_DISABLE_DMABUF_RENDERER=1
+            export GDK_BACKEND=x11
+
+            openbox >/dev/null 2>&1 &
+            WM_PID=$!
+            sleep 1
+
+            /usr/bin/youros-desktop >"$2" 2>&1 &
+            APP_PID=$!
+
+            cleanup() {
+              kill "${APP_PID}" 2>/dev/null || true
+              sleep 1
+              kill -9 "${APP_PID}" 2>/dev/null || true
+              kill "${WM_PID}" 2>/dev/null || true
+              pkill -f "run_server.py" 2>/dev/null || true
+            }
+            trap cleanup EXIT
+
+            python3 "$4" "$1"
+
             # Give WebKitGTK time to finish rendering the loaded app window.
             sleep 6
 
@@ -678,7 +681,7 @@ jobs:
               echo "Screenshot looks blank (${PNG_SIZE} bytes)." >&2
               exit 1
             fi
-          ' _ "${SMOKE_HOME}" "${APP_LOG}" "${SCREENSHOT_PATH}"
+          ' _ "${SMOKE_HOME}" "${APP_LOG}" "${SCREENSHOT_PATH}" "${CHECK_SCRIPT}"
 
           # Verify clean uninstall executes prerm without error.
           sudo apt-get remove -y "${PKG_NAME}"
