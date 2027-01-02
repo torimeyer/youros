@@ -584,6 +584,9 @@
 
       let verifiedUrl = null;
       let activePdfBlobUrl = null;
+      let autoLaunchAttempted = false;
+      let autoOpenAttempted = false;
+      let autoPollTimer = null;
 
       const enginePill = document.getElementById("engine-pill");
       const enginePillText = document.getElementById("engine-pill-text");
@@ -602,8 +605,15 @@
         enginePillText.textContent = text;
       }
 
-      async function probeEngine() {
-        setPill("status-warn", "Checking local engine...");
+      async function probeEngine(pollAttemptsRemaining) {
+        const remaining = typeof pollAttemptsRemaining === "number" ? pollAttemptsRemaining : 0;
+        if (autoPollTimer) {
+          clearTimeout(autoPollTimer);
+          autoPollTimer = null;
+        }
+        if (remaining <= 0) {
+          setPill("status-warn", "Checking local engine...");
+        }
         btnLaunch.disabled = true;
         verifiedUrl = null;
 
@@ -637,14 +647,48 @@
             setPill("status-ok", "Connected and verified");
             btnLaunch.disabled = false;
             btnStartEngine.hidden = true;
+            btnStartEngine.disabled = false;
+            if (!autoOpenAttempted) {
+              autoOpenAttempted = true;
+              try {
+                await internals.invoke("open_verified_engine");
+              } catch (openErr) {
+                setPill("status-err", "Could not open window");
+                engineMessage.textContent = String(openErr);
+              }
+            }
+          } else if (!autoLaunchAttempted) {
+            autoLaunchAttempted = true;
+            setPill("status-warn", "Starting local engine...");
+            engineMessage.textContent = "Starting your local yourOS engine in the background...";
+            btnStartEngine.hidden = true;
+            btnStartEngine.disabled = true;
+            try {
+              await internals.invoke("launch_bundled_engine");
+              autoPollTimer = setTimeout(function () {
+                probeEngine(35);
+              }, 1200);
+            } catch (launchErr) {
+              btnStartEngine.hidden = false;
+              btnStartEngine.disabled = false;
+              setPill("status-err", "Could not start engine");
+              engineMessage.textContent = String(launchErr);
+            }
+          } else if (remaining > 0) {
+            setPill("status-warn", "Starting local engine...");
+            autoPollTimer = setTimeout(function () {
+              probeEngine(remaining - 1);
+            }, 1200);
           } else {
             setPill("status-err", "Local engine is not running");
             btnStartEngine.hidden = false;
+            btnStartEngine.disabled = false;
           }
         } catch (err) {
           setPill("status-err", "Could not check engine");
           engineMessage.textContent = String(err);
           btnStartEngine.hidden = false;
+          btnStartEngine.disabled = false;
         }
       }
 
