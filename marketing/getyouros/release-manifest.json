@@ -5,9 +5,15 @@
     "minMacOS": "macOS 14",
     "architecture": "Apple Silicon"
   },
+  "latestLinuxRelease": {
+    "version": "v5.20.1",
+    "debUrl": "https://github.com/torimeyer/youros/releases/download/v5.20.1/yourOS_5.20.1_amd64.deb",
+    "appImageUrl": "https://github.com/torimeyer/youros/releases/download/v5.20.1/yourOS_5.20.1_amd64.AppImage",
+    "architecture": "x86_64"
+  },
   "desktopDownloadGates": {
     "macosArm64": "shipped",
-    "linuxDesktop": "pending-qa",
+    "linuxDesktop": "shipped",
     "windowsDesktop": "pending-qa"
   },
   "tourVideo": {
@@ -17,7 +23,7 @@
     "desktopScreenCount": 7
   },
   "assetVersions": {
-    "css": "/styles.css?v=19",
+    "css": "/styles.css?v=20",
     "js": "/site.js?v=15",
     "themeInit": "/theme-init.js?v=1",
     "favicon": "/favicon.svg?v=2",

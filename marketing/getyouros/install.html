@@ -24,7 +24,7 @@
   <meta name="theme-color" content="#0e1320">
   <script src="/theme-init.js?v=1"></script>
   <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=19">
+  <link rel="stylesheet" href="/styles.css?v=20">
   <script src="/site.js?v=15" defer></script>
 <script type="application/ld+json">
 {
@@ -225,10 +225,31 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
 
       <div class="tab-panel install-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" hidden>
         <span id="linux" class="install-anchor"></span>
-        <h3>Linux (Ubuntu, Debian, Fedora, Arch)</h3>
+        <div class="install-panel-block">
+          <h3>Linux Desktop App (Ubuntu / Debian x86_64)</h3>
+          <p>Native desktop app · Ubuntu 22.04+ and Debian x86_64 (<code>v5.20.1</code>) · Bundled Python 3.13 and <code>ostk</code> · No Terminal setup required</p>
+          <div class="hero-actions" style="justify-content: flex-start; margin: 1.25rem 0 0.75rem; flex-wrap: wrap;">
+            <a class="btn btn-primary btn-lg" href="https://github.com/torimeyer/youros/releases/download/v5.20.1/yourOS_5.20.1_amd64.deb">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              Download for Linux (.deb)
+            </a>
+            <a class="btn btn-secondary btn-lg" href="https://github.com/torimeyer/youros/releases/download/v5.20.1/yourOS_5.20.1_amd64.AppImage">
+              Download portable (.AppImage)
+            </a>
+          </div>
+          <p class="hero-meta" style="margin-top: 0;">Recommended: install the <code>.deb</code> package for full Polkit password approvals and background service support (<code>sudo apt install ./yourOS_5.20.1_amd64.deb</code>). The portable <code>.AppImage</code> works across distros and fails closed on password-gated actions when Polkit policy is not installed. <a href="https://github.com/torimeyer/youros/releases/tag/v5.20.1">Checksums &amp; release notes</a>.</p>
+          <div class="callout" role="note" style="margin-top: 1rem;">
+            <p><strong>Your existing subscriptions &amp; permissions:</strong> Connect your Claude, Gemini, or Codex account on first launch. Background agents run commands without pausing by default (switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>). Existing terminal users can switch to desktop management reversibly without losing projects or settings.</p>
+          </div>
+        </div>
+        <h3>Or install via Terminal (Ubuntu, Debian, Fedora, Arch)</h3>
         <div class="callout" role="note">
-          <p><strong>Prerequisites:</strong> <strong>Python 3.11+</strong> (with venv and pip), <strong>Node.js 20.19 or later in 20.x, or 22.12+</strong> (with npm), <strong>Git</strong>, and <strong>curl</strong>. <a href="#requirements">Jump to Linux distro package commands &#8595;</a></p>
-          <p><strong>Permissions &amp; workspace note:</strong> Background agents run commands without pausing by default (switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>). Terminal installs open in your local browser at <code>https://localhost:8000</code>; biometric Touch ID owner prompts are macOS-app specific.</p>
+          <p><strong>Prerequisites (terminal install only):</strong> <strong>Python 3.11+</strong> (with venv and pip), <strong>Node.js 20.19 or later in 20.x, or 22.12+</strong> (with npm), <strong>Git</strong>, and <strong>curl</strong>. <a href="#requirements">Jump to Linux distro package commands &#8595;</a></p>
+          <p><strong>Permissions &amp; workspace note:</strong> Background agents run commands without pausing by default (switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>). Terminal installs open in your local browser at <code>https://localhost:8000</code>.</p>
         </div>
         <p>Review <a href="https://github.com/torimeyer/youros/blob/main/install.sh">install.sh</a>, then clone and run the installer in your terminal:</p>
         <div class="code-block">
@@ -282,7 +303,7 @@ cd ~/youros
     <section id="first-steps">
       <h2>What happens after you launch</h2>
       <ol>
-        <li><strong>Install yourOS:</strong> Open the Apple Silicon Mac app, or run the terminal installer for Intel Mac, Windows, or Linux above.</li>
+        <li><strong>Install yourOS:</strong> Open the Apple Silicon Mac or Linux desktop app, or run the terminal installer for Intel Mac, Windows, or Linux above.</li>
         <li><strong>Connect one AI account:</strong> Sign in with Claude, Gemini, or Codex using a subscription you already have (you do not need all three to start).</li>
         <li><strong>Open any project folder:</strong> Start a conversation, draft a plan with <code>/plan</code>, or track tasks right beside your files.</li>
         <li><strong>Continue with another AI:</strong> Switch models mid-chat or hand off a job and bring your recent messages along.</li>
@@ -306,7 +327,7 @@ cd ~/youros
 
     <section id="requirements">
       <h2>Terminal package commands &amp; installer details</h2>
-      <p>Apple Silicon Macs using the <code>v5.20.0</code> desktop app do not need any of these tools. For terminal installs on Intel Mac, Linux, and Windows, make sure your computer has:</p>
+      <p>Apple Silicon Macs (<code>v5.20.0</code>) and Linux desktop app users (<code>v5.20.1</code>) do not need any of these tools. For terminal installs on Intel Mac, Linux, and Windows, make sure your computer has:</p>
       <ul class="requirements-list">
         <li><a href="https://www.python.org/downloads/">Python 3.11+</a> with venv and pip</li>
         <li><a href="https://nodejs.org/">Node.js 20.19 or later in the 20.x series, or 22.12 and newer</a> with npm</li>
