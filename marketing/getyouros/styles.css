@@ -706,6 +706,7 @@ main {
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.16;
+  text-wrap: balance;
 }
 
 .section-subtitle {
@@ -1180,9 +1181,9 @@ html[data-theme="light"] .showcase-zoom-btn:focus-visible {
 
 .demo-jump-bar {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 10px 12px;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
   margin-top: 20px;
 }
 
@@ -1191,9 +1192,40 @@ html[data-theme="light"] .showcase-zoom-btn:focus-visible {
   min-height: 44px;
 }
 
+.demo-jump-secondary-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 18px;
+}
+
+.demo-jump-secondary {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: 4px;
+}
+
+.demo-jump-secondary:hover {
+  color: var(--text);
+  text-decoration-color: currentColor;
+}
+
+html[data-theme="light"] .demo-jump-secondary {
+  color: var(--text-secondary);
+}
+
+html[data-theme="light"] .demo-jump-secondary:hover {
+  color: #be185d;
+}
+
 @media (max-width: 560px) {
   .demo-jump-bar {
-    flex-direction: column;
     align-items: stretch;
   }
 
@@ -2825,7 +2857,7 @@ tr:last-child td {
   border-radius: var(--radius-md);
   overflow: hidden;
   border: 1px solid var(--border);
-  background: var(--bg);
+  background: var(--surface);
   box-shadow: var(--shadow-card);
 }
 
@@ -2895,29 +2927,35 @@ tr:last-child td {
   }
 
   .hero {
-    padding: 16px 0 12px;
+    padding: 12px 0 8px;
   }
 
   .hero-split-grid .hero-title {
-    margin: 0 auto 8px;
-    font-size: clamp(1.72rem, 7.8vw, 2.25rem);
+    margin: 0 auto 6px;
+    font-size: clamp(1.68rem, 7.6vw, 2.2rem);
   }
 
   .hero-split-grid .hero-lead {
-    margin: 0 auto 8px;
-    font-size: 0.95rem;
-    line-height: 1.48;
+    margin: 0 auto 6px;
+    font-size: 0.92rem;
+    line-height: 1.44;
   }
 
   .hero-trust {
-    margin-top: 12px;
+    margin-top: 10px;
   }
 
   .hero-mobile-actions {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    margin-top: 18px;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .hero-mobile-note {
+    margin: 0;
+    font-size: 0.82rem;
+    line-height: 1.38;
   }
 
   .hero-mobile-actions .btn {
