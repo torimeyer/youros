@@ -4,24 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>yourOS features: multi-AI chat, specs, parallel agents, and usage</title>
-<meta name="description" content="All your AIs, working together in one personal AI workspace. Switch between Claude, Gemini, and Codex, build plans, run parallel agents, and track local usage.">
+<meta name="description" content="All your AIs, working together in one personal AI workspace. Switch between Claude, Gemini, and Codex, build plans, run parallel agents, and check limits.">
 <link rel="canonical" href="https://getyouros.com/features">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta name="theme-color" content="#0e1320">
 <meta property="og:title" content="yourOS features: All your AIs, working together">
-<meta property="og:description" content="All your AIs, working together in one personal AI workspace. Switch between Claude, Gemini, and Codex, build plans, run parallel agents, and track local usage.">
+<meta property="og:description" content="All your AIs, working together in one personal AI workspace. Switch between Claude, Gemini, and Codex, build plans, run parallel agents, and check limits.">
 <meta property="og:url" content="https://getyouros.com/features">
 <meta property="og:type" content="website">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:site_name" content="yourOS">
-<meta property="og:image:alt" content="yourOS features: from first idea to final review">
+<meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=13">
-<script src="/site.js?v=10" defer></script>
+<meta name="twitter:title" content="yourOS features: multi-AI chat, specs, parallel agents, and usage">
+<meta name="twitter:description" content="All your AIs, working together in one personal AI workspace. Switch between Claude, Gemini, and Codex, build plans, run parallel agents, and check limits.">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
+<script src="/theme-init.js?v=1"></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css?v=19">
+<script src="/site.js?v=15" defer></script>
 </head>
 <body>
 
@@ -42,6 +46,7 @@
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="/features" aria-current="page">Features</a>
       <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/guides">Guides</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/about">About</a>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode">
@@ -101,13 +106,14 @@
     <a class="nav-link" href="/">Home</a>
     <a class="nav-link" href="/features" aria-current="page">Features</a>
     <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/guides">Guides</a>
     <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/about">About</a>
     <a class="btn btn-primary" href="/install">Install</a>
   </nav>
 </header>
 
-<main id="main">
+<main id="main" tabindex="-1">
   <section class="page-hero">
     <div class="container">
       <h1>From first idea to final review</h1>
@@ -119,39 +125,39 @@
     <div class="container">
       <div class="walkthrough-header">
         <h2 class="section-title" id="workspace-title">What comes in the workspace</h2>
-        <p class="section-subtitle">Chat, plans, parallel agents, review controls, and local history in one place.</p>
+        <p class="section-subtitle">Chat, persistent plans, parallel agents, independent AI review, quota visibility, and remote phone access.</p>
       </div>
 
       <div class="features-editorial-grid">
         <article class="feature-item">
           <span class="feature-item-num">01</span>
-          <h3>One chat, three AIs</h3>
-          <p>Switch between Claude, Gemini, and Codex mid-chat, compare answers side by side, attach multiple images, dictate by voice, edit queued messages, and follow each chat's live checklist.</p>
+          <h3>Unified AI workspace</h3>
+          <p>Chat and plan with Claude, Gemini, and Codex in one thread using your existing subscriptions (or keep running <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your terminal right alongside <code>yourOS</code>). Switch models mid-conversation without starting over, attach images, use voice dictation, and edit queued messages. <a href="/demo#chat-workspace">See Chat &amp; Workspace &rarr;</a></p>
         </article>
         <article class="feature-item">
           <span class="feature-item-num">02</span>
-          <h3>Turn an idea into a plan</h3>
-          <p>Capture an idea, pick from eight spec templates, or use <code>/plan</code> to Approve, Revise, or Reject bigger changes. Save approved plans from Claude Code, Codex, or Antigravity too.</p>
+          <h3>Persistent project context</h3>
+          <p>Keep shared Markdown plans (with 8 spec templates), live acceptance checklists, tasks, rules, and searchable Recall history in your local project folder so every AI session picks up where the last one left off. <a href="/demo#plans">See Plans &rarr;</a></p>
         </article>
         <article class="feature-item">
           <span class="feature-item-num">03</span>
-          <h3>Run agents in parallel</h3>
-          <p>Give each agent its own task and copy of your project so they never overwrite each other. Continue the job with Claude or Codex.</p>
+          <h3>Parallel execution in isolated copies</h3>
+          <p>Start parallel background agents with Claude Code and continue or hand off jobs with Codex or Gemini CLI where configured. Each agent runs in its own isolated Git working copy with task dependencies and file locks, then presents changes for review before combining. <a href="/demo#agents">See Agents &rarr;</a></p>
         </article>
         <article class="feature-item">
           <span class="feature-item-num">04</span>
-          <h3>Choose what to approve</h3>
-          <p>Control what runs without asking, with Touch ID for new tools and remote control. Inspect line-by-line diffs, check test results and preview screenshots, enable Review Gate for independent AI review with 0 to 5 fix rounds (2 default), and undo supported edits.</p>
+          <h3>Independent AI review (Review Gate)</h3>
+          <p>Turn on optional Review Gate so a second AI provider inspects diffs, runs tests, and flags missed requirements before changes merge into your main branch. Pick autonomous execution or step-by-step confirmation in <strong>Permissions &amp; Safety</strong>. <a href="/demo#safety">See Permissions &amp; Review Gate &rarr;</a></p>
         </article>
         <article class="feature-item">
           <span class="feature-item-num">05</span>
-          <h3>Pick up where you left off</h3>
-          <p>Continue recent chats from Claude Code, Codex, Antigravity, or Gemini CLI. Search older chats with Recall, track Plans, Tasks, and shared Memory, and check Morning Briefing.</p>
+          <h3>Subscription usage &amp; quota visibility</h3>
+          <p>Check your <strong>latest subscription limits</strong> and reset windows across connected AI plans first, alongside estimated API costs, so you know which AI has headroom before switching. <a href="#usage">See Plan Limits &amp; Usage &darr;</a> · <a href="/install#ai-capabilities">Supported AI plans &rarr;</a></p>
         </article>
         <article class="feature-item">
           <span class="feature-item-num">06</span>
-          <h3>Bring your own tools</h3>
-          <p>Import your AI settings, write chat rules once, and connect Vercel and PostHog plus optional Gmail, Calendar, and Drive. Create tasks via webhooks, hide keys behind a secret proxy, and add Jira, Slack, and Confluence in Work mode.</p>
+          <h3>Remote phone access &amp; optional integrations</h3>
+          <p>Pair the iPhone &amp; iPad Companion (in invitation-only TestFlight beta, or connect today via Mobile Safari over Tailscale) to chat, track tasks, and approve tool requests away from your desk while final review decisions stay on your computer. Optional GitHub webhooks, secret proxy, and Google / Atlassian Work mode stay off until you connect them. <a href="/demo#iphone-demo">Try the iPhone demo &rarr;</a></p>
         </article>
       </div>
     </div>
@@ -160,45 +166,80 @@
   <section class="section" id="usage" aria-labelledby="usage-title">
     <div class="container">
       <div class="walkthrough-header">
-        <h2 class="section-title" id="usage-title">See your usage and estimated costs</h2>
-        <p class="section-subtitle">See what your plans cover and what an API key would be charged for. Dollar amounts are estimates, so your provider's bill always has the final number.</p>
+        <h2 class="section-title" id="usage-title">See your limits, costs, and Review Gate</h2>
+        <p class="section-subtitle">Check latest subscription limits across your connected AI plans first, track estimated API costs, and inspect how Review Gate checks merges.</p>
       </div>
 
       <div class="showcase" data-tabs>
-        <div class="tab-list" role="tablist" aria-label="yourOS usage screens">
-          <button type="button" class="tab-btn" role="tab" id="tab-usage-overview" aria-selected="true" aria-controls="panel-usage-overview" tabindex="0">Overview</button>
-          <button type="button" class="tab-btn" role="tab" id="tab-usage-plans" aria-selected="false" aria-controls="panel-usage-plans" tabindex="-1">Plans</button>
+        <div class="tab-list" role="tablist" aria-label="yourOS usage and Review Gate screens">
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-plans" aria-selected="true" aria-controls="panel-usage-plans" tabindex="0">Plan Limits</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-overview" aria-selected="false" aria-controls="panel-usage-overview" tabindex="-1">Overview</button>
           <button type="button" class="tab-btn" role="tab" id="tab-usage-history" aria-selected="false" aria-controls="panel-usage-history" tabindex="-1">History</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-usage-safety" aria-selected="false" aria-controls="panel-usage-safety" tabindex="-1">Review Gate</button>
         </div>
 
-        <div class="tab-panel" role="tabpanel" id="panel-usage-overview" aria-labelledby="tab-usage-overview">
+        <div class="tab-panel" role="tabpanel" id="panel-usage-plans" aria-labelledby="tab-usage-plans">
           <div class="showcase-frame">
-            <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/usage-overview-phone-v4.webp" width="860" height="1120">
-              <img src="/assets/app/usage-overview-v4.webp" width="1920" height="1080" loading="eager" alt="yourOS Usage Overview tab showing Estimated API charges, Tokens processed, Model requests, Agent runs, and billing breakdown.">
-            </picture>
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/usage-plans-v6.webp" data-zoom-light-src="/assets/app/usage-plans-v6-light.webp" aria-label="Zoom Plan Limits screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 767px)" srcset="/assets/app/usage-plans-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/usage-plans-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Plans and Quotas tab showing connected Claude Pro, Gemini Standard, and Codex Plus plans, daily requests and tokens, and paid API fallback turned off.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 767px)" srcset="/assets/app/usage-plans-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/usage-plans-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Plans and Quotas tab in light mode showing connected Claude Pro, Gemini Standard, and Codex Plus plans, daily requests and tokens, and paid API fallback turned off.">
+              </picture>
+            </button>
           </div>
-          <p class="showcase-caption">Overview keeps plan usage separate from API-key spending.</p>
+          <p class="showcase-caption">Plans and Quotas shows connected subscriptions (such as Claude Pro, Gemini Standard, and Codex Plus), daily requests and tokens seen on this computer, and confirms automatic paid API fallback is off.</p>
         </div>
 
-        <div class="tab-panel" role="tabpanel" id="panel-usage-plans" aria-labelledby="tab-usage-plans" hidden>
+        <div class="tab-panel" role="tabpanel" id="panel-usage-overview" aria-labelledby="tab-usage-overview" hidden>
           <div class="showcase-frame">
-            <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/usage-plans-phone-v4.webp" width="860" height="1120">
-              <img src="/assets/app/usage-plans-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Plans and Quotas tab showing Claude Max, Gemini Antigravity, and Codex Plus connection status and local quota windows.">
-            </picture>
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/usage-overview-v6.webp" data-zoom-light-src="/assets/app/usage-overview-v6-light.webp" aria-label="Zoom Usage Overview screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 767px)" srcset="/assets/app/usage-overview-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/usage-overview-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Usage Overview tab showing AI Plan Limits for Claude Pro, Codex Plus, and Gemini Standard with 5-hour and 7-day usage windows and reset times.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 767px)" srcset="/assets/app/usage-overview-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/usage-overview-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Usage Overview tab in light mode showing AI Plan Limits for Claude Pro, Codex Plus, and Gemini Standard with 5-hour and 7-day usage windows and reset times.">
+              </picture>
+            </button>
           </div>
-          <p class="showcase-caption">Plans shows what is connected and the latest limits seen on this computer. yourOS itself is free and uses the AI subscriptions or API keys you configure.</p>
+          <p class="showcase-caption">Overview puts AI Plan Limits and reset windows at the top, separate from estimated API-key spending below so flat-rate subscription usage is never confused with metered API charges.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="panel-usage-history" aria-labelledby="tab-usage-history" hidden>
           <div class="showcase-frame">
-            <picture>
-              <source media="(max-width: 767px)" srcset="/assets/app/usage-history-phone-v4.webp" width="860" height="1120">
-              <img src="/assets/app/usage-history-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Usage History tab showing usage by project, usage by spec build, local source toggles, and CSV or Markdown download.">
-            </picture>
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/usage-history-v6.webp" data-zoom-light-src="/assets/app/usage-history-v6-light.webp" aria-label="Zoom Usage History screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 767px)" srcset="/assets/app/usage-history-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/usage-history-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Usage History tab showing usage by project, usage by spec build, local source toggles, and CSV or Markdown export.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 767px)" srcset="/assets/app/usage-history-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/usage-history-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Usage History tab in light mode showing usage by project, usage by spec build, local source toggles, and CSV or Markdown export.">
+              </picture>
+            </button>
           </div>
-          <p class="showcase-caption">History groups usage by model, agent run, project, and spec build, and saves reports as CSV or Markdown.</p>
+          <p class="showcase-caption">History groups local activity by model, agent run, project, and spec build, and exports reports as CSV or Markdown.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="panel-usage-safety" aria-labelledby="tab-usage-safety" hidden>
+          <div class="showcase-frame">
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/settings-safety-v6.webp" data-zoom-light-src="/assets/app/settings-safety-v6-light.webp" aria-label="Zoom Review Gate screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 767px)" srcset="/assets/app/settings-safety-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/settings-safety-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Permissions and Safety settings showing Autonomous vs Ask before running commands or editing files, Agent Guardrails, and Independent review before merge toggled on with Codex as reviewer.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 767px)" srcset="/assets/app/settings-safety-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/settings-safety-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Permissions and Safety settings in light mode showing Autonomous vs Ask before running commands or editing files, Agent Guardrails, and Independent review before merge toggled on with Codex as reviewer.">
+              </picture>
+            </button>
+          </div>
+          <p class="showcase-caption">Review Gate runs an independent AI check over diffs, tests, and requirements before changes merge into your main branch, paired with autonomous or step-by-step approval controls.</p>
         </div>
       </div>
     </div>
@@ -209,13 +250,16 @@
       <div class="banner companion-banner">
         <div class="banner-copy">
           <h2 id="companion-title">Check in from your phone while your computer is awake</h2>
-          <p>Use your mobile browser over Tailscale today, or pair the iPhone Companion in TestFlight with a QR code. New phones start with Interact access (chat and tasks); turn on Full control to approve tools. Final review decisions stay on your computer.</p>
+          <p>Use Mobile Safari over Tailscale today, or pair the iPhone &amp; iPad Companion (in invitation-only TestFlight beta) with a QR code. New phones start with Interact access (chat and tasks); turn on Full control to approve tools. Final review decisions stay on your computer. Request a TestFlight invite on the <a href="/install#iphone">iPhone &amp; iPad install tab</a>.</p>
           <div class="banner-actions">
-            <a class="btn btn-primary btn-lg" href="/demo">Try the interactive demo</a>
+            <a class="btn btn-primary btn-lg" href="/demo#iphone-demo">Try the interactive demo</a>
             <a class="btn btn-secondary btn-lg" href="/support#pairing">Pairing &amp; Demo Mode guide</a>
           </div>
         </div>
-        <img class="companion-shot" src="/assets/app/agents-phone-v4.webp" width="860" height="1120" loading="lazy" alt="Two agents running in the yourOS phone view, each with a button to continue with another AI.">
+        <div class="companion-shot" style="overflow: hidden; flex-shrink: 0;">
+          <img class="shot-dark" src="/assets/app/agents-phone-v6.webp" width="780" height="1688" loading="lazy" decoding="async" alt="yourOS Agents phone view in dark mode showing shared BookingCalendar.tsx file lock, cross-session summary, and running Pine and Peak background agent." style="display: block; width: 100%; height: auto;">
+          <img class="shot-light" src="/assets/app/agents-phone-v6-light.webp" width="780" height="1688" loading="lazy" decoding="async" alt="yourOS Agents phone view in light mode showing shared BookingCalendar.tsx file lock, cross-session summary, and running Pine and Peak background agent." style="width: 100%; height: auto;">
+        </div>
       </div>
     </div>
   </section>
@@ -223,13 +267,27 @@
   <section class="section" id="guides" aria-labelledby="guides-title">
     <div class="container">
       <div class="walkthrough-header">
-        <h2 class="section-title" id="guides-title">Useful even if you never install it</h2>
+        <h2 class="section-title" id="guides-title">Practical guides for working with AI agents</h2>
+        <p class="section-subtitle">Practical playbooks you can use with or without yourOS. <a href="/guides">Browse all guides &rarr;</a></p>
       </div>
       <div class="grid-4">
         <a class="feature-card guide-card" href="/claude-code-memory"><h3>Keep context between Claude Code sessions</h3></a>
         <a class="feature-card guide-card" href="/parallel-claude-code-agents"><h3>Run several Claude Code agents at once</h3></a>
-        <a class="feature-card guide-card" href="/claude-and-gemini-together"><h3>Use Claude and Gemini in one workspace</h3></a>
+        <a class="feature-card guide-card" href="/claude-and-gemini-together"><h3>Use Claude, Gemini, and Codex together</h3></a>
         <a class="feature-card guide-card" href="/youros-vs-claude-code"><h3>yourOS compared with Claude Code, Codex, and Antigravity</h3></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section cta-band" aria-labelledby="features-cta-title">
+    <div class="container">
+      <div class="cta-band-inner">
+        <h2 id="features-cta-title">Ready to use your AIs together?</h2>
+        <p>Free and open source on your own computer. Use the Claude, Gemini, and Codex subscriptions you already have.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+          <a class="btn btn-secondary btn-lg" href="/demo">Try the interactive demo</a>
+        </div>
       </div>
     </div>
   </section>
@@ -249,7 +307,7 @@
       <a href="/support">Support</a>
       <a href="/about">About</a>
       <a href="/youros-vs-claude-code">Compare</a>
-      <a href="/features#guides">Guides</a>
+      <a href="/guides">Guides</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>
@@ -263,7 +321,7 @@
   "@type": "WebPage",
   "name": "yourOS features",
   "url": "https://getyouros.com/features",
-  "description": "All your AIs, working together in one personal AI workspace. Switch between Claude, Gemini, and Codex, build plans, run parallel agents, and track local usage.",
+  "description": "All your AIs, working together in one personal AI workspace. Switch between Claude, Gemini, and Codex, build plans, run parallel agents, and check limits.",
   "isPartOf": {
     "@type": "WebSite",
     "name": "yourOS",

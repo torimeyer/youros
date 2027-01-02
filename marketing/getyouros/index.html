@@ -6,22 +6,26 @@
 <title>yourOS: All your AIs, working together</title>
 <meta name="description" content="All your AIs, working together. A free, open source personal AI workspace for Claude, Gemini, and Codex on your own computer.">
 <link rel="canonical" href="https://getyouros.com/">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta name="theme-color" content="#0e1320">
 <meta property="og:title" content="yourOS: All your AIs, working together">
 <meta property="og:description" content="All your AIs, working together. A free, open source personal AI workspace for Claude, Gemini, and Codex on your own computer.">
 <meta property="og:url" content="https://getyouros.com/">
 <meta property="og:type" content="website">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:site_name" content="yourOS">
-<meta property="og:image:alt" content="yourOS: All your AIs, working together">
+<meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=13">
-<script src="/site.js?v=10" defer></script>
+<meta name="twitter:title" content="yourOS: All your AIs, working together">
+<meta name="twitter:description" content="All your AIs, working together. A free, open source personal AI workspace for Claude, Gemini, and Codex on your own computer.">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
+<script src="/theme-init.js?v=1"></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css?v=19">
+<script src="/site.js?v=15" defer></script>
 </head>
 <body>
 
@@ -42,9 +46,10 @@
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="/features">Features</a>
       <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/guides">Guides</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/about">About</a>
-      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode">
+      <button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Switch to light mode" title="Toggle light or dark mode">
         <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="4"/>
           <line x1="12" y1="2" x2="12" y2="4"/>
@@ -64,7 +69,7 @@
     </nav>
 
     <div class="header-mobile-actions">
-      <button type="button" class="theme-toggle theme-toggle-mobile" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode">
+      <button type="button" class="theme-toggle theme-toggle-mobile" data-theme-toggle aria-pressed="false" aria-label="Switch to light mode" title="Toggle light or dark mode">
         <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="4"/>
           <line x1="12" y1="2" x2="12" y2="4"/>
@@ -101,20 +106,21 @@
     <a class="nav-link" href="/" aria-current="page">Home</a>
     <a class="nav-link" href="/features">Features</a>
     <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/guides">Guides</a>
     <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/about">About</a>
     <a class="btn btn-primary" href="/install">Install</a>
   </nav>
 </header>
 
-<main id="main">
+<main id="main" tabindex="-1">
   <section class="hero">
     <div class="container hero-split-grid">
       <div class="hero-copy">
         <h1 class="hero-title">All your AIs, working together.</h1>
 
         <p class="hero-lead">
-          Your personal AI workspace, whichever AI you use. Chat, plan, and review with Claude, Gemini, and Codex with shared plans, tasks, and memory on your own computer.
+          One workspace for Claude, Gemini, and Codex. Switch AIs without starting over, keep your plans and tasks in one place, and have one AI review another's work.
         </p>
 
         <div class="hero-actions hero-desktop-only">
@@ -135,54 +141,63 @@
           </a>
         </div>
 
-        <p class="hero-meta hero-desktop-only">Open source · Apple Silicon Mac app (v5.20.0, signed and notarized), plus <a href="/install">Linux, Windows, and iPhone</a>.</p>
+        <div class="hero-trust hero-desktop-only">
+          <p class="hero-trust-line">Free and open source · Use your existing AI subscriptions · No yourOS account required</p>
+          <p class="hero-meta">Apple Silicon Mac app (macOS 14+, v5.20.0, signed and notarized) · <a href="/install">Windows, Linux, Intel Mac, and iPhone</a> · <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">View on GitHub</a></p>
+          <details class="hero-license-disclosure">
+            <summary>How licensing and terminal tools work</summary>
+            <p>The yourOS app is MIT-licensed open source and runs on the free, separately licensed <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a> engine. Keep using Claude Code, Codex, and Gemini CLI in your own terminal right alongside yourOS.</p>
+          </details>
+        </div>
+
+        <div class="hero-mobile-actions">
+          <span id="mobile-hero-install-url" class="sr-only">https://getyouros.com/install</span>
+          <div class="hero-actions">
+            <button type="button" class="btn btn-primary" data-copy-target="#mobile-hero-install-url">Copy computer install link</button>
+            <a class="btn btn-secondary" href="/install#iphone">iPhone &amp; Mac setup</a>
+          </div>
+          <p class="hero-mobile-note">Free with your existing AI subscriptions · Pairs with yourOS running on your Mac, Windows, or Linux computer.</p>
+        </div>
       </div>
 
       <div class="hero-visual desktop-preview-shot" aria-label="yourOS desktop workspace preview">
         <div class="desktop-preview-frame">
-          <img
-            class="shot-dark"
-            src="/assets/app/chat-workspace-v5.webp"
-            alt="yourOS desktop workspace showing multi-AI chat, project context, and live controls"
-            width="1440"
-            height="810"
-            loading="eager"
-            decoding="sync"
+          <button
+            type="button"
+            class="showcase-zoom-btn"
+            data-zoom-src="/assets/app/chat-workspace-v6.webp"
+            data-zoom-light-src="/assets/app/chat-workspace-v6-light.webp"
+            aria-label="Zoom full yourOS multi-AI chat and shared Workspace plan screenshot"
           >
-          <img
-            class="shot-light"
-            src="/assets/app/chat-workspace-v5-light.webp"
-            alt="yourOS desktop workspace in light mode showing multi-AI chat, project context, and live controls"
-            width="1440"
-            height="810"
-            loading="eager"
-            decoding="sync"
-          >
+            <picture class="shot-dark">
+              <source media="(max-width: 767px)" srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="1" height="1">
+              <img
+                class="shot-dark"
+                src="/assets/app/hero-handoff-crop-v6.webp"
+                alt="yourOS multi-AI handoff showing Codex picking up context from Claude alongside the live Pine and Peak booking plan checklist in Workspace"
+                width="1120"
+                height="720"
+                loading="lazy"
+                decoding="async"
+              >
+            </picture>
+            <picture class="shot-light">
+              <source media="(max-width: 767px)" srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="1" height="1">
+              <img
+                class="shot-light"
+                src="/assets/app/hero-handoff-crop-v6-light.webp"
+                alt="yourOS multi-AI handoff in light mode showing Codex picking up context from Claude alongside the live Pine and Peak booking plan checklist"
+                width="1120"
+                height="720"
+                loading="lazy"
+                decoding="async"
+              >
+            </picture>
+          </button>
         </div>
         <p class="desktop-preview-caption">
-          Claude, Gemini, and Codex in one local thread, paired with the iPhone Companion. <a href="/demo">Explore the demo</a>
+          Codex continuing a Claude session side by side with the shared Workspace plan. Click image to zoom, or <a href="/demo">try the interactive walkthrough</a>.
         </p>
-      </div>
-    </div>
-  </section>
-
-  <section class="quick-install-section hero-desktop-only" aria-label="Quick start install commands">
-    <div class="container">
-      <div class="quick-install" data-os-switch>
-        <div class="quick-install-header">
-          <span class="quick-install-label">Terminal quick start (macOS, Linux, and Windows)</span>
-          <div class="quick-install-controls">
-            <div class="os-switch" role="group" aria-label="Select operating system">
-              <button type="button" class="os-switch-btn is-active" data-os-btn="unix" data-os-target="#hero-install-cmd" aria-pressed="true">macOS / Linux</button>
-              <button type="button" class="os-switch-btn" data-os-btn="windows" data-os-target="#hero-install-win-cmd" aria-pressed="false">Windows</button>
-            </div>
-            <button type="button" class="copy-btn" data-copy-target="#hero-install-cmd" data-os-copy aria-label="Copy quick start install commands">Copy</button>
-          </div>
-        </div>
-        <pre id="hero-install-cmd" data-os-panel="unix"><code>git clone https://github.com/torimeyer/youros.git ~/youros
-cd ~/youros
-./install.sh</code></pre>
-        <pre id="hero-install-win-cmd" data-os-panel="windows" hidden><code>irm https://getyouros.com/install.ps1 | iex</code></pre>
       </div>
     </div>
   </section>
@@ -192,7 +207,7 @@ cd ~/youros
     <div class="container">
       <div class="section-header">
         <h2 class="section-title" id="iphone-demo-title">Talk to Claude, Codex, and Gemini in one chat</h2>
-        <p class="section-subtitle">Tap models, send a prompt, or switch tabs to see agents, tasks, and settings.</p>
+        <p class="section-subtitle">Tap models, choose a sample prompt, or switch tabs to see agents, tasks, and settings. Runs on simulated sample data with no real AI requests or account required.</p>
       </div>
 
       <div class="phone-demo-stage">
@@ -263,7 +278,7 @@ cd ~/youros
                     <span class="phone-screen-title">Agents</span>
                     <span class="phone-pill phone-pill-live">2 active</span>
                   </div>
-                  <span class="phone-subtle-meta">Git worktrees</span>
+                  <span class="phone-subtle-meta">Isolated copies</span>
                 </div>
 
                 <div class="phone-agent-list">
@@ -272,7 +287,7 @@ cd ~/youros
                       <strong>booking-calendar</strong>
                       <span class="phone-status-dot is-green">Passing</span>
                     </div>
-                    <p class="phone-agent-meta">Claude Code · separate worktree · 6/6 reservation tests</p>
+                    <p class="phone-agent-meta">Claude Code · isolated copy · 6/6 reservation tests</p>
                   </div>
 
                   <div class="phone-agent-card">
@@ -280,7 +295,7 @@ cd ~/youros
                       <strong>booking-tests</strong>
                       <span class="phone-status-dot is-sky">Running</span>
                     </div>
-                    <p class="phone-agent-meta">Claude Code · separate worktree · overlap edge cases</p>
+                    <p class="phone-agent-meta">Claude Code · isolated copy · overlap edge cases</p>
                   </div>
                 </div>
 
@@ -372,7 +387,7 @@ cd ~/youros
                     <button type="button" class="phone-pin-chip is-pinned" data-phone-pin="Chat" aria-pressed="true">Chat</button>
                     <button type="button" class="phone-pin-chip is-pinned" data-phone-pin="Agents" aria-pressed="true">Agents</button>
                     <button type="button" class="phone-pin-chip is-pinned" data-phone-pin="Tasks" aria-pressed="true">Tasks</button>
-                    <button type="button" class="phone-pin-chip" data-phone-pin="Specs" aria-pressed="false">Specs</button>
+                    <button type="button" class="phone-pin-chip" data-phone-pin="Plans" aria-pressed="false">Plans</button>
                     <button type="button" class="phone-pin-chip" data-phone-pin="Usage" aria-pressed="false">Usage</button>
                   </div>
                   <p class="phone-setting-sub" data-phone-pin-note>Pinned: Chat, Agents, Tasks</p>
@@ -386,27 +401,27 @@ cd ~/youros
                 </div>
 
                 <div class="phone-more-grid">
-                  <button type="button" class="phone-more-tile is-selected" data-phone-more-tile="dashboard">
+                  <button type="button" class="phone-more-tile is-selected" data-phone-more-tile="dashboard" aria-pressed="true">
                     <strong>Dashboard</strong>
                     <span>Daily focus</span>
                   </button>
-                  <button type="button" class="phone-more-tile" data-phone-more-tile="specs">
-                    <strong>Specs</strong>
+                  <button type="button" class="phone-more-tile" data-phone-more-tile="specs" aria-pressed="false">
+                    <strong>Plans</strong>
                     <span>3 active plans</span>
                   </button>
-                  <button type="button" class="phone-more-tile" data-phone-more-tile="recall">
+                  <button type="button" class="phone-more-tile" data-phone-more-tile="recall" aria-pressed="false">
                     <strong>Older chats</strong>
                     <span>Search history</span>
                   </button>
-                  <button type="button" class="phone-more-tile" data-phone-more-tile="usage">
+                  <button type="button" class="phone-more-tile" data-phone-more-tile="usage" aria-pressed="false">
                     <strong>Usage</strong>
                     <span>Plan &amp; API split</span>
                   </button>
-                  <button type="button" class="phone-more-tile" data-phone-more-tile="memory">
+                  <button type="button" class="phone-more-tile" data-phone-more-tile="memory" aria-pressed="false">
                     <strong>Memory</strong>
                     <span>Saved rules</span>
                   </button>
-                  <button type="button" class="phone-more-tile phone-more-tile-danger" data-phone-more-tile="disconnect">
+                  <button type="button" class="phone-more-tile phone-more-tile-danger" data-phone-more-tile="disconnect" aria-pressed="false">
                     <strong>Disconnect this device</strong>
                     <span>Clear Keychain</span>
                   </button>
@@ -414,7 +429,7 @@ cd ~/youros
 
                 <div class="phone-more-preview" data-phone-more-preview aria-live="polite">
                   <strong>Dashboard</strong>
-                  <p>2 active worktrees, 1 commit waiting for approval, 2 open P1 tasks.</p>
+                  <p>2 active agents, 1 commit waiting for approval, 2 open P1 tasks.</p>
                 </div>
               </div>
             </div>
@@ -456,60 +471,134 @@ cd ~/youros
   <section class="section" id="why" aria-labelledby="why-title">
     <div class="container">
       <div class="walkthrough-header">
-        <h2 class="section-title" id="why-title">How a real project moves through yourOS</h2>
-        <p class="section-subtitle">In our Pine &amp; Peak Cabins sample workspace, Claude, Codex, and Gemini share one plan, run parallel fixes, and ask before committing.</p>
+        <h2 class="section-title" id="why-title">How one project moves across all your AIs</h2>
+        <p class="section-subtitle">In the Pine &amp; Peak Cabins sample workspace, you start in one AI, share one plan, run isolated parallel agents, verify with a second AI, and stay in control from your phone.</p>
       </div>
 
       <ul class="workflow-steps">
         <li class="workflow-step">
           <div class="workflow-step-media">
-            <picture class="shot-dark">
-              <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v5.webp" width="780" height="1688">
-              <img src="/assets/app/plans-v5.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS Plans screen showing clear step-by-step plans ready to approve, revise, or reject before any code changes.">
-            </picture>
-            <picture class="shot-light">
-              <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v5-light.webp" width="780" height="1688">
-              <img src="/assets/app/plans-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS Plans screen in light mode showing clear step-by-step plans ready to approve, revise, or reject.">
-            </picture>
+            <button
+              type="button"
+              class="showcase-zoom-btn"
+              data-zoom-src="/assets/app/usage-overview-v6.webp"
+              data-zoom-light-src="/assets/app/usage-overview-v6-light.webp"
+              aria-label="Zoom AI Plan Limits and Usage Overview screenshot"
+            >
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/usage-overview-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/step1-limits-crop-v6.webp" width="1120" height="720" loading="lazy" decoding="async" alt="yourOS AI Plan Limits card showing connected Claude Pro, Codex Plus, and Gemini Standard subscriptions with latest usage percentages and reset times.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/usage-overview-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/step1-limits-crop-v6-light.webp" width="1120" height="720" loading="lazy" decoding="async" alt="yourOS AI Plan Limits card in light mode showing connected Claude Pro, Codex Plus, and Gemini Standard subscriptions with latest usage percentages and reset times.">
+              </picture>
+            </button>
           </div>
           <div class="workflow-step-copy">
-            <span class="workflow-step-tag">01 / Shared plans</span>
-            <h3>Approve the plan before code changes</h3>
-            <p>Write down the rule once, like allowing same-day checkout while blocking overlapping stays. When you revise the plan, Claude, Gemini, and Codex all work from the latest version.</p>
+            <span class="workflow-step-tag">01 / Start and switch AIs</span>
+            <h3>Start with any AI, switch without starting over</h3>
+            <p>Claude begins the booking calendar; check your <strong>latest subscription limits</strong> and continue the exact thread with Codex or Gemini (in <code>yourOS</code> or your terminal CLI) without re-explaining the project. <a href="/claude-and-gemini-together">How multi-AI handoffs work →</a></p>
           </div>
         </li>
         <li class="workflow-step">
           <div class="workflow-step-media">
-            <picture class="shot-dark">
-              <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v5.webp" width="780" height="1688">
-              <img src="/assets/app/agents-v5.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS Agents screen showing parallel background agents running together with built-in second-AI review.">
-            </picture>
-            <picture class="shot-light">
-              <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v5-light.webp" width="780" height="1688">
-              <img src="/assets/app/agents-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS Agents screen in light mode showing parallel background agents running together.">
-            </picture>
+            <button
+              type="button"
+              class="showcase-zoom-btn"
+              data-zoom-src="/assets/app/plans-v6.webp"
+              data-zoom-light-src="/assets/app/plans-v6-light.webp"
+              aria-label="Zoom shared Plans screen screenshot"
+            >
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/step2-plans-crop-v6.webp" width="1120" height="720" loading="lazy" decoding="async" alt="yourOS Plans view showing Pine and Peak Cabins Booking Calendar, Double-booking overlap guard fix, and tracked spec status.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/step2-plans-crop-v6-light.webp" width="1120" height="720" loading="lazy" decoding="async" alt="yourOS Plans view in light mode showing Pine and Peak Cabins Booking Calendar, Double-booking overlap guard fix, and tracked spec status.">
+              </picture>
+            </button>
           </div>
           <div class="workflow-step-copy">
-            <span class="workflow-step-tag">02 / Parallel agents</span>
-            <h3>Run agents in parallel with built-in review</h3>
-            <p>Run several Claude Code agents at once. Each works in its own copy of your project so they never overwrite each other while a second AI checks the work.</p>
+            <span class="workflow-step-tag">02 / One shared plan</span>
+            <h3>Define the plan and rules once</h3>
+            <p>Write down the booking requirements and acceptance checks once (like allowing same-day checkout while blocking overlapping stays). Every connected AI works from the latest plan. <a href="/claude-code-memory">Keeping context across sessions →</a></p>
           </div>
         </li>
         <li class="workflow-step">
           <div class="workflow-step-media">
-            <picture class="shot-dark">
-              <source media="(max-width: 720px)" srcset="/assets/app/tasks-phone-v5.webp" width="780" height="1688">
-              <img src="/assets/app/tasks-v5.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS shared task backlog synced with your iPhone and iPad while staying private on your computer.">
-            </picture>
-            <picture class="shot-light">
-              <source media="(max-width: 720px)" srcset="/assets/app/tasks-phone-v5-light.webp" width="780" height="1688">
-              <img src="/assets/app/tasks-v5-light.webp" width="1440" height="810" loading="eager" decoding="sync" alt="yourOS shared task backlog in light mode synced with your iPhone and iPad.">
-            </picture>
+            <button
+              type="button"
+              class="showcase-zoom-btn"
+              data-zoom-src="/assets/app/agents-v6.webp"
+              data-zoom-light-src="/assets/app/agents-v6-light.webp"
+              aria-label="Zoom parallel Agents screen screenshot"
+            >
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/step3-agents-crop-v6.webp" width="1120" height="720" loading="lazy" decoding="async" alt="yourOS Agents view showing shared BookingCalendar.tsx file lock, parallel running agents, and Continue with another AI handoff buttons.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/step3-agents-crop-v6-light.webp" width="1120" height="720" loading="lazy" decoding="async" alt="yourOS Agents view in light mode showing shared BookingCalendar.tsx file lock, parallel running agents, and Continue with another AI handoff buttons.">
+              </picture>
+            </button>
           </div>
           <div class="workflow-step-copy">
-            <span class="workflow-step-tag">03 / Tasks and phone approvals</span>
-            <h3>Check in and approve from your iPhone or iPad</h3>
-            <p>Chat, manage your shared task backlog, and approve commits while away from your desk. Everything stays on your computer.</p>
+            <span class="workflow-step-tag">03 / Parallel agents</span>
+            <h3>Build in parallel in isolated copies</h3>
+            <p>Start parallel background agents with Claude Code (and hand off jobs to Codex or Gemini CLI where configured). Each agent works in its own isolated Git copy rather than editing the same folder at once. <a href="/parallel-claude-code-agents">Running parallel agents safely →</a></p>
+          </div>
+        </li>
+        <li class="workflow-step">
+          <div class="workflow-step-media">
+            <button
+              type="button"
+              class="showcase-zoom-btn"
+              data-zoom-src="/assets/app/settings-safety-v6.webp"
+              data-zoom-light-src="/assets/app/settings-safety-v6-light.webp"
+              aria-label="Zoom Permissions and Safety Review Gate screenshot"
+            >
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/settings-safety-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/step4-review-crop-v6.webp" width="1120" height="720" loading="lazy" decoding="async" alt="yourOS Permissions and Safety controls showing Autonomous vs step-by-step approval and Independent review before merge enabled with Codex.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/settings-safety-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/step4-review-crop-v6-light.webp" width="1120" height="720" loading="lazy" decoding="async" alt="yourOS Permissions and Safety controls in light mode showing Autonomous vs step-by-step approval and Independent review before merge enabled with Codex.">
+              </picture>
+            </button>
+          </div>
+          <div class="workflow-step-copy">
+            <span class="workflow-step-tag">04 / Independent AI review</span>
+            <h3>Have a second AI review before you merge</h3>
+            <p>Turn on optional Review Gate so a different AI provider inspects the diff for missed edge cases and runs tests before changes land in your main branch. <a href="/demo#safety">See Permissions &amp; Review Gate →</a></p>
+          </div>
+        </li>
+        <li class="workflow-step">
+          <div class="workflow-step-media">
+            <button
+              type="button"
+              class="showcase-zoom-btn"
+              data-zoom-src="/assets/app/tasks-v6.webp"
+              data-zoom-light-src="/assets/app/tasks-v6-light.webp"
+              aria-label="Zoom synced Tasks and iPhone Companion screenshot"
+            >
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/tasks-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/step5-phone-crop-v6.webp" width="1120" height="720" loading="lazy" decoding="async" alt="Paired iPhone Companion beside the local yourOS Tasks board showing synced P0 and P1 Pine and Peak tasks over a private network.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/tasks-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/step5-phone-crop-v6-light.webp" width="1120" height="720" loading="lazy" decoding="async" alt="Paired iPhone Companion in light mode beside the local yourOS Tasks board showing synced P0 and P1 Pine and Peak tasks.">
+              </picture>
+            </button>
+          </div>
+          <div class="workflow-step-copy">
+            <span class="workflow-step-tag">05 / Stay connected from your phone</span>
+            <h3>Check progress and approve supported actions away from your desk</h3>
+            <p>Track shared tasks and respond to tool-approval requests from the iPhone Companion over your private network while your workspace stays stored locally on your computer. Your selected AI provider receives only the messages and context needed for your requests; <a href="/privacy">see exactly what stays local</a>.</p>
           </div>
         </li>
       </ul>
@@ -530,6 +619,40 @@ cd ~/youros
       </div>
     </div>
   </section>
+
+  <section class="quick-install-section hero-desktop-only" aria-label="Quick start install commands">
+    <div class="container">
+      <div class="quick-install" data-os-switch>
+        <div class="quick-install-header">
+          <span class="quick-install-label">Terminal quick start (macOS, Linux, and Windows)</span>
+          <div class="quick-install-controls">
+            <div class="os-switch" role="group" aria-label="Select operating system">
+              <button type="button" class="os-switch-btn is-active" data-os-btn="unix" data-os-target="#hero-install-cmd" aria-pressed="true">macOS / Linux</button>
+              <button type="button" class="os-switch-btn" data-os-btn="windows" data-os-target="#hero-install-win-cmd" aria-pressed="false">Windows</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-target="#hero-install-cmd" data-os-copy aria-label="Copy quick start install commands">Copy</button>
+          </div>
+        </div>
+        <pre id="hero-install-cmd" data-os-panel="unix"><code>git clone https://github.com/torimeyer/youros.git ~/youros
+cd ~/youros
+./install.sh</code></pre>
+        <pre id="hero-install-win-cmd" data-os-panel="windows" hidden><code>irm https://getyouros.com/install.ps1 | iex</code></pre>
+      </div>
+      <p class="quick-install-note">Prefer staying in your terminal? Keep using <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your shell right alongside yourOS.</p>
+    </div>
+  </section>
+
+  <section class="section cta-band" aria-labelledby="closing-cta-title">
+    <div class="container cta-band-inner">
+      <h2 class="section-title" id="closing-cta-title">Ready to run Claude, Gemini, and Codex together?</h2>
+      <p class="section-subtitle">Free and open source on your own computer. Use the AI subscriptions you already have.</p>
+      <div class="cta-band-actions">
+        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+        <a class="btn btn-secondary btn-lg" href="/demo">Try the interactive demo</a>
+        <a class="cta-band-link" href="/youros-vs-claude-code">Compare with single-AI tools</a>
+      </div>
+    </div>
+  </section>
 </main>
 
 <footer class="site-footer">
@@ -546,7 +669,7 @@ cd ~/youros
       <a href="/support">Support</a>
       <a href="/about">About</a>
       <a href="/youros-vs-claude-code">Compare</a>
-      <a href="/features#guides">Guides</a>
+      <a href="/guides">Guides</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>
@@ -567,14 +690,14 @@ cd ~/youros
   "url": "https://getyouros.com/",
   "downloadUrl": "https://getyouros.com/install",
   "installUrl": "https://getyouros.com/install",
-  "image": "https://getyouros.com/assets/share-card-v2.png",
+  "image": "https://getyouros.com/assets/share-card-v3.png",
   "screenshot": [
-    "https://getyouros.com/assets/app/home-v4.webp",
-    "https://getyouros.com/assets/app/chat-workspace-v4.webp",
-    "https://getyouros.com/assets/app/plans-v4.webp",
-    "https://getyouros.com/assets/app/tasks-v4.webp",
-    "https://getyouros.com/assets/app/agents-v4.webp",
-    "https://getyouros.com/assets/app/usage-overview-v4.webp"
+    "https://getyouros.com/assets/app/dashboard-v6.webp",
+    "https://getyouros.com/assets/app/chat-workspace-v6.webp",
+    "https://getyouros.com/assets/app/plans-v6.webp",
+    "https://getyouros.com/assets/app/tasks-v6.webp",
+    "https://getyouros.com/assets/app/agents-v6.webp",
+    "https://getyouros.com/assets/app/usage-overview-v6.webp"
   ],
   "license": "https://opensource.org/license/mit",
   "isAccessibleForFree": true,

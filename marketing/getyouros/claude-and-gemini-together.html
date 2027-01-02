@@ -6,19 +6,26 @@
 <title>How to use Claude, Gemini, and Codex together | yourOS</title>
 <meta name="description" content="Ways to use Claude, Gemini, and Codex together, account requirements, and how chat model switching differs from handing off a background agent.">
 <link rel="canonical" href="https://getyouros.com/claude-and-gemini-together">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta property="og:site_name" content="yourOS">
 <meta property="og:title" content="How to use Claude, Gemini, and Codex together | yourOS">
 <meta property="og:description" content="Ways to use Claude, Gemini, and Codex together, account requirements, and how chat model switching differs from handing off a background agent.">
 <meta property="og:url" content="https://getyouros.com/claude-and-gemini-together">
 <meta property="og:type" content="article">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta name="twitter:title" content="How to use Claude, Gemini, and Codex together | yourOS">
+<meta name="twitter:description" content="Ways to use Claude, Gemini, and Codex together, account requirements, and how chat model switching differs from handing off a background agent.">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta name="theme-color" content="#0e1320">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=13">
-<script src="/site.js?v=10" defer></script>
+<script src="/theme-init.js?v=1"></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css?v=19">
+<script src="/site.js?v=15" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -33,7 +40,13 @@
     {
       "@type": "ListItem",
       "position": 2,
-      "name": "How to use Claude and Gemini together",
+      "name": "Guides",
+      "item": "https://getyouros.com/guides"
+    },
+    {
+      "@type": "ListItem",
+      "position": 3,
+      "name": "How to use Claude, Gemini, and Codex together",
       "item": "https://getyouros.com/claude-and-gemini-together"
     }
   ]
@@ -43,12 +56,12 @@
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
-  "headline": "How to use Claude and Gemini together",
+  "headline": "How to use Claude, Gemini, and Codex together",
   "description": "Ways to use Claude, Gemini, and Codex together, account requirements, and how chat model switching differs from handing off a background agent.",
   "url": "https://getyouros.com/claude-and-gemini-together",
-  "image": "https://getyouros.com/assets/share-card-v2.png",
+  "image": "https://getyouros.com/assets/share-card-v3.png",
   "datePublished": "2026-12-25",
-  "dateModified": "2026-12-29",
+  "dateModified": "2027-01-01",
   "author": {
     "@type": "Organization",
     "name": "yourOS",
@@ -80,6 +93,7 @@
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="/features">Features</a>
       <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/guides">Guides</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/about">About</a>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode"><svg class="theme-icon theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><svg class="theme-icon theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
@@ -109,37 +123,55 @@
     <a class="nav-link" href="/">Home</a>
     <a class="nav-link" href="/features">Features</a>
     <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/guides">Guides</a>
     <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/about">About</a>
     <a class="btn btn-primary" href="/install">Install</a>
   </nav>
 </header>
 
-<main id="main-content">
+<main id="main-content" tabindex="-1">
   <section class="page-hero">
     <div class="container container-narrow">
       <h1>How to use Claude, Gemini, and Codex together</h1>
-      <p>The most useful pattern is simple: let one model do the work and ask another to check it.</p>
+      <p>The most useful pattern is simple: let one AI do the work, ask another to challenge or check it, and switch models without re-explaining your project.</p>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Check your Gemini and Codex access</h2>
-      <p>Google changed Gemini CLI on June 18, 2026. Free access and Google AI Pro and Ultra plans moved to a different tool, Antigravity CLI. Gemini CLI now serves organizations with Gemini Code Assist Standard or Enterprise licenses, plus paid API keys. Google explains this on the <a href="https://github.com/google-gemini/gemini-cli" target="_blank" rel="noopener noreferrer">Gemini CLI page</a>. yourOS supports Antigravity, Gemini CLI, and optional Gemini API keys.</p>
-      <p>Want Codex too? You need a ChatGPT plan, such as Plus or Pro, and the Codex CLI (version 0.180 or newer). Then click <strong>Sign in with ChatGPT</strong> in yourOS Settings. New background jobs start with Claude Code, and you can continue any job with Codex. Gemini works in chat, planning, and second opinions.</p>
-    </div>
-  </section>
+      <h2>Three practical multi-AI workflows</h2>
+      <p>You do not need a complicated setup to get real value from multiple AIs. Start with these three workflows and copy the prompts directly into your workspace.</p>
 
-  <section class="doc-section">
-    <div class="container container-narrow">
-      <h2>Three patterns that help</h2>
-      <ul>
-        <li><strong>Plan and review:</strong> Claude writes a plan, and Gemini looks for gaps before any work starts.</li>
-        <li><strong>Build and check:</strong> one model makes the change, and another AI reviews the result without seeing the first one's reasoning. Turn on Review Gate (off by default) to send blockers back for fixes and another review up to a limit you set (0 to 5 rounds, 2 by default), then you decide.</li>
-        <li><strong>Ask both:</strong> send the same question to each and compare where they disagree.</li>
-      </ul>
-      <p>Two models agreeing is not proof. Run your tests and look at the result yourself.</p>
+      <h3>Workflow 1: Claude drafts the plan; Gemini challenges assumptions</h3>
+      <p>Have Claude write the implementation plan first, then switch to Gemini to look for missing edge cases before any code changes happen.</p>
+      <div class="code-block">
+        <div class="code-block-header">
+          <span>Prompt: Challenge the plan (Pine &amp; Peak Cabins example)</span>
+          <button class="copy-btn" type="button" data-copy-target="#prompt-plan-challenge" aria-label="Copy plan challenge prompt">Copy</button>
+        </div>
+        <pre><code id="prompt-plan-challenge">Review the Pine &amp; Peak Cabins booking plan above before any code is edited. Our rule is that same-day turnover is allowed (checkout === next checkin), while overlapping stays must be blocked. List any edge cases around date boundaries, timezone shifts, or UI vs backend mismatches in calendar-ui.js and availability.js.</code></pre>
+      </div>
+
+      <h3>Workflow 2: Codex implements the fix; Claude runs an independent review</h3>
+      <p>Let one AI make the edit, then ask a second AI to inspect the diff without seeing the first one's reasoning. In yourOS, you can turn on Review Gate (off by default) to send blockers back for fixes and another review up to a limit you set (0 to 5 rounds, 2 by default), then you decide. Two models agreeing is still not proof, so run your tests and look at the result yourself.</p>
+      <div class="code-block">
+        <div class="code-block-header">
+          <span>Prompt: Independent diff review</span>
+          <button class="copy-btn" type="button" data-copy-target="#prompt-cross-review" aria-label="Copy independent diff review prompt">Copy</button>
+        </div>
+        <pre><code id="prompt-cross-review">Review only the git diff and test output on this branch without assuming the previous explanation is right. Check for missed boundary cases, broken contracts between files, and missing test assertions. Report concrete blockers first and cite exact file and line numbers.</code></pre>
+      </div>
+
+      <h3>Workflow 3: One AI runs low on its subscription window; check latest limits and continue in another AI without re-explaining</h3>
+      <p>When one provider nears its session or weekly limit, check your latest limits and hand the active plan, changed files, and remaining steps to another AI so you keep moving without starting over.</p>
+      <div class="code-block">
+        <div class="code-block-header">
+          <span>Prompt: Clean handoff when switching AIs</span>
+          <button class="copy-btn" type="button" data-copy-target="#prompt-quota-handoff" aria-label="Copy multi-AI handoff prompt">Copy</button>
+        </div>
+        <pre><code id="prompt-quota-handoff">Continue from the current shared plan and the latest messages above. Do not re-do completed steps. Verify the current git status and latest test results first, then pick up the next open step and report which verification command passed before stopping.</code></pre>
+      </div>
     </div>
   </section>
 
@@ -147,28 +179,104 @@
     <div class="container container-narrow">
       <h2>Two ways to switch in yourOS</h2>
       <ul>
-        <li><strong>In a chat:</strong> pick Claude, Gemini, Codex, or All below the chat box. The new AI gets your recent messages. With Antigravity, Gemini can answer but can't change files or run commands.</li>
+        <li><strong>In a chat:</strong> pick Claude, Gemini, Codex, or All below the chat box. The new AI gets your recent messages. With Antigravity, Gemini can answer and review plans, but can't change files or run commands.</li>
         <li><strong>On a background job:</strong> new jobs start with Claude Code. Click <strong>Continue with another AI</strong> to hand off to Claude or Codex (or Gemini CLI where configured) with the original request and your note. Stop the first agent before you start, so they do not change the same files.</li>
       </ul>
-      <div class="showcase-frame"><img src="/assets/app/chat-workspace-v4.webp" width="1920" height="1080" loading="lazy" alt="yourOS Chat screen with Claude Code, Codex, and Antigravity sessions, live plan limits, and the side-by-side Workspace pane"></div>
+      <p>Explore the <a href="/demo#chat-workspace">Chat &amp; Workspace screen in the interactive demo</a>, or tap the screenshot below to zoom.</p>
+      <div class="showcase-frame">
+        <button
+          type="button"
+          class="showcase-zoom-btn"
+          data-zoom-src="/assets/app/chat-workspace-v6.webp"
+          data-zoom-light-src="/assets/app/chat-workspace-v6-light.webp"
+          aria-label="Zoom yourOS Chat and Workspace screen screenshot"
+        >
+          <picture class="shot-dark">
+            <source media="(max-width: 720px)" srcset="/assets/app/chat-phone-v6.webp" width="780" height="1688">
+            <img src="/assets/app/chat-workspace-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Chat screen with Claude Code, Codex, and Antigravity sessions, latest subscription limits, and the side-by-side Workspace pane">
+          </picture>
+          <picture class="shot-light">
+            <source media="(max-width: 720px)" srcset="/assets/app/chat-phone-v6-light.webp" width="780" height="1688">
+            <img src="/assets/app/chat-workspace-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Chat screen in light mode with Claude Code, Codex, and Antigravity sessions, latest subscription limits, and the side-by-side Workspace pane">
+          </picture>
+        </button>
+      </div>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Try yourOS</h2>
-      <p>It is free, open source, and runs on macOS, Linux, and Windows.</p>
-      <div class="hero-actions doc-actions">
-        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
-        <a class="btn btn-secondary btn-lg" href="/privacy">Read the privacy page</a>
+      <h2>Check your Gemini and Codex access</h2>
+      <p>Google changed Gemini CLI on June 18, 2026. Free access and Google AI Pro and Ultra plans moved to a different tool, Antigravity CLI. Gemini CLI now serves organizations with Gemini Code Assist Standard or Enterprise licenses, plus paid API keys. Google explains this on the <a href="https://github.com/google-gemini/gemini-cli" target="_blank" rel="noopener noreferrer">Gemini CLI page</a>. yourOS supports Antigravity, Gemini CLI, and optional Gemini API keys.</p>
+      <p>Want Codex too? You need a ChatGPT plan, such as Plus or Pro, and the Codex CLI (version 0.180 or newer). Then click <strong>Sign in with ChatGPT</strong> in yourOS Settings. New background jobs start with Claude Code, and you can continue any job with Codex (or Gemini CLI where configured). Gemini works in chat, planning, and second opinions.</p>
+      <div class="data-table-wrap" tabindex="0" role="region" aria-label="Capabilities by connected AI account">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Connected account</th>
+              <th scope="col">Chat &amp; planning</th>
+              <th scope="col">Edit files &amp; run commands</th>
+              <th scope="col">Background jobs &amp; Review Gate</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Claude subscription or API key</th>
+              <td>Yes</td>
+              <td>Yes (via Claude Code)</td>
+              <td>Starts parallel jobs, continues jobs, and runs Review Gate</td>
+            </tr>
+            <tr>
+              <th scope="row">ChatGPT Plus or Pro (Codex CLI 0.180+)</th>
+              <td>Yes</td>
+              <td>Yes (via Codex CLI)</td>
+              <td>Continues existing jobs and runs Review Gate</td>
+            </tr>
+            <tr>
+              <th scope="row">Google AI Pro or Ultra (via Antigravity)</th>
+              <td>Yes (chat, plans, second opinions)</td>
+              <td>Read and advise (no direct file edits)</td>
+              <td>Plan challenges and chat reviews</td>
+            </tr>
+            <tr>
+              <th scope="row">Gemini Code Assist (or API key via Gemini CLI)</th>
+              <td>Yes</td>
+              <td>Yes (via Gemini CLI where configured)</td>
+              <td>Continues configured CLI jobs and runs Review Gate</td>
+            </tr>
+            <tr>
+              <th scope="row">Direct Gemini API key in yourOS</th>
+              <td>Yes (chat, planning, and images)</td>
+              <td>No (chat only)</td>
+              <td>In-chat second opinions (Review Gate uses Gemini CLI)</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-      <h3>More guides</h3>
+    </div>
+  </section>
+
+  <section class="doc-section">
+    <div class="container container-narrow">
+      <h2>More guides</h2>
       <ul>
         <li><a href="/claude-code-memory">Keep context between Claude Code sessions</a></li>
         <li><a href="/parallel-claude-code-agents">Run several Claude Code agents at once</a></li>
         <li><a href="/youros-vs-claude-code">yourOS compared with Claude Code, Codex, and Antigravity</a></li>
       </ul>
-      <p class="page-date">Last checked December 29, 2026.</p>
+      <p class="page-date">Last checked January 1, 2027.</p>
+    </div>
+  </section>
+
+  <section class="section cta-band" aria-labelledby="guide-cta-title">
+    <div class="container cta-band-inner">
+      <h2 id="guide-cta-title">Bring Claude, Gemini, and Codex into one workspace</h2>
+      <p>Free and open source on macOS, Linux, and Windows. Use the AI subscriptions you already have.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+        <a class="btn btn-secondary btn-lg" href="/demo">Try the interactive demo</a>
+        <a class="btn btn-secondary btn-lg" href="/guides">All practical guides</a>
+      </div>
     </div>
   </section>
 </main>
@@ -187,7 +295,7 @@
       <a href="/support">Support</a>
       <a href="/about">About</a>
       <a href="/youros-vs-claude-code">Compare</a>
-      <a href="/features#guides">Guides</a>
+      <a href="/guides">Guides</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>

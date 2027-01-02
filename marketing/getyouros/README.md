@@ -6,49 +6,55 @@ Static marketing site for `getyouros.com`, designed to (a) rank for "youros" on 
 
 - `index.html` (`/`): main landing page with the Converging Threads mark, split desktop hero, interactive mobile iPhone preview, and Pine & Peak workflow walkthrough.
 - `DESIGN.md`: authoritative visual rules, pink/purple/blue color tokens, self-hosted typography, and anti-drift guardrails. Read before editing any page.
-- `install.html` (`/install`): platform-specific installation instructions for macOS and Linux.
+- `install.html` (`/install`): platform-specific installation instructions for macOS, Windows, Linux, and iPhone/iPad.
 - `privacy.html` (`/privacy`): local-first architecture and privacy commitments.
-- `about.html`, `youros-vs-claude-code.html`, and three guide pages: answer the questions people type into search engines and AI assistants.
+- `about.html`, `youros-vs-claude-code.html`, `guides.html` (`/guides`), and three workflow guide pages: answer the questions people type into search engines and AI assistants.
+- `pine-and-peak.html` & `pine-and-peak.js` (`/pine-and-peak`): simulated sample cabin-booking web app (`noindex`) used in the Pine & Peak workflow demo.
+- `release-manifest.json`: canonical source of truth for the shipped Mac `.dmg` version/URL, platform download gates, tour video duration, asset cache versions, and AI capability matrix (checked via `node scripts/sync-marketing-release.mjs --check`).
 - `llms.txt`: plain fact sheet for AI assistants. Keep it in step with the pages.
 - `<32 characters>.txt`: public key file for IndexNow. After publishing, run `node scripts/indexnow-ping-site.mjs` to tell Bing and others what changed.
-- `404.html`: branded dark sunset not-found page with links back to `/` and `/install`.
-- `styles.css`: shared dark sunset stylesheet for all pages.
-- `site.js`: shared client behavior (mobile navigation toggle, accessible tab switching, copy-to-clipboard buttons).
-- `_headers`: Cloudflare Pages security headers (`X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`, `Content-Security-Policy`) plus long-lived cache headers for `/assets/*` and `/favicon.svg`.
-- `_redirects`: Cloudflare Pages redirects, including `/install.sh` to the hosted installer script.
-- `assets/`: social preview image (`share-card.png`), real app screenshots taken from a sample profile (`app/`), and the tour video (`demo/`). These are cached for a year, so give a changed file a new name.
-- `favicon.svg`: sunset disc icon.
+- `404.html`: branded Converging Threads not-found page with links back to `/` and `/install`.
+- `theme-init.js`: synchronous theme initializer loaded from `<head>` (prevents Light Mode flash while complying with `script-src 'self'` CSP).
+- `styles.css`: shared dark and light stylesheet for all pages.
+- `site.js`: shared client behavior (theme toggle, mobile navigation, accessible tab switching, lightbox viewer, copy-to-clipboard buttons, and unified 5-tab iPhone Companion simulation).
+- `_headers`: Cloudflare Pages security headers (`Strict-Transport-Security`, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`, `Content-Security-Policy`) plus long-lived cache headers for `/assets/*` and `/favicon.svg`.
+- `_redirects`: Cloudflare Pages redirects, including `/install.sh` and `/install.ps1` to the hosted installer scripts and `/roadmap` to `/features`.
+- `assets/`: social preview image (`share-card-v3.png`), Apple touch icon (`apple-touch-icon.png`), self-hosted display fonts (`fonts/`), real app screenshots (`app/`), and the tour video (`demo/`). These are cached for a year, so give a changed file a new name.
+- `favicon.svg`: Converging Threads mark icon.
 - `robots.txt`: allows all crawlers and points to `https://getyouros.com/sitemap.xml`.
-- `sitemap.xml`: every public page.
+- `sitemap.xml`: every indexed public page.
 
 ## Deploy to Cloudflare Pages
 
-Today the site is published by hand with Option 2. Saving to GitHub does **not** update the live site. Run `node scripts/check-marketing-site.mjs` first. Publish from a copy of this folder without `README.md`, so these notes are not served to visitors.
+Today the site is published via `scripts/deploy-marketing-site.sh` (which runs `node scripts/sync-marketing-release.mjs --check` and `node scripts/check-marketing-site.mjs`, stages a clean temporary folder excluding `README.md`, `DESIGN.md`, `release-manifest.json`, and `.wrangler`, and deploys to Cloudflare Pages). Saving to GitHub does **not** update the live site automatically unless Git integration is enabled.
 
 Keep every page as a flat file (`install.html`, not `install/index.html`). Cloudflare redirects folder pages to an address ending in a slash, which contradicts the address we give search engines.
 
-### Option 1: Git integration (recommended for automatic deploys)
+### Option 1: Safe staging script deploy (recommended)
+
+Always deploy from the repository root using `./scripts/deploy-marketing-site.sh` (never run raw `wrangler pages deploy .` directly inside `marketing/getyouros`, which would publish internal files like `README.md`, `DESIGN.md`, and `release-manifest.json`):
+
+```bash
+# From the repository root:
+./scripts/deploy-marketing-site.sh
+
+# Optional: dry-run staging + checks without publishing
+./scripts/deploy-marketing-site.sh --dry-run
+```
+
+### Option 2: Git integration (if enabled later)
+
+If you enable Cloudflare Pages Git integration later, do **not** point the build output directory directly at raw `marketing/getyouros`. Use `./scripts/deploy-marketing-site.sh` or equivalent build output staging that excludes `README.md`, `DESIGN.md`, and `release-manifest.json`:
 
 1. In the Cloudflare dashboard: **Workers & Pages -> Create -> Pages -> Connect to Git**
 2. Repository: `torimeyer/youros`
 3. Production branch: `main`
-4. Build command: leave empty (static HTML/CSS/JS)
-5. Build output directory: `marketing/getyouros`
+4. Build command: stage clean public assets excluding `README.md`, `DESIGN.md`, and `release-manifest.json` (same exclusion list as `./scripts/deploy-marketing-site.sh`) into a clean build output directory (for example, `dist/getyouros`)
+5. Build output directory: `dist/getyouros`
 6. Save and deploy
 7. **Custom domains -> Set up a custom domain**:
    - Add `getyouros.com` (Cloudflare auto-issues the TLS certificate)
    - Also add `www.getyouros.com` and configure a 301 redirect to `https://getyouros.com`
-
-### Option 2: Wrangler CLI deploy
-
-```bash
-# Install wrangler if not present
-npm install -g wrangler
-
-# From this directory:
-cd marketing/getyouros
-wrangler pages deploy . --project-name=getyouros
-```
 
 ## Configure 301 redirects for `www.getyouros.com` and the 4 defensive domains
 

@@ -6,19 +6,26 @@
 <title>About yourOS: what it is, who it is for, and common questions</title>
 <meta name="description" content="What yourOS is, who it is for, what it costs, and how it handles your data. A free, open source personal AI workspace for Claude, Gemini, and Codex.">
 <link rel="canonical" href="https://getyouros.com/about">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta property="og:site_name" content="yourOS">
 <meta property="og:title" content="About yourOS: what it is, who it is for, and common questions">
 <meta property="og:description" content="What yourOS is, who it is for, what it costs, and how it handles your data. A free, open source personal AI workspace for Claude, Gemini, and Codex.">
 <meta property="og:url" content="https://getyouros.com/about">
 <meta property="og:type" content="article">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta name="twitter:title" content="About yourOS: what it is, who it is for, and common questions">
+<meta name="twitter:description" content="What yourOS is, who it is for, what it costs, and how it handles your data. A free, open source personal AI workspace for Claude, Gemini, and Codex.">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta name="theme-color" content="#0e1320">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=13">
-<script src="/site.js?v=10" defer></script>
+<script src="/theme-init.js?v=1"></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css?v=19">
+<script src="/site.js?v=15" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -57,7 +64,7 @@
       "name": "How much does it cost?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "yourOS is MIT licensed and free. It uses ostk, which is free to use but not open source yet. You pay only for the AI you use, such as a Claude subscription."
+        "text": "yourOS is MIT licensed and free. It uses ostk, which is free to use locally under a separate license and is not open source yet. You pay only for the AI you use, such as a Claude subscription."
       }
     },
     {
@@ -89,7 +96,7 @@
       "name": "What is ostk?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "The local coordination engine underneath yourOS. It keeps track of your tasks, what blocks what, saved context, and what changed. yourOS is MIT licensed. It uses ostk, which is free to use but not open source yet. The installer sets up both."
+        "text": "The local coordination engine underneath yourOS. It keeps track of your tasks, what blocks what, saved context, and what changed. yourOS is MIT licensed, and ostk is free to use locally under a separate license (not open source yet). The installer sets up both."
       }
     }
   ]
@@ -114,6 +121,7 @@
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="/features">Features</a>
       <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/guides">Guides</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/about" aria-current="page">About</a>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode"><svg class="theme-icon theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><svg class="theme-icon theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
@@ -143,13 +151,14 @@
     <a class="nav-link" href="/">Home</a>
     <a class="nav-link" href="/features">Features</a>
     <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/guides">Guides</a>
     <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/about" aria-current="page">About</a>
     <a class="btn btn-primary" href="/install">Install</a>
   </nav>
 </header>
 
-<main id="main-content">
+<main id="main-content" tabindex="-1">
   <section class="page-hero">
     <div class="container container-narrow">
       <h1>What yourOS is, and who it is for</h1>
@@ -160,8 +169,8 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>Why I built it</h2>
-      <p>I use Claude, Gemini, and Codex every day. Once you run more than one AI agent, it gets hard to see who is doing what, and you end up copying the same plan across windows. yourOS keeps the plan, the tasks, and every agent in one local folder, and lets a second AI check the work before you keep it. See <a href="/features">everything it does</a> or browse <a href="https://github.com/torimeyer/youros/releases" target="_blank" rel="noopener noreferrer">recent GitHub releases</a>.</p>
-      <p>If you only open an AI tool now and then for one quick question, you probably do not need it.</p>
+      <p>I use Claude, Gemini, and Codex every day. Once you run more than one AI agent, it gets hard to see who is doing what, and you end up copying the same plan across windows. yourOS keeps the plan, the tasks, and every agent in one local folder, and lets a second AI check the work before you keep it. See <a href="/features">everything it does</a> or browse the <a href="https://github.com/torimeyer/youros/releases" target="_blank" rel="noopener noreferrer">release history on GitHub</a>.</p>
+      <p>yourOS is free and open source under the <a href="https://github.com/torimeyer/youros/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT license</a> in the <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">public GitHub repository</a>. Underneath, it runs on <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>, a free, separately licensed local coordination engine. If you only open an AI tool now and then for one quick question, you probably do not need it.</p>
     </div>
   </section>
 
@@ -170,8 +179,8 @@
       <h2>What it does not do yet</h2>
       <ul>
         <li>It runs on your own computer, not in the cloud. Your computer needs to be awake when you check in from your phone.</li>
-        <li>Parallel background agents currently run on Claude Code (with Gemini CLI handoff), not Codex yet.</li>
-        <li>The iPhone Companion is currently in TestFlight while the App Store release is in progress.</li>
+        <li>New parallel background jobs start with Claude Code in isolated Git copies, and existing jobs can continue with Codex or Gemini CLI where configured (full native job start for additional engines is still expanding).</li>
+        <li>The iPhone &amp; iPad Companion is in invitation-only TestFlight beta while the App Store release is in progress. You can <a href="/install#iphone">request an invite on the install page</a>, or connect today via Mobile Safari over Tailscale.</li>
       </ul>
     </div>
   </section>
@@ -181,15 +190,15 @@
       <div class="faq" data-faq>
         <div class="faq-header">
           <h2>Common questions</h2>
-          <button type="button" class="faq-toggle" data-faq-toggle hidden>Expand all</button>
+          <button type="button" class="faq-toggle" data-faq-toggle aria-expanded="false" hidden>Expand all</button>
         </div>
         <details>
           <summary><h3>Is yourOS a real operating system?</h3></summary>
-          <p>It is one for your AI agents, not for your computer. yourOS is built on <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a>, which does for agents some of what an operating system does for apps: it keeps track of their work, lets them share it, and helps stop them from overwriting each other. It runs on top of macOS, Linux, or Windows and does not replace them.</p>
+          <p>It is one for your AI agents, not for your computer. yourOS is built on <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>, which does for agents some of what an operating system does for apps: it keeps track of their work, lets them share it, and helps stop them from overwriting each other. It runs on top of macOS, Linux, or Windows and does not replace them.</p>
         </details>
         <details>
           <summary><h3>How much does it cost?</h3></summary>
-          <p>yourOS is MIT licensed and free. It uses ostk, which is free to use but not open source yet. You pay only for the AI you use, such as a Claude subscription.</p>
+          <p>yourOS is <a href="https://github.com/torimeyer/youros/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT licensed</a> and free. It uses <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>, which is free to use locally under a separate license and is not open source yet. You pay only for the AI you use, such as a Claude subscription.</p>
         </details>
         <details>
           <summary><h3>Do I need an API key?</h3></summary>
@@ -205,25 +214,39 @@
         </details>
         <details>
           <summary><h3>What is ostk?</h3></summary>
-          <p>The local coordination engine underneath yourOS. It keeps track of your tasks, what blocks what, saved context, and what changed. yourOS is MIT licensed. It uses ostk, which is free to use but not open source yet. The installer sets up both.</p>
+          <p>The local coordination engine underneath yourOS. It keeps track of your tasks, what blocks what, saved context, and what changed. yourOS is <a href="https://github.com/torimeyer/youros/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT licensed</a>, and <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a> is free to use locally under a separate license (not open source yet). The installer sets up both.</p>
         </details>
       </div>
     </div>
   </section>
 
-  <section class="section" id="support-and-source" aria-labelledby="support-source-title">
+  <section class="doc-section" id="support-and-source" aria-labelledby="support-source-title">
     <div class="container container-narrow">
       <div class="section-header">
         <h2 class="section-title" id="support-source-title">Support &amp; open source</h2>
         <p class="section-subtitle">Need help pairing your phone, troubleshooting an install, or checking the source code?</p>
       </div>
       <div class="hero-actions" style="justify-content: center;">
-        <a class="btn btn-primary" href="/support">Visit Support</a>
+        <a class="btn btn-secondary" href="/support">Visit Support</a>
         <a class="btn btn-secondary" href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">View on GitHub</a>
       </div>
       <p class="hero-meta" style="text-align: center; margin-top: 16px;">
         Or email directly at <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>.
       </p>
+    </div>
+  </section>
+
+  <section class="section cta-band" aria-labelledby="about-cta-title">
+    <div class="container container-narrow">
+      <div class="cta-band-inner">
+        <h2 class="section-title" id="about-cta-title">Ready to try yourOS on your own computer?</h2>
+        <p class="section-subtitle">Free and open source under the MIT license, using the Claude, Gemini, and Codex accounts you already have.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+          <a class="btn btn-secondary btn-lg" href="/demo">Try the interactive demo</a>
+          <a class="btn btn-secondary btn-lg" href="/youros-vs-claude-code">Compare with single-AI tools</a>
+        </div>
+      </div>
     </div>
   </section>
 </main>
@@ -242,7 +265,7 @@
       <a href="/support">Support</a>
       <a href="/about">About</a>
       <a href="/youros-vs-claude-code">Compare</a>
-      <a href="/features#guides">Guides</a>
+      <a href="/guides">Guides</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>

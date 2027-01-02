@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Practical Guides for Multi-AI Coding Workflows | yourOS</title>
+<meta name="description" content="Practical tutorials for working with Claude Code, Gemini, and Codex: persistent context across sessions, parallel Git worktree agents, and cross-AI code review.">
+<link rel="canonical" href="https://getyouros.com/guides">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<meta name="theme-color" content="#0e1320">
+<meta property="og:site_name" content="yourOS">
+<meta property="og:title" content="Practical Guides for Multi-AI Coding Workflows | yourOS">
+<meta property="og:description" content="Practical tutorials for working with Claude Code, Gemini, and Codex: persistent context across sessions, parallel Git worktree agents, and cross-AI code review.">
+<meta property="og:url" content="https://getyouros.com/guides">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Practical Guides for Multi-AI Coding Workflows | yourOS">
+<meta name="twitter:description" content="Practical tutorials for working with Claude Code, Gemini, and Codex: persistent context across sessions, parallel Git worktree agents, and cross-AI code review.">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
+<script src="/theme-init.js?v=1"></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css?v=19">
+<script src="/site.js?v=15" defer></script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "yourOS",
+      "item": "https://getyouros.com/"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "Guides",
+      "item": "https://getyouros.com/guides"
+    }
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "CollectionPage",
+  "name": "Practical Guides for Multi-AI Coding Workflows",
+  "url": "https://getyouros.com/guides",
+  "description": "Practical tutorials for working with Claude Code, Gemini, and Codex: persistent context across sessions, parallel Git worktree agents, and cross-AI code review.",
+  "isPartOf": {
+    "@type": "WebSite",
+    "name": "yourOS",
+    "url": "https://getyouros.com/"
+  },
+  "mainEntity": {
+    "@type": "ItemList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "How to use Claude, Gemini, and Codex together",
+        "url": "https://getyouros.com/claude-and-gemini-together"
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": "How to keep context between Claude Code sessions",
+        "url": "https://getyouros.com/claude-code-memory"
+      },
+      {
+        "@type": "ListItem",
+        "position": 3,
+        "name": "How to run parallel Claude Code agents without conflicts",
+        "url": "https://getyouros.com/parallel-claude-code-agents"
+      },
+      {
+        "@type": "ListItem",
+        "position": 4,
+        "name": "yourOS vs single-AI coding tools",
+        "url": "https://getyouros.com/youros-vs-claude-code"
+      }
+    ]
+  }
+}
+</script>
+</head>
+<body>
+
+<a class="skip-link" href="#main">Skip to main content</a>
+
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand-link" href="/" aria-label="yourOS home">
+      <svg class="brand-icon" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="6" y="6" width="88" height="88" rx="22" class="brand-icon-bg" stroke-width="3"/>
+        <path d="M22 30H42C51 30 55 44 65 44H78" stroke="#ec4899" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M22 50H78" stroke="#8b5cf6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M22 70H42C51 70 55 56 65 56H78" stroke="#3b82f6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span class="brand-wordmark">your<span class="brand-wordmark-accent">OS</span></span>
+    </a>
+
+    <nav class="nav-desktop" aria-label="Primary">
+      <a class="nav-link" href="/features">Features</a>
+      <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/guides" aria-current="page">Guides</a>
+      <a class="nav-link" href="/privacy">Privacy</a>
+      <a class="nav-link" href="/about">About</a>
+      <button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Switch to light mode" title="Toggle light or dark mode">
+        <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <line x1="12" y1="2" x2="12" y2="4"/>
+          <line x1="12" y1="20" x2="12" y2="22"/>
+          <line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/>
+          <line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/>
+          <line x1="2" y1="12" x2="4" y2="12"/>
+          <line x1="20" y1="12" x2="22" y2="12"/>
+          <line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/>
+          <line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/>
+        </svg>
+        <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+      <a class="btn btn-primary nav-cta" href="/install">Install</a>
+    </nav>
+
+    <div class="header-mobile-actions">
+      <button type="button" class="theme-toggle theme-toggle-mobile" data-theme-toggle aria-pressed="false" aria-label="Switch to light mode" title="Toggle light or dark mode">
+        <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <line x1="12" y1="2" x2="12" y2="4"/>
+          <line x1="12" y1="20" x2="12" y2="22"/>
+          <line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/>
+          <line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/>
+          <line x1="2" y1="12" x2="4" y2="12"/>
+          <line x1="20" y1="12" x2="22" y2="12"/>
+          <line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/>
+          <line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/>
+        </svg>
+        <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="menu-toggle"
+        data-menu-toggle
+        aria-expanded="false"
+        aria-controls="mobile-nav"
+        aria-label="Toggle navigation menu"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="4" y1="7" x2="20" y2="7"/>
+          <line x1="4" y1="12" x2="20" y2="12"/>
+          <line x1="4" y1="17" x2="20" y2="17"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <nav id="mobile-nav" class="nav-mobile" data-mobile-nav aria-label="Mobile">
+    <a class="nav-link" href="/">Home</a>
+    <a class="nav-link" href="/features">Features</a>
+    <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/guides" aria-current="page">Guides</a>
+    <a class="nav-link" href="/privacy">Privacy</a>
+    <a class="nav-link" href="/about">About</a>
+    <a class="btn btn-primary" href="/install">Install</a>
+  </nav>
+</header>
+
+<main id="main" tabindex="-1">
+  <section class="page-hero">
+    <div class="container">
+      <h1>Practical guides for working with AI agents</h1>
+      <p>Step-by-step workflows you can use today in your terminal or inside yourOS, even if you only use one AI tool.</p>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="featured-guides-title">
+    <div class="container">
+      <div class="walkthrough-header">
+        <h2 class="section-title" id="featured-guides-title">Featured guides</h2>
+        <p class="section-subtitle">Each guide covers patterns that work directly in your terminal alongside exact ways yourOS automates them locally.</p>
+      </div>
+
+      <div class="grid-2">
+        <article class="card">
+          <p class="page-date">Multi-AI Workflows · 5 min read</p>
+          <h3><a href="/claude-and-gemini-together">How to use Claude, Gemini, and Codex together</a></h3>
+          <p>Three copyable workflows for cross-AI planning, independent code review, and quota handoffs so you never lose context when switching providers.</p>
+          <p style="margin-top: 14px;"><a href="/claude-and-gemini-together">Read multi-AI workflow guide &#8594;</a></p>
+        </article>
+
+        <article class="card">
+          <p class="page-date">Persistent Memory · 5 min read</p>
+          <h3><a href="/claude-code-memory">How to keep context between Claude Code sessions</a></h3>
+          <p>When to use <code>CLAUDE.md</code> versus shared project plans, plus a copyable Markdown handoff template so new sessions pick up without re-explaining.</p>
+          <p style="margin-top: 14px;"><a href="/claude-code-memory">Read session memory guide &#8594;</a></p>
+        </article>
+
+        <article class="card">
+          <p class="page-date">Parallel Agents · 6 min read</p>
+          <h3><a href="/parallel-claude-code-agents">How to run parallel Claude Code agents without conflicts</a></h3>
+          <p>Isolate each agent in its own Git worktree copy, assign clear file ownership, and run independent pre-merge checks before landing changes.</p>
+          <p style="margin-top: 14px;"><a href="/parallel-claude-code-agents">Read parallel agents guide &#8594;</a></p>
+        </article>
+
+        <article class="card">
+          <p class="page-date">Tool Comparison · 4 min read</p>
+          <h3><a href="/youros-vs-claude-code">yourOS vs single-AI coding tools</a></h3>
+          <p>An honest breakdown of when a single CLI or editor is plenty, and when a shared local workspace across Claude, Gemini, and Codex pays off.</p>
+          <p style="margin-top: 14px;"><a href="/youros-vs-claude-code">Read honest comparison &#8594;</a></p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-tight" aria-labelledby="quick-ref-title">
+    <div class="container">
+      <div class="walkthrough-header">
+        <h2 class="section-title" id="quick-ref-title">Quick reference: choosing the right workflow</h2>
+        <p class="section-subtitle">Pick the starting point that matches what you are building today.</p>
+      </div>
+
+      <div class="grid-3">
+        <article class="feature-card">
+          <h3>Indie builders &amp; developers</h3>
+          <p>Start with <a href="/claude-code-memory">session memory and shared plans</a> so your coding agent remembers project rules, architecture notes, and open tasks tomorrow.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Parallel multi-agent features</h3>
+          <p>Use <a href="/parallel-claude-code-agents">isolated Git worktree agents</a> when splitting UI, backend, and test suites across simultaneous tasks without merge collisions.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Managing subscription limits across plans</h3>
+          <p>Follow the <a href="/claude-and-gemini-together">multi-AI handoff guide</a> to move active threads between Claude, Codex, and Gemini when one subscription hits a rate limit.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section cta-band" aria-labelledby="guides-cta-title">
+    <div class="container cta-band-inner">
+      <h2 class="section-title" id="guides-cta-title">Try these workflows in yourOS</h2>
+      <p class="section-subtitle">Free and open source on your own computer. Keep your terminal CLIs and add shared plans, parallel worktrees, and Review Gate.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+        <a class="btn btn-secondary btn-lg" href="/demo">Try the interactive demo</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <div class="footer-brand">
+      <span class="footer-domain">getyouros.com</span>
+      <p class="footer-note">Built on <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a>. Local-first and open source.</p>
+    </div>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="/features">Features</a>
+      <a href="/demo">Demo</a>
+      <a href="/guides">Guides</a>
+      <a href="/install">Install</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/support">Support</a>
+      <a href="/about">About</a>
+      <a href="/youros-vs-claude-code">Compare</a>
+      <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
+      <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>
+    </nav>
+  </div>
+</footer>
+
+</body>
+</html>

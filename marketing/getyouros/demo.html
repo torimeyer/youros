@@ -4,24 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Interactive demo: try yourOS iPhone Companion and tour</title>
-<meta name="description" content="Try the interactive 5-tab yourOS iPhone Companion in your browser, watch the 30-second desktop workspace tour, and browse the main screens.">
+<meta name="description" content="Try the interactive 5-tab yourOS iPhone Companion in your browser, watch the 51-second desktop workspace tour, and browse the main screens.">
 <link rel="canonical" href="https://getyouros.com/demo">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta name="theme-color" content="#0e1320">
 <meta property="og:title" content="yourOS interactive demo: try it right in your browser">
-<meta property="og:description" content="Try the interactive 5-tab yourOS iPhone Companion in your browser, watch the 30-second desktop workspace tour, and browse the main screens.">
+<meta property="og:description" content="Try the interactive 5-tab yourOS iPhone Companion in your browser, watch the 51-second desktop workspace tour, and browse the main screens.">
 <meta property="og:url" content="https://getyouros.com/demo">
 <meta property="og:type" content="website">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:site_name" content="yourOS">
-<meta property="og:image:alt" content="yourOS interactive demo: try it right in your browser">
+<meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=13">
-<script src="/site.js?v=10" defer></script>
+<meta name="twitter:title" content="Interactive demo: try yourOS iPhone Companion and tour">
+<meta name="twitter:description" content="Try the interactive 5-tab yourOS iPhone Companion in your browser, watch the 51-second desktop workspace tour, and browse the main screens.">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
+<script src="/theme-init.js?v=1"></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css?v=19">
+<script src="/site.js?v=15" defer></script>
 </head>
 <body>
 
@@ -42,9 +46,10 @@
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="/features">Features</a>
       <a class="nav-link" href="/demo" aria-current="page">Demo</a>
+      <a class="nav-link" href="/guides">Guides</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/about">About</a>
-      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode">
+      <button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Switch to light mode" title="Toggle light or dark mode">
         <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="4"/>
           <line x1="12" y1="2" x2="12" y2="4"/>
@@ -64,7 +69,7 @@
     </nav>
 
     <div class="header-mobile-actions">
-      <button type="button" class="theme-toggle theme-toggle-mobile" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode">
+      <button type="button" class="theme-toggle theme-toggle-mobile" data-theme-toggle aria-pressed="false" aria-label="Switch to light mode" title="Toggle light or dark mode">
         <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="4"/>
           <line x1="12" y1="2" x2="12" y2="4"/>
@@ -101,21 +106,268 @@
     <a class="nav-link" href="/">Home</a>
     <a class="nav-link" href="/features">Features</a>
     <a class="nav-link" href="/demo" aria-current="page">Demo</a>
+    <a class="nav-link" href="/guides">Guides</a>
     <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/about">About</a>
     <a class="btn btn-primary" href="/install">Install</a>
   </nav>
 </header>
 
-<main id="main">
+<main id="main" tabindex="-1">
   <section class="page-hero">
     <div class="container">
       <h1>Try yourOS right in your browser</h1>
-      <p>Watch the tour, browse the main screens, or tap through the iPhone app.</p>
+      <p>Click through the 6-step multi-AI desktop walkthrough, watch the 51-second desktop tour, step through all 7 workspace screens, or tap through the simulated iPhone Companion.</p>
+      <div class="hero-actions demo-jump-bar">
+        <a class="btn btn-primary" href="#guided-sim">Try guided multi-AI walkthrough</a>
+        <a class="btn btn-secondary" href="#desktop-video">Watch 51-second video</a>
+        <a class="btn btn-secondary" href="#desktop-screens">Browse 7 desktop screens</a>
+        <a class="btn btn-secondary" href="#iphone-demo">Try iPhone demo</a>
+      </div>
     </div>
   </section>
 
   <div class="demo-sections-stack">
+  <section class="section" id="guided-sim" aria-labelledby="guided-sim-title">
+    <div class="container">
+      <div class="section-header">
+        <h2 class="section-title" id="guided-sim-title">60-second multi-AI desktop walkthrough</h2>
+        <p class="section-subtitle">See how one Pine &amp; Peak Cabins feature moves from Claude to Codex to Gemini Review Gate without losing context or overwriting files.</p>
+      </div>
+
+      <div class="desktop-sim" data-desktop-sim>
+        <div class="sim-window-bar">
+          <div class="sim-window-left">
+            <span class="sim-window-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span class="sim-window-title">pine-and-peak</span>
+            <span class="sim-status-pill">Simulated walkthrough · No account required</span>
+          </div>
+          <div class="sim-window-right">
+            <button type="button" class="sim-reset-btn" data-sim-reset>Reset walkthrough</button>
+          </div>
+        </div>
+
+        <div class="sim-stepper" role="tablist" aria-label="Guided desktop workflow steps">
+          <button type="button" class="sim-step-btn is-active" role="tab" id="sim-tab-0" data-sim-step="0" aria-selected="true" aria-controls="sim-panel-0" tabindex="0"><span>Step 01</span><strong>Ask Claude</strong></button>
+          <button type="button" class="sim-step-btn" role="tab" id="sim-tab-1" data-sim-step="1" aria-selected="false" aria-controls="sim-panel-1" tabindex="-1"><span>Step 02</span><strong>Shared Plan</strong></button>
+          <button type="button" class="sim-step-btn" role="tab" id="sim-tab-2" data-sim-step="2" aria-selected="false" aria-controls="sim-panel-2" tabindex="-1"><span>Step 03</span><strong>Continue in Codex</strong></button>
+          <button type="button" class="sim-step-btn" role="tab" id="sim-tab-3" data-sim-step="3" aria-selected="false" aria-controls="sim-panel-3" tabindex="-1"><span>Step 04</span><strong>Gemini Review</strong></button>
+          <button type="button" class="sim-step-btn" role="tab" id="sim-tab-4" data-sim-step="4" aria-selected="false" aria-controls="sim-panel-4" tabindex="-1"><span>Step 05</span><strong>Inspect &amp; Approve</strong></button>
+          <button type="button" class="sim-step-btn" role="tab" id="sim-tab-5" data-sim-step="5" aria-selected="false" aria-controls="sim-panel-5" tabindex="-1"><span>Step 06</span><strong>Working App</strong></button>
+        </div>
+
+        <div class="sim-stage">
+          <div class="desktop-sim-panel is-active" role="tabpanel" id="sim-panel-0" aria-labelledby="sim-tab-0" data-sim-panel="0">
+            <div class="sim-panel-grid">
+              <div class="sim-chat-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Multi-AI Chat</span>
+                  <span class="sim-model-badge is-claude">Claude</span>
+                </div>
+                <div class="sim-msg-list">
+                  <div class="sim-bubble sim-bubble-user">
+                    <div class="sim-bubble-head"><strong>You</strong></div>
+                    <p>Build the cabin booking calendar with date-range selection and double-booking protection.</p>
+                  </div>
+                  <div class="sim-bubble sim-bubble-ai">
+                    <div class="sim-bubble-head"><span class="sim-model-badge is-claude">Claude</span></div>
+                    <p>Drafted <code>cabin-booking-calendar.md</code> in Workspace with 5 acceptance checks covering 3 cabins, overlap blocking, same-day turnover, conflict alerts, and mobile 390px layout tests. Approve to split into isolated parallel tasks.</p>
+                  </div>
+                </div>
+              </div>
+              <div class="sim-workspace-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Workspace · Plans</span>
+                  <span class="sim-model-badge is-youros">cabin-booking-calendar.md</span>
+                </div>
+                <ul class="sim-checklist">
+                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Select check-in and check-out dates across 3 cabins</span></li>
+                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Block overlapping stays on the same cabin</span></li>
+                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Allow same-day turnover (11am checkout, 3pm check-in)</span></li>
+                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Show unavailable-dates alert on conflict</span></li>
+                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Pass unit tests and 390px mobile layout check</span></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div class="desktop-sim-panel" role="tabpanel" id="sim-panel-1" aria-labelledby="sim-tab-1" data-sim-panel="1" hidden>
+            <div class="sim-panel-grid">
+              <div class="sim-chat-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Multi-AI Chat</span>
+                  <span class="sim-model-badge is-claude">Claude Code · 2 Agents</span>
+                </div>
+                <div class="sim-msg-list">
+                  <div class="sim-bubble sim-bubble-user">
+                    <div class="sim-bubble-head"><strong>You</strong></div>
+                    <p>Approve the plan and run the calendar UI and overlap guard in parallel.</p>
+                  </div>
+                  <div class="sim-bubble sim-bubble-ai">
+                    <div class="sim-bubble-head"><span class="sim-model-badge is-claude">Claude</span></div>
+                    <p>Plan approved once in Plans. Started 2 isolated background copies (<code>calendar-ui</code> and <code>overlap-guard</code>) so neither task edits the same folder. Claude, Codex, and Gemini all read the same approved spec.</p>
+                  </div>
+                </div>
+              </div>
+              <div class="sim-workspace-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Workspace · Parallel Agents</span>
+                  <span class="sim-status-pill">2 isolated copies running</span>
+                </div>
+                <ul class="sim-checklist">
+                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span><strong>calendar-ui:</strong> Claude Code · Isolated Git copy · Date-range grid and cabin picker</span></li>
+                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span><strong>overlap-guard:</strong> Claude Code · Isolated Git copy · Conflict check and alert banner</span></li>
+                  <li class="sim-check-item"><span class="sim-check-box" aria-hidden="true"></span><span>Shared plan synced locally for Claude, Codex, and Gemini</span></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div class="desktop-sim-panel" role="tabpanel" id="sim-panel-2" aria-labelledby="sim-tab-2" data-sim-panel="2" hidden>
+            <div class="sim-panel-grid">
+              <div class="sim-chat-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Multi-AI Chat</span>
+                  <span class="sim-model-badge is-codex">Codex (ChatGPT plan)</span>
+                </div>
+                <div class="sim-msg-list">
+                  <div class="sim-bubble sim-bubble-user">
+                    <div class="sim-bubble-head"><strong>You</strong><span class="sim-model-badge is-codex">Switched mid-thread</span></div>
+                    <p>Implement <code>isRangeAvailable()</code> and write the reservation unit tests.</p>
+                  </div>
+                  <div class="sim-bubble sim-bubble-ai">
+                    <div class="sim-bubble-head"><span class="sim-model-badge is-codex">Codex</span></div>
+                    <p>Picked up your existing thread with zero re-explaining. Implemented <code>isRangeAvailable()</code> in <code>src/booking/availability.ts</code> and added unit tests covering multi-night stays and back-to-back reservations.</p>
+                  </div>
+                </div>
+              </div>
+              <div class="sim-workspace-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Workspace · Active Context</span>
+                  <span class="sim-model-badge is-codex">ChatGPT subscription</span>
+                </div>
+                <ul class="sim-checklist">
+                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span>Model switched mid-thread from Claude to Codex</span></li>
+                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span>Attached shared spec: <code>cabin-booking-calendar.md</code></span></li>
+                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span>Updated <code>src/booking/availability.ts</code> + overlap tests</span></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div class="desktop-sim-panel" role="tabpanel" id="sim-panel-3" aria-labelledby="sim-tab-3" data-sim-panel="3" hidden>
+            <div class="sim-panel-grid">
+              <div class="sim-chat-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Multi-AI Chat</span>
+                  <span class="sim-model-badge is-gemini">Review Gate · Gemini</span>
+                </div>
+                <div class="sim-msg-list">
+                  <div class="sim-bubble sim-bubble-ai">
+                    <div class="sim-bubble-head"><span class="sim-model-badge is-gemini">Gemini (Independent Review)</span></div>
+                    <p>Edge case caught before merge: same-day turnover fails when Cabin A checks out at 11am and the next guest checks in at 3pm (<code>checkout === nextCheckin</code>). Switching from inclusive to strict boundary checks allows turnover while still blocking overlaps.</p>
+                  </div>
+                </div>
+              </div>
+              <div class="sim-workspace-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Workspace · Review Gate</span>
+                  <span class="sim-badge">1 edge case flagged</span>
+                </div>
+                <div class="sim-bubble">
+                  <p><strong>Finding in <code>src/booking/availability.ts</code>:</strong> Same-day turnover fails when Cabin A checks out at 11am and the next guest checks in at 3pm (<code>checkout === nextCheckin</code>). Review Gate paused merge until fixed and re-tested.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="desktop-sim-panel" role="tabpanel" id="sim-panel-4" aria-labelledby="sim-tab-4" data-sim-panel="4" hidden>
+            <div class="sim-panel-grid">
+              <div class="sim-chat-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Multi-AI Chat</span>
+                  <span class="sim-model-badge is-codex">Codex + Gemini</span>
+                </div>
+                <div class="sim-msg-list">
+                  <div class="sim-bubble sim-bubble-ai">
+                    <div class="sim-bubble-head"><span class="sim-model-badge is-codex">Codex</span></div>
+                    <p>Applied the strict interval comparison <code>end &gt; existing.start &amp;&amp; start &lt; existing.end</code> and added an 11am-out / 3pm-in turnover test.</p>
+                  </div>
+                  <div class="sim-bubble sim-bubble-ai">
+                    <div class="sim-bubble-head"><span class="sim-model-badge is-gemini">Gemini</span></div>
+                    <p>Confirmed: 6/6 reservation tests pass and same-day turnover succeeds cleanly. Ready for your final merge approval.</p>
+                  </div>
+                </div>
+              </div>
+              <div class="sim-workspace-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Workspace · Diff &amp; Approval</span>
+                  <span class="sim-badge" data-sim-review-badge>Review required</span>
+                </div>
+                <div class="sim-diff">
+                  <div class="sim-diff-head">src/booking/availability.ts · 6/6 tests passing</div>
+                  <pre class="sim-diff-body"><span class="sim-diff-del">- const conflicts = end &gt;= existing.start &amp;&amp; start &lt;= existing.end;</span><span class="sim-diff-add">+ const conflicts = end &gt; existing.start &amp;&amp; start &lt; existing.end;</span><span class="sim-diff-ctx">  return !conflicts;</span></pre>
+                </div>
+                <div class="sim-review-bar">
+                  <button type="button" class="sim-approve-btn" data-sim-approve aria-pressed="false">Approve &amp; merge fix</button>
+                  <span>Final review decisions stay on your computer.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="desktop-sim-panel" role="tabpanel" id="sim-panel-5" aria-labelledby="sim-tab-5" data-sim-panel="5" hidden>
+            <div class="sim-panel-grid">
+              <div class="sim-chat-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Multi-AI Chat</span>
+                  <span class="sim-model-badge is-gemini">All checks green</span>
+                </div>
+                <div class="sim-msg-list">
+                  <div class="sim-bubble sim-bubble-ai">
+                    <div class="sim-bubble-head"><span class="sim-model-badge is-claude">Claude</span></div>
+                    <p data-sim-final-summary>Merged <code>calendar-ui</code> and <code>overlap-guard</code> into main. All 5 checks in <code>cabin-booking-calendar.md</code> are complete.</p>
+                  </div>
+                  <div class="sim-bubble sim-bubble-ai">
+                    <div class="sim-bubble-head"><span class="sim-model-badge is-codex">Codex</span></div>
+                    <p><code>isRangeAvailable()</code> verified with 6/6 reservation tests passing.</p>
+                  </div>
+                  <div class="sim-bubble sim-bubble-ai">
+                    <div class="sim-bubble-head"><span class="sim-model-badge is-gemini">Gemini</span></div>
+                    <p>Review Gate signed off and 390px iPhone layout verified.</p>
+                  </div>
+                </div>
+              </div>
+              <div class="sim-workspace-pane">
+                <div class="sim-pane-head">
+                  <span class="sim-pane-title">Workspace · Completed App</span>
+                  <span class="sim-status-pill" data-sim-final-status>Merged into main</span>
+                </div>
+                <ul class="sim-checklist">
+                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span><strong>Claude:</strong> Drafted plan and built 3-cabin calendar UI</span></li>
+                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span><strong>Codex:</strong> Implemented <code>isRangeAvailable()</code> and 6 unit tests</span></li>
+                  <li class="sim-check-item is-done"><span class="sim-check-box" aria-hidden="true"></span><span><strong>Gemini:</strong> Caught same-day turnover edge case in Review Gate</span></li>
+                </ul>
+                <div class="sim-review-bar">
+                  <button type="button" class="btn btn-secondary" data-sim-approve-now hidden>Approve Step 05 diff &amp; merge</button>
+                  <a class="btn btn-primary" href="/pine-and-peak">Open working Pine &amp; Peak booking calendar &#8594;</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="sim-footer">
+          <span class="sim-progress" data-sim-progress aria-live="polite">Step 1 of 6</span>
+          <div class="sim-footer-actions">
+            <button type="button" class="sim-nav-btn" data-sim-prev disabled>Previous</button>
+            <button type="button" class="sim-nav-btn is-highlighted" data-sim-next>Next step &#8594;</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="section" id="desktop-tour" aria-labelledby="tour-title">
     <div class="container">
       <div class="section-header">
@@ -123,101 +375,129 @@
         <p class="section-subtitle">Watch the silent desktop walkthrough, or step through each screen below.</p>
       </div>
 
-      <figure class="tour">
-        <video controls muted playsinline preload="none" poster="/assets/app/home-v4.webp" width="1280" height="720" aria-label="A 51 second silent guided tour of yourOS">
+      <figure class="tour" id="desktop-video">
+        <video controls muted playsinline preload="none" poster="/assets/app/dashboard-v6.webp" width="1280" height="720" aria-label="A 51 second silent guided tour of yourOS">
           <source src="/assets/demo/youros-tour-v7.mp4" type="video/mp4">
         </video>
       </figure>
 
-      <div class="showcase demo-gallery-wrap" data-tabs>
+      <div class="showcase demo-gallery-wrap" id="desktop-screens" data-tabs>
         <div class="tab-list" role="tablist" aria-label="yourOS desktop screens">
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-dashboard" aria-selected="true" aria-controls="demo-panel-dashboard" tabindex="0">Dashboard</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-home" aria-selected="false" aria-controls="demo-panel-home" tabindex="-1">Chat &amp; Workspace</button>
+          <button type="button" class="tab-btn" role="tab" id="demo-tab-home" aria-selected="true" aria-controls="demo-panel-home" tabindex="0">Chat &amp; Workspace</button>
           <button type="button" class="tab-btn" role="tab" id="demo-tab-specs" aria-selected="false" aria-controls="demo-panel-specs" tabindex="-1">Plans</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-tasks" aria-selected="false" aria-controls="demo-panel-tasks" tabindex="-1">Tasks</button>
           <button type="button" class="tab-btn" role="tab" id="demo-tab-agents" aria-selected="false" aria-controls="demo-panel-agents" tabindex="-1">Agents</button>
+          <button type="button" class="tab-btn" role="tab" id="demo-tab-tasks" aria-selected="false" aria-controls="demo-panel-tasks" tabindex="-1">Tasks</button>
+          <button type="button" class="tab-btn" role="tab" id="demo-tab-dashboard" aria-selected="false" aria-controls="demo-panel-dashboard" tabindex="-1">Dashboard</button>
           <button type="button" class="tab-btn" role="tab" id="demo-tab-safety" aria-selected="false" aria-controls="demo-panel-safety" tabindex="-1">Permissions &amp; Safety</button>
           <button type="button" class="tab-btn" role="tab" id="demo-tab-accounts" aria-selected="false" aria-controls="demo-panel-accounts" tabindex="-1">AI Accounts</button>
         </div>
 
-        <div class="tab-panel" role="tabpanel" id="demo-panel-dashboard" aria-labelledby="demo-tab-dashboard">
+        <div class="tab-panel" role="tabpanel" id="demo-panel-home" aria-labelledby="demo-tab-home">
           <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/home-v4.webp" aria-label="Zoom Dashboard screenshot">
-              <picture>
-                <source media="(max-width: 720px)" srcset="/assets/app/home-mobile-v4.webp" width="980" height="837">
-                <img src="/assets/app/home-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Dashboard showing the Daily Wrap-Up, Today's Focus tasks, running agents, and Recent Plans.">
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/chat-workspace-v6.webp" data-zoom-light-src="/assets/app/chat-workspace-v6-light.webp" aria-label="Zoom Chat and Workspace screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/chat-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/chat-workspace-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Chat screen showing Codex continuing a Claude Code session alongside the open Pine and Peak booking plan checklist in the Workspace pane.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/chat-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/chat-workspace-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Chat screen in light mode showing Codex continuing a Claude Code session alongside the open Pine and Peak booking plan checklist in the Workspace pane.">
               </picture>
             </button>
           </div>
-          <p class="showcase-caption">Daily Wrap-Up, open tasks, active agents, and recent plans in one view.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-home" aria-labelledby="demo-tab-home" hidden>
-          <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/chat-workspace-v4.webp" aria-label="Zoom Chat and Workspace screenshot">
-              <picture>
-                <source media="(max-width: 720px)" srcset="/assets/app/chat-workspace-mobile-v4.webp" width="1245" height="947">
-                <img src="/assets/app/chat-workspace-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Chat screen showing Claude Code, Codex, and Antigravity sessions, live plan limits, inline command approval, and the side-by-side Workspace pane rendering a plan.">
-              </picture>
-            </button>
-          </div>
-          <p class="showcase-caption">Switch between Claude, Codex, and Antigravity, edit queued messages, attach images, approve inline, and view live checklists side by side.</p>
+          <p class="showcase-caption">Switch between Claude, Codex, and Gemini mid-thread, view latest subscription limits, and inspect the shared plan checklist side by side.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="demo-panel-specs" aria-labelledby="demo-tab-specs" hidden>
           <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/plans-v4.webp" aria-label="Zoom Plans screenshot">
-              <picture>
-                <source media="(max-width: 720px)" srcset="/assets/app/plans-mobile-v4.webp" width="1145" height="800">
-                <img src="/assets/app/plans-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Plans screen showing Specs, Task plans, and Local plans with Open in Workspace and Track as Spec actions.">
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/plans-v6.webp" data-zoom-light-src="/assets/app/plans-v6-light.webp" aria-label="Zoom Plans screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/plans-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Plans screen showing Specs, Task plans, and Local plans with Open in Workspace and Track as Spec actions.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/plans-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Plans screen in light mode showing Specs, Task plans, and Local plans with Open in Workspace and Track as Spec actions.">
               </picture>
             </button>
           </div>
           <p class="showcase-caption">Review Specs and local project plans in one place, or turn them into tracked tasks.</p>
         </div>
 
-        <div class="tab-panel" role="tabpanel" id="demo-panel-tasks" aria-labelledby="demo-tab-tasks" hidden>
-          <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/tasks-v4.webp" aria-label="Zoom Tasks screenshot">
-              <picture>
-                <source media="(max-width: 720px)" srcset="/assets/app/tasks-mobile-v4.webp" width="1105" height="800">
-                <img src="/assets/app/tasks-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Tasks screen with shared project tasks and priority badges beside multi-AI chat.">
-              </picture>
-            </button>
-          </div>
-          <p class="showcase-caption">Share one priority list across Claude, Gemini, and Codex, and hand tasks to agents.</p>
-        </div>
-
         <div class="tab-panel" role="tabpanel" id="demo-panel-agents" aria-labelledby="demo-tab-agents" hidden>
           <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/agents-v4.webp" aria-label="Zoom Agents screenshot">
-              <picture>
-                <source media="(max-width: 720px)" srcset="/assets/app/agents-mobile-v4.webp" width="1145" height="950">
-                <img src="/assets/app/agents-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons.">
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/agents-v6.webp" data-zoom-light-src="/assets/app/agents-v6-light.webp" aria-label="Zoom Agents screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/agents-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/agents-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Agents screen in light mode showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons.">
               </picture>
             </button>
           </div>
           <p class="showcase-caption">Track background agents, shared file locks, and multi-AI handoffs in one view.</p>
         </div>
 
-        <div class="tab-panel" role="tabpanel" id="demo-panel-safety" aria-labelledby="demo-tab-safety" hidden>
+        <div class="tab-panel" role="tabpanel" id="demo-panel-tasks" aria-labelledby="demo-tab-tasks" hidden>
           <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/settings-safety-v4.webp" aria-label="Zoom Permissions and Safety screenshot">
-              <picture>
-                <source media="(max-width: 720px)" srcset="/assets/app/settings-safety-mobile-v4.webp" width="1065" height="860">
-                <img src="/assets/app/settings-safety-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS Permissions and Safety settings showing Autonomous vs Ask before running commands or editing files, Agent Guardrails, and Independent review before merge toggled on with Codex as reviewer.">
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/tasks-v6.webp" data-zoom-light-src="/assets/app/tasks-v6-light.webp" aria-label="Zoom Tasks screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/tasks-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/tasks-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Tasks screen with shared project tasks, blocking dependencies, and priority badges.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/tasks-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/tasks-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Tasks screen in light mode with shared project tasks, blocking dependencies, and priority badges.">
               </picture>
             </button>
           </div>
-          <p class="showcase-caption">Pick autonomous runs or step-by-step confirmation, require Touch ID for tools and remote control, and enable AI review before merge.</p>
+          <p class="showcase-caption">Share one priority list across Claude, Gemini, and Codex, and hand tasks to agents.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="demo-panel-dashboard" aria-labelledby="demo-tab-dashboard" hidden>
+          <div class="showcase-frame">
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/dashboard-v6.webp" data-zoom-light-src="/assets/app/dashboard-v6-light.webp" aria-label="Zoom Dashboard screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/dashboard-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/dashboard-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Dashboard showing the Daily Wrap-Up, Today's Focus tasks, running agents, and Recent Plans.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/dashboard-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/dashboard-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Dashboard in light mode showing the Daily Wrap-Up, Today's Focus tasks, running agents, and Recent Plans.">
+              </picture>
+            </button>
+          </div>
+          <p class="showcase-caption">Daily Wrap-Up, open tasks, active agents, and recent plans in one view.</p>
+        </div>
+
+        <div class="tab-panel" role="tabpanel" id="demo-panel-safety" aria-labelledby="demo-tab-safety" hidden>
+          <div class="showcase-frame">
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/settings-safety-v6.webp" data-zoom-light-src="/assets/app/settings-safety-v6-light.webp" aria-label="Zoom Permissions and Safety screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/settings-safety-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/settings-safety-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Permissions and Safety settings showing Autonomous vs Ask before running commands or editing files, Agent Guardrails, and Independent review before merge toggled on with Codex as reviewer.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/settings-safety-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/settings-safety-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Permissions and Safety settings in light mode showing Autonomous vs Ask before running commands or editing files, Agent Guardrails, and Independent review before merge toggled on with Codex as reviewer.">
+              </picture>
+            </button>
+          </div>
+          <p class="showcase-caption">Pick autonomous runs or step-by-step confirmation, require owner verification for sensitive actions and remote control, and enable AI review before merge.</p>
         </div>
 
         <div class="tab-panel" role="tabpanel" id="demo-panel-accounts" aria-labelledby="demo-tab-accounts" hidden>
           <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/settings-accounts-v4.webp" aria-label="Zoom AI Accounts screenshot">
-              <picture>
-                <source media="(max-width: 720px)" srcset="/assets/app/settings-accounts-mobile-v4.webp" width="1050" height="840">
-                <img src="/assets/app/settings-accounts-v4.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="yourOS AI Accounts settings showing Claude, Gemini, and Codex tabs ready with existing subscriptions or optional API keys.">
+            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/settings-accounts-v6.webp" data-zoom-light-src="/assets/app/settings-accounts-v6-light.webp" aria-label="Zoom AI Accounts screenshot">
+              <picture class="shot-dark">
+                <source media="(max-width: 720px)" srcset="/assets/app/settings-accounts-phone-v6.webp" width="780" height="1688">
+                <img class="shot-dark" src="/assets/app/settings-accounts-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS AI Accounts settings showing Claude, Gemini, and Codex tabs ready with existing subscriptions or optional API keys.">
+              </picture>
+              <picture class="shot-light">
+                <source media="(max-width: 720px)" srcset="/assets/app/settings-accounts-phone-v6-light.webp" width="780" height="1688">
+                <img class="shot-light" src="/assets/app/settings-accounts-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS AI Accounts settings in light mode showing Claude, Gemini, and Codex tabs ready with existing subscriptions or optional API keys.">
               </picture>
             </button>
           </div>
@@ -232,7 +512,7 @@
       <div class="phone-demo-grid">
         <div class="phone-demo-copy">
           <h2 class="section-title" id="iphone-demo-title">Talk to Claude, Codex, and Gemini in one chat</h2>
-          <p class="section-subtitle">Tap through this interactive preview to see how the companion app works.</p>
+          <p class="section-subtitle">Tap through this interactive preview to choose a sample prompt, check agent status, or switch tabs. Runs on simulated sample data with no real AI requests or account required.</p>
 
           <ul class="phone-demo-highlights">
             <li>
@@ -446,27 +726,27 @@
                   </div>
 
                   <div class="phone-more-grid">
-                    <button type="button" class="phone-more-tile is-selected" data-phone-more-tile="dashboard">
+                    <button type="button" class="phone-more-tile is-selected" data-phone-more-tile="dashboard" aria-pressed="true">
                       <strong>Dashboard</strong>
                       <span>Daily focus</span>
                     </button>
-                    <button type="button" class="phone-more-tile" data-phone-more-tile="specs">
+                    <button type="button" class="phone-more-tile" data-phone-more-tile="specs" aria-pressed="false">
                       <strong>Plans</strong>
                       <span>3 active plans</span>
                     </button>
-                    <button type="button" class="phone-more-tile" data-phone-more-tile="recall">
+                    <button type="button" class="phone-more-tile" data-phone-more-tile="recall" aria-pressed="false">
                       <strong>Older chats</strong>
                       <span>Search history</span>
                     </button>
-                    <button type="button" class="phone-more-tile" data-phone-more-tile="usage">
+                    <button type="button" class="phone-more-tile" data-phone-more-tile="usage" aria-pressed="false">
                       <strong>Usage</strong>
                       <span>Plan &amp; API split</span>
                     </button>
-                    <button type="button" class="phone-more-tile" data-phone-more-tile="memory">
+                    <button type="button" class="phone-more-tile" data-phone-more-tile="memory" aria-pressed="false">
                       <strong>Memory</strong>
                       <span>Saved rules</span>
                     </button>
-                    <button type="button" class="phone-more-tile phone-more-tile-danger" data-phone-more-tile="disconnect">
+                    <button type="button" class="phone-more-tile phone-more-tile-danger" data-phone-more-tile="disconnect" aria-pressed="false">
                       <strong>Disconnect this device</strong>
                       <span>Clear Keychain</span>
                     </button>
@@ -509,6 +789,19 @@
     </div>
   </section>
   </div>
+
+  <section class="section cta-band" aria-labelledby="demo-cta-title">
+    <div class="container container-narrow">
+      <div class="section-header">
+        <h2 class="section-title" id="demo-cta-title">Install yourOS or inspect the sample project</h2>
+        <p class="section-subtitle">Run Claude, Gemini, and Codex together on your own computer, or try the simulated Pine &amp; Peak Cabins booking app built in this walkthrough.</p>
+      </div>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+        <a class="btn btn-secondary btn-lg" href="/pine-and-peak">Open Pine &amp; Peak sample app</a>
+      </div>
+    </div>
+  </section>
 </main>
 
 <footer class="site-footer">
@@ -525,7 +818,7 @@
       <a href="/support">Support</a>
       <a href="/about">About</a>
       <a href="/youros-vs-claude-code">Compare</a>
-      <a href="/features#guides">Guides</a>
+      <a href="/guides">Guides</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>
@@ -539,7 +832,7 @@
   "@type": "WebPage",
   "name": "yourOS interactive demo",
   "url": "https://getyouros.com/demo",
-  "description": "Watch the guided workspace tour, browse the 5 main desktop screens, and try the interactive iPhone Companion in your browser.",
+  "description": "Watch the guided workspace tour, browse the 7 main desktop screens, and try the interactive iPhone Companion in your browser.",
   "isPartOf": {
     "@type": "WebSite",
     "name": "yourOS",
@@ -552,8 +845,8 @@
   "@context": "https://schema.org",
   "@type": "VideoObject",
   "name": "yourOS guided tour",
-  "description": "A 51-second silent guided tour of yourOS: local workspace and Daily Wrap-Up, Steps & Files alongside chat, handing off to Codex for a multi-AI review with Claude and Gemini, local Plans and memory, one shared Tasks list, parallel Agents with Review Gate, live Plans & Usage limits, and seeing the finished review and live deploy from your phone over Tailscale.",
-  "thumbnailUrl": "https://getyouros.com/assets/app/home-v4.webp",
+  "description": "A 51-second silent guided tour of yourOS: local workspace and Daily Wrap-Up, Steps & Files alongside chat, handing off to Codex for a multi-AI review with Claude and Gemini, local Plans and memory, one shared Tasks list, parallel Agents with Review Gate, latest subscription limits, and seeing the finished review and live deploy from your phone over Tailscale.",
+  "thumbnailUrl": "https://getyouros.com/assets/app/dashboard-v6.webp",
   "uploadDate": "2026-12-30T00:00:00Z",
   "contentUrl": "https://getyouros.com/assets/demo/youros-tour-v7.mp4",
   "duration": "PT51S"

@@ -6,19 +6,26 @@
 <title>How to run several Claude Code agents at once | yourOS</title>
 <meta name="description" content="How to run several Claude Code agents at once without them overwriting each other: worktrees, agent view, and how to keep track of the work.">
 <link rel="canonical" href="https://getyouros.com/parallel-claude-code-agents">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta property="og:site_name" content="yourOS">
 <meta property="og:title" content="How to run several Claude Code agents at once | yourOS">
 <meta property="og:description" content="How to run several Claude Code agents at once without them overwriting each other: worktrees, agent view, and how to keep track of the work.">
 <meta property="og:url" content="https://getyouros.com/parallel-claude-code-agents">
 <meta property="og:type" content="article">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta name="twitter:title" content="How to run several Claude Code agents at once | yourOS">
+<meta name="twitter:description" content="How to run several Claude Code agents at once without them overwriting each other: worktrees, agent view, and how to keep track of the work.">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta name="theme-color" content="#0e1320">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=13">
-<script src="/site.js?v=10" defer></script>
+<script src="/theme-init.js?v=1"></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css?v=19">
+<script src="/site.js?v=15" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -33,6 +40,12 @@
     {
       "@type": "ListItem",
       "position": 2,
+      "name": "Guides",
+      "item": "https://getyouros.com/guides"
+    },
+    {
+      "@type": "ListItem",
+      "position": 3,
       "name": "How to run several Claude Code agents at once",
       "item": "https://getyouros.com/parallel-claude-code-agents"
     }
@@ -46,9 +59,9 @@
   "headline": "How to run several Claude Code agents at once",
   "description": "How to run several Claude Code agents at once without them overwriting each other: worktrees, agent view, and how to keep track of the work.",
   "url": "https://getyouros.com/parallel-claude-code-agents",
-  "image": "https://getyouros.com/assets/share-card-v2.png",
+  "image": "https://getyouros.com/assets/share-card-v3.png",
   "datePublished": "2026-12-25",
-  "dateModified": "2026-12-29",
+  "dateModified": "2027-01-01",
   "author": {
     "@type": "Organization",
     "name": "yourOS",
@@ -80,6 +93,7 @@
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="/features">Features</a>
       <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/guides">Guides</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/about">About</a>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode"><svg class="theme-icon theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><svg class="theme-icon theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
@@ -109,13 +123,14 @@
     <a class="nav-link" href="/">Home</a>
     <a class="nav-link" href="/features">Features</a>
     <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/guides">Guides</a>
     <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/about">About</a>
     <a class="btn btn-primary" href="/install">Install</a>
   </nav>
 </header>
 
-<main id="main-content">
+<main id="main-content" tabindex="-1">
   <section class="page-hero">
     <div class="container container-narrow">
       <h1>How to run several Claude Code agents at once</h1>
@@ -126,55 +141,130 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>Step 1: give each agent its own copy</h2>
-      <p>If two agents edit the same folder, they can overwrite each other. A git worktree is a separate copy of your project files with its own branch. Claude Code can make one for you:</p>
-      <div class="code-block"><div class="code-block-header"><span>Terminal</span></div><pre><code>claude --worktree signin-fix</code></pre></div>
-      <p>Run it again in another terminal with a different name for the second agent. See Anthropic's <a href="https://code.claude.com/docs/en/worktrees" target="_blank" rel="noopener noreferrer">worktree guide</a>.</p>
+      <p>If two agents edit the same folder, they can overwrite each other. A Git worktree is a separate copy of your project files on its own branch. Claude Code can make one for you:</p>
+      <div class="code-block">
+        <div class="code-block-header">
+          <span>Terminal (Agent A and Agent B)</span>
+          <button class="copy-btn" type="button" data-copy-target="#worktree-launch-cmd" aria-label="Copy Git worktree launch commands">Copy</button>
+        </div>
+        <pre><code id="worktree-launch-cmd">claude --worktree worktree-booking-ui
+claude --worktree worktree-overlap-guard</code></pre>
+      </div>
+      <p>Run each command in its own terminal window with a distinct name. See Anthropic's <a href="https://code.claude.com/docs/en/worktrees" target="_blank" rel="noopener noreferrer">worktree guide</a>.</p>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Step 2: split the work well</h2>
+      <h2>Step 2: split the work with clear boundaries</h2>
       <ul>
-        <li>Give each agent files the others will not touch.</li>
-        <li>Finish shared pieces first, then start the jobs that rely on them.</li>
-        <li>Write down how you will know each job is done.</li>
-        <li>Start with two or three agents. Each one uses tokens and needs your attention.</li>
+        <li>Give each agent files the other agent will not touch.</li>
+        <li>Finish shared data shapes first, then launch the parallel jobs that rely on them.</li>
+        <li>Write down how you will know each job is done before either agent starts.</li>
+        <li>Start with two or three agents. Each one uses tokens and needs your review.</li>
       </ul>
+
+      <h3>Walkthrough: Pine &amp; Peak Cabins 2-agent split</h3>
+      <p>Here is how to split a booking calendar update across two Claude Code agents without file collisions:</p>
+      <ul>
+        <li><strong>Shared plan &amp; acceptance criteria:</strong> Same-day turnover is allowed (<code>checkout === next checkin</code>), while overlapping stays are blocked.</li>
+        <li><strong>Agent A (<code>worktree-booking-ui</code>):</strong> Owns <code>calendar-ui.js</code> and date-picker styles; acceptance check: keyboard-accessible date range selection.</li>
+        <li><strong>Agent B (<code>worktree-overlap-guard</code>):</strong> Owns <code>availability.js</code> and unit tests; acceptance check: <code>6/6</code> boundary overlap tests pass.</li>
+      </ul>
+
+      <h3>Copyable parallel-agent assignment brief</h3>
+      <p>Paste this brief when kicking off parallel agents so both start from the same rules and stay inside their own files:</p>
+      <div class="code-block">
+        <div class="code-block-header">
+          <span>Parallel-agent assignment brief</span>
+          <button class="copy-btn" type="button" data-copy-target="#parallel-brief-template" aria-label="Copy parallel-agent assignment brief">Copy</button>
+        </div>
+        <pre><code id="parallel-brief-template"># Parallel Agent Brief: Pine &amp; Peak Cabins Booking Fix
+
+## Shared rule (do not change)
+Same-day turnover is allowed (checkout === next checkin).
+Any overlapping stay for the same cabin must be blocked.
+
+## Agent A (worktree-booking-ui)
+- Owns: calendar-ui.js and date-picker styles only.
+- Do not edit: availability.js or overlap tests.
+- Acceptance check: keyboard-accessible date range selection works end to end.
+
+## Agent B (worktree-overlap-guard)
+- Owns: availability.js and unit tests only.
+- Do not edit: calendar-ui.js or CSS files.
+- Acceptance check: 6/6 boundary overlap tests pass.</code></pre>
+      </div>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Step 3: keep track of them</h2>
-      <p>Claude Code has a built-in <a href="https://code.claude.com/docs/en/agent-view" target="_blank" rel="noopener noreferrer">agent view</a>, opened with <code>claude agents</code>. It shows background sessions and which ones need you. Anthropic labels it a research preview. For many people, that is enough.</p>
+      <h2>Step 3: what worktrees solve (and what still needs review)</h2>
+      <p>Claude Code has a built-in <a href="https://code.claude.com/docs/en/agent-view" target="_blank" rel="noopener noreferrer">agent view</a>, opened with <code>claude agents</code>. It shows background sessions and which ones need your input. Anthropic labels it a research preview. For many tasks, that is enough.</p>
+      <p>Keep in mind what isolation does and does not fix: <strong>isolated Git worktrees stop simultaneous edits from clobbering the same working folder</strong>, while <strong>shared dependencies or overlapping contracts can still conflict at merge time</strong> (for example, if Agent A expects a different function signature than Agent B wrote). That is why running an independent AI review and full integration tests before human approval and merge matters.</p>
+      <div class="code-block">
+        <div class="code-block-header">
+          <span>Terminal: review and test before merge</span>
+          <button class="copy-btn" type="button" data-copy-target="#worktree-merge-check-cmd" aria-label="Copy pre-merge branch review and test commands">Copy</button>
+        </div>
+        <pre><code id="worktree-merge-check-cmd">git diff main...worktree-booking-ui
+git diff main...worktree-overlap-guard
+
+git switch -c integration-booking-check main
+git merge worktree-booking-ui worktree-overlap-guard
+npm test</code></pre>
+      </div>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>What yourOS adds</h2>
-      <p>yourOS puts agents next to the plan and tasks they came from. You can follow each one's <a href="/claude-code-memory#live-plans">live checklist</a>, approve or deny risky actions, and check changes and test results before you combine the work.</p>
-      <p>New background jobs start with Claude Code. If an agent gets stuck, <strong>Continue with another AI</strong> hands off to Claude or Codex (or Gemini CLI where configured) with the original request, your note, and any context you choose. Gemini also works in chat, planning, and second-opinion reviews. See <a href="/features">all features</a>.</p>
-      <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/agents-phone-v3.webp" width="860" height="1120"><img src="/assets/app/agents-v4.webp" width="1920" height="1080" loading="lazy" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons"></picture></div>
+      <p>yourOS puts agents next to the plan and tasks they came from. You can follow each one's <a href="/claude-code-memory#live-plans">live checklist</a>, approve or deny risky actions, and run independent review and test checks before you combine the work.</p>
+      <p>New background jobs start with Claude Code. If an agent gets stuck, <strong>Continue with another AI</strong> hands off to Claude or Codex (or Gemini CLI where configured) with the original request, your note, and any context you choose. Gemini also works in chat, planning, and second-opinion reviews. Explore the <a href="/demo#agents">Agents screen in the interactive demo</a>, or tap the screenshot below to zoom. See <a href="/features">all features</a>.</p>
+      <div class="showcase-frame">
+        <button
+          type="button"
+          class="showcase-zoom-btn"
+          data-zoom-src="/assets/app/agents-v6.webp"
+          data-zoom-light-src="/assets/app/agents-v6-light.webp"
+          aria-label="Zoom yourOS Agents screen screenshot"
+        >
+          <picture class="shot-dark">
+            <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v6.webp" width="780" height="1688">
+            <img src="/assets/app/agents-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons">
+          </picture>
+          <picture class="shot-light">
+            <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v6-light.webp" width="780" height="1688">
+            <img src="/assets/app/agents-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Agents screen in light mode showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons">
+          </picture>
+        </button>
+      </div>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Try yourOS</h2>
-      <p>It is free, open source, and runs on macOS, Linux, and Windows.</p>
-      <div class="hero-actions doc-actions">
-        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
-        <a class="btn btn-secondary btn-lg" href="/privacy">Read the privacy page</a>
-      </div>
-      <h3>More guides</h3>
+      <h2>More guides</h2>
       <ul>
         <li><a href="/claude-code-memory">Keep context between Claude Code sessions</a></li>
-        <li><a href="/claude-and-gemini-together">Use Claude and Gemini in one workspace</a></li>
+        <li><a href="/claude-and-gemini-together">Use Claude, Gemini, and Codex together</a></li>
         <li><a href="/youros-vs-claude-code">yourOS compared with Claude Code, Codex, and Antigravity</a></li>
       </ul>
-      <p class="page-date">Last checked December 29, 2026.</p>
+      <p class="page-date">Last checked January 1, 2027.</p>
+    </div>
+  </section>
+
+  <section class="section cta-band" aria-labelledby="guide-cta-title">
+    <div class="container cta-band-inner">
+      <h2 id="guide-cta-title">Run parallel agents with clear plans and review</h2>
+      <p>Free and open source on macOS, Linux, and Windows. Use the AI subscriptions you already have.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+        <a class="btn btn-secondary btn-lg" href="/demo">Try the interactive demo</a>
+        <a class="btn btn-secondary btn-lg" href="/guides">All practical guides</a>
+      </div>
     </div>
   </section>
 </main>
@@ -193,7 +283,7 @@
       <a href="/support">Support</a>
       <a href="/about">About</a>
       <a href="/youros-vs-claude-code">Compare</a>
-      <a href="/features#guides">Guides</a>
+      <a href="/guides">Guides</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>

@@ -4,25 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Support for yourOS and the iPhone Companion | yourOS</title>
-<meta name="description" content="Connect your iPhone or iPad, try Demo Mode, fix common problems, or get in touch with yourOS support.">
+<meta name="description" content="Help center for yourOS: installation, AI accounts, background agents, iPhone pairing, backups, and bug or security reports.">
 <link rel="canonical" href="https://getyouros.com/support">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta property="og:site_name" content="yourOS">
 <meta property="og:title" content="Support for yourOS and the iPhone Companion | yourOS">
-<meta property="og:description" content="Connect your iPhone or iPad, try Demo Mode, fix common problems, or get in touch with yourOS support.">
+<meta property="og:description" content="Help center for yourOS: installation, AI accounts, background agents, iPhone pairing, backups, and bug or security reports.">
 <meta property="og:url" content="https://getyouros.com/support">
 <meta property="og:type" content="website">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Support for yourOS and the iPhone Companion">
-<meta name="twitter:description" content="Connect your iPhone or iPad, try Demo Mode, fix common problems, or get in touch with yourOS support.">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta name="twitter:title" content="Support for yourOS and the iPhone Companion | yourOS">
+<meta name="twitter:description" content="Help center for yourOS: installation, AI accounts, background agents, iPhone pairing, backups, and bug or security reports.">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta name="theme-color" content="#0e1320">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=13">
-<script src="/site.js?v=10" defer></script>
+<script src="/theme-init.js?v=1"></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css?v=19">
+<script src="/site.js?v=15" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -49,7 +52,7 @@
   "@type": "WebPage",
   "name": "yourOS Support",
   "url": "https://getyouros.com/support",
-  "description": "Connect your iPhone or iPad, try Demo Mode, fix common problems, or get in touch with yourOS support.",
+  "description": "Help center for yourOS: installation, AI accounts, background agents, iPhone pairing, backups, and bug or security reports.",
   "isPartOf": {
     "@type": "WebSite",
     "name": "yourOS",
@@ -67,7 +70,7 @@
       "name": "What can my phone do once it is paired?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "New phones start with Interact access (chat and tasks). Turn on Full control in Settings → Preferences → Phone & iPad Access on your computer to approve tool requests or start agents. Saved keys, trust signing, and final review decisions always stay on your computer."
+        "text": "New phones start with Interact access (chat and tasks). Turn on Full control in Settings -> Phone & iPad Access on your computer to approve tool requests or start agents. Saved keys, trust signing, and final review decisions always stay on your computer."
       }
     },
     {
@@ -83,7 +86,7 @@
       "name": "Why won't my phone connect?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Check that your computer is awake, yourOS is running, and Tailscale is on for both devices. If it still won't connect, tap Disconnect this device in the phone app and scan a new code."
+        "text": "Check that your computer is awake, yourOS is running, and Tailscale with HTTPS is on for both devices. If it still won't connect, tap Disconnect this device in the phone app and scan a new code, or pair again in your mobile browser."
       }
     },
     {
@@ -91,7 +94,7 @@
       "name": "How do I disconnect a phone?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "In the phone app, open More and tap Disconnect this device. You can also remove it in Settings → Preferences → Phone & iPad Access on your computer. Its access, saved messages, and alerts are removed right away."
+        "text": "In the phone app, open More and tap Disconnect this device. You can also remove it in Settings -> Phone & iPad Access on your computer. Its access, saved messages, and alerts are removed right away."
       }
     },
     {
@@ -99,7 +102,7 @@
       "name": "What if Windows says running scripts is disabled?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Run the installer with powershell -ExecutionPolicy Bypass -File .\\install.ps1. This allows that one command and does not change your Windows security settings."
+        "text": "Run the installer with powershell -ExecutionPolicy Bypass -File .\\install.ps1, then close and reopen PowerShell so PATH updates. This allows that one command and does not change your Windows security settings."
       }
     },
     {
@@ -107,7 +110,7 @@
       "name": "How do I update, back up, or uninstall yourOS?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "The install page covers setup, updates, health checks, backups, and uninstalling for Mac, Linux, and Windows."
+        "text": "Update the Mac desktop app from the app menu or latest DMG, or run youros-update on terminal installs. Run scripts/youros-doctor.sh (or youros-doctor on Windows) for health checks, and copy ~/.youros or use scripts/youros-bail.sh to back up."
       }
     }
   ]
@@ -132,6 +135,7 @@
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="/features">Features</a>
       <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/guides">Guides</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/about">About</a>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode"><svg class="theme-icon theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><svg class="theme-icon theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
@@ -161,31 +165,127 @@
     <a class="nav-link" href="/">Home</a>
     <a class="nav-link" href="/features">Features</a>
     <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/guides">Guides</a>
     <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/about">About</a>
     <a class="btn btn-primary" href="/install">Install</a>
   </nav>
 </header>
 
-<main id="main-content">
+<main id="main-content" tabindex="-1">
   <section class="page-hero">
     <div class="container container-narrow">
       <h1>yourOS Support</h1>
-      <p>Connect your phone, fix a common problem, or get in touch. New here? Start with the <a href="/install">install page</a>.</p>
+      <p>Troubleshooting by topic, phone pairing steps, recovery commands, and safe ways to report bugs. New here? Start on the <a href="/install">install page</a>.</p>
+      <nav class="install-jump-bar" aria-label="Support categories" style="margin: 16px 0 0;">
+        <a href="#getting-started">Getting started</a>
+        <a href="#ai-accounts">AI accounts</a>
+        <a href="#agents-support">Agents &amp; Review Gate</a>
+        <a href="#pairing">Phone &amp; iPad</a>
+        <a href="#maintenance">Updates &amp; backups</a>
+        <a href="#reporting">Bugs &amp; security</a>
+      </nav>
+    </div>
+  </section>
+
+  <section class="doc-section" id="getting-started">
+    <div class="container container-narrow">
+      <h2>1. Getting started &amp; installation</h2>
+      <div class="card">
+        <p><strong>Symptom:</strong> The Mac desktop app will not launch, or the terminal installer fails on Intel Mac, Windows, or Linux.</p>
+        <p><strong>First check:</strong></p>
+        <ul>
+          <li><strong>Apple Silicon Mac:</strong> Confirm you are on <code>macOS 14+</code> (Sonoma or newer), open <code>yourOS-v5.20.0-arm64.dmg</code>, and drag <strong>yourOS</strong> into <strong>Applications</strong> before launching.</li>
+          <li><strong>Intel Mac:</strong> Use the Terminal installer (<code>./install.sh</code>) rather than the Apple Silicon <code>.dmg</code>.</li>
+          <li><strong>Windows:</strong> Run <code>install.ps1</code> in PowerShell (or <code>powershell -ExecutionPolicy Bypass -File .\install.ps1</code> if scripts are disabled), then close and reopen PowerShell so your updated <code>PATH</code> takes effect before running <code>youros</code>.</li>
+          <li><strong>Linux:</strong> Make sure <code>python3-venv</code> (with Python 3.11+ and pip) and Node.js <code>20.19+</code> (or <code>22.12+</code>) are installed before running <code>./install.sh</code>.</li>
+        </ul>
+        <p><strong>Next step:</strong> Re-check the prerequisites for your platform on the <a href="/install">install page</a>, or run a health check under <a href="#maintenance">Updates, backups &amp; recovery</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc-section" id="ai-accounts">
+    <div class="container container-narrow">
+      <h2>2. AI accounts &amp; subscription limits</h2>
+      <div class="card">
+        <p><strong>Symptom:</strong> A model stops replying, says your sign-in expired, or hits a plan limit mid-task.</p>
+        <p><strong>First check:</strong> Open <strong>Settings &rarr; AI Accounts</strong> to see which connected CLI or app session expired (<code>claude</code>, <code>codex</code>, or <code>gemini</code> / Antigravity), check the latest subscription limits and reset windows shown on this computer, and verify that paid API fallback is still off (it stays off by default so you are not unexpectedly billed).</p>
+        <p><strong>Next step:</strong> Sign back in to <code>claude</code>, <code>codex</code>, or <code>gemini</code> / Antigravity on your computer, refresh status in <strong>Settings &rarr; AI Accounts</strong>, or switch the conversation to another connected AI while your quota resets.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc-section" id="agents-support">
+    <div class="container container-narrow">
+      <h2>3. Background agents &amp; Review Gate</h2>
+      <div class="card">
+        <p><strong>Symptom:</strong> A background agent stopped early, you want step-by-step command prompts instead of autonomous runs, or Review Gate is unavailable.</p>
+        <p><strong>First check:</strong> Open the <strong>Agents</strong> screen to inspect the job's isolated Git working copy (file-editing jobs run in their own copy so your main folder stays untouched). Open <strong>Settings &rarr; Permissions &amp; Safety</strong> to switch between autonomous runs and step-by-step confirmation. If Review Gate cannot start, confirm a second AI provider is connected in <strong>Settings &rarr; AI Accounts</strong> (Review Gate requires a different configured provider to give an independent review).</p>
+        <p><strong>Next step:</strong> Resume or continue an interrupted job with Claude Code, Codex, or Gemini CLI (where configured), update confirmation behavior in <strong>Settings &rarr; Permissions &amp; Safety</strong>, or connect a second provider in <strong>Settings &rarr; AI Accounts</strong>.</p>
+      </div>
     </div>
   </section>
 
   <section class="doc-section" id="pairing">
     <div class="container container-narrow">
-      <h2>Connect your phone or tablet</h2>
-      <p>Use your mobile browser over <a href="https://tailscale.com/" target="_blank" rel="noopener noreferrer">Tailscale</a> with HTTPS today, or pair the native iPhone Companion app (in TestFlight). Both connect straight to your computer while it is awake.</p>
-      <ol>
-        <li>Start yourOS on your computer, and turn on Tailscale with HTTPS on both devices.</li>
-        <li>In yourOS, open <strong>Settings → Preferences → Phone &amp; iPad Access</strong> and click <strong>Pair a device</strong> to get a 6-digit pairing code and QR code.</li>
-        <li><strong>Phone browser:</strong> open your computer's Tailscale HTTPS address and enter the 6-digit pairing code. <strong>iPhone Companion (TestFlight):</strong> open the app, tap <strong>Scan QR Code</strong>, and scan it.</li>
-      </ol>
+      <h2>4. Phone &amp; iPad access</h2>
+      <div class="card">
+        <p><strong>Symptom:</strong> Your iPhone or iPad cannot connect, pairing fails, or the app shows offline away from your desk.</p>
+        <p><strong>First check:</strong> Confirm your computer is awake (yourOS runs locally and cannot respond while your computer sleeps), yourOS is running, and <a href="https://tailscale.com/" target="_blank" rel="noopener noreferrer">Tailscale</a> with HTTPS is turned on for both devices. Open <strong>Settings &rarr; Phone &amp; iPad Access</strong> on your computer and click <strong>Pair a device</strong> to get a 6-digit pairing code and QR code.</p>
+        <p><strong>Next step:</strong></p>
+        <ol>
+          <li><strong>iPhone &amp; iPad Companion (invitation-only TestFlight beta):</strong> <a href="/install#iphone">request an invite on the install page</a>, open the app, tap <strong>Scan QR Code</strong>, and scan the QR code from <strong>Settings &rarr; Phone &amp; iPad Access</strong>.</li>
+          <li><strong>Mobile Safari (available today without waiting for TestFlight):</strong> open your computer's Tailscale HTTPS address in Safari on iPhone or iPad and enter the 6-digit pairing code.</li>
+          <li><strong>Reconnect cleanly:</strong> if pairing gets stuck, tap <strong>Disconnect this device</strong> in the phone app (or remove it in <strong>Settings &rarr; Phone &amp; iPad Access</strong>) and scan a fresh code.</li>
+        </ol>
+      </div>
       <div class="callout" role="note" id="demo-mode">
         <strong>Just looking?</strong> Tap <strong>Try Demo Mode</strong> on the iPhone Companion welcome screen to explore with sample data. No computer or account needed. You can also try the <a href="/demo">demo in your browser</a>.
+      </div>
+    </div>
+  </section>
+
+  <section class="doc-section" id="maintenance">
+    <div class="container container-narrow">
+      <h2>5. Updates, backups &amp; recovery</h2>
+      <div class="card">
+        <p><strong>Symptom:</strong> You are on an older version, an OS or tool update broke your setup, or you want to back up before upgrading.</p>
+        <p><strong>First check:</strong></p>
+        <ul>
+          <li><strong>Updates:</strong> On the Apple Silicon Mac desktop app, check for updates in the app menu or download the latest <code>.dmg</code> and replace <strong>yourOS</strong> in <strong>Applications</strong>. On terminal installs (Intel Mac, Linux, Windows), run <code>youros-update</code>.</li>
+          <li><strong>Health check:</strong> Run <code>scripts/youros-doctor.sh</code> from <code>~/youros</code> (macOS and Linux), or run <code>youros-doctor</code> in PowerShell (Windows).</li>
+          <li><strong>Backups:</strong> Copy <code>~/.youros</code> (or <code>%USERPROFILE%\.youros</code> on Windows) to a safe folder, or run <code>scripts/youros-bail.sh pack ~/youros-backup.yourosbail</code> (and <code>unpack</code> to restore).</li>
+        </ul>
+        <p><strong>Next step:</strong> Resolve any missing dependency reported by the health check, restart yourOS, and always keep a copy of <code>~/.youros</code> before running <code>uninstall --purge</code>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc-section" id="reporting">
+    <div class="container container-narrow">
+      <h2>6. Reporting bugs &amp; security issues</h2>
+      <div class="card">
+        <p><strong>Symptom:</strong> You hit a reproducible bug, installer failure, or potential security vulnerability.</p>
+        <p><strong>First check:</strong> Collect the checklist below before posting. Redact personal paths, tokens, and account details, and <strong>never paste credentials or raw files from <code>~/.youros</code></strong>.</p>
+        <div class="code-block">
+          <div class="code-block-header"><span>Diagnostic checklist (redact tokens and private paths)</span>
+            <button class="copy-btn" type="button" data-copy-target="#bug-checklist" aria-label="Copy diagnostic checklist">Copy</button>
+          </div>
+          <pre><code id="bug-checklist">yourOS version: (e.g. Mac app v5.20.0 or terminal install)
+Operating system: (macOS Apple Silicon / Intel, Windows 10/11, or Linux distro)
+What happened vs. expected:
+Steps to reproduce:
+1.
+2.
+Redacted output from scripts/youros-doctor.sh (or youros-doctor on Windows):
+[paste output here after removing any tokens, keys, or private paths; never paste ~/.youros credentials]</code></pre>
+        </div>
+        <p><strong>Next step:</strong></p>
+        <ul>
+          <li><strong>Public bugs:</strong> <a href="https://github.com/torimeyer/youros/issues" target="_blank" rel="noopener noreferrer">Open a GitHub Issue</a> or email <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>.</li>
+          <li><strong>Security vulnerabilities:</strong> Report privately through <a href="https://github.com/torimeyer/youros/security/advisories/new" target="_blank" rel="noopener noreferrer">GitHub Security Advisories</a> instead of a public issue (we respond within 48 hours).</li>
+        </ul>
       </div>
     </div>
   </section>
@@ -195,11 +295,11 @@
       <div class="faq" data-faq>
         <div class="faq-header">
           <h2>Common questions</h2>
-          <button type="button" class="faq-toggle" data-faq-toggle hidden>Expand all</button>
+          <button type="button" class="faq-toggle" data-faq-toggle aria-expanded="false" hidden>Expand all</button>
         </div>
         <details>
           <summary><h3>What can my phone do once it is paired?</h3></summary>
-          <p>New phones start with Interact access (chat and tasks). Turn on Full control in <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer to approve tool requests or start agents. Saved keys, trust signing, and final review decisions always stay on your computer.</p>
+          <p>New phones start with Interact access (chat and tasks). Turn on Full control in <strong>Settings &rarr; Phone &amp; iPad Access</strong> on your computer to approve tool requests or start agents. Saved keys, trust signing, and final review decisions always stay on your computer.</p>
         </details>
         <details>
           <summary><h3>Are phone alerts private?</h3></summary>
@@ -207,19 +307,19 @@
         </details>
         <details>
           <summary><h3>Why won't my phone connect?</h3></summary>
-          <p>Check that your computer is awake, yourOS is running, and Tailscale is on for both devices. If it still won't connect, tap <strong>Disconnect this device</strong> in the phone app and scan a new code, or pair again in your mobile browser.</p>
+          <p>Check that your computer is awake, yourOS is running, and Tailscale with HTTPS is on for both devices. If it still won't connect, tap <strong>Disconnect this device</strong> in the phone app and scan a new code, or pair again in your mobile browser.</p>
         </details>
         <details>
           <summary><h3>How do I disconnect a phone?</h3></summary>
-          <p>In the phone app, open <strong>More</strong> and tap <strong>Disconnect this device</strong>. You can also remove it in <strong>Settings → Preferences → Phone &amp; iPad Access</strong> on your computer. Its access, saved messages, and alerts are removed right away.</p>
+          <p>In the phone app, open <strong>More</strong> and tap <strong>Disconnect this device</strong>. You can also remove it in <strong>Settings &rarr; Phone &amp; iPad Access</strong> on your computer. Its access, saved messages, and alerts are removed right away.</p>
         </details>
         <details>
           <summary><h3>What if Windows says running scripts is disabled?</h3></summary>
-          <p>Run the installer with <code>powershell -ExecutionPolicy Bypass -File .\install.ps1</code>. This allows that one command and does not change your Windows security settings.</p>
+          <p>Run the installer with <code>powershell -ExecutionPolicy Bypass -File .\install.ps1</code>, then close and reopen PowerShell so <code>PATH</code> updates. This allows that one command and does not change your Windows security settings.</p>
         </details>
         <details>
           <summary><h3>How do I update, back up, or uninstall yourOS?</h3></summary>
-          <p>The <a href="/install">install page</a> covers setup, updates, health checks, backups, and uninstalling for Mac, Linux, and Windows.</p>
+          <p>Update the Mac desktop app from the app menu or latest <code>.dmg</code>, or run <code>youros-update</code> on terminal installs. Run <code>scripts/youros-doctor.sh</code> (or <code>youros-doctor</code> on Windows) for health checks, and copy <code>~/.youros</code> or use <code>scripts/youros-bail.sh</code> to back up. See the <a href="/install">install page</a> for full uninstall steps.</p>
         </details>
       </div>
     </div>
@@ -230,11 +330,12 @@
       <div class="banner">
         <div class="banner-copy">
           <h2>Still stuck? Reach out directly.</h2>
-          <p>Email us with any question, or report a bug publicly on GitHub.</p>
+          <p>Email us with any question, open a public bug on GitHub, or report a security issue privately.</p>
         </div>
         <div class="hero-actions" style="margin-bottom: 0;">
           <a class="btn btn-primary btn-lg" href="mailto:hi@getyouros.com">Email hi@getyouros.com</a>
           <a class="btn btn-secondary btn-lg" href="https://github.com/torimeyer/youros/issues" target="_blank" rel="noopener noreferrer">Open a GitHub Issue</a>
+          <a class="btn btn-secondary btn-lg" href="https://github.com/torimeyer/youros/security/advisories/new" target="_blank" rel="noopener noreferrer">Report security issue</a>
         </div>
       </div>
     </div>
@@ -255,7 +356,7 @@
       <a href="/support">Support</a>
       <a href="/about">About</a>
       <a href="/youros-vs-claude-code">Compare</a>
-      <a href="/features#guides">Guides</a>
+      <a href="/guides">Guides</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>

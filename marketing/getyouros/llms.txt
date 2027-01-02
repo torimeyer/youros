@@ -2,28 +2,28 @@
 
 > All your AIs, working together. A free, open source personal AI workspace for Claude, Gemini, and Codex. Keep your plans, tasks, and saved memory on your own computer, whichever AI you use.
 
-yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Codex. It is not a replacement for macOS, Linux, or Windows. It opens in a web browser at https://localhost:8000 (or http://localhost:8000 on Windows) and runs on the user's own computer.
+yourOS is an app that works with Claude Code, Gemini, and Codex. It is not a replacement for macOS, Linux, or Windows. The signed and notarized Apple Silicon Mac desktop app (macOS 14+, v5.20.0) opens natively in its own app window, while terminal installs on Intel Mac, Linux, and Windows open in a local browser at https://localhost:8000 (or http://localhost:8000 on Windows) on the user's own computer.
 
 ## Key facts
-- Price: free, MIT license. Users pay only for the AI they use.
-- Platforms: Apple Silicon Mac desktop app (v5.20.0 .dmg, signed and notarized by Apple), plus terminal installers for macOS, Linux, and Windows 10 and 11 natively (PowerShell installer, no WSL2 required; WSL2 remains supported as an option). Phone browser access works today over Tailscale with HTTPS while your computer is awake. Optional iPhone and iPad companion app (in TestFlight ahead of App Store launch) pairs with your computer over your private network via QR code, supports Demo Mode without a Mac, and offers optional generic push alerts via push.getyouros.com.
-- Needs: Python 3.11 or newer, Node 22 or newer (22.12+ or 20.19+), git, and curl (on Debian/Ubuntu, also python3-venv).
-- Claude: uses an existing Claude Code sign-in, or an optional Anthropic API key. Runs chat and parallel background agents.
-- Gemini: uses a Google plan through Google's Antigravity program, Gemini CLI with a Gemini Code Assist license, or an optional Gemini API key.
-- Codex: uses a locally installed Codex CLI (0.180 or newer) and Sign in with ChatGPT (ChatGPT plan). Runs guarded chat tools through yourOS's approval-gated tool executor (inside an isolated ~/.youros/codex-home/ folder with Codex's own OS shell, file, and browser tools disabled). Supports chat and continuing background jobs started with Claude Code.
+- Price and licensing: yourOS is free, MIT-licensed open source software, powered by the free, separately licensed ostk engine (https://ostk.ai). Users pay only for the AI subscriptions or API keys they choose to connect.
+- Platforms: Apple Silicon Mac desktop app (macOS 14+, v5.20.0 .dmg, signed and notarized by Apple, opens natively in its own app window), plus terminal installers for Intel Mac, Linux, and Windows 10 and 11 natively (PowerShell installer, no WSL2 required; WSL2 remains supported as an option) that open in a local browser. Phone browser access works today over Tailscale with HTTPS while your computer is awake. Optional iPhone and iPad companion app (in TestFlight ahead of App Store launch) pairs with your computer over your private network via QR code, supports Demo Mode without a Mac, and offers optional generic push alerts via push.getyouros.com.
+- Terminal CLI compatibility: Keep using claude, codex, and gemini in your own terminal right alongside yourOS.
+- Needs for terminal installs: Python 3.11 or newer, Node.js 20.19 or later in the 20.x series (or 22.12 and newer), git, and curl (on Debian/Ubuntu, also python3-venv). Apple Silicon Mac desktop app users do not need separate Terminal, Python, or Node setup.
+- Claude: uses an existing Claude Code sign-in, or an optional Anthropic API key. Runs chat and starts and runs parallel background agents in isolated git worktrees.
+- Gemini: uses a Google plan through Google's Antigravity program, Gemini CLI with a Gemini Code Assist license (can continue jobs where configured), or an optional Gemini API key.
+- Codex: uses a locally installed Codex CLI (0.180 or newer) and Sign in with ChatGPT (ChatGPT plan). Runs guarded chat tools through yourOS's approval-gated tool executor (inside an isolated ~/.youros/codex-home/ folder with Codex's own OS shell, file, and browser tools disabled). Supports chat and continuing background jobs started with Claude Code (new background jobs start with Claude Code).
 - yourOS itself is free and uses the AI subscriptions or API keys you configure.
 - Modes: optional solo Work mode turns on Portfolio, Executive Summary, Slack, Jira, and Confluence views; multi-user Team mode is disabled in solo installs.
 - Data: stored on the user's computer in ~/.youros/ (including plans/, specs/, drafts/, reviews/, webhooks.json, secret_proxy_rules.json, logs/secret-proxy.jsonl, usage_ledger.db, and credentials in 0600/0700 permissions). Chats go only to the chosen AI provider. Local UI preview screenshots stay strictly on disk and are never sent to external AI providers. No telemetry.
-- Built on ostk (https://ostk.ai). yourOS is MIT licensed; ostk is free to use but not open source yet.
 
 ## What it does
-- New paired devices default to Interact. Secret management, trust signing and review decisions require the local Mac.
-- Sensitive changes require macOS owner verification. A one-use exception expires within five minutes and can be used by any local caller.
+- New paired devices default to Interact. Secret management, trust signing, and final review decisions stay on your local computer.
+- Sensitive changes require owner verification (Touch ID or login password on the macOS desktop app, or owner confirmation inside your authenticated local browser session on terminal installs). A one-use exception expires within five minutes and can be used by any local caller.
 - Generic webhook senders must sign the timestamp and body. Duplicate GitHub deliveries are suppressed for 24 hours.
 - Plan Mode (/plan): your assistant proposes a plan you can Approve, Revise, or Reject before larger changes (short requests and slash commands can bypass planning).
 - Plans (called specs) with checklists that break into tasks, plus live Steps checklists saved under ~/.youros/plans/.
 - Tasks with priorities and links showing what blocks what.
-- Parallel background agents start with Claude Code. Jobs that edit files get separate git worktrees. Includes optional approve and deny for risky actions. "Continue with another AI" lets you continue a job with Claude or Codex (or Gemini CLI where configured), while Gemini is primarily used for chat, planning, and second opinions.
+- Parallel background agents start with Claude Code. Jobs that edit files get separate git worktrees. Includes optional approve and deny for risky actions. "Continue with another AI" lets you continue a job with Codex or Gemini CLI where configured (new jobs start with Claude Code), while Gemini is primarily used for chat, planning, and second-opinion reviews.
 - Optional Review Gate (off by default): independent pre-merge code review from another AI (Claude, Gemini, or Codex), with bounded fix-and-recheck rounds (0 to 5 rounds, 2 by default, then you decide), inline line-by-line diff hunks, per-requirement visual sign-off, local secret scanning before review, and optional local-only UI preview screenshots captured from a configured loopback dev server.
 - Morning Briefing and upcoming calendar events, alongside editable Memory, Standing Rules, and optional Gmail, Google Calendar, and Google Drive integrations (using your own Google Cloud credentials).
 - HMAC-SHA256 signed webhook triggers (~/.youros/webhooks.json, 0600) that work for local tools or configured tunnels and default to creating tasks rather than running agents automatically.
@@ -37,6 +37,7 @@ yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Code
 - Home: https://getyouros.com/
 - Features: https://getyouros.com/features
 - Interactive demo: https://getyouros.com/demo
+- Guides: https://getyouros.com/guides
 - Install: https://getyouros.com/install
 - About and common questions: https://getyouros.com/about
 - Privacy: https://getyouros.com/privacy
@@ -46,7 +47,7 @@ yourOS (formerly toriOS) is an app that works with Claude Code, Gemini, and Code
 ## Guides
 - Keep context between Claude Code sessions: https://getyouros.com/claude-code-memory
 - Run several Claude Code agents at once: https://getyouros.com/parallel-claude-code-agents
-- Use Claude and Gemini in one workspace: https://getyouros.com/claude-and-gemini-together
+- Use Claude, Gemini, and Codex together: https://getyouros.com/claude-and-gemini-together
 - yourOS compared with Claude Code, Codex, and Antigravity: https://getyouros.com/youros-vs-claude-code
 
 ## Contact

@@ -3,25 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Install yourOS for macOS, Linux, and Windows | yourOS</title>
-  <meta name="description" content="Install yourOS locally on macOS, Linux, or Windows 10 and 11 in minutes. No Homebrew, WSL2, or yourOS account required.">
+  <title>Install yourOS for Mac, Windows, Linux, and iPhone | yourOS</title>
+  <meta name="description" content="Install yourOS locally on Apple Silicon Mac, Intel Mac, Windows 10 and 11, or Linux, and pair your iPhone or iPad. Free with Claude, Gemini, or Codex.">
   <link rel="canonical" href="https://getyouros.com/install">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <meta property="og:title" content="Install yourOS for macOS, Linux, and Windows">
-  <meta property="og:description" content="Step-by-step installation, first-run setup, and daily commands for yourOS on macOS, Linux, and Windows 10 and 11.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <meta property="og:site_name" content="yourOS">
+  <meta property="og:title" content="Install yourOS for Mac, Windows, Linux, and iPhone">
+  <meta property="og:description" content="Choose your device to install yourOS locally on Apple Silicon Mac, Intel Mac, Windows 10 and 11, or Linux, and pair your iPhone or iPad companion.">
   <meta property="og:url" content="https://getyouros.com/install">
   <meta property="og:type" content="website">
-  <meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
+  <meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Install yourOS for macOS, Linux, and Windows">
-  <meta name="twitter:description" content="Install yourOS locally on macOS, Linux, or Windows 10 and 11 with no Homebrew, WSL2, or yourOS account required.">
-  <meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
+  <meta name="twitter:title" content="Install yourOS for Mac, Windows, Linux, and iPhone | yourOS">
+  <meta name="twitter:description" content="Install yourOS locally on Apple Silicon Mac, Intel Mac, Windows 10 and 11, or Linux, and pair your iPhone or iPad. Free with Claude, Gemini, or Codex.">
+  <meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
   <meta name="theme-color" content="#0e1320">
-  <script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
-  <link rel="stylesheet" href="/styles.css?v=13">
-  <script src="/site.js?v=10" defer></script>
+  <script src="/theme-init.js?v=1"></script>
+  <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/styles.css?v=19">
+  <script src="/site.js?v=15" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -61,6 +65,7 @@
       <nav class="nav-desktop" aria-label="Primary">
         <a class="nav-link" href="/features">Features</a>
         <a class="nav-link" href="/demo">Demo</a>
+        <a class="nav-link" href="/guides">Guides</a>
         <a class="nav-link" href="/privacy">Privacy</a>
         <a class="nav-link" href="/about">About</a>
         <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode"><svg class="theme-icon theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><svg class="theme-icon theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
@@ -90,68 +95,224 @@
       <a class="nav-link" href="/">Home</a>
       <a class="nav-link" href="/features">Features</a>
       <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/guides">Guides</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/about">About</a>
       <a class="btn btn-primary" href="/install" aria-current="page">Install</a>
     </nav>
   </header>
 
-  <main id="main" class="install-guide container container-narrow">
+  <main id="main" tabindex="-1" class="install-guide container container-narrow">
     <header class="page-hero">
       <h1>Install yourOS</h1>
-      <p>Download the native Mac app, run yourOS locally on Linux or Windows 10 and 11, and pair your iPhone or iPad companion. No Homebrew, WSL2, or yourOS account required.</p>
+      <p>Choose your device below. Free to use with the Claude, Gemini, or Codex subscriptions you already have, with no yourOS account required.</p>
+      <p class="install-jump-bar">Will my AI subscription work? <a href="#ai-capabilities">Check supported AI plans &amp; features &#8595;</a> · <a href="#first-steps">What happens on first launch</a></p>
     </header>
 
-    <section id="iphone" class="install-iphone-section">
-      <h2>iPhone &amp; iPad Companion</h2>
-      <p>Chat with Claude, Gemini, and Codex together, approve agent actions, and manage tasks from your phone. Your computer runs yourOS locally and pairs with your phone over your private network.</p>
-      <ol>
-        <li><strong>Install on your Mac, Linux, or Windows computer</strong> (using the Mac app or script installer below). If you are reading this on your phone, tap the button below to copy <code id="computer-install-link">https://getyouros.com/install</code> for your computer.</li>
-        <li><strong>Pair your iPhone or iPad:</strong> Install the yourOS Companion (currently in TestFlight; App Store release coming soon), then scan the QR code in Settings under <strong>Phone &amp; iPad</strong> (or explore right away in Demo Mode).</li>
-      </ol>
-      <div class="install-iphone-actions">
-        <button type="button" class="btn btn-secondary copy-btn" data-copy-target="#computer-install-link" aria-label="Copy link for your computer">Copy link for your computer</button>
-        <a class="btn btn-primary" href="/demo#iphone-demo">Try the live iPhone demo</a>
+    <section class="install-platform-picker" data-install-picker data-tabs aria-labelledby="picker-heading">
+      <h2 id="picker-heading">Choose your device</h2>
+      <div class="tab-list install-platform-tabs" role="tablist" aria-label="Choose your device">
+        <button type="button" class="tab-btn install-platform-tab" role="tab" id="tab-mac" aria-selected="true" aria-controls="panel-mac" data-platform-tab="mac" tabindex="0">Mac</button>
+        <button type="button" class="tab-btn install-platform-tab" role="tab" id="tab-windows" aria-selected="false" aria-controls="panel-windows" data-platform-tab="windows" tabindex="-1">Windows</button>
+        <button type="button" class="tab-btn install-platform-tab" role="tab" id="tab-linux" aria-selected="false" aria-controls="panel-linux" data-platform-tab="linux" tabindex="-1">Linux</button>
+        <button type="button" class="tab-btn install-platform-tab" role="tab" id="tab-iphone" aria-selected="false" aria-controls="panel-iphone" data-platform-tab="iphone" tabindex="-1">iPhone &amp; iPad</button>
       </div>
-    </section>
 
-    <section id="mac-app">
-      <h2>Mac desktop app (Apple Silicon)</h2>
-      <p>The fastest way to install on a Mac. Includes a standalone engine, signed and notarized by Apple, with no Python, Node, or Terminal setup required.</p>
-      <div class="hero-actions" style="justify-content: flex-start; margin: 1.25rem 0 0.75rem;">
-        <a class="btn btn-primary btn-lg" href="https://github.com/torimeyer/youros/releases/download/v5.20.0/yourOS-v5.20.0-arm64.dmg">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="7 10 12 15 17 10"/>
-            <line x1="12" y1="15" x2="12" y2="3"/>
-          </svg>
-          Download for Mac (v5.20.0)
-        </a>
+      <div class="tab-panel install-panel" role="tabpanel" id="panel-mac" aria-labelledby="tab-mac">
+        <span id="mac" class="install-anchor"></span>
+        <span id="panel-mac-linux" class="install-anchor"></span>
+        <div id="mac-app" class="install-panel-block">
+          <p class="install-badge">Apple Silicon Mac (M1, M2, M3, M4)</p>
+          <h3>Mac desktop app (Apple Silicon)</h3>
+          <p>Native desktop app · macOS 14 Sonoma or newer · Signed and notarized by Apple · No Terminal, Python, or Node setup required</p>
+          <div class="hero-actions" style="justify-content: flex-start; margin: 1.25rem 0 0.75rem;">
+            <a class="btn btn-primary btn-lg" href="https://github.com/torimeyer/youros/releases/download/v5.20.0/yourOS-v5.20.0-arm64.dmg">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              Download for Mac (v5.20.0)
+            </a>
+          </div>
+          <ol>
+            <li>Open <code>yourOS-v5.20.0-arm64.dmg</code>.</li>
+            <li>Drag <strong>yourOS</strong> into <strong>Applications</strong>.</li>
+            <li>Launch <strong>yourOS</strong> to open the setup wizard. It also works right alongside <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your terminal.</li>
+          </ol>
+          <div class="callout" role="note"><p><strong>Subscriptions &amp; permissions:</strong> Uses your existing Claude, Gemini, or Codex accounts (paid API fallback stays off by default). Background agents run commands without pausing by default; switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>.</p></div>
+          <details>
+            <summary>Mac desktop app maintenance (quit, update, backup, uninstall)</summary>
+            <ul>
+              <li><strong>Quit:</strong> Click the yourOS icon in the macOS menu bar and choose <strong>Quit</strong>.</li>
+              <li><strong>Update:</strong> Check for updates from the app menu, or download the latest <code>.dmg</code> from GitHub Releases and replace <strong>yourOS</strong> in <strong>Applications</strong>.</li>
+              <li><strong>Back up:</strong> Copy <code>~/.youros</code>, where your local chats, plans, tasks, and settings live.</li>
+              <li><strong>Uninstall:</strong> Quit <strong>yourOS</strong> and drag <code>yourOS.app</code> from <strong>Applications</strong> to Trash. Your local workspace data in <code>~/.youros</code> stays intact unless you delete that folder.</li>
+            </ul>
+          </details>
+        </div>
+
+        <div id="intel-mac" class="install-subcard">
+          <h3>Using an Intel Mac (or prefer Terminal)?</h3>
+          <p>Install from source in Terminal. Requires <strong>Python 3.11+</strong> (with venv and pip), <strong>Node.js 20.19 or later in 20.x, or 22.12+</strong> (with npm), <strong>Git</strong>, and <strong>curl</strong>.</p>
+          <p>Review <a href="https://github.com/torimeyer/youros/blob/main/install.sh">install.sh</a>, then run these commands in Terminal:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span>Intel Mac and Terminal</span>
+              <button class="copy-btn" type="button" data-copy-target="#install-cmd" aria-label="Copy Terminal install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd">git clone https://github.com/torimeyer/youros.git ~/youros
+cd ~/youros
+./install.sh</code></pre>
+          </div>
+          <details>
+            <summary>One-line install</summary>
+            <p>This downloads and runs the installer script immediately.</p>
+            <div class="code-block">
+              <div class="code-block-header"><span>Quick install</span>
+                <button class="copy-btn" type="button" data-copy-target="#quick-install-cmd" aria-label="Copy Quick install">Copy</button>
+              </div>
+              <pre><code id="quick-install-cmd">curl -fsSL https://getyouros.com/install.sh | bash</code></pre>
+            </div>
+          </details>
+          <p>Then open a new Terminal window and run <code>youros</code>. Your setup wizard opens at <code>https://localhost:8000</code>.</p>
+        </div>
       </div>
-      <p>Open <code>yourOS-v5.20.0-arm64.dmg</code>, drag <strong>yourOS</strong> into <strong>Applications</strong>, and launch it. For Intel Macs, Linux, or Windows, use the script installer below.</p>
+
+      <div class="tab-panel install-panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows" hidden>
+        <span id="windows" class="install-anchor"></span>
+        <h3>Windows 10 &amp; 11 (Native PowerShell, no WSL2 required)</h3>
+        <div class="callout" role="note">
+          <p><strong>Prerequisites:</strong> <a href="https://git-scm.com/downloads/win">Git</a>, <a href="https://www.python.org/downloads/windows/">Python 3.11+</a> (with venv and pip), and <a href="https://nodejs.org/">Node.js 20.19 or later in 20.x, or 22.12+</a> (with npm). Windows uses the native PowerShell installer rather than a separate desktop download.</p>
+          <p><strong>Permissions &amp; workspace note:</strong> Background agents run commands without pausing by default (switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>). Terminal-installed sessions open in your local browser at <code>http://localhost:8000</code>; biometric Touch ID owner prompts are macOS-app specific.</p>
+        </div>
+        <details>
+          <summary>Install prerequisites with winget (Git, Python 3.13, Node.js LTS)</summary>
+          <p>Run these commands in PowerShell, then close and reopen PowerShell so it picks up the new tools:</p>
+          <div class="code-block">
+            <div class="code-block-header"><span>Windows 10 &amp; 11 prerequisites</span>
+              <button class="copy-btn" type="button" data-copy-target="#win-winget-cmd" aria-label="Copy Windows prerequisites">Copy</button>
+            </div>
+            <pre><code id="win-winget-cmd">winget install --id Git.Git -e
+winget install --id Python.Python.3.13 -e
+winget install --id OpenJS.NodeJS.LTS -e</code></pre>
+          </div>
+        </details>
+        <p>Run the one-line installer in PowerShell on Windows 10 or Windows 11, or review <a href="https://github.com/torimeyer/youros/blob/main/install.ps1">install.ps1</a> and clone manually.</p>
+        <div class="code-block">
+          <div class="code-block-header"><span>Windows PowerShell quick install</span>
+            <button class="copy-btn" type="button" data-copy-target="#win-quick-install-cmd" aria-label="Copy Windows quick install">Copy</button>
+          </div>
+          <pre><code id="win-quick-install-cmd">irm https://getyouros.com/install.ps1 | iex</code></pre>
+        </div>
+        <div class="code-block">
+          <div class="code-block-header"><span>Or clone and run manually</span>
+            <button class="copy-btn" type="button" data-copy-target="#win-manual-install-cmd" aria-label="Copy Windows manual install">Copy</button>
+          </div>
+          <pre><code id="win-manual-install-cmd">git clone https://github.com/torimeyer/youros.git "$HOME\youros"
+cd "$HOME\youros"
+powershell -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
+        </div>
+        <p><strong>After install:</strong> Open a new PowerShell window and run <code>youros</code> (or <code>powershell -ExecutionPolicy Bypass -File .\start.ps1</code> from <code>$HOME\youros</code>). Your setup wizard opens at <code>http://localhost:8000</code>. Need help? See <a href="/support">Support &amp; troubleshooting</a>.</p>
+        <ul>
+          <li><strong>Stop:</strong> <code>youros-stop</code> (or <code>.\stop.ps1</code>)</li>
+          <li><strong>Update:</strong> <code>youros-update</code> (or <code>.\update.ps1</code>)</li>
+          <li><strong>Health check:</strong> <code>youros-doctor</code></li>
+          <li><strong>Back up workspace:</strong> copy <code>%USERPROFILE%\.youros</code> to your backup folder</li>
+          <li><strong>Uninstall:</strong> <code>powershell -ExecutionPolicy Bypass -File .\uninstall.ps1</code> (add <code>-Purge</code> to remove local data in <code>%USERPROFILE%\.youros</code>)</li>
+        </ul>
+        <p>Prefer WSL2? Open Ubuntu inside WSL2, follow the <a href="#linux">Linux steps</a>, and open <code>http://localhost:8000</code> in your Windows browser.</p>
+      </div>
+
+      <div class="tab-panel install-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" hidden>
+        <span id="linux" class="install-anchor"></span>
+        <h3>Linux (Ubuntu, Debian, Fedora, Arch)</h3>
+        <div class="callout" role="note">
+          <p><strong>Prerequisites:</strong> <strong>Python 3.11+</strong> (with venv and pip), <strong>Node.js 20.19 or later in 20.x, or 22.12+</strong> (with npm), <strong>Git</strong>, and <strong>curl</strong>. <a href="#requirements">Jump to Linux distro package commands &#8595;</a></p>
+          <p><strong>Permissions &amp; workspace note:</strong> Background agents run commands without pausing by default (switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>). Terminal installs open in your local browser at <code>https://localhost:8000</code>; biometric Touch ID owner prompts are macOS-app specific.</p>
+        </div>
+        <p>Review <a href="https://github.com/torimeyer/youros/blob/main/install.sh">install.sh</a>, then clone and run the installer in your terminal:</p>
+        <div class="code-block">
+          <div class="code-block-header"><span>Linux terminal install</span>
+            <button class="copy-btn" type="button" data-copy-target="#linux-install-cmd" aria-label="Copy Linux terminal install">Copy</button>
+          </div>
+          <pre><code id="linux-install-cmd">git clone https://github.com/torimeyer/youros.git ~/youros
+cd ~/youros
+./install.sh</code></pre>
+        </div>
+        <details>
+          <summary>One-line install</summary>
+          <p>This downloads and runs the installer script immediately.</p>
+          <div class="code-block">
+            <div class="code-block-header"><span>Quick install</span>
+              <button class="copy-btn" type="button" data-copy-target="#linux-quick-cmd" aria-label="Copy Linux quick install">Copy</button>
+            </div>
+            <pre><code id="linux-quick-cmd">curl -fsSL https://getyouros.com/install.sh | bash</code></pre>
+          </div>
+        </details>
+        <p><strong>After install:</strong> Open a new terminal window and run <code>youros</code>. Your setup wizard opens at <code>https://localhost:8000</code>. Need help? See <a href="/support">Support &amp; troubleshooting</a>.</p>
+        <ul>
+          <li><strong>Stop:</strong> <code>cd ~/youros &amp;&amp; ./stop.sh</code></li>
+          <li><strong>Update:</strong> <code>youros-update</code></li>
+          <li><strong>Health check:</strong> <code>cd ~/youros &amp;&amp; scripts/youros-doctor.sh</code></li>
+          <li><strong>Back up &amp; restore:</strong> <code>scripts/youros-bail.sh pack ~/youros-backup.yourosbail</code> and <code>unpack</code></li>
+          <li><strong>Uninstall:</strong> <code>cd ~/youros &amp;&amp; ./uninstall.sh</code> (add <code>--purge</code> to remove local data in <code>~/.youros</code>)</li>
+        </ul>
+      </div>
+
+      <div class="tab-panel install-panel" role="tabpanel" id="panel-iphone" aria-labelledby="tab-iphone" hidden>
+        <div id="iphone" class="install-panel-block">
+          <h3>iPhone &amp; iPad Companion</h3>
+          <p>Chat with Claude, Gemini, and Codex together, approve agent actions, and manage tasks from your phone.</p>
+          <ol>
+            <li><strong>Step 1: Save this link for your computer.</strong> yourOS runs locally on your Mac, Windows, or Linux computer (which stays awake while running jobs) and pairs with your phone over your private network or Tailscale. Copy <code id="computer-install-link">https://getyouros.com/install</code> for your computer.</li>
+            <li><strong>Step 2: Get the iPhone &amp; iPad Companion (TestFlight invitation beta) or use Mobile Safari.</strong> The native iPhone &amp; iPad Companion is currently in invitation-only TestFlight beta ahead of its App Store release (with Demo Mode built in so you can explore before pairing).</li>
+          </ol>
+          <div class="install-iphone-actions">
+            <a class="btn btn-primary" href="mailto:hi@getyouros.com?subject=yourOS%20iPhone%20TestFlight%20Invite&amp;body=Hi!%20Please%20send%20a%20yourOS%20Companion%20TestFlight%20invite%20to%20this%20Apple%20ID%20email:">Request TestFlight invite</a>
+            <button type="button" class="btn btn-secondary copy-btn" data-copy-target="#computer-install-link" aria-label="Copy link for your computer">Copy computer install link</button>
+            <a class="btn btn-secondary" href="/demo#iphone-demo">Try the interactive phone demo &#8594;</a>
+          </div>
+          <div class="callout" role="note">
+            <p><strong>Zero-wait Mobile Browser option:</strong> Want mobile access today without waiting for TestFlight? Connect both devices on Tailscale and open your computer's yourOS address in Safari on iPhone or iPad. See <a href="/support#pairing">Phone &amp; iPad pairing guide</a> for step-by-step setup.</p>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section id="first-steps">
-      <h2>Your first steps with yourOS</h2>
+      <h2>What happens after you launch</h2>
       <ol>
-        <li><strong>Install yourOS:</strong> Open the Apple Silicon Mac app above, or run the script installer for Intel Mac, Linux, or Windows below.</li>
+        <li><strong>Install yourOS:</strong> Open the Apple Silicon Mac app, or run the terminal installer for Intel Mac, Windows, or Linux above.</li>
         <li><strong>Connect one AI account:</strong> Sign in with Claude, Gemini, or Codex using a subscription you already have (you do not need all three to start).</li>
         <li><strong>Open any project folder:</strong> Start a conversation, draft a plan with <code>/plan</code>, or track tasks right beside your files.</li>
         <li><strong>Continue with another AI:</strong> Switch models mid-chat or hand off a job and bring your recent messages along.</li>
-        <li><strong>Get a second opinion:</strong> Turn on Review Gate in Settings under <strong>Permissions &amp; Safety</strong> so a different AI checks changes before merge.</li>
+        <li><strong>Get a second opinion:</strong> Turn on Review Gate in <strong>Settings &rarr; Permissions &amp; Safety</strong> so a different AI checks changes before merge.</li>
       </ol>
-      <p><strong>Before you install:</strong> yourOS is free and uses your existing AI subscriptions (API keys are optional for Claude and Gemini, and paid API fallback stays off by default). Apple Silicon Macs do not need Terminal. Background agents run commands without pausing by default; switch to step-by-step confirmation anytime in Settings under <strong>Permissions &amp; Safety</strong>. Some sensitive owner-approval actions (credential changes, review approvals, and sensitive settings) currently require macOS. Your chats, plans, and settings live locally in <code>~/.youros</code>.</p>
+      <p><strong>Before you install:</strong> The yourOS app and scripts are free under the MIT license, powered by the separately licensed <a href="https://ostk.ai">ostk</a> engine (also free to use locally). Connect your existing Claude, Gemini, or Codex subscriptions; API keys are optional for Claude and Gemini, and paid API fallback stays off by default. It works right alongside <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your terminal. Background agents run commands without pausing by default; switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>. On the macOS desktop app, sensitive owner-approval prompts use Touch ID or your Mac login password; on terminal installs, owner checks happen inside your authenticated local browser session. Your chats, plans, tasks, and settings live locally in <code>~/.youros</code> (or <code>%USERPROFILE%\.youros</code> on Windows).</p>
+      <div class="showcase-frame" style="margin-top: 16px;">
+        <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/settings-accounts-v6.webp" data-zoom-light-src="/assets/app/settings-accounts-v6-light.webp" aria-label="Zoom after-launch AI Accounts setup screen">
+          <picture class="shot-dark">
+            <source media="(max-width: 720px)" srcset="/assets/app/settings-accounts-phone-v6.webp" width="780" height="1688">
+            <img class="shot-dark" src="/assets/app/settings-accounts-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Settings screen after launch showing AI Accounts ready to connect your existing Claude, Gemini, and Codex subscriptions.">
+          </picture>
+          <picture class="shot-light">
+            <source media="(max-width: 720px)" srcset="/assets/app/settings-accounts-phone-v6-light.webp" width="780" height="1688">
+            <img class="shot-light" src="/assets/app/settings-accounts-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Settings screen in light mode after launch showing AI Accounts ready to connect your existing Claude, Gemini, and Codex subscriptions.">
+          </picture>
+        </button>
+      </div>
+      <p class="showcase-caption" style="margin-top: 12px;">After launch, connect any Claude, Gemini, or Codex account you already pay for in <strong>Settings &rarr; AI Accounts</strong>, then open any local project folder.</p>
     </section>
 
     <section id="requirements">
-      <h2>Terminal installer requirements (Intel Mac, Linux, Windows)</h2>
+      <h2>Terminal package commands &amp; installer details</h2>
+      <p>Apple Silicon Macs using the <code>v5.20.0</code> desktop app do not need any of these tools. For terminal installs on Intel Mac, Linux, and Windows, make sure your computer has:</p>
       <ul class="requirements-list">
         <li><a href="https://www.python.org/downloads/">Python 3.11+</a> with venv and pip</li>
-        <li><a href="https://nodejs.org/">Node.js 22+</a> (22.12+ or 20.19+) with npm</li>
+        <li><a href="https://nodejs.org/">Node.js 20.19 or later in the 20.x series, or 22.12 and newer</a> with npm</li>
         <li>Git</li>
         <li>curl (macOS and Linux) or PowerShell (Windows)</li>
       </ul>
-      <p><strong>Platform note:</strong> Some sensitive owner-approval actions (credential changes, review approvals, and sensitive settings) currently require macOS.</p>
       <details>
         <summary>Linux package commands</summary>
         <div class="code-block">
@@ -172,7 +333,9 @@ sudo apt-get install -y git curl ca-certificates python3 python3-venv python3-pi
             <button class="copy-btn" type="button" data-copy-target="#linux-pacman-cmd" aria-label="Copy Arch Linux">Copy</button>
           </div>
           <pre><code id="linux-pacman-cmd">sudo pacman -Sy --noconfirm git curl ca-certificates python python-pip nodejs npm</code></pre>
-        </div><p>Check the versions with <code>python3 --version</code> and <code>node --version</code>. If needed, use <code>pyenv</code> for a newer Python or <code>nvm</code> for Node.js.</p><div class="code-block">
+        </div>
+        <p>Check the versions with <code>python3 --version</code> and <code>node --version</code>. If needed, use <code>pyenv</code> for a newer Python or <code>nvm</code> for Node.js.</p>
+        <div class="code-block">
           <div class="code-block-header"><span>Install Node.js 22 with nvm</span>
             <button class="copy-btn" type="button" data-copy-target="#linux-nvm-cmd" aria-label="Copy Install Node.js 22 with nvm">Copy</button>
           </div>
@@ -181,117 +344,50 @@ source ~/.bashrc
 nvm install 22</code></pre>
         </div>
       </details>
-      <details>
-        <summary>Windows package commands (winget)</summary>
-        <p>Install Git, Python 3.13, and Node.js LTS in PowerShell, then close and reopen PowerShell so it picks up the new commands.</p>
-        <div class="code-block">
-          <div class="code-block-header"><span>Windows 10 &amp; 11 prerequisites</span>
-            <button class="copy-btn" type="button" data-copy-target="#win-winget-cmd" aria-label="Copy Windows prerequisites">Copy</button>
-          </div>
-          <pre><code id="win-winget-cmd">winget install --id Git.Git -e
-winget install --id Python.Python.3.13 -e
-winget install --id OpenJS.NodeJS.LTS -e</code></pre>
-        </div>
-      </details>
-    </section>
-
-    <section id="install-steps">
-      <h2>Run the installer</h2>
-      <div class="install-os-tabs" data-tabs>
-        <div class="tab-list" role="tablist" aria-label="Choose your operating system">
-          <button type="button" class="tab-btn" role="tab" id="tab-mac-linux" aria-selected="true" aria-controls="panel-mac-linux" tabindex="0">macOS &amp; Linux</button>
-          <button type="button" class="tab-btn" role="tab" id="tab-windows" aria-selected="false" aria-controls="panel-windows" tabindex="-1">Windows 10 &amp; 11</button>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="panel-mac-linux" aria-labelledby="tab-mac-linux">
-          <p>Review <a href="https://github.com/torimeyer/youros/blob/main/install.sh">install.sh</a>, then run these commands in Terminal.</p>
-          <div class="code-block">
-            <div class="code-block-header"><span>macOS and Linux</span>
-              <button class="copy-btn" type="button" data-copy-target="#install-cmd" aria-label="Copy macOS and Linux">Copy</button>
-            </div>
-            <pre><code id="install-cmd">git clone https://github.com/torimeyer/youros.git ~/youros
-cd ~/youros
-./install.sh</code></pre>
-          </div>
-          <details>
-            <summary>One-line install</summary>
-            <p>This downloads and runs the script immediately.</p>
-            <div class="code-block">
-              <div class="code-block-header"><span>Quick install</span>
-                <button class="copy-btn" type="button" data-copy-target="#quick-install-cmd" aria-label="Copy Quick install">Copy</button>
-              </div>
-              <pre><code id="quick-install-cmd">curl -fsSL https://getyouros.com/install.sh | bash</code></pre>
-            </div>
-          </details>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows" hidden>
-          <h3>Native PowerShell install (no WSL2 required)</h3>
-          <p>Run the one-line installer in PowerShell on Windows 10 or Windows 11, or review <a href="https://github.com/torimeyer/youros/blob/main/install.ps1">install.ps1</a> and clone manually.</p>
-          <div class="code-block">
-            <div class="code-block-header"><span>Windows PowerShell quick install</span>
-              <button class="copy-btn" type="button" data-copy-target="#win-quick-install-cmd" aria-label="Copy Windows quick install">Copy</button>
-            </div>
-            <pre><code id="win-quick-install-cmd">irm https://getyouros.com/install.ps1 | iex</code></pre>
-          </div>
-          <div class="code-block">
-            <div class="code-block-header"><span>Or clone and run manually</span>
-              <button class="copy-btn" type="button" data-copy-target="#win-manual-install-cmd" aria-label="Copy Windows manual install">Copy</button>
-            </div>
-            <pre><code id="win-manual-install-cmd">git clone https://github.com/torimeyer/youros.git "$HOME\youros"
-cd "$HOME\youros"
-powershell -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
-          </div>
-          <p>Open a new PowerShell window afterwards and run <code>youros</code> (or <code>powershell -ExecutionPolicy Bypass -File .\start.ps1</code> from <code>$HOME\youros</code>). Your browser opens <code>http://localhost:8000</code>.</p>
-          <ul>
-            <li><strong>Stop:</strong> <code>youros-stop</code> (or <code>.\stop.ps1</code>)</li>
-            <li><strong>Update:</strong> <code>youros-update</code> (or <code>.\update.ps1</code>)</li>
-            <li><strong>Health check:</strong> <code>youros-doctor</code></li>
-            <li><strong>Uninstall:</strong> <code>powershell -ExecutionPolicy Bypass -File .\uninstall.ps1</code> (add <code>-Purge</code> to remove local data in <code>%USERPROFILE%\.youros</code>)</li>
-          </ul>
-          <p>Prefer WSL2? Open Ubuntu inside WSL2, follow the macOS &amp; Linux steps, and open <code>http://localhost:8000</code> in your Windows browser.</p>
-        </div>
-      </div>
-
-      <details>
+      <details id="install-steps">
         <summary>What the installer changes</summary>
         <p>The installer downloads the separately licensed <a href="https://ostk.ai">ostk</a> kernel if needed, creates <code>api/.venv</code>, builds the frontend in <code>app/</code>, and adds shell commands for launching, updating, and tracking agents. On macOS it configures <code>launchd</code> for automatic recovery, and on Windows it registers a sign-in startup task unless you pass <code>-WithoutAutoStart</code>.</p>
-        <p>Your settings, specs, chats, and local tasks live outside the repo in <code>~/.youros/</code> (or <code>%USERPROFILE%\.youros</code> on Windows). Existing settings are preserved.</p>
+        <p>Your settings, plans, chats, and local tasks live outside the repo in <code>~/.youros/</code> (or <code>%USERPROFILE%\.youros</code> on Windows). Existing settings are preserved.</p>
       </details>
     </section>
 
     <section id="first-run">
-      <h2>Launch yourOS</h2>
-      <p><strong>Mac desktop app:</strong> open <strong>yourOS</strong> from <strong>Applications</strong>. The app opens directly to the setup wizard.</p>
-      <p><strong>Terminal install (Intel Mac, Linux, Windows):</strong> open a new terminal and run <code>youros</code>. Your browser opens the setup wizard at <code>https://localhost:8000</code> (or <code>http://localhost:8000</code> on Windows).</p>
+      <h2>Daily maintenance, backups, and uninstall</h2>
+      <p><strong>Mac desktop app (Apple Silicon):</strong> Open <strong>yourOS</strong> from <strong>Applications</strong>, quit anytime from the menu bar icon, update from the app menu or the latest <code>.dmg</code>, and back up <code>~/.youros/</code>. To uninstall, quit the app and drag <code>yourOS.app</code> to Trash (your data in <code>~/.youros/</code> stays intact unless you remove it).</p>
+      <p><strong>Terminal install (Intel Mac, Linux, Windows):</strong> Open a new terminal and run <code>youros</code>. Your browser opens the setup wizard at <code>https://localhost:8000</code> (or <code>http://localhost:8000</code> on Windows).</p>
       <details>
         <summary>Connect AI tools and choose tracking settings</summary>
         <p>Connect Claude Code, Gemini via Antigravity or Gemini CLI, or Codex CLI via your ChatGPT plan. API keys are optional.</p>
         <p>Track agents in yourOS, by project with <code>youros-track</code>, or across Claude Code sessions. Then pick your display name, workspace name, and theme.</p>
       </details>
       <details id="daily-commands">
-        <summary>Maintenance, backups, and recovery</summary>
-        <p>Run these commands separately. On macOS and Linux, use <code>cd ~/youros</code> before running local scripts. On Windows, run <code>youros-stop</code>, <code>youros-update</code>, or <code>youros-doctor</code> in PowerShell.</p><div class="code-block">
+        <summary>Terminal maintenance, backups, and recovery</summary>
+        <p>Run these commands separately. On macOS and Linux, use <code>cd ~/youros</code> before running local scripts. On Windows, run <code>youros-stop</code>, <code>youros-update</code>, or <code>youros-doctor</code> in PowerShell.</p>
+        <div class="code-block">
           <div class="code-block-header"><span>Stop yourOS</span>
             <button class="copy-btn" type="button" data-copy-target="#cmd-stop" aria-label="Copy Stop yourOS">Copy</button>
           </div>
           <pre><code id="cmd-stop">./stop.sh</code></pre>
-        </div><div class="code-block">
+        </div>
+        <div class="code-block">
           <div class="code-block-header"><span>Update yourOS</span>
             <button class="copy-btn" type="button" data-copy-target="#cmd-update" aria-label="Copy Update yourOS">Copy</button>
           </div>
           <pre><code id="cmd-update">youros-update</code></pre>
-        </div><div class="code-block">
+        </div>
+        <div class="code-block">
           <div class="code-block-header"><span>Check system health</span>
             <button class="copy-btn" type="button" data-copy-target="#cmd-doctor" aria-label="Copy Check system health">Copy</button>
           </div>
           <pre><code id="cmd-doctor">scripts/youros-doctor.sh</code></pre>
-        </div><div class="code-block">
+        </div>
+        <div class="code-block">
           <div class="code-block-header"><span>Back up your workspace</span>
             <button class="copy-btn" type="button" data-copy-target="#cmd-backup" aria-label="Copy Back up your workspace">Copy</button>
           </div>
           <pre><code id="cmd-backup">scripts/youros-bail.sh pack ~/youros-backup.yourosbail</code></pre>
-        </div><div class="code-block">
+        </div>
+        <div class="code-block">
           <div class="code-block-header"><span>Restore a backup</span>
             <button class="copy-btn" type="button" data-copy-target="#cmd-restore" aria-label="Copy Restore a backup">Copy</button>
           </div>
@@ -299,20 +395,22 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
         </div>
       </details>
       <details>
-        <summary>Uninstall yourOS</summary>
-        <p>Uninstall keeps your data in <code>~/.youros/</code> (or <code>%USERPROFILE%\.youros</code> on Windows).</p><div class="code-block">
+        <summary>Uninstall terminal install</summary>
+        <p>Uninstall keeps your data in <code>~/.youros/</code> (or <code>%USERPROFILE%\.youros</code> on Windows).</p>
+        <div class="code-block">
           <div class="code-block-header"><span>Uninstall and keep data</span>
             <button class="copy-btn" type="button" data-copy-target="#cmd-uninstall" aria-label="Copy Uninstall and keep data">Copy</button>
           </div>
           <pre><code id="cmd-uninstall">cd ~/youros &amp;&amp; ./uninstall.sh</code></pre>
-        </div><p>To also delete your data, ostk, and the local certificate, back up first. Run <code>./uninstall.sh --purge</code> from <code>~/youros</code> (or <code>.\uninstall.ps1 -Purge</code> on Windows) and review the confirmation prompt.</p>
+        </div>
+        <p>To also delete your data, ostk, and the local certificate, back up first. Run <code>./uninstall.sh --purge</code> from <code>~/youros</code> (or <code>.\uninstall.ps1 -Purge</code> on Windows) and review the confirmation prompt.</p>
       </details>
     </section>
 
     <section id="ai-capabilities">
-      <h2>What each AI can do in yourOS</h2>
+      <h2>Will my AI subscription work? (Supported plans &amp; features)</h2>
       <p>Different tools support different features. Start with whichever account you already have.</p>
-      <div class="data-table-wrap" tabindex="0" role="region" aria-label="What each AI can do in yourOS">
+      <div class="data-table-wrap" tabindex="0" role="region" aria-label="Supported AI plans and features">
         <table>
           <thead>
             <tr>
@@ -380,7 +478,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
         <a href="/support">Support</a>
         <a href="/about">About</a>
         <a href="/youros-vs-claude-code">Compare</a>
-        <a href="/features#guides">Guides</a>
+        <a href="/guides">Guides</a>
         <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
         <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>

@@ -6,19 +6,26 @@
 <title>yourOS vs Claude Code, Codex, and Antigravity | yourOS</title>
 <meta name="description" content="An honest comparison of yourOS with Claude Code, Codex, and Antigravity: memory, agents, phone access, cost, and when you do not need yourOS.">
 <link rel="canonical" href="https://getyouros.com/youros-vs-claude-code">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta property="og:site_name" content="yourOS">
 <meta property="og:title" content="yourOS vs Claude Code, Codex, and Antigravity | yourOS">
 <meta property="og:description" content="An honest comparison of yourOS with Claude Code, Codex, and Antigravity: memory, agents, phone access, cost, and when you do not need yourOS.">
 <meta property="og:url" content="https://getyouros.com/youros-vs-claude-code">
 <meta property="og:type" content="article">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta name="twitter:title" content="yourOS vs Claude Code, Codex, and Antigravity | yourOS">
+<meta name="twitter:description" content="An honest comparison of yourOS with Claude Code, Codex, and Antigravity: memory, agents, phone access, cost, and when you do not need yourOS.">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta name="theme-color" content="#0e1320">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=13">
-<script src="/site.js?v=10" defer></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<script src="/theme-init.js?v=1"></script>
+<link rel="stylesheet" href="/styles.css?v=19">
+<script src="/site.js?v=15" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -46,9 +53,9 @@
   "headline": "yourOS compared with Claude Code, Codex, and Antigravity",
   "description": "An honest comparison of yourOS with Claude Code, Codex, and Antigravity: memory, agents, phone access, cost, and when you do not need yourOS.",
   "url": "https://getyouros.com/youros-vs-claude-code",
-  "image": "https://getyouros.com/assets/share-card-v2.png",
+  "image": "https://getyouros.com/assets/share-card-v3.png",
   "datePublished": "2026-12-25",
-  "dateModified": "2026-12-29",
+  "dateModified": "2027-01-01",
   "author": {
     "@type": "Organization",
     "name": "yourOS",
@@ -80,6 +87,7 @@
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="/features">Features</a>
       <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/guides">Guides</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/about">About</a>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode"><svg class="theme-icon theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><svg class="theme-icon theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
@@ -109,82 +117,177 @@
     <a class="nav-link" href="/">Home</a>
     <a class="nav-link" href="/features">Features</a>
     <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/guides">Guides</a>
     <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/about">About</a>
     <a class="btn btn-primary" href="/install">Install</a>
   </nav>
 </header>
 
-<main id="main-content">
+<main id="main-content" tabindex="-1">
   <section class="page-hero">
     <div class="container container-narrow">
       <h1>yourOS compared with Claude Code, Codex, and Antigravity</h1>
-      <p>yourOS does not replace these tools. It works with the ones you already use. The real question is whether you need one shared place for the work.</p>
+      <p>yourOS does not replace these tools. It works alongside the ones you already use. The real question is whether you need one shared place for the work.</p>
     </div>
   </section>
 
-  <section class="doc-section">
+  <section class="doc-section" aria-labelledby="buying-criteria-title">
     <div class="container container-narrow">
-      <h2>Side by side</h2>
-      <div class="data-table-wrap" tabindex="0" role="region" aria-label="Comparison table"><table>
-        <thead><tr><th scope="col">&nbsp;</th><th scope="col">yourOS</th><th scope="col">Claude Code</th><th scope="col">Codex</th><th scope="col">Antigravity</th></tr></thead>
-        <tbody>
-          <tr><td>What it is</td><td>A free workspace that works with all three</td><td>Anthropic's coding assistant</td><td>OpenAI's coding assistant</td><td>Google's coding assistant</td></tr>
-          <tr><td>Which AIs you can use</td><td>Claude, Codex, and Gemini (chat, planning, and second opinions), with your own sign-ins</td><td>Claude. OpenAI offers a <a href="https://github.com/openai/codex-plugin-cc" target="_blank" rel="noopener noreferrer">Codex plugin</a> for it</td><td>OpenAI's models, or local models you set up</td><td>Gemini, plus Claude on some plans</td></tr>
-          <tr><td>Remembers things between sessions</td><td>Yes. All three AIs get your saved preferences in yourOS chat</td><td>Yes, with CLAUDE.md and auto memory</td><td>Yes, with AGENTS.md and optional memories</td><td>Yes, with saved rules</td></tr>
-          <tr><td>Plans and tasks</td><td>On their own screens, shared across AIs, showing what blocks what</td><td>Inside its own sessions and your files</td><td>Inside its own sessions and your files</td><td>Inside its own sessions and your files</td></tr>
-          <tr><td>Several agents at once</td><td>Yes. Background jobs start with Claude Code and can continue with Codex (or Gemini CLI where configured)</td><td>Yes, including an agent view (research preview)</td><td>Yes</td><td>Yes</td></tr>
-          <tr><td>Each agent gets its own copy of the project</td><td>Yes, for jobs that edit files</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
-          <tr><td>Independent review before merge</td><td>Optional. A different AI can check the work</td><td>Built-in review in its own session (same provider)</td><td>Built-in review in its own session (same provider)</td><td>Built-in review in its own session (same provider)</td></tr>
-          <tr><td>Phone access</td><td>Phone browser over Tailscale today; iPhone app in TestFlight</td><td>Yes, with a Claude subscription</td><td>Yes</td><td>Yes</td></tr>
-          <tr><td>Windows</td><td>Yes, Windows 10 and 11</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
-          <tr><td>Cost</td><td>Free, plus the AI you already pay for</td><td>A Claude plan or API use</td><td>A ChatGPT plan or API use</td><td>A Google plan, with a free tier</td></tr>
-        </tbody>
-      </table></div>
-      <p>Details come from each company's own pages, checked on December 29, 2026: Claude Code (<a href="https://code.claude.com/docs/en/memory" target="_blank" rel="noopener noreferrer">memory</a>, <a href="https://code.claude.com/docs/en/agent-view" target="_blank" rel="noopener noreferrer">agents</a>, <a href="https://code.claude.com/docs/en/remote-control" target="_blank" rel="noopener noreferrer">phone</a>), Codex (<a href="https://learn.chatgpt.com/docs/customization/memories?surface=app" target="_blank" rel="noopener noreferrer">memory</a>, <a href="https://learn.chatgpt.com/docs/agent-configuration/subagents" target="_blank" rel="noopener noreferrer">agents</a>, <a href="https://developers.openai.com/blog/mastering-codex-remote-for-engineering" target="_blank" rel="noopener noreferrer">phone</a>), and Antigravity (<a href="https://antigravity.google/docs/models/" target="_blank" rel="noopener noreferrer">models</a>, <a href="https://antigravity.google/docs/subagents/" target="_blank" rel="noopener noreferrer">agents</a>, <a href="https://antigravity.google/docs/remote-control/" target="_blank" rel="noopener noreferrer">phone</a>). These tools change often, so check there for the latest.</p>
-    </div>
-  </section>
-
-  <section class="doc-section">
-    <div class="container container-narrow">
-      <h2>Stay with one tool if</h2>
-      <ul>
-        <li>You use one AI and usually do one job at a time.</li>
-        <li>You want a cloud-hosted workspace that works when your computer is off.</li>
-        <li>You prefer a tool with a company and support team behind it.</li>
-      </ul>
-    </div>
-  </section>
-
-  <section class="doc-section">
-    <div class="container container-narrow">
-      <h2>Add yourOS if</h2>
-      <ul>
-        <li>You have projects that last weeks and plans you keep re-explaining.</li>
-        <li>You run several agents and lose track of which is doing what.</li>
-        <li>You use more than one AI and want them to work from the same plans and tasks.</li>
-        <li>You want Claude, Gemini, and Codex in the same conversation.</li>
-        <li>You want a different AI to check the work before you keep it.</li>
-        <li>You direct AI work and would rather not live in a terminal.</li>
-      </ul>
-    </div>
-  </section>
-
-  <section class="doc-section">
-    <div class="container container-narrow">
-      <h2>Try yourOS</h2>
-      <p>It is free, open source, and runs on macOS, Linux, and Windows.</p>
-      <div class="hero-actions doc-actions">
-        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
-        <a class="btn btn-secondary btn-lg" href="/privacy">Read the privacy page</a>
+      <h2 id="buying-criteria-title">Should you add yourOS?</h2>
+      <div class="grid-2">
+        <article class="card">
+          <h3>Stay with one tool if</h3>
+          <ul>
+            <li>You use one AI and usually do one job at a time.</li>
+            <li>You want a cloud-hosted workspace that works when your computer is off.</li>
+            <li>You prefer a tool with a company and support team behind it.</li>
+          </ul>
+        </article>
+        <article class="card">
+          <h3>Add yourOS if</h3>
+          <ul>
+            <li>You have projects that last weeks and plans you keep re-explaining.</li>
+            <li>You run several agents and lose track of which is doing what.</li>
+            <li>You use more than one AI and want them to work from the same plans and tasks.</li>
+            <li>You want Claude, Gemini, and Codex in the same conversation.</li>
+            <li>You want a different AI to check the work before you keep it.</li>
+            <li>You direct AI work and would rather not live in a terminal.</li>
+          </ul>
+        </article>
       </div>
-      <h3>More guides</h3>
+      <div class="callout">
+        <p><strong>Works alongside your terminal:</strong> Keep using <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your terminal whenever you want. You do not give up your terminal CLI to use yourOS. yourOS is MIT-licensed and powered by the free, separately licensed <a href="https://ostk.ai/" target="_blank" rel="noopener noreferrer">ostk</a> engine, using the AI subscriptions or API keys you already have.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc-section" aria-labelledby="side-by-side-title">
+    <div class="container">
+      <h2 id="side-by-side-title">Side by side</h2>
+      <div class="compare-filter" data-compare-filter role="group" aria-label="Filter comparison columns">
+        <button type="button" class="tab-btn is-active" data-compare-col="all" aria-pressed="true">All tools</button>
+        <button type="button" class="tab-btn" data-compare-col="col-claude" aria-pressed="false">Claude Code</button>
+        <button type="button" class="tab-btn" data-compare-col="col-codex" aria-pressed="false">Codex</button>
+        <button type="button" class="tab-btn" data-compare-col="col-antigravity" aria-pressed="false">Antigravity</button>
+      </div>
+      <div class="data-table-wrap" tabindex="0" role="region" aria-label="Comparison table">
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th scope="col">Capability</th>
+              <th scope="col" class="col-youros" data-col="col-youros">yourOS</th>
+              <th scope="col" data-col="col-claude">Claude Code</th>
+              <th scope="col" data-col="col-codex">Codex</th>
+              <th scope="col" data-col="col-antigravity">Antigravity</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">What it is</th>
+              <td class="col-youros" data-col="col-youros">Free MIT-licensed workspace (powered by the free, separately licensed ostk engine) that works alongside all three</td>
+              <td data-col="col-claude">Anthropic's coding assistant</td>
+              <td data-col="col-codex">Codex CLI (with a ChatGPT plan)</td>
+              <td data-col="col-antigravity">Google's coding assistant</td>
+            </tr>
+            <tr>
+              <th scope="row">Which AIs you can use</th>
+              <td class="col-youros" data-col="col-youros">Claude, Codex, and Gemini (chat, planning, and second opinions), with your own sign-ins</td>
+              <td data-col="col-claude">Claude, plus an optional <a href="https://github.com/openai/codex-plugin-cc" target="_blank" rel="noopener noreferrer">Codex plugin</a></td>
+              <td data-col="col-codex">Codex models with your ChatGPT plan or API key, or local models you set up</td>
+              <td data-col="col-antigravity">Gemini, plus Claude on some plans</td>
+            </tr>
+            <tr>
+              <th scope="row">Continue one conversation with another AI provider</th>
+              <td class="col-youros" data-col="col-youros">Yes. Switch mid-chat or hand off recent context across Claude, Gemini, and Codex</td>
+              <td data-col="col-claude">Tied to one provider ecosystem</td>
+              <td data-col="col-codex">Tied to one provider ecosystem</td>
+              <td data-col="col-antigravity">Gemini and supported models inside its own workspace</td>
+            </tr>
+            <tr>
+              <th scope="row">Shared project plans and context across providers</th>
+              <td class="col-youros" data-col="col-youros">One local Markdown plan, checklist, and memory folder shared across Claude, Gemini, and Codex</td>
+              <td data-col="col-claude">Separate <code>CLAUDE.md</code> and auto memory per tool</td>
+              <td data-col="col-codex">Separate <code>AGENTS.md</code> and optional memories per tool</td>
+              <td data-col="col-antigravity">Saved rules inside its own workspace</td>
+            </tr>
+            <tr>
+              <th scope="row">Track persistent tasks and dependencies across sessions</th>
+              <td class="col-youros" data-col="col-youros">Persistent local task board with priorities and blocking dependencies synced to phone</td>
+              <td data-col="col-claude">Session todo lists or external trackers</td>
+              <td data-col="col-codex">Session todo lists or external trackers</td>
+              <td data-col="col-antigravity">Session task lists inside its own workspace</td>
+            </tr>
+            <tr>
+              <th scope="row">View latest subscription usage across providers</th>
+              <td class="col-youros" data-col="col-youros">Shows latest subscription limits, reset times, and estimated API costs across connected accounts in one view</td>
+              <td data-col="col-claude">Check Claude usage separately</td>
+              <td data-col="col-codex">Check ChatGPT plan or API usage separately</td>
+              <td data-col="col-antigravity">Check Google plan usage separately</td>
+            </tr>
+            <tr>
+              <th scope="row">Parallel background agents in isolated copies</th>
+              <td class="col-youros" data-col="col-youros">Starts isolated Git working copies via Claude Code and can continue jobs with Codex or Gemini CLI where configured</td>
+              <td data-col="col-claude">Yes, including isolated copies and an agent view (research preview)</td>
+              <td data-col="col-codex">Yes, with subagents and isolated copies</td>
+              <td data-col="col-antigravity">Yes, with subagents in its own workspace</td>
+            </tr>
+            <tr>
+              <th scope="row">Independent second-AI review before merge (Review Gate)</th>
+              <td class="col-youros" data-col="col-youros">Optional cross-provider AI review and automated test verification before merging</td>
+              <td data-col="col-claude">Built-in review in its own session (same provider)</td>
+              <td data-col="col-codex">Built-in review in its own session (same provider)</td>
+              <td data-col="col-antigravity">Built-in review in its own session (same provider)</td>
+            </tr>
+            <tr>
+              <th scope="row">Phone &amp; iPad companion approvals</th>
+              <td class="col-youros" data-col="col-youros">Pair over private network or Tailscale for chat, tasks, and tool approvals while final review decisions stay on your computer (iPhone app in TestFlight)</td>
+              <td data-col="col-claude">Yes, remote control with a Claude subscription</td>
+              <td data-col="col-codex">Yes, remote control</td>
+              <td data-col="col-antigravity">Yes, remote control</td>
+            </tr>
+            <tr>
+              <th scope="row">Windows</th>
+              <td class="col-youros" data-col="col-youros">Yes, Windows 10 and 11</td>
+              <td data-col="col-claude">Yes</td>
+              <td data-col="col-codex">Yes</td>
+              <td data-col="col-antigravity">Yes</td>
+            </tr>
+            <tr>
+              <th scope="row">Cost</th>
+              <td class="col-youros" data-col="col-youros">Free, plus the AI subscriptions or API keys you already pay for</td>
+              <td data-col="col-claude">A Claude plan or API use</td>
+              <td data-col="col-codex">A ChatGPT plan or API use</td>
+              <td data-col="col-antigravity">A Google plan, with a free tier</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Details come from each provider's documentation, checked on January 1, 2027: Claude Code (<a href="https://code.claude.com/docs/en/memory" target="_blank" rel="noopener noreferrer">memory</a>, <a href="https://code.claude.com/docs/en/agent-view" target="_blank" rel="noopener noreferrer">agents</a>, <a href="https://code.claude.com/docs/en/remote-control" target="_blank" rel="noopener noreferrer">phone</a>), Codex (<a href="https://learn.chatgpt.com/docs/customization/memories?surface=app" target="_blank" rel="noopener noreferrer">memory</a>, <a href="https://learn.chatgpt.com/docs/agent-configuration/subagents" target="_blank" rel="noopener noreferrer">agents</a>, <a href="https://developers.openai.com/blog/mastering-codex-remote-for-engineering" target="_blank" rel="noopener noreferrer">phone</a>), and Antigravity (<a href="https://antigravity.google/docs/models/" target="_blank" rel="noopener noreferrer">models</a>, <a href="https://antigravity.google/docs/subagents/" target="_blank" rel="noopener noreferrer">agents</a>, <a href="https://antigravity.google/docs/remote-control/" target="_blank" rel="noopener noreferrer">phone</a>). These tools change often, so check there for the latest.</p>
+    </div>
+  </section>
+
+  <section class="doc-section" aria-labelledby="guides-list-title">
+    <div class="container container-narrow">
+      <h2 id="guides-list-title">Practical guides</h2>
+      <p>Explore all workflows in the <a href="/guides">Guides hub</a>, or read one of these step-by-step guides:</p>
       <ul>
         <li><a href="/claude-code-memory">Keep context between Claude Code sessions</a></li>
         <li><a href="/parallel-claude-code-agents">Run several Claude Code agents at once</a></li>
-        <li><a href="/claude-and-gemini-together">Use Claude and Gemini in one workspace</a></li>
+        <li><a href="/claude-and-gemini-together">Use Claude, Gemini, and Codex together</a></li>
       </ul>
-      <p class="page-date">Last checked December 29, 2026.</p>
+      <p class="page-date">Last checked January 1, 2027.</p>
+    </div>
+  </section>
+
+  <section class="section cta-band" aria-labelledby="closing-cta-title">
+    <div class="container cta-band-inner">
+      <h2 id="closing-cta-title">Ready to run Claude, Gemini, and Codex together?</h2>
+      <p>Free, open source, and local on macOS, Linux, and Windows. Use your existing AI subscriptions alongside your terminal CLIs.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+        <a class="btn btn-secondary btn-lg" href="/demo">Try the interactive demo</a>
+      </div>
     </div>
   </section>
 </main>
@@ -203,7 +306,7 @@
       <a href="/support">Support</a>
       <a href="/about">About</a>
       <a href="/youros-vs-claude-code">Compare</a>
-      <a href="/features#guides">Guides</a>
+      <a href="/guides">Guides</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>

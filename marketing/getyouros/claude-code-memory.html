@@ -6,19 +6,26 @@
 <title>How to keep context between Claude Code sessions | yourOS</title>
 <meta name="description" content="How Claude Code remembers things between sessions: CLAUDE.md, auto memory, and resuming a chat. Plus what to do when your plan is bigger than one conversation.">
 <link rel="canonical" href="https://getyouros.com/claude-code-memory">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta property="og:site_name" content="yourOS">
 <meta property="og:title" content="How to keep context between Claude Code sessions | yourOS">
 <meta property="og:description" content="How Claude Code remembers things between sessions: CLAUDE.md, auto memory, and resuming a chat. Plus what to do when your plan is bigger than one conversation.">
 <meta property="og:url" content="https://getyouros.com/claude-code-memory">
 <meta property="og:type" content="article">
-<meta property="og:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v2.png">
+<meta name="twitter:title" content="How to keep context between Claude Code sessions | yourOS">
+<meta name="twitter:description" content="How Claude Code remembers things between sessions: CLAUDE.md, auto memory, and resuming a chat. Plus what to do when your plan is bigger than one conversation.">
+<meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta name="theme-color" content="#0e1320">
-<script>(function(){try{var t=localStorage.getItem("youros-site-theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="light"?"#f8fafc":"#0e1320");}catch(e){}})();</script>
-<link rel="stylesheet" href="/styles.css?v=10">
-<script src="/site.js?v=7" defer></script>
+<script src="/theme-init.js?v=1"></script>
+<link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css?v=19">
+<script src="/site.js?v=15" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -33,6 +40,12 @@
     {
       "@type": "ListItem",
       "position": 2,
+      "name": "Guides",
+      "item": "https://getyouros.com/guides"
+    },
+    {
+      "@type": "ListItem",
+      "position": 3,
       "name": "How to keep context between Claude Code sessions",
       "item": "https://getyouros.com/claude-code-memory"
     }
@@ -46,9 +59,9 @@
   "headline": "How to keep context between Claude Code sessions",
   "description": "How Claude Code remembers things between sessions: CLAUDE.md, auto memory, and resuming a chat. Plus what to do when your plan is bigger than one conversation.",
   "url": "https://getyouros.com/claude-code-memory",
-  "image": "https://getyouros.com/assets/share-card-v2.png",
+  "image": "https://getyouros.com/assets/share-card-v3.png",
   "datePublished": "2026-12-25",
-  "dateModified": "2026-12-27",
+  "dateModified": "2027-01-01",
   "author": {
     "@type": "Organization",
     "name": "yourOS",
@@ -80,6 +93,7 @@
     <nav class="nav-desktop" aria-label="Primary">
       <a class="nav-link" href="/features">Features</a>
       <a class="nav-link" href="/demo">Demo</a>
+      <a class="nav-link" href="/guides">Guides</a>
       <a class="nav-link" href="/privacy">Privacy</a>
       <a class="nav-link" href="/about">About</a>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode" title="Toggle light or dark mode"><svg class="theme-icon theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><svg class="theme-icon theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
@@ -109,13 +123,14 @@
     <a class="nav-link" href="/">Home</a>
     <a class="nav-link" href="/features">Features</a>
     <a class="nav-link" href="/demo">Demo</a>
+    <a class="nav-link" href="/guides">Guides</a>
     <a class="nav-link" href="/privacy">Privacy</a>
     <a class="nav-link" href="/about">About</a>
     <a class="btn btn-primary" href="/install">Install</a>
   </nav>
 </header>
 
-<main id="main-content">
+<main id="main-content" tabindex="-1">
   <section class="page-hero">
     <div class="container container-narrow">
       <h1>How to keep context between Claude Code sessions</h1>
@@ -137,17 +152,23 @@
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Which one to use</h2>
-      <div class="data-table-wrap"><table>
-        <thead><tr><th scope="col">You want to keep</th><th scope="col">Use</th></tr></thead>
+      <h2>Three kinds of memory, and which to use</h2>
+      <p>Most session amnesia happens when people put the wrong kind of note in the wrong place. Keep these three layers separate:</p>
+      <ul>
+        <li><strong>Provider-specific rules (<code>CLAUDE.md</code> and auto memory):</strong> Permanent guidelines Claude should always follow, such as test commands, folder layout, and your style preferences.</li>
+        <li><strong>Shared project context (plans, tasks, active decisions):</strong> What you are building this week, what is already checked off, and open decisions. Storing this in a project file lets any new session, or another AI, read the same source of truth.</li>
+        <li><strong>Temporary chat history (<code>--continue</code> and <code>--resume</code>):</strong> The back-and-forth from one conversation. Useful when you want the exact morning thread back, but hard to search once a project spans days.</li>
+      </ul>
+      <div class="data-table-wrap" tabindex="0" role="region" aria-label="Comparison of Claude Code memory methods"><table>
+        <thead><tr><th scope="col">You want to keep</th><th scope="col">Layer</th><th scope="col">Use</th></tr></thead>
         <tbody>
-          <tr><td>A rule Claude should always follow</td><td>CLAUDE.md</td></tr>
-          <tr><td>A correction you made once</td><td>Auto memory</td></tr>
-          <tr><td>The conversation from this morning</td><td>Resume</td></tr>
-          <tr><td>The plan, what is done, and what is left</td><td>A plan and task list kept outside the chat</td></tr>
+          <tr><td>A permanent rule or project convention</td><td>Provider-specific rules</td><td><code>CLAUDE.md</code></td></tr>
+          <tr><td>A personal correction you made once</td><td>Provider-specific rules</td><td>Auto memory</td></tr>
+          <tr><td>The active goal, decisions, and remaining steps</td><td>Shared project context</td><td>A plan or handoff file kept outside the chat</td></tr>
+          <tr><td>The exact conversation from earlier today</td><td>Temporary chat history</td><td><code>claude --continue</code> or <code>claude --resume</code></td></tr>
         </tbody>
       </table></div>
-      <p>The last row is where people get stuck. A long project has decisions and unfinished work that do not belong in a rules file, and they are hard to find in old conversations.</p>
+      <p>A long project has active decisions and unfinished work that do not belong in a permanent rules file, and they are easy to lose inside old chat logs.</p>
     </div>
   </section>
 
@@ -155,20 +176,60 @@
     <div class="container container-narrow">
       <h2>A simple habit that works without any extra tool</h2>
       <ol>
-        <li>Keep one short plan file in your project with a checklist.</li>
-        <li>Ask Claude to read it at the start and update it before you stop.</li>
-        <li>Move finished decisions into CLAUDE.md only if they are lasting rules.</li>
+        <li>Keep one short handoff plan file in your project with the active goal, decisions, and next step.</li>
+        <li>Ask Claude to read it at the start of a session and update it before you stop.</li>
+        <li>Move finished decisions into <code>CLAUDE.md</code> only if they are lasting rules for future work.</li>
       </ol>
+
+      <h3>Copyable Markdown project handoff template</h3>
+      <p>Save a short file like <code>HANDOFF.md</code> in your project folder so any fresh session starts with facts instead of guesswork:</p>
+      <div class="code-block">
+        <div class="code-block-header">
+          <span>HANDOFF.md template</span>
+          <button class="copy-btn" type="button" data-copy-target="#handoff-plan-template" aria-label="Copy Markdown project handoff template">Copy</button>
+        </div>
+        <pre><code id="handoff-plan-template"># Project Handoff: Pine &amp; Peak Booking Calendar
+
+## Goal
+Prevent double bookings while allowing same-day guest turnover.
+
+## Active decisions
+- Same-day turnover is allowed (`checkout === next checkin`).
+- Overlap checks live in `availability.js`; UI lives in `calendar-ui.js`.
+
+## Completed checks
+- Added boundary check for partial overlaps (6/6 unit tests pass).
+- Verified 390px mobile date-picker layout with no horizontal overflow.
+
+## Next action
+Wire keyboard arrow navigation into `calendar-ui.js` and re-run tests.
+
+## Verification command
+npm test -- availability.test.js</code></pre>
+      </div>
+
+      <h3>Copyable next-day resume prompt</h3>
+      <p>The next morning, start a clean session and paste this prompt instead of scrolling through yesterday's transcript:</p>
+      <div class="code-block">
+        <div class="code-block-header">
+          <span>Next-day resume prompt</span>
+          <button class="copy-btn" type="button" data-copy-target="#resume-prompt-cmd" aria-label="Copy next-day resume prompt">Copy</button>
+        </div>
+        <pre><code id="resume-prompt-cmd">Read CLAUDE.md and HANDOFF.md first. Summarize the active decisions and what is already done in 3 short bullets, run the Verification command to confirm the current baseline, and then start on the Next action. Update HANDOFF.md before you finish.</code></pre>
+      </div>
     </div>
   </section>
 
   <section class="doc-section" id="live-plans">
     <div class="container container-narrow">
       <h2>What yourOS adds</h2>
-      <p>yourOS gives plans and tasks their own screens, so they last no matter which session you open. Longer jobs also get a live checklist that Claude, Gemini, and Codex can all update:</p>
+      <p>yourOS gives plans, tasks, and saved memory their own screens, so they last no matter which session or AI you open. Longer jobs also get a live checklist that Claude, Gemini, and Codex can all update:</p>
       <div class="code-block">
-        <div class="code-block-header"><span>Example checklist</span></div>
-        <pre><code># Task: Retry failed sign-ins with a short wait
+        <div class="code-block-header">
+          <span>Example checklist</span>
+          <button class="copy-btn" type="button" data-copy-target="#live-checklist-example" aria-label="Copy example live checklist">Copy</button>
+        </div>
+        <pre><code id="live-checklist-example"># Task: Retry failed sign-ins with a short wait
 
 Progress: 1 of 3 steps done (33%), 2 left, ~4m remaining.
 
@@ -178,26 +239,49 @@ Progress: 1 of 3 steps done (33%), 2 left, ~4m remaining.
 ## Verification
 - [ ] 3. Add unit tests for backoff cap (~2m)</code></pre>
       </div>
-      <p>If a job stops partway, finished steps stay checked and the rest stay open, so you can see where to pick up.</p>
-      <div class="showcase-frame"><picture><source media="(max-width: 767px)" srcset="/assets/app/specs-phone-v3.webp" width="860" height="1120"><img src="/assets/app/plans-v4.webp" width="1920" height="1080" loading="lazy" alt="yourOS Plans screen showing Specs, Task plans, and Local plans with Open in Workspace and Track as Spec actions"></picture></div>
+      <p>If a job stops partway, finished steps stay checked and the rest stay open, so you can see where to pick up. Explore the <a href="/demo#plans">Plans screen in the interactive demo</a>, or tap the screenshot below to zoom.</p>
+      <div class="showcase-frame">
+        <button
+          type="button"
+          class="showcase-zoom-btn"
+          data-zoom-src="/assets/app/plans-v6.webp"
+          data-zoom-light-src="/assets/app/plans-v6-light.webp"
+          aria-label="Zoom yourOS Plans screen screenshot"
+        >
+          <picture class="shot-dark">
+            <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v6.webp" width="780" height="1688">
+            <img src="/assets/app/plans-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Plans screen showing Specs, Task plans, and Local plans with Open in Workspace and Track as Spec actions">
+          </picture>
+          <picture class="shot-light">
+            <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v6-light.webp" width="780" height="1688">
+            <img src="/assets/app/plans-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Plans screen in light mode showing Specs, Task plans, and Local plans with Open in Workspace and Track as Spec actions">
+          </picture>
+        </button>
+      </div>
     </div>
   </section>
 
   <section class="doc-section">
     <div class="container container-narrow">
-      <h2>Try yourOS</h2>
-      <p>It is free, open source, and runs on macOS, Linux, and Windows.</p>
-      <div class="hero-actions doc-actions">
-        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
-        <a class="btn btn-secondary btn-lg" href="/privacy">Read the privacy page</a>
-      </div>
-      <h3>More guides</h3>
+      <h2>More guides</h2>
       <ul>
         <li><a href="/parallel-claude-code-agents">Run several Claude Code agents at once</a></li>
-        <li><a href="/claude-and-gemini-together">Use Claude and Gemini in one workspace</a></li>
+        <li><a href="/claude-and-gemini-together">Use Claude, Gemini, and Codex together</a></li>
         <li><a href="/youros-vs-claude-code">yourOS compared with Claude Code, Codex, and Antigravity</a></li>
       </ul>
-      <p class="page-date">Last checked December 28, 2026.</p>
+      <p class="page-date">Last checked January 1, 2027.</p>
+    </div>
+  </section>
+
+  <section class="section cta-band" aria-labelledby="guide-cta-title">
+    <div class="container cta-band-inner">
+      <h2 id="guide-cta-title">Try shared plans across all your AIs</h2>
+      <p>Free and open source on macOS, Linux, and Windows. Use the AI subscriptions you already have.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="/install">Install yourOS</a>
+        <a class="btn btn-secondary btn-lg" href="/demo">Try the interactive demo</a>
+        <a class="btn btn-secondary btn-lg" href="/guides">All practical guides</a>
+      </div>
     </div>
   </section>
 </main>
@@ -216,7 +300,7 @@ Progress: 1 of 3 steps done (33%), 2 left, ~4m remaining.
       <a href="/support">Support</a>
       <a href="/about">About</a>
       <a href="/youros-vs-claude-code">Compare</a>
-      <a href="/features#guides">Guides</a>
+      <a href="/guides">Guides</a>
       <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>
       <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>
