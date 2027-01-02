@@ -24,7 +24,7 @@
   <meta name="theme-color" content="#0e1320">
   <script src="/theme-init.js?v=1"></script>
   <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=24">
+  <link rel="stylesheet" href="/styles.css?v=25">
   <script src="/site.js?v=16" defer></script>
 <script type="application/ld+json">
 {
@@ -106,7 +106,7 @@
     <header class="page-hero">
       <h1>Install yourOS</h1>
       <p>Choose your device below. Free to use with the Claude, Gemini, or Codex subscriptions you already have, with no yourOS account required.</p>
-      <p class="install-jump-bar">Will my AI subscription work? <a href="#ai-capabilities">Check supported AI plans &amp; features &#8595;</a> · <a href="#first-steps">What happens on first launch</a></p>
+      <p class="install-jump-bar"><span>Will my AI subscription work?</span> <a href="#ai-capabilities">Check supported AI plans &amp; features &#8595;</a> <span aria-hidden="true">&middot;</span> <a href="#first-steps">What happens on first launch</a></p>
     </header>
 
     <section class="install-platform-picker" data-install-picker data-tabs aria-labelledby="picker-heading">
@@ -122,10 +122,9 @@
         <span id="mac" class="install-anchor"></span>
         <span id="panel-mac-linux" class="install-anchor"></span>
         <div id="mac-app" class="install-panel-block">
-          <p class="install-badge">Apple Silicon Mac (M1, M2, M3, M4)</p>
           <h3>Mac desktop app (Apple Silicon)</h3>
-          <p>Native desktop app · macOS 14 Sonoma or newer · Signed and notarized by Apple · No Terminal, Python, or Node setup required</p>
-          <div class="hero-actions" style="justify-content: flex-start; margin: 1.25rem 0 0.75rem;">
+          <p>macOS 14+ · Signed and notarized · No Terminal, Python, or Node setup required</p>
+          <div class="hero-actions" style="justify-content: flex-start; margin: 1rem 0 0.75rem;">
             <a class="btn btn-primary btn-lg" href="https://github.com/torimeyer/youros/releases/download/v5.20.0/yourOS-v5.20.0-arm64.dmg">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -136,11 +135,9 @@
             </a>
           </div>
           <ol>
-            <li>Open <code>yourOS-v5.20.0-arm64.dmg</code>.</li>
-            <li>Drag <strong>yourOS</strong> into <strong>Applications</strong>.</li>
-            <li>Launch <strong>yourOS</strong> to open the setup wizard. It also works right alongside <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your terminal.</li>
+            <li>Open <code>yourOS-v5.20.0-arm64.dmg</code> and drag <strong>yourOS</strong> into <strong>Applications</strong>.</li>
+            <li>Launch <strong>yourOS</strong> to open the setup wizard (works right alongside <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your terminal).</li>
           </ol>
-          <div class="callout" role="note"><p><strong>Subscriptions:</strong> Uses your existing Claude, Gemini, or Codex accounts (paid API fallback stays off by default).</p></div>
           <details>
             <summary>Mac desktop app maintenance (quit, update, backup, uninstall)</summary>
             <ul>
@@ -241,10 +238,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
               Download portable (.AppImage)
             </a>
           </div>
-          <p class="hero-meta" style="margin-top: 0;">Recommended: install the <code>.deb</code> package for full Polkit password approvals and background service support (<code>sudo apt install ./yourOS_5.20.1_amd64.deb</code>). The portable <code>.AppImage</code> works across distros and fails closed on password-gated actions when Polkit policy is not installed. <a href="https://github.com/torimeyer/youros/releases/tag/v5.20.1">Checksums &amp; release notes</a>.</p>
-          <div class="callout" role="note" style="margin-top: 1rem;">
-            <p><strong>Your existing subscriptions:</strong> Connect your Claude, Gemini, or Codex account on first launch. Existing terminal users can switch to desktop management reversibly without losing projects or settings.</p>
-          </div>
+          <p class="hero-meta" style="margin-top: 0;">Recommended: install the <code>.deb</code> package for full Polkit password approvals and background service support (<code>sudo apt install ./yourOS_5.20.1_amd64.deb</code>). The portable <code>.AppImage</code> works across distros. <a href="https://github.com/torimeyer/youros/releases/tag/v5.20.1">Checksums &amp; release notes</a>.</p>
         </div>
         <h3>Or install via Terminal (Ubuntu, Debian, Fedora, Arch)</h3>
         <div class="callout" role="note">
@@ -290,8 +284,8 @@ cd ~/youros
           </ol>
           <div class="install-iphone-actions">
             <a class="btn btn-primary" href="mailto:hi@getyouros.com?subject=yourOS%20iPhone%20TestFlight%20Invite&amp;body=Hi!%20Please%20send%20a%20yourOS%20Companion%20TestFlight%20invite%20to%20this%20Apple%20ID%20email:">Request TestFlight invite</a>
-            <button type="button" class="btn btn-secondary copy-btn" data-copy-target="#computer-install-link" aria-label="Copy link for your computer">Copy computer install link</button>
-            <a class="btn btn-secondary" href="/demo#iphone-demo">Try the interactive phone demo &#8594;</a>
+            <button type="button" class="btn btn-secondary copy-btn" data-copy-target="#computer-install-link" aria-label="Copy link for your computer">Copy install link</button>
+            <a class="btn btn-secondary" href="/demo#iphone-demo">Try phone demo &#8594;</a>
           </div>
           <div class="callout" role="note">
             <p><strong>Zero-wait Mobile Browser option:</strong> Want mobile access today without waiting for TestFlight? Connect both devices on Tailscale and open your computer's yourOS address in Safari on iPhone or iPad. See <a href="/support#pairing">Phone &amp; iPad pairing guide</a> for step-by-step setup.</p>
@@ -303,13 +297,15 @@ cd ~/youros
     <section id="first-steps">
       <h2>What happens after you launch</h2>
       <ol>
-        <li><strong>Install yourOS:</strong> Open the Apple Silicon Mac or Linux desktop app, or run the terminal installer for Intel Mac, Windows, or Linux above.</li>
-        <li><strong>Connect one AI account:</strong> Sign in with Claude, Gemini, or Codex using a subscription you already have (you do not need all three to start).</li>
-        <li><strong>Open any project folder:</strong> Start a conversation, draft a plan with <code>/plan</code>, or track tasks right beside your files.</li>
-        <li><strong>Continue with another AI:</strong> Switch models mid-chat or hand off a job and bring your recent messages along.</li>
-        <li><strong>Get a second opinion:</strong> Turn on Review Gate in <strong>Settings &rarr; Permissions &amp; Safety</strong> so a different AI checks changes before merge.</li>
+        <li><strong>Connect one AI account:</strong> Sign in with Claude, Gemini, or Codex using a subscription you already have (you do not need all three).</li>
+        <li><strong>Open any project folder:</strong> Chat, draft a plan with <code>/plan</code>, or track tasks right beside your files.</li>
+        <li><strong>Switch AIs or add a review:</strong> Hand off mid-thread anytime, or turn on Review Gate in <strong>Settings &rarr; Permissions &amp; Safety</strong>.</li>
       </ol>
-      <p><strong>Before you install:</strong> The yourOS app and scripts are free under the MIT license, powered by the separately licensed <a href="https://ostk.ai">ostk</a> engine (also free to use locally). Connect your existing Claude, Gemini, or Codex subscriptions; API keys are optional for Claude and Gemini, and paid API fallback stays off by default. It works right alongside <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your terminal. Background agents run commands without pausing by default; switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>. On the macOS desktop app, sensitive owner-approval prompts use Touch ID or your Mac login password; on terminal installs, owner checks happen inside your authenticated local browser session. Your chats, plans, tasks, and settings live locally in <code>~/.youros</code> (or <code>%USERPROFILE%\.youros</code> on Windows).</p>
+      <p><strong>Permissions &amp; local data:</strong> Background agents run commands without pausing by default (switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>). Chats, plans, and settings stay locally in <code>~/.youros</code>.</p>
+      <details>
+        <summary>Licensing, API keys, and approval details</summary>
+        <p>The yourOS app is MIT-licensed open source running on the free, separately licensed <a href="https://ostk.ai">ostk</a> engine. Paid API fallback stays off by default. On macOS, sensitive owner approvals use Touch ID or your Mac password; on terminal installs, approvals happen in your local browser session.</p>
+      </details>
       <div class="showcase-frame" style="margin-top: 16px;">
         <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/settings-accounts-v6.webp" data-zoom-light-src="/assets/app/settings-accounts-v6-light.webp" aria-label="Zoom after-launch AI Accounts setup screen">
           <picture class="shot-dark">
