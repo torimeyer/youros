@@ -3217,10 +3217,13 @@ html[data-theme="light"] .shot-light {
 
   .workflow-step-media,
   .workflow-step:nth-child(even) .workflow-step-media,
-  .showcase-frame {
+  .showcase-frame,
+  .showcase .showcase-frame {
     order: 0;
-    max-width: 260px;
+    max-width: 280px;
     margin: 0 auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
   }
 }
 
