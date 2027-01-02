@@ -633,58 +633,58 @@ async function main() {
       await navigateClientSide(deskPage, '/');
       await deskPage.waitForTimeout(420);
       const dashPng = await capturePng(deskPage, `dashboard-v6${suffix}`);
-      pngToWebp(dashPng, path.join(OUT_APP_DIR, `dashboard-v6${suffix}.webp`), { width: 1440, height: 810 });
+      pngToWebp(dashPng, path.join(OUT_APP_DIR, `dashboard-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
 
       // Chat + open Workspace plan pane (Codex review handoff)
       await openCodexHandoffWithPlan(deskPage);
       const chatPng = await capturePng(deskPage, `chat-workspace-v6${suffix}`);
-      pngToWebp(chatPng, path.join(OUT_APP_DIR, `chat-workspace-v6${suffix}.webp`), { width: 1440, height: 810 });
+      pngToWebp(chatPng, path.join(OUT_APP_DIR, `chat-workspace-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
 
       // Plans (/specs)
       await navigateClientSide(deskPage, '/specs');
       await deskPage.waitForTimeout(380);
       const plansPng = await capturePng(deskPage, `plans-v6${suffix}`);
-      pngToWebp(plansPng, path.join(OUT_APP_DIR, `plans-v6${suffix}.webp`), { width: 1440, height: 810 });
+      pngToWebp(plansPng, path.join(OUT_APP_DIR, `plans-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
 
       // Agents (/agents)
       await navigateClientSide(deskPage, '/agents');
       await deskPage.waitForTimeout(380);
       const agentsPng = await capturePng(deskPage, `agents-v6${suffix}`);
-      pngToWebp(agentsPng, path.join(OUT_APP_DIR, `agents-v6${suffix}.webp`), { width: 1440, height: 810 });
+      pngToWebp(agentsPng, path.join(OUT_APP_DIR, `agents-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
 
       // Tasks (/tasks)
       await navigateClientSide(deskPage, '/tasks');
       await deskPage.waitForTimeout(380);
       const tasksPng = await capturePng(deskPage, `tasks-v6${suffix}`);
-      pngToWebp(tasksPng, path.join(OUT_APP_DIR, `tasks-v6${suffix}.webp`), { width: 1440, height: 810 });
+      pngToWebp(tasksPng, path.join(OUT_APP_DIR, `tasks-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
 
       // Usage: Plan Limits (/costs?tab=plans)
       await navigateClientSide(deskPage, '/costs?tab=plans');
       await deskPage.waitForTimeout(380);
       const usagePlansPng = await capturePng(deskPage, `usage-plans-v6${suffix}`);
-      pngToWebp(usagePlansPng, path.join(OUT_APP_DIR, `usage-plans-v6${suffix}.webp`), { width: 1440, height: 810 });
+      pngToWebp(usagePlansPng, path.join(OUT_APP_DIR, `usage-plans-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
 
       // Usage: Overview (/costs?tab=overview)
       await navigateClientSide(deskPage, '/costs?tab=overview');
       await deskPage.waitForTimeout(380);
       const usageOverviewPng = await capturePng(deskPage, `usage-overview-v6${suffix}`);
-      pngToWebp(usageOverviewPng, path.join(OUT_APP_DIR, `usage-overview-v6${suffix}.webp`), { width: 1440, height: 810 });
+      pngToWebp(usageOverviewPng, path.join(OUT_APP_DIR, `usage-overview-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
 
       // Usage: History (/costs?tab=history)
       await navigateClientSide(deskPage, '/costs?tab=history');
       await deskPage.waitForTimeout(380);
       const usageHistoryPng = await capturePng(deskPage, `usage-history-v6${suffix}`);
-      pngToWebp(usageHistoryPng, path.join(OUT_APP_DIR, `usage-history-v6${suffix}.webp`), { width: 1440, height: 810 });
+      pngToWebp(usageHistoryPng, path.join(OUT_APP_DIR, `usage-history-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
 
       // Settings: AI Accounts
       await openSettingsSection(deskPage, 'AI accounts');
       const accountsPng = await capturePng(deskPage, `settings-accounts-v6${suffix}`);
-      pngToWebp(accountsPng, path.join(OUT_APP_DIR, `settings-accounts-v6${suffix}.webp`), { width: 1440, height: 810 });
+      pngToWebp(accountsPng, path.join(OUT_APP_DIR, `settings-accounts-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
 
       // Settings: Permissions & Safety
       await openSettingsSection(deskPage, 'Permissions & Safety');
       const safetyPng = await capturePng(deskPage, `settings-safety-v6${suffix}`);
-      pngToWebp(safetyPng, path.join(OUT_APP_DIR, `settings-safety-v6${suffix}.webp`), { width: 1440, height: 810 });
+      pngToWebp(safetyPng, path.join(OUT_APP_DIR, `settings-safety-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
     }
     await deskCtx.close();
     }
@@ -720,8 +720,9 @@ async function main() {
       const heroCropPng = await capturePng(heroPage, `hero-handoff-crop-v6${suffix}`, heroRect);
       pngStore[`hero-${theme}`] = heroCropPng;
       pngToWebp(heroCropPng, path.join(OUT_APP_DIR, `hero-handoff-crop-v6${suffix}.webp`), {
-        width: 1120,
-        height: 720,
+        width: 1440,
+        height: 926,
+        quality: 90,
       });
     }
     await heroCtx.close();
@@ -747,8 +748,9 @@ async function main() {
       const step1Clip = await getCleanContentClip(cropPage);
       const step1Png = await capturePng(cropPage, `step1-limits-crop-v6${suffix}`, step1Clip);
       pngToWebp(step1Png, path.join(OUT_APP_DIR, `step1-limits-crop-v6${suffix}.webp`), {
-        width: 1120,
-        height: 720,
+        width: 1320,
+        height: 848,
+        quality: 90,
       });
 
       // Step 02: Plans crop (/specs, dismiss "What are Plans?" explainer so header + all 4 Pine & Peak plans fit cleanly!)
@@ -758,8 +760,9 @@ async function main() {
       const step2Clip = await getCleanContentClip(cropPage);
       const step2Png = await capturePng(cropPage, `step2-plans-crop-v6${suffix}`, step2Clip);
       pngToWebp(step2Png, path.join(OUT_APP_DIR, `step2-plans-crop-v6${suffix}.webp`), {
-        width: 1120,
-        height: 720,
+        width: 1320,
+        height: 848,
+        quality: 90,
       });
 
       // Step 03: Agents crop (/agents, scroll inner container so file lock + running agent + "Continue with another AI" button are completely visible!)
@@ -770,8 +773,9 @@ async function main() {
       const step3Clip = await getCleanContentClip(cropPage);
       const step3Png = await capturePng(cropPage, `step3-agents-crop-v6${suffix}`, step3Clip);
       pngToWebp(step3Png, path.join(OUT_APP_DIR, `step3-agents-crop-v6${suffix}.webp`), {
-        width: 1120,
-        height: 720,
+        width: 1320,
+        height: 848,
+        quality: 90,
       });
 
       // Step 04: Permissions & Review Gate crop (/settings -> Permissions & Safety, 1120x720 exact aspect ratio fitting both Agent & Chat Permissions AND Independent review before merge -> Codex!)
@@ -828,8 +832,9 @@ async function main() {
       });
       const step4Png = await capturePng(cropPage, `step4-review-crop-v6${suffix}`, step4Clip);
       pngToWebp(step4Png, path.join(OUT_APP_DIR, `step4-review-crop-v6${suffix}.webp`), {
-        width: 1120,
-        height: 720,
+        width: 1320,
+        height: 848,
+        quality: 90,
       });
 
       // Desktop Tasks pane crop for Step 05 composite (keep >= 1024px lg: desktop breakpoint, reset all scrollable ancestors to 0, and verify "Tasks" heading is unclipped!)
@@ -932,8 +937,9 @@ async function main() {
       });
       const compPng = await renderCompositeCrop(browser, compHtml, 1120, 720, `step5-phone-crop-v6${suffix}`);
       pngToWebp(compPng, path.join(OUT_APP_DIR, `step5-phone-crop-v6${suffix}.webp`), {
-        width: 1120,
-        height: 720,
+        width: 1320,
+        height: 848,
+        quality: 90,
       });
     }
 
