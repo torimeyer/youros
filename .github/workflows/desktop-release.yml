@@ -637,10 +637,14 @@ jobs:
           PY
 
           xvfb-run -a -s "-screen 0 1280x820x24" dbus-run-session -- bash -euo pipefail -c '
-            export HOME="$1"
-            export XDG_CONFIG_HOME="$1/.config"
-            export XDG_DATA_HOME="$1/.local/share"
-            export XDG_CACHE_HOME="$1/.cache"
+            SMOKE_HOME_DIR="$1"
+            APP_LOG_FILE="$2"
+            SCREENSHOT_OUT="$3"
+            CHECK_PY="$4"
+            export HOME="${SMOKE_HOME_DIR}"
+            export XDG_CONFIG_HOME="${SMOKE_HOME_DIR}/.config"
+            export XDG_DATA_HOME="${SMOKE_HOME_DIR}/.local/share"
+            export XDG_CACHE_HOME="${SMOKE_HOME_DIR}/.cache"
             unset XDG_RUNTIME_DIR
             export LIBGL_ALWAYS_SOFTWARE=1
             export WEBKIT_DISABLE_COMPOSITING_MODE=1
@@ -651,17 +655,17 @@ jobs:
             WM_PID=$!
             sleep 1
 
-            /usr/bin/youros-desktop >"$2" 2>&1 &
+            /usr/bin/youros-desktop >"${APP_LOG_FILE}" 2>&1 &
             APP_PID=$!
 
             cleanup() {
               local exit_status=$?
-              if [ "${exit_status}" -ne 0 ] && [ -f "$2" ]; then
+              if [ "${exit_status}" -ne 0 ] && [ -f "${APP_LOG_FILE}" ]; then
                 echo "=== youros-desktop.log (tail) ===" >&2
-                tail -n 60 "$2" >&2 || true
+                tail -n 60 "${APP_LOG_FILE}" >&2 || true
               fi
-              if [ -f "$1/.youros/engine_owner.json" ]; then
-                ENGINE_PID="$(python3 -c '\''import json, sys; d=json.load(open(sys.argv[1])); p=d.get("pid"); print(p if isinstance(p, int) and p > 1 else "")'\'' "$1/.youros/engine_owner.json" 2>/dev/null || true)"
+              if [ -f "${SMOKE_HOME_DIR}/.youros/engine_owner.json" ]; then
+                ENGINE_PID="$(python3 -c '\''import json, sys; d=json.load(open(sys.argv[1])); p=d.get("pid"); print(p if isinstance(p, int) and p > 1 else "")'\'' "${SMOKE_HOME_DIR}/.youros/engine_owner.json" 2>/dev/null || true)"
                 if [ -n "${ENGINE_PID}" ]; then
                   kill "${ENGINE_PID}" 2>/dev/null || true
                 fi
@@ -673,25 +677,25 @@ jobs:
             }
             trap cleanup EXIT
 
-            python3 "$4" "$1"
+            python3 "${CHECK_PY}" "${SMOKE_HOME_DIR}"
 
             # Give WebKitGTK time to finish rendering the loaded app window.
             sleep 6
 
             echo "Mapped X11 windows:"
-            xwininfo -root -tree | tee "$3.windows.txt"
-            if ! grep -i "youros" "$3.windows.txt" >/dev/null; then
+            xwininfo -root -tree | tee "${SCREENSHOT_OUT}.windows.txt"
+            if ! grep -i "youros" "${SCREENSHOT_OUT}.windows.txt" >/dev/null; then
               echo "Expected a mapped yourOS X11 window after launch." >&2
               exit 1
             fi
 
-            import -window root "$3"
-            if [ ! -s "$3" ]; then
-              echo "Screenshot file $3 was not created or is empty." >&2
+            import -window root "${SCREENSHOT_OUT}"
+            if [ ! -s "${SCREENSHOT_OUT}" ]; then
+              echo "Screenshot file ${SCREENSHOT_OUT} was not created or is empty." >&2
               exit 1
             fi
-            PNG_SIZE="$(stat -c%s "$3")"
-            echo "Captured Ubuntu desktop screenshot: $3 (${PNG_SIZE} bytes)"
+            PNG_SIZE="$(stat -c%s "${SCREENSHOT_OUT}")"
+            echo "Captured Ubuntu desktop screenshot: ${SCREENSHOT_OUT} (${PNG_SIZE} bytes)"
             if [ "${PNG_SIZE}" -lt 5000 ]; then
               echo "Screenshot looks blank (${PNG_SIZE} bytes)." >&2
               exit 1
