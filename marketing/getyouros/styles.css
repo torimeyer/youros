@@ -3216,7 +3216,8 @@ html[data-theme="light"] .shot-light {
   }
 
   .workflow-step-media,
-  .workflow-step:nth-child(even) .workflow-step-media {
+  .workflow-step:nth-child(even) .workflow-step-media,
+  .showcase-frame {
     order: 0;
     max-width: 260px;
     margin: 0 auto;
