@@ -492,7 +492,7 @@ def _collect_pinned_decisions(repo_root: Path) -> list[str]:
     from services import decisions_store
 
     try:
-        active = decisions_store.resolve_decisions(repo_root)["active"][:10]
+        active = decisions_store.resolve_decisions(repo_root, refresh_mirror=False)["active"][:10]
     except Exception:
         return []
     items: list[str] = []

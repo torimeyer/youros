@@ -1,16 +1,18 @@
 """Decisions router.
 
-GET  /api/decisions         list active project decisions (pinned first, newest first)
-GET  /api/decisions/ledger  full ledger (active, superseded, retired, counts, mirror_path)
-POST /api/decisions         record or supersede a project decision
-POST /api/decisions/retire  retire a project decision by topic key
-POST /api/decisions/pin     toggle pin status on an active project decision
+GET  /api/decisions           list active project decisions (pinned first, newest first)
+GET  /api/decisions/ledger    full ledger (active, superseded, retired, counts, mirror_path)
+GET  /api/decisions/cli-links status of managed external CLI instruction file links
+POST /api/decisions/cli-links link or unlink a managed instruction block in CLAUDE.md/AGENTS.md/GEMINI.md
+POST /api/decisions           record or supersede a project decision
+POST /api/decisions/retire    retire a project decision by topic key
+POST /api/decisions/pin       toggle pin status on an active project decision
 """
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -18,6 +20,12 @@ from pydantic import BaseModel
 from services import decisions_store, team_sync
 
 router = APIRouter(tags=["decisions"])
+
+
+class CliLinkRequest(BaseModel):
+    target: Literal["CLAUDE.md", "AGENTS.md", "GEMINI.md"]
+    action: Literal["link", "unlink"]
+    expected_repo_root: Optional[str] = None
 
 
 class DecisionCreate(BaseModel):
@@ -113,7 +121,33 @@ async def get_decisions_ledger():
         "retired_count": resolved["retired_count"],
         "history_count": resolved["history_count"],
         "mirror_path": resolved["mirror_path"],
+        "display_mirror_path": resolved.get("display_mirror_path", resolved["mirror_path"]),
+        "is_portable": resolved.get("is_portable", False),
     }
+
+
+@router.get("/decisions/cli-links")
+async def get_decisions_cli_links():
+    """Return managed CLI instruction file link status for CLAUDE.md, AGENTS.md, and GEMINI.md."""
+    return await asyncio.to_thread(decisions_store.get_cli_links_status)
+
+
+@router.post("/decisions/cli-links")
+async def update_decisions_cli_link(body: CliLinkRequest):
+    """Link or unlink a portable managed instruction block in a repo CLI instruction file."""
+    repo_root = decisions_store.resolve_repo_root()
+    _check_expected_repo_root(body.expected_repo_root, repo_root)
+    try:
+        return await asyncio.to_thread(
+            decisions_store.update_cli_link,
+            body.target,
+            body.action,
+            repo_root=repo_root,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.post("/decisions")

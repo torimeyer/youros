@@ -458,6 +458,13 @@ async def update_settings(body: dict, request: Request = None):
         # Approved servers or permission flags for chat may have changed;
         # discard warm chat workers so no turn runs with stale permissions.
         claude_code_provider.evict_all_warm_procs()
+    if "active_repo_path" in body and body.get("active_repo_path") != current_settings.get("active_repo_path"):
+        try:
+            from services.decisions_store import ensure_decisions_mirror
+            target_repo = body.get("active_repo_path") or None
+            await asyncio.to_thread(ensure_decisions_mirror, target_repo)
+        except Exception:
+            pass
     return {"result": "saved"}
 
 
@@ -523,6 +530,13 @@ async def patch_settings(body: dict, request: Request = None):
         # Approved servers or permission flags for chat may have changed;
         # discard warm chat workers so no turn runs with stale permissions.
         claude_code_provider.evict_all_warm_procs()
+    if "active_repo_path" in body and body.get("active_repo_path") != current_settings.get("active_repo_path"):
+        try:
+            from services.decisions_store import ensure_decisions_mirror
+            target_repo = body.get("active_repo_path") or None
+            await asyncio.to_thread(ensure_decisions_mirror, target_repo)
+        except Exception:
+            pass
     try:
         from services.tracing import trace_event as _trace_event
         _trace_event("settings_patch", keys=list(body.keys()))

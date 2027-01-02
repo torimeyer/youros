@@ -1,6 +1,15 @@
 import { useState, useRef, useEffect } from 'react'
 import Icon from './Icon'
 import { useUpgradeStatus } from '../hooks/useUpgradeStatus'
+import { openExternalUrl } from '../lib/nativeBridge'
+
+const DEFAULT_RELEASES_URL = 'https://github.com/torimeyer/youros/releases'
+
+function formatVersionLabel(raw?: string): string | null {
+  if (!raw || raw === 'unknown') return null
+  const clean = raw.trim().replace(/^v/, '')
+  return clean ? `v${clean}` : null
+}
 
 interface UpdateAvailableButtonProps {
   variant: 'topbar' | 'sidebar'
@@ -46,23 +55,43 @@ export default function UpdateAvailableButton({ variant }: UpdateAvailableButton
     return null
   }
 
-  const yourosSummary =
-    commitsBehind > 0
+  const isDesktopMode = status?.youros?.mode === 'desktop'
+  const yourosLatest = formatVersionLabel(status?.youros?.latest)
+  const yourosCurrent = formatVersionLabel(status?.youros?.current)
+  const downloadUrl =
+    status?.youros?.download_url || status?.youros?.release_url || DEFAULT_RELEASES_URL
+
+  const yourosSummary = isDesktopMode
+    ? yourosLatest && yourosCurrent
+      ? `yourOS: ${yourosLatest} available (you have ${yourosCurrent})`
+      : yourosLatest
+        ? `yourOS: ${yourosLatest} available`
+        : 'yourOS update ready'
+    : commitsBehind > 0
       ? `yourOS: ${commitsBehind} new ${commitsBehind === 1 ? 'update' : 'updates'} ready`
       : 'yourOS update ready'
-  const ostkLatest = status?.ostk?.latest
-  const ostkSummary =
-    ostkLatest && ostkLatest !== 'unknown'
-      ? `ostk: v${ostkLatest.replace(/^v/, '')} available`
-      : 'ostk update ready'
+
+  const ostkLatest = formatVersionLabel(status?.ostk?.latest)
+  const ostkSummary = ostkLatest ? `ostk: ${ostkLatest} available` : 'ostk update ready'
+
+  const showDesktopDownload = isDesktopMode && yourosBehind
+  const showRunUpdate = !updateResult && (isDesktopMode ? ostkBehind : yourosBehind || ostkBehind)
+  const downloadLabel = showRunUpdate ? 'Download yourOS update' : 'Download update'
+  const updateActionLabel = updating
+    ? 'Updating...'
+    : updateError
+      ? 'Try again'
+      : isDesktopMode || (!yourosBehind && ostkBehind)
+        ? 'Update ostk'
+        : 'Update now'
 
   const buttonTestId =
     variant === 'topbar' ? 'topbar-update-available-btn' : 'sidebar-update-available-btn'
 
   const popoverPosition =
     variant === 'topbar'
-      ? 'right-0 top-full mt-2'
-      : 'left-0 bottom-full mb-2'
+      ? 'fixed right-3 top-14 sm:absolute sm:right-0 sm:top-full sm:mt-2'
+      : 'absolute left-0 bottom-full mb-2'
 
   return (
     <div ref={containerRef} className={variant === 'sidebar' ? 'relative w-full' : 'relative'}>
@@ -75,7 +104,7 @@ export default function UpdateAvailableButton({ variant }: UpdateAvailableButton
           aria-haspopup="dialog"
           aria-label="Update available"
           title="Update available"
-          className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-medium text-blue-700 dark:text-blue-200 bg-blue-50 dark:bg-blue-500/20 hover:bg-blue-100 dark:hover:bg-blue-500/30 border border-blue-200 dark:border-blue-500/40 transition-colors cursor-pointer"
+          className="min-h-[36px] pointer-coarse:min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-medium text-blue-700 dark:text-blue-200 bg-blue-50 dark:bg-blue-500/20 hover:bg-blue-100 dark:hover:bg-blue-500/30 border border-blue-200 dark:border-blue-500/40 transition-colors cursor-pointer"
         >
           <Icon name="upgrade" size={16} />
           <span className="sm:hidden">Update</span>
@@ -88,12 +117,12 @@ export default function UpdateAvailableButton({ variant }: UpdateAvailableButton
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-haspopup="dialog"
-          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium text-blue-700 dark:text-blue-200 bg-blue-50 dark:bg-blue-500/15 hover:bg-blue-100 dark:hover:bg-blue-500/25 border border-blue-200 dark:border-blue-500/30 transition-colors cursor-pointer"
+          className="w-full pointer-coarse:min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium text-blue-700 dark:text-blue-200 bg-blue-50 dark:bg-blue-500/15 hover:bg-blue-100 dark:hover:bg-blue-500/25 border border-blue-200 dark:border-blue-500/30 transition-colors cursor-pointer"
         >
           <span className="flex items-center gap-1.5 min-w-0 truncate">
             <Icon name="upgrade" size={16} className="shrink-0" />
             <span className="truncate">
-              {updateResult ? 'Restart to finish update' : 'Update available'}
+              {updateResult && !hasUpdate ? 'Restart to finish update' : 'Update available'}
             </span>
           </span>
           <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
@@ -105,26 +134,26 @@ export default function UpdateAvailableButton({ variant }: UpdateAvailableButton
           data-testid="update-available-popover"
           role="dialog"
           aria-label="Update available"
-          className={`absolute ${popoverPosition} w-72 max-w-[calc(100vw-2rem)] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3.5 z-50`}
+          className={`${popoverPosition} w-72 max-w-[calc(100vw-2rem)] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3.5 z-50`}
         >
           <div className="flex items-start justify-between gap-2 mb-2">
             <div className="flex items-center gap-2 min-w-0">
               <Icon name="upgrade" size={18} className="text-blue-600 dark:text-blue-400 shrink-0" />
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                {updateResult ? 'Update installed' : 'Update available'}
+                {updateResult && !hasUpdate ? 'Update installed' : 'Update available'}
               </h3>
             </div>
             <button
               type="button"
               onClick={() => setOpen(false)}
               aria-label="Close update menu"
-              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center pointer-coarse:min-w-[44px] pointer-coarse:min-h-[44px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
             >
               <Icon name="close" size={16} />
             </button>
           </div>
 
-          {!updateResult && (
+          {hasUpdate && (
             <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-300 mb-3">
               {yourosBehind && <li>{yourosSummary}</li>}
               {ostkBehind && <li>{ostkSummary}</li>}
@@ -149,29 +178,46 @@ export default function UpdateAvailableButton({ variant }: UpdateAvailableButton
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-2">
-            {updateResult ? (
+          <div className="flex flex-col gap-2">
+            {showDesktopDownload && (
               <button
                 type="button"
-                data-testid="update-dismiss-btn"
-                onClick={() => {
-                  clearFeedback()
-                  setOpen(false)
-                }}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                data-testid="download-update-btn"
+                onClick={() => void openExternalUrl(downloadUrl)}
+                className="w-full pointer-coarse:min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer"
               >
-                Done
+                {downloadLabel}
               </button>
-            ) : (
+            )}
+            {showRunUpdate && (
               <button
                 type="button"
                 data-testid="update-now-btn"
                 disabled={updating}
                 onClick={() => void runUpdate()}
-                className="w-full px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-colors cursor-pointer"
+                className={`w-full pointer-coarse:min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                  showDesktopDownload
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700'
+                    : 'bg-blue-600 hover:bg-blue-500 text-white'
+                }`}
               >
-                {updating ? 'Updating...' : updateError ? 'Try again' : 'Update now'}
+                {updateActionLabel}
               </button>
+            )}
+            {updateResult && !showRunUpdate && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  data-testid="update-dismiss-btn"
+                  onClick={() => {
+                    clearFeedback()
+                    setOpen(false)
+                  }}
+                  className="pointer-coarse:min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
             )}
           </div>
         </div>

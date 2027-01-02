@@ -5,6 +5,8 @@ import { MemoryRouter } from 'react-router-dom'
 import Settings from './Settings'
 import { useAppStore } from '../stores/app'
 import { enterDemoMode, exitDemoMode } from '../lib/demoMode'
+import { useUpgradeStatusStore, fetchUpgradeStatus } from '../hooks/useUpgradeStatus'
+import { ACTIVE_REPO_CHANGED_EVENT } from '../components/RepoSwitcher'
 
 // Mock the api module
 vi.mock('../lib/api', () => ({
@@ -34,6 +36,7 @@ const {
   mockIsNativePushOptedOut,
   mockSetNativePushOptedOut,
   mockKeychainGet,
+  mockOpenExternalUrl,
   mockClearAllRemoteClientState,
 } = vi.hoisted(() => ({
   mockIsNativeIos: vi.fn(() => false),
@@ -44,6 +47,7 @@ const {
   mockIsNativePushOptedOut: vi.fn(async () => false),
   mockSetNativePushOptedOut: vi.fn(async () => {}),
   mockKeychainGet: vi.fn(async () => null as string | null),
+  mockOpenExternalUrl: vi.fn(async () => {}),
   mockClearAllRemoteClientState: vi.fn(async () => {}),
 }))
 
@@ -78,6 +82,7 @@ vi.mock('../lib/nativeBridge', async () => {
     isNativePushOptedOut: () => mockIsNativePushOptedOut(),
     setNativePushOptedOut: (optedOut: boolean) => mockSetNativePushOptedOut(optedOut),
     keychainGet: (key: string) => mockKeychainGet(key),
+    openExternalUrl: (url: string) => mockOpenExternalUrl(url),
   }
 })
 
@@ -148,6 +153,8 @@ function renderSettings() {
 describe('Settings', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     useAppStore.setState({
       osName: 'yourOS',
       darkMode: true,
@@ -1087,6 +1094,8 @@ describe('Settings', () => {
 describe('Settings - Enter key submit', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     vi.mocked(api.get).mockResolvedValue({})
     useAppStore.setState({ osName: 'yourOS', darkMode: false })
   })
@@ -1366,6 +1375,8 @@ describe('Settings - Enter key submit', () => {
 describe('Settings page: Developer section', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     useAppStore.setState({
       osName: 'yourOS',
       darkMode: true,
@@ -1409,6 +1420,8 @@ describe('Settings page: Developer section', () => {
 describe('Settings page: Push notifications toggle', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     useAppStore.setState({
       osName: 'yourOS',
       darkMode: true,
@@ -1650,6 +1663,8 @@ describe('Settings: Memory provenance (F4)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     useAppStore.setState({
       osName: 'yourOS',
       darkMode: true,
@@ -1772,6 +1787,8 @@ describe('Settings: Memory provenance (F4)', () => {
 describe('Settings: Gemini provider clarity', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     useAppStore.setState({ osName: 'yourOS', darkMode: false, accentColor: 'blue', features: [] })
     vi.mocked(api.get).mockImplementation((path: string) => {
       if (path === '/settings') return Promise.resolve({ provider: 'Google Gemini' })
@@ -1832,6 +1849,8 @@ describe('Settings: Gemini provider clarity', () => {
 describe('Settings: Memory split suggestions (→1820)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     vi.mocked(api.get).mockImplementation((path: string) => {
       if (path === '/memory/user/overflow-status') {
         return Promise.resolve({ overflowed: true, reason: 'lines', lines: 150, hard_cap: false })
@@ -1901,6 +1920,8 @@ describe('Settings: Memory split suggestions (→1820)', () => {
 describe('Settings load path never echoes os_name back to the server (→2777)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     useAppStore.setState({ osName: 'yourOS', darkMode: true })
   })
 
@@ -1998,6 +2019,8 @@ describe('Settings load path never echoes os_name back to the server (→2777)',
 describe('Settings load path never echoes accent color or default model back to the server (→2778)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     resetSettingsWriteBarrier()
     useAppStore.setState({
       osName: 'yourOS',
@@ -2161,6 +2184,8 @@ describe('Settings load path never echoes accent color or default model back to 
 describe('Settings mounts the MCP tool installer (S021, →2925)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     useAppStore.setState({
       osName: 'yourOS',
       darkMode: true,
@@ -2256,6 +2281,8 @@ describe('Settings: paid use is opt-in', () => {
 describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS push', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpgradeStatusStore.getState().reset()
+    exitDemoMode()
     mockIsNativeIos.mockReturnValue(false)
     mockIsLikelyRemoteOrigin.mockReturnValue(false)
     mockApiFetch.mockReset()
@@ -3085,6 +3112,218 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         expect(container.querySelector('[data-settings-group="instructions"]')?.className).not.toBe('hidden')
       })
       expect(screen.getByTestId('settings-decisions-card')).toBeInTheDocument()
+    })
+
+    it('renders active status, CLI Link/Unlink rows, portability warning, and refreshes on ACTIVE_REPO_CHANGED_EVENT', async () => {
+      let currentLinks = {
+        'CLAUDE.md': { exists: true, linked: true, managed_linked: true },
+        'AGENTS.md': { exists: true, linked: false, managed_linked: false },
+        'GEMINI.md': { exists: true, linked: true, managed_linked: false },
+      }
+      let displayMirrorPath = '~/.youros/decisions/demo-1234abcd/DECISIONS.md'
+      let isPortable = false
+      let cliLinksCalls = 0
+
+      vi.mocked(api.get).mockImplementation(async (path: string) => {
+        if (path === '/decisions/ledger') {
+          return { active: [], superseded: [], retired: [], active_count: 0, mirror_path: displayMirrorPath }
+        }
+        if (path === '/decisions/cli-links') {
+          cliLinksCalls += 1
+          return {
+            mirror_path: displayMirrorPath,
+            display_mirror_path: displayMirrorPath,
+            is_portable: isPortable,
+            portability_warning: isPortable ? null : 'Stored outside the repo until ostk is initialized.',
+            repo_root: '/tmp/sample-repo',
+            links: currentLinks,
+          }
+        }
+        return {}
+      })
+      mockedApiPost.mockImplementation(async (path: string, body?: unknown) => {
+        if (path === '/decisions/cli-links') {
+          const req = body as { target: 'CLAUDE.md' | 'AGENTS.md' | 'GEMINI.md'; action: 'link' | 'unlink' }
+          currentLinks = {
+            ...currentLinks,
+            [req.target]: {
+              exists: true,
+              linked: req.action === 'link',
+              managed_linked: req.action === 'link',
+            },
+          }
+          return {
+            ok: true,
+            display_mirror_path: displayMirrorPath,
+            is_portable: isPortable,
+            portability_warning: isPortable ? null : 'Stored outside the repo until ostk is initialized.',
+            links: currentLinks,
+          }
+        }
+        return { ok: true }
+      })
+
+      renderSettings()
+
+      expect(await screen.findByTestId('settings-decisions-active-status')).toHaveTextContent(
+        'Decision memory is active'
+      )
+      await waitFor(() => {
+        expect(screen.getByTestId('settings-decisions-portability-warning')).toHaveTextContent(
+          'Stored outside the repo until ostk is initialized.'
+        )
+      })
+      expect(screen.getByTestId('settings-decisions-display-path')).toHaveTextContent(
+        '~/.youros/decisions/demo-1234abcd/DECISIONS.md'
+      )
+      expect(screen.getByText('Your existing AI instructions are preserved.')).toBeInTheDocument()
+
+      // CLAUDE.md is managed linked -> Linked badge + Unlink button
+      expect(screen.getByTestId('cli-link-badge-CLAUDE.md')).toHaveTextContent('Linked')
+      expect(screen.getByTestId('cli-unlink-btn-CLAUDE.md')).toHaveTextContent('Unlink')
+      // AGENTS.md is unlinked -> Link button
+      expect(screen.getByTestId('cli-link-btn-AGENTS.md')).toHaveTextContent('Link')
+      // GEMINI.md is manually linked -> Linked badge + manual note (no destructive unlink)
+      expect(screen.getByTestId('cli-link-badge-GEMINI.md')).toHaveTextContent('Linked')
+      expect(screen.getByTestId('cli-manual-note-GEMINI.md')).toHaveTextContent('Linked manually')
+
+      // Click Link on AGENTS.md
+      fireEvent.click(screen.getByTestId('cli-link-btn-AGENTS.md'))
+      await waitFor(() => {
+        expect(mockedApiPost).toHaveBeenCalledWith('/decisions/cli-links', {
+          target: 'AGENTS.md',
+          action: 'link',
+          expected_repo_root: '/tmp/sample-repo',
+        })
+      })
+      expect(await screen.findByTestId('cli-unlink-btn-AGENTS.md')).toBeInTheDocument()
+
+      // Click Unlink on CLAUDE.md
+      fireEvent.click(screen.getByTestId('cli-unlink-btn-CLAUDE.md'))
+      await waitFor(() => {
+        expect(mockedApiPost).toHaveBeenCalledWith('/decisions/cli-links', {
+          target: 'CLAUDE.md',
+          action: 'unlink',
+          expected_repo_root: '/tmp/sample-repo',
+        })
+      })
+      expect(await screen.findByTestId('cli-link-btn-CLAUDE.md')).toBeInTheDocument()
+
+      // Switching active repo triggers live refresh
+      displayMirrorPath = '.ostk/DECISIONS.md'
+      isPortable = true
+      const callsBefore = cliLinksCalls
+      act(() => {
+        window.dispatchEvent(new CustomEvent(ACTIVE_REPO_CHANGED_EVENT))
+      })
+      await waitFor(() => {
+        expect(cliLinksCalls).toBeGreaterThan(callsBefore)
+      })
+      await waitFor(() => {
+        expect(screen.queryByTestId('settings-decisions-portability-warning')).not.toBeInTheDocument()
+      })
+      expect(screen.getByTestId('settings-decisions-display-path')).toHaveTextContent('.ostk/DECISIONS.md')
+    })
+  })
+
+  describe('Always-visible Update status bar', () => {
+    it('shows all 5 truthful states, remains visible across section switches, and deduplicates concurrent fetches', async () => {
+      let resolveStatus!: (val: unknown) => void
+      let upgradeCalls = 0
+      vi.mocked(api.get).mockImplementation((path: string) => {
+        if (path === '/upgrade/status' || path === '/upgrade/status?force=true') {
+          upgradeCalls += 1
+          return new Promise((resolve) => {
+            resolveStatus = resolve
+          })
+        }
+        return Promise.resolve({})
+      })
+
+      renderSettings()
+
+      // State 1: Checking for updates... (and concurrent call is deduplicated)
+      expect(screen.getByTestId('settings-update-bar')).toBeInTheDocument()
+      expect(screen.getByTestId('settings-update-status')).toHaveTextContent('Checking for updates...')
+      void fetchUpgradeStatus()
+      expect(upgradeCalls).toBe(1)
+
+      // State 2: You're up to date (ONLY when check_status === 'success' and version known)
+      await act(async () => {
+        resolveStatus({
+          youros: {
+            current: '5.20.2',
+            latest: '5.20.2',
+            behind: false,
+            mode: 'desktop',
+            checked_at: '2027-01-02T16:30:00Z',
+            check_status: 'success',
+            error: null,
+          },
+          ostk: { current: '7.7.7', latest: '7.7.7', behind: false },
+        })
+      })
+      expect(screen.getByTestId('settings-update-status')).toHaveTextContent("You're up to date")
+      expect(screen.getByTestId('settings-update-bar')).toHaveTextContent('yourOS v5.20.2')
+
+      // Still visible after switching Settings section
+      fireEvent.click(screen.getByRole('button', { name: 'Appearance & Alerts' }))
+      expect(screen.getByTestId('settings-update-bar')).toBeInTheDocument()
+
+      // Click Check for updates -> calls /upgrade/status?force=true -> State 3: Update available
+      fireEvent.click(screen.getByTestId('settings-check-updates-btn'))
+      expect(screen.getByTestId('settings-update-status')).toHaveTextContent('Checking for updates...')
+      await act(async () => {
+        resolveStatus({
+          youros: {
+            current: '5.20.2',
+            latest: '5.20.3',
+            behind: true,
+            mode: 'desktop',
+            download_url: 'https://github.com/torimeyer/youros/releases/download/v5.20.3/yourOS.dmg',
+            check_status: 'success',
+          },
+          ostk: { current: '7.7.7', latest: '7.7.7', behind: false },
+        })
+      })
+      expect(vi.mocked(api.get)).toHaveBeenCalledWith('/upgrade/status?force=true')
+      expect(screen.getByTestId('settings-update-status')).toHaveTextContent('Update available (yourOS v5.20.3)')
+      fireEvent.click(screen.getByTestId('settings-download-update-btn'))
+      expect(mockOpenExternalUrl).toHaveBeenCalledWith(
+        'https://github.com/torimeyer/youros/releases/download/v5.20.3/yourOS.dmg'
+      )
+
+      // State 4: Couldn't check for updates
+      act(() => {
+        useUpgradeStatusStore.getState().setStatus({
+          youros: {
+            current: '5.20.2',
+            latest: 'unknown',
+            behind: false,
+            mode: 'desktop',
+            check_status: 'error',
+            error: 'GitHub rate limit exceeded',
+          },
+          ostk: { current: '7.7.7', latest: '7.7.7', behind: false },
+        })
+      })
+      expect(screen.getByTestId('settings-update-status')).toHaveTextContent("Couldn't check for updates")
+      expect(screen.getByTestId('settings-update-error-detail')).toHaveTextContent('GitHub rate limit exceeded')
+
+      // State 5: Update status unknown
+      act(() => {
+        useUpgradeStatusStore.getState().setStatus({
+          youros: {
+            current: 'unknown',
+            latest: 'unknown',
+            behind: false,
+            mode: 'unknown',
+            check_status: 'unknown',
+          },
+          ostk: { current: '7.7.7', latest: '7.7.7', behind: false },
+        })
+      })
+      expect(screen.getByTestId('settings-update-status')).toHaveTextContent('Update status unknown')
     })
   })
 })

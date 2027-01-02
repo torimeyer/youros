@@ -437,3 +437,206 @@ def test_ostk_handoff_collect_pinned_decisions_reads_canonical_store(tmp_path, m
 
     lines = _collect_pinned_decisions(repo)
     assert lines == ["- DB = Postgres (reason: Scaled up)"]
+
+
+def test_fallback_storage_isolated_under_decisions_dir_and_reads_legacy_projects_fallback(tmp_path, monkeypatch):
+    youros_dir = tmp_path / "youros_home"
+    monkeypatch.setenv("YOUROS_HOME", str(youros_dir))
+
+    repo = tmp_path / "plain_repo"
+    repo.mkdir()
+
+    # Fallback mirror and ledger live under ~/.youros/decisions/<slug>, never ~/.youros/projects/
+    mirror = decisions_store.ensure_decisions_mirror(repo)
+    assert mirror is not None
+    assert mirror.is_file()
+    assert str(youros_dir / "decisions") in str(mirror)
+    assert not (youros_dir / "projects").exists()
+
+    # Read-only backward compatibility for legacy ~/.youros/projects/<slug>/decisions.jsonl
+    legacy_proj_file = youros_dir / "projects" / decisions_store.repo_slug(repo) / "decisions.jsonl"
+    legacy_proj_file.parent.mkdir(parents=True, exist_ok=True)
+    legacy_proj_file.write_text(
+        json.dumps({
+            "key": "Legacy Topic",
+            "value": "Still readable",
+            "timestamp": "2026-10-01T00:00:00+00:00",
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+    resolved = decisions_store.resolve_decisions(repo)
+    assert [d["value"] for d in resolved["active"]] == ["Still readable"]
+
+    saved = decisions_store.record_decision("New Topic", "Stored in decisions dir", repo_root=repo)
+    assert str(youros_dir / "decisions") in saved["decisions_path"]
+    assert str(youros_dir / "projects") not in saved["decisions_path"]
+
+
+def test_ensure_decisions_mirror_auto_creates_self_heals_and_skips_unchanged_writes(tmp_path, monkeypatch):
+    youros_dir = tmp_path / "youros_home"
+    monkeypatch.setenv("YOUROS_HOME", str(youros_dir))
+    repo = _init_git_repo(tmp_path / "auto_mirror_repo", gitignore_ostk=True)
+    (repo / ".ostk").mkdir()
+
+    # Auto-creates starter DECISIONS.md even with 0 decisions
+    mirror = decisions_store.ensure_decisions_mirror(repo)
+    assert mirror == repo / ".ostk" / "DECISIONS.md"
+    assert mirror.is_file()
+    starter_text = mirror.read_text(encoding="utf-8")
+    assert "No active project decisions yet" in starter_text
+
+    # Unchanged content skips disk write
+    writes: list[Path] = []
+    real_atomic = decisions_store.atomic_write_text
+
+    def tracking_write(path: Path, content: str, *args, **kwargs):
+        writes.append(path)
+        return real_atomic(path, content, *args, **kwargs)
+
+    monkeypatch.setattr(decisions_store, "atomic_write_text", tracking_write)
+    decisions_store.resolve_decisions(repo, refresh_mirror=True)
+    assert writes == []
+
+    # Deleting mirror self-heals on next ensure/resolve
+    mirror.unlink()
+    assert not mirror.exists()
+    decisions_store.ensure_decisions_mirror(repo)
+    assert mirror.is_file()
+    assert len(writes) == 1
+
+    # Deleting source JSONL clears stale decisions via content equality (even if mtime is 0)
+    decisions_store.record_decision("StaleCheck", "OldValue", repo_root=repo)
+    assert "OldValue" in mirror.read_text(encoding="utf-8")
+    (repo / ".ostk" / "decisions.jsonl").unlink()
+    decisions_store.resolve_decisions(repo, refresh_mirror=True)
+    updated_text = mirror.read_text(encoding="utf-8")
+    assert "OldValue" not in updated_text
+    assert "No active project decisions yet" in updated_text
+
+
+def test_ensure_decisions_mirror_skips_missing_dirs_and_temp_worktrees(tmp_path, monkeypatch):
+    youros_dir = tmp_path / "youros_home"
+    monkeypatch.setenv("YOUROS_HOME", str(youros_dir))
+
+    # Missing directory
+    missing = tmp_path / "does_not_exist"
+    assert decisions_store.ensure_decisions_mirror(missing) is None
+    assert not (youros_dir / "decisions").exists()
+
+    # Path under .claude/worktrees/
+    claude_wt = tmp_path / ".claude" / "worktrees" / "agent-1"
+    claude_wt.mkdir(parents=True)
+    assert decisions_store.ensure_decisions_mirror(claude_wt) is None
+    assert not decisions_store.get_mirror_path(claude_wt).exists()
+
+    # Temp git worktree (.git is a file and .ostk/ does not exist)
+    git_wt = tmp_path / "wt_temp"
+    git_wt.mkdir()
+    (git_wt / ".git").write_text("gitdir: /tmp/fake-gitdir\n", encoding="utf-8")
+    assert decisions_store.ensure_decisions_mirror(git_wt) is None
+    assert not decisions_store.get_mirror_path(git_wt).exists()
+
+
+def test_mirror_write_oserror_is_non_blocking(tmp_path, monkeypatch):
+    youros_dir = tmp_path / "youros_home"
+    monkeypatch.setenv("YOUROS_HOME", str(youros_dir))
+    repo = _init_git_repo(tmp_path / "ro_repo", gitignore_ostk=True)
+    (repo / ".ostk").mkdir()
+    decisions_store.record_decision("Theme", "Dark", repo_root=repo)
+    mirror = decisions_store.get_mirror_path(repo)
+    mirror.unlink()
+
+    def boom(*args, **kwargs):
+        raise PermissionError("read-only filesystem")
+
+    monkeypatch.setattr(decisions_store, "atomic_write_text", boom)
+    assert decisions_store.ensure_decisions_mirror(repo) is None
+    resolved = decisions_store.resolve_decisions(repo, refresh_mirror=True)
+    assert [d["value"] for d in resolved["active"]] == ["Dark"]
+
+
+def test_prompt_builders_do_not_write_mirror_or_locks(tmp_path, monkeypatch):
+    from services.chat_providers import _active_decisions_block
+
+    youros_dir = tmp_path / "youros_home"
+    monkeypatch.setenv("YOUROS_HOME", str(youros_dir))
+    repo = _init_git_repo(tmp_path / "prompt_pure_repo", gitignore_ostk=True)
+    (repo / ".ostk").mkdir()
+
+    decisions_store.record_decision("Framework", "FastAPI", "Typed", repo_root=repo)
+    mirror = repo / ".ostk" / "DECISIONS.md"
+    lock_file = repo / ".ostk" / "decisions.jsonl.lock"
+    if mirror.exists():
+        mirror.unlink()
+    if lock_file.exists():
+        lock_file.unlink()
+
+    block = _active_decisions_block(repo)
+    lines = _collect_pinned_decisions(repo)
+
+    assert "FastAPI" in block
+    assert lines == ["- Framework = FastAPI (reason: Typed)"]
+    assert not mirror.exists()
+    assert not lock_file.exists()
+
+
+def test_managed_cli_links_portable_symlink_safe_and_preserves_prose(tmp_path, monkeypatch):
+    youros_dir = tmp_path / "youros_home"
+    monkeypatch.setenv("YOUROS_HOME", str(youros_dir))
+    repo = _init_git_repo(tmp_path / "link_repo", gitignore_ostk=True)
+    (repo / ".ostk").mkdir()
+
+    # 1. Link missing CLAUDE.md creates managed block with portable path only
+    res = decisions_store.update_cli_link("CLAUDE.md", "link", repo_root=repo)
+    assert res["ok"] is True
+    assert res["already_linked"] is False
+    claude_text = (repo / "CLAUDE.md").read_text(encoding="utf-8")
+    assert decisions_store.MANAGED_BLOCK_START in claude_text
+    assert decisions_store.MANAGED_BLOCK_END in claude_text
+    assert ".ostk/DECISIONS.md" in claude_text
+    assert str(tmp_path) not in claude_text
+    assert decisions_store.repo_slug(repo) not in claude_text
+
+    # 2. Hand-written prose mentioning DECISIONS.md is detected as linked but not managed_linked
+    (repo / "GEMINI.md").write_text("# Team Rules\nAlways check .ostk/DECISIONS.md first.\n", encoding="utf-8")
+    status = decisions_store.get_cli_links_status(repo)
+    by_file = {p["filename"]: p for p in status["providers"]}
+    assert by_file["GEMINI.md"]["linked"] is True
+    assert by_file["GEMINI.md"]["managed_linked"] is False
+
+    # Link on hand-written file is an idempotent no-op
+    res_dup = decisions_store.update_cli_link("GEMINI.md", "link", repo_root=repo)
+    assert res_dup["already_linked"] is True
+    assert decisions_store.MANAGED_BLOCK_START not in (repo / "GEMINI.md").read_text(encoding="utf-8")
+
+    # Unlink on hand-written file preserves prose untouched
+    res_unlink_prose = decisions_store.update_cli_link("GEMINI.md", "unlink", repo_root=repo)
+    assert res_unlink_prose["removed"] is False
+    assert "Always check .ostk/DECISIONS.md first." in (repo / "GEMINI.md").read_text(encoding="utf-8")
+
+    # 3. Link + unlink on existing user file preserves user content
+    (repo / "AGENTS.md").write_text("# Custom Agent Rules\nBe concise.\n", encoding="utf-8")
+    decisions_store.update_cli_link("AGENTS.md", "link", repo_root=repo)
+    linked_agents = (repo / "AGENTS.md").read_text(encoding="utf-8")
+    assert "# Custom Agent Rules\nBe concise." in linked_agents
+    assert decisions_store.MANAGED_BLOCK_START in linked_agents
+
+    decisions_store.update_cli_link("AGENTS.md", "unlink", repo_root=repo)
+    assert (repo / "AGENTS.md").read_text(encoding="utf-8") == "# Custom Agent Rules\nBe concise.\n"
+
+    # 4. In-repo symlink CLAUDE.md -> AGENTS.md is preserved on write
+    (repo / "CLAUDE.md").unlink()
+    (repo / "CLAUDE.md").symlink_to("AGENTS.md")
+    decisions_store.update_cli_link("CLAUDE.md", "link", repo_root=repo)
+    assert (repo / "CLAUDE.md").is_symlink()
+    assert decisions_store.MANAGED_BLOCK_START in (repo / "AGENTS.md").read_text(encoding="utf-8")
+
+    # 5. Symlink escape outside repo is rejected
+    outside = tmp_path / "outside_secret.txt"
+    outside.write_text("do not touch\n", encoding="utf-8")
+    (repo / "GEMINI.md").unlink()
+    (repo / "GEMINI.md").symlink_to(outside)
+    with pytest.raises(ValueError, match="outside project root"):
+        decisions_store.update_cli_link("GEMINI.md", "link", repo_root=repo)
+    assert outside.read_text(encoding="utf-8") == "do not touch\n"

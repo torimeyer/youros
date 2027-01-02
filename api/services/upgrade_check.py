@@ -14,6 +14,8 @@ import hashlib
 import io
 import json
 import os
+import platform
+import plistlib
 import re
 import signal
 import subprocess
@@ -27,6 +29,7 @@ from typing import Optional
 import httpx
 
 from config import PROJECT_ROOT
+from services import app_paths, engine_ownership
 from services.atomic_io import atomic_write_json
 from services.process_control import find_pids_matching, kill_process_tree_sync
 from services.youros_paths import youros_home
@@ -36,11 +39,42 @@ UPGRADE_CACHE_FILE = MYOS_DIR / "upgrade_cache.json"
 CACHE_TTL_SECONDS = 3600  # 1 hour
 
 OSTK_REPO = "os-tack/ostk.ai"
+YOUROS_REPO = os.environ.get("YOUROS_REPO", "torimeyer/youros")
+
+_MANAGED_INSTALL_METHODS = frozenset({"homebrew", "apt", "winget", "scoop", "chocolatey"})
+_DESKTOP_INSTALL_METHODS = frozenset({"mac_app", "windows_app", "linux_app"})
+_SEMVER_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?$")
+
+
+def _get_youros_repo() -> str:
+    """Resolve the GitHub owner/repo slug for yourOS releases."""
+    env_repo = os.environ.get("YOUROS_REPO", "").strip()
+    if env_repo:
+        return env_repo
+    return YOUROS_REPO or "torimeyer/youros"
+
+
+def _now_iso() -> str:
+    """Return the current UTC timestamp in ISO 8601 format."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _normalize_semver(raw: Optional[str]) -> str:
+    """Strip an optional leading 'v' and return the version if valid semver, else ''."""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = raw.strip().lstrip("vV")
+    if not cleaned or not _SEMVER_RE.match(cleaned):
+        return ""
+    return cleaned
 
 
 def _semver_tuple(version: str) -> tuple[int, ...]:
     """Convert a semver string like '2.4.0' to a comparable tuple."""
-    parts = re.split(r"[.\-]", version.lstrip("v"))
+    cleaned = (version or "").strip().lstrip("vV")
+    if not cleaned:
+        return (0, 0, 0)
+    parts = re.split(r"[.\-]", cleaned)
     result = []
     for p in parts[:3]:
         try:
@@ -52,7 +86,197 @@ def _semver_tuple(version: str) -> tuple[int, ...]:
     return tuple(result)
 
 
-def _load_cache() -> Optional[dict]:
+def _detect_install_mode() -> str:
+    """Detect how yourOS is installed: managed, desktop, git, or unknown."""
+    install_method = os.environ.get("YOUROS_INSTALL_METHOD", "").strip().lower()
+    if install_method in _MANAGED_INSTALL_METHODS:
+        return "managed"
+
+    if (
+        app_paths.is_bundled_app()
+        or (PROJECT_ROOT.parent / "Info.plist").is_file()
+        or install_method in _DESKTOP_INSTALL_METHODS
+    ):
+        return "desktop"
+
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(PROJECT_ROOT), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode == 0 and res.stdout.strip().lower() == "true":
+            return "git"
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        pass
+
+    return "unknown"
+
+
+def _detect_desktop_version() -> str:
+    """Detect the installed desktop app semver version, or '' if missing/malformed.
+
+    Priority order:
+    1. YOUROS_APP_VERSION environment variable
+    2. PROJECT_ROOT / bundle-manifest.json (version or app_version)
+    3. assets/VERSION and engine_ownership._detect_version()
+    4. PROJECT_ROOT.parent / Info.plist (CFBundleShortVersionString)
+    5. PROJECT_ROOT / app / package.json (version)
+    """
+    env_ver = _normalize_semver(os.environ.get("YOUROS_APP_VERSION"))
+    if env_ver:
+        return env_ver
+
+    manifest_path = PROJECT_ROOT / "bundle-manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(manifest, dict):
+                manifest_ver = _normalize_semver(
+                    manifest.get("version") or manifest.get("app_version")
+                )
+                if manifest_ver:
+                    return manifest_ver
+        except (OSError, json.JSONDecodeError, TypeError):
+            pass
+
+    local_version_file = PROJECT_ROOT / "assets" / "VERSION"
+    if local_version_file.is_file():
+        try:
+            lines = local_version_file.read_text(encoding="utf-8").strip().splitlines()
+            if lines:
+                file_ver = _normalize_semver(lines[0])
+                if file_ver:
+                    return file_ver
+        except (OSError, IndexError):
+            pass
+
+    assets_env = os.environ.get("YOUROS_APP_ASSETS_DIR", "").strip()
+    version_env = os.environ.get("YOUROS_VERSION", "").strip()
+    if assets_env or version_env or PROJECT_ROOT == app_paths._REPO_ROOT:
+        try:
+            detected = engine_ownership._detect_version()
+            if detected and detected != "0.1.0":
+                norm = _normalize_semver(detected)
+                if norm:
+                    return norm
+        except Exception:
+            pass
+
+    info_plist = PROJECT_ROOT.parent / "Info.plist"
+    if info_plist.is_file():
+        try:
+            with info_plist.open("rb") as handle:
+                plist_data = plistlib.load(handle)
+            if isinstance(plist_data, dict):
+                plist_ver = _normalize_semver(plist_data.get("CFBundleShortVersionString"))
+                if plist_ver:
+                    return plist_ver
+        except (OSError, plistlib.InvalidFileException, ValueError, TypeError):
+            pass
+
+    pkg_json = PROJECT_ROOT / "app" / "package.json"
+    if pkg_json.is_file():
+        try:
+            pkg_data = json.loads(pkg_json.read_text(encoding="utf-8"))
+            if isinstance(pkg_data, dict):
+                pkg_ver = _normalize_semver(pkg_data.get("version"))
+                if pkg_ver:
+                    return pkg_ver
+        except (OSError, json.JSONDecodeError, TypeError):
+            pass
+
+    return ""
+
+
+def _select_release_asset(
+    assets: list,
+    system: str,
+    machine: str,
+    install_method: str = "",
+) -> Optional[str]:
+    """Return the browser_download_url for the best matching installer asset, or None."""
+    if not isinstance(assets, list):
+        return None
+
+    sys_name = (system or "").strip().lower()
+    arch = (machine or "").strip().lower()
+    method = (install_method or "").strip().lower()
+
+    is_arm64 = arch in ("arm64", "aarch64")
+    is_x64 = arch in ("x86_64", "amd64", "x64")
+
+    def _has_arm64(name: str) -> bool:
+        return "arm64" in name or "aarch64" in name
+
+    def _has_x64(name: str) -> bool:
+        return "x86_64" in name or "amd64" in name or "x64" in name
+
+    def _is_arch_agnostic(name: str) -> bool:
+        return not _has_arm64(name) and not _has_x64(name)
+
+    def _valid_assets(extensions: tuple[str, ...]) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for item in assets:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            url = str(item.get("browser_download_url") or "").strip()
+            if name and url and name.lower().endswith(extensions):
+                out.append((name.lower(), url))
+        return out
+
+    if sys_name == "darwin":
+        candidates = _valid_assets((".dmg",))
+        if not candidates:
+            return None
+        for name, url in candidates:
+            if (is_arm64 and _has_arm64(name)) or (is_x64 and _has_x64(name)):
+                return url
+        for name, url in candidates:
+            if "universal" in name:
+                return url
+        for name, url in candidates:
+            if _is_arch_agnostic(name):
+                return url
+        return None
+
+    if sys_name == "windows":
+        candidates = _valid_assets((".exe", ".msi"))
+        if not candidates:
+            return None
+        # Prefer .exe over .msi at the same architecture match tier.
+        candidates.sort(key=lambda pair: 0 if pair[0].endswith(".exe") else 1)
+        for name, url in candidates:
+            if (is_arm64 and _has_arm64(name)) or (is_x64 and _has_x64(name)):
+                return url
+        for name, url in candidates:
+            if _is_arch_agnostic(name):
+                return url
+        if is_arm64:
+            for name, url in candidates:
+                if _has_x64(name):
+                    return url
+        return None
+
+    if sys_name == "linux":
+        target_ext = (".deb",) if method == "deb" else (".appimage",)
+        candidates = _valid_assets(target_ext)
+        if not candidates:
+            return None
+        for name, url in candidates:
+            if (is_arm64 and _has_arm64(name)) or (is_x64 and _has_x64(name)):
+                return url
+        for name, url in candidates:
+            if _is_arch_agnostic(name):
+                return url
+        return None
+
+    return None
+
+
+def _load_cache(running_current: Optional[str] = None) -> Optional[dict]:
     if not UPGRADE_CACHE_FILE.exists():
         return None
     try:
@@ -60,7 +284,15 @@ def _load_cache() -> Optional[dict]:
         cached_at = datetime.fromisoformat(data.get("cached_at", ""))
         age = (datetime.now(timezone.utc) - cached_at).total_seconds()
         if age < CACHE_TTL_SECONDS:
-            return data.get("result")
+            result = data.get("result")
+            if running_current is not None and isinstance(result, dict):
+                cached_current = str(
+                    (result.get("youros") or {}).get("current", "")
+                ).strip().lstrip("vV")
+                running_norm = str(running_current).strip().lstrip("vV")
+                if running_norm and cached_current != running_norm:
+                    return None
+            return result
     except (json.JSONDecodeError, ValueError, OSError, KeyError):
         pass
     return None
@@ -100,16 +332,27 @@ def _humanize_git_describe(raw: str) -> str:
     return f"{tag}.{commits_after}"
 
 
-async def check_myos() -> dict:
-    """Return myOS version info: current commit, commits behind origin/main."""
+async def _check_myos_git(now_iso: str) -> dict:
+    """Check git checkout status against origin/main."""
     repo = str(PROJECT_ROOT)
     try:
-        await asyncio.to_thread(
+        fetch_res = await asyncio.to_thread(
             subprocess.run,
             ["git", "-C", repo, "fetch", "origin", "--quiet"],
             capture_output=True,
             timeout=15,
         )
+        if fetch_res.returncode != 0:
+            return {
+                "current": "unknown",
+                "latest": "unknown",
+                "behind": False,
+                "commits_behind": 0,
+                "mode": "git",
+                "checked_at": now_iso,
+                "check_status": "error",
+                "error": "Could not fetch updates from git remote.",
+            }
         result = await asyncio.to_thread(
             subprocess.run,
             ["git", "-C", repo, "rev-list", "HEAD..origin/main", "--count"],
@@ -141,9 +384,205 @@ async def check_myos() -> dict:
         )
         latest = remote_tag_result.stdout.strip() if remote_tag_result.returncode == 0 else current
 
-        return {"current": current, "latest": latest, "behind": behind > 0, "commits_behind": behind}
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        return {"current": "unknown", "latest": "unknown", "behind": False, "commits_behind": 0}
+        return {
+            "current": current,
+            "latest": latest,
+            "behind": behind > 0,
+            "commits_behind": behind,
+            "mode": "git",
+            "checked_at": now_iso,
+            "check_status": "success",
+            "error": None,
+        }
+    except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        return {
+            "current": "unknown",
+            "latest": "unknown",
+            "behind": False,
+            "commits_behind": 0,
+            "mode": "git",
+            "checked_at": now_iso,
+            "check_status": "error",
+            "error": f"Could not check git updates ({exc}).",
+        }
+
+
+async def _check_myos_desktop(now_iso: str) -> dict:
+    """Check GitHub Releases for a newer compatible desktop installer."""
+    repo = _get_youros_repo()
+    releases_page_url = f"https://github.com/{repo}/releases"
+    current = _detect_desktop_version()
+    if not current:
+        return {
+            "current": "",
+            "latest": "",
+            "behind": False,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "release_url": releases_page_url,
+            "download_url": "",
+            "checked_at": now_iso,
+            "check_status": "unknown",
+            "error": "Installed app version could not be determined.",
+        }
+
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(
+                f"https://api.github.com/repos/{repo}/releases?per_page=10",
+                headers={
+                    "Accept": "application/vnd.github.v3+json",
+                    "User-Agent": "yourOS-upgrade-check",
+                },
+            )
+    except httpx.TimeoutException:
+        return {
+            "current": current,
+            "latest": "",
+            "behind": False,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "release_url": releases_page_url,
+            "download_url": "",
+            "checked_at": now_iso,
+            "check_status": "error",
+            "error": "Update check timed out while contacting GitHub.",
+        }
+    except httpx.HTTPError as exc:
+        return {
+            "current": current,
+            "latest": "",
+            "behind": False,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "release_url": releases_page_url,
+            "download_url": "",
+            "checked_at": now_iso,
+            "check_status": "error",
+            "error": f"Could not reach GitHub to check for updates ({exc}).",
+        }
+
+    if resp.status_code != 200:
+        if resp.status_code == 403:
+            err_msg = "GitHub rate limit reached. Try checking again later."
+        else:
+            err_msg = f"GitHub returned HTTP {resp.status_code} while checking for updates."
+        return {
+            "current": current,
+            "latest": "",
+            "behind": False,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "release_url": releases_page_url,
+            "download_url": "",
+            "checked_at": now_iso,
+            "check_status": "error",
+            "error": err_msg,
+        }
+
+    try:
+        releases = resp.json()
+    except (ValueError, TypeError):
+        return {
+            "current": current,
+            "latest": "",
+            "behind": False,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "release_url": releases_page_url,
+            "download_url": "",
+            "checked_at": now_iso,
+            "check_status": "error",
+            "error": "Received an invalid response from GitHub releases.",
+        }
+
+    if not isinstance(releases, list):
+        return {
+            "current": current,
+            "latest": "",
+            "behind": False,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "release_url": releases_page_url,
+            "download_url": "",
+            "checked_at": now_iso,
+            "check_status": "error",
+            "error": "Received an invalid response from GitHub releases.",
+        }
+
+    system = platform.system()
+    machine = platform.machine()
+    install_method = os.environ.get("YOUROS_INSTALL_METHOD", "").strip().lower()
+
+    for rel in releases:
+        if not isinstance(rel, dict):
+            continue
+        if rel.get("draft") or rel.get("prerelease"):
+            continue
+        latest = _normalize_semver(rel.get("tag_name"))
+        if not latest:
+            continue
+        download_url = _select_release_asset(
+            rel.get("assets") or [],
+            system,
+            machine,
+            install_method,
+        )
+        if not download_url:
+            continue
+
+        release_url = str(rel.get("html_url") or releases_page_url)
+        behind = bool(latest and current and _semver_tuple(latest) > _semver_tuple(current))
+        return {
+            "current": current,
+            "latest": latest,
+            "behind": behind,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "release_url": release_url,
+            "download_url": download_url,
+            "checked_at": now_iso,
+            "check_status": "success",
+            "error": None,
+        }
+
+    return {
+        "current": current,
+        "latest": current,
+        "behind": False,
+        "commits_behind": 0,
+        "mode": "desktop",
+        "release_url": releases_page_url,
+        "download_url": "",
+        "checked_at": now_iso,
+        "check_status": "success",
+        "error": None,
+    }
+
+
+async def check_myos() -> dict:
+    """Return yourOS version info according to the detected install mode."""
+    now_iso = _now_iso()
+    mode = await asyncio.to_thread(_detect_install_mode)
+    if mode == "git":
+        return await _check_myos_git(now_iso)
+    if mode == "desktop":
+        return await _check_myos_desktop(now_iso)
+
+    repo = _get_youros_repo()
+    current = _detect_desktop_version()
+    return {
+        "current": current,
+        "latest": "",
+        "behind": False,
+        "commits_behind": 0,
+        "mode": mode,
+        "release_url": f"https://github.com/{repo}/releases",
+        "download_url": "",
+        "checked_at": now_iso,
+        "check_status": "unknown",
+        "error": None,
+    }
 
 
 async def check_ostk() -> dict:
@@ -178,7 +617,7 @@ async def check_ostk() -> dict:
                 data = resp.json()
                 tag = data.get("tag_name", "")
                 latest = tag.lstrip("v")
-                if current != "unknown" and latest != "unknown":
+                if current != "unknown" and latest != "unknown" and latest and current:
                     behind = _semver_tuple(latest) > _semver_tuple(current)
     except (httpx.HTTPError, KeyError, ValueError):
         pass
@@ -188,8 +627,14 @@ async def check_ostk() -> dict:
 
 async def check_all(force: bool = False) -> dict:
     """Return upgrade status for both myOS and ostk, using cache when fresh."""
-    if not force:
-        cached = _load_cache()
+    if not force and UPGRADE_CACHE_FILE.exists():
+        running_current: Optional[str] = None
+        mode = await asyncio.to_thread(_detect_install_mode)
+        if mode == "desktop":
+            detected = _detect_desktop_version()
+            if detected:
+                running_current = detected
+        cached = _load_cache(running_current=running_current)
         if cached is not None:
             return cached
 
@@ -199,7 +644,8 @@ async def check_all(force: bool = False) -> dict:
     )
 
     result = {"youros": myos_info, "ostk": ostk_info}
-    _save_cache(result)
+    if myos_info.get("check_status") != "error" and myos_info.get("latest") != "unknown":
+        _save_cache(result)
     return result
 
 
@@ -228,6 +674,13 @@ async def run_upgrade(target: str) -> dict:
 
 
 async def _upgrade_myos() -> str:
+    mode = await asyncio.to_thread(_detect_install_mode)
+    if mode != "git":
+        repo = _get_youros_repo()
+        return (
+            "Error: Automatic git updates are not available for desktop installs. "
+            f"Download the latest installer from https://github.com/{repo}/releases."
+        )
     repo = str(PROJECT_ROOT)
     try:
         result = await asyncio.to_thread(

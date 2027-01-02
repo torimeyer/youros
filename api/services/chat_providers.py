@@ -2530,7 +2530,7 @@ def _active_decisions_block(repo_root: Optional[Path] = None) -> str:
     try:
         from services import decisions_store
 
-        resolved = decisions_store.resolve_decisions(repo_root)
+        resolved = decisions_store.resolve_decisions(repo_root, refresh_mirror=False)
         return decisions_store.format_active_decisions_block(resolved.get("active") or [])
     except Exception:
         return ""

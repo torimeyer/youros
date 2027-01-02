@@ -234,3 +234,81 @@ def test_undo_and_conflict_409_guards(tmp_path, monkeypatch):
     assert u_ok.status_code == 200
     assert u_ok.json()["restored"] is True
     assert client.get("/api/decisions").json()["decisions"][0]["value"] == "Postgres"
+
+
+def test_cli_links_endpoints_lifecycle_symlink_and_portability_guards(tmp_path, monkeypatch):
+    youros_dir = tmp_path / "youros"
+    monkeypatch.setenv("YOUROS_HOME", str(youros_dir))
+    repo = tmp_path / "repo_a"
+    other_repo = tmp_path / "repo_b"
+    repo.mkdir()
+    other_repo.mkdir()
+    monkeypatch.setattr("services.decisions_store.resolve_repo_root", lambda repo_root=None: repo.resolve())
+
+    # 1. GET /api/decisions/cli-links on non-ostk repo reports fallback display path + portability warning
+    r_get = client.get("/api/decisions/cli-links")
+    assert r_get.status_code == 200
+    body = r_get.json()
+    assert body["is_portable"] is False
+    assert body["display_mirror_path"].startswith("~/.youros/decisions/")
+    assert body["portability_warning"]
+    assert [p["filename"] for p in body["providers"]] == ["CLAUDE.md", "AGENTS.md", "GEMINI.md"]
+    assert all(p["linked"] is False and p["managed_linked"] is False for p in body["providers"])
+
+    # 2. Invalid target rejected with 422
+    r_bad_target = client.post(
+        "/api/decisions/cli-links",
+        json={"target": "README.md", "action": "link"},
+    )
+    assert r_bad_target.status_code == 422
+
+    # 3. Wrong expected_repo_root rejected with 409
+    r_wrong_repo = client.post(
+        "/api/decisions/cli-links",
+        json={"target": "CLAUDE.md", "action": "link", "expected_repo_root": str(other_repo.resolve())},
+    )
+    assert r_wrong_repo.status_code == 409
+
+    # 4. Link CLAUDE.md succeeds and writes portable instructions (never leaking home path or slug)
+    r_link = client.post(
+        "/api/decisions/cli-links",
+        json={"target": "CLAUDE.md", "action": "link", "expected_repo_root": str(repo.resolve())},
+    )
+    assert r_link.status_code == 200
+    link_body = r_link.json()
+    assert link_body["ok"] is True
+    assert link_body["already_linked"] is False
+    claude_content = (repo / "CLAUDE.md").read_text(encoding="utf-8")
+    assert ".ostk/DECISIONS.md when present" in claude_content
+    assert str(tmp_path) not in claude_content
+    assert str(youros_dir) not in claude_content
+
+    # 5. Linking again is an idempotent no-op
+    r_link_again = client.post(
+        "/api/decisions/cli-links",
+        json={"target": "CLAUDE.md", "action": "link"},
+    )
+    assert r_link_again.status_code == 200
+    assert r_link_again.json()["already_linked"] is True
+
+    # 6. Unlink removes managed block
+    r_unlink = client.post(
+        "/api/decisions/cli-links",
+        json={"target": "CLAUDE.md", "action": "unlink"},
+    )
+    assert r_unlink.status_code == 200
+    assert r_unlink.json()["removed"] is True
+    claude_provider = next(p for p in r_unlink.json()["providers"] if p["filename"] == "CLAUDE.md")
+    assert claude_provider["linked"] is False
+    assert claude_provider["managed_linked"] is False
+
+    # 7. Symlink escape outside repo returns HTTP 400
+    outside = tmp_path / "outside.md"
+    outside.write_text("secret\n", encoding="utf-8")
+    (repo / "GEMINI.md").symlink_to(outside)
+    r_escape = client.post(
+        "/api/decisions/cli-links",
+        json={"target": "GEMINI.md", "action": "link"},
+    )
+    assert r_escape.status_code == 400
+    assert outside.read_text(encoding="utf-8") == "secret\n"

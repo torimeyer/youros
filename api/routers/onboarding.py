@@ -360,6 +360,11 @@ async def save_onboarding_workspace(body: WorkspaceSaveRequest):
         await asyncio.to_thread(ensure_workspace_tasks_ready, Path(saved["workspace_root"]))
     except WorkspaceValidationError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    try:
+        from services.decisions_store import ensure_decisions_mirror
+        await asyncio.to_thread(ensure_decisions_mirror, Path(saved["workspace_root"]))
+    except Exception:
+        pass
     return WorkspaceSaveResponse(**saved)
 
 

@@ -323,6 +323,8 @@ describe('Demo Mode (strictly in-memory)', () => {
       '/api/memory',
       '/api/memory/count',
       '/api/decisions/ledger',
+      '/api/decisions/cli-links',
+      '/api/upgrade/status',
       '/api/notifications',
       '/api/chat/tool-approvals',
       '/api/time/estimate/chat',
@@ -934,6 +936,55 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(reset.superseded_count).toBe(1)
     expect(reset.retired_count).toBe(0)
     expect(reset.history_count).toBe(1)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('serves /api/upgrade/status and interactive /api/decisions/cli-links in Demo Mode', async () => {
+    enterDemoMode()
+
+    const upgradeRes = await handleDemoApiFetch('/api/upgrade/status?force=true')
+    expect(upgradeRes.status).toBe(200)
+    const upgradeBody = await upgradeRes.json()
+    expect(upgradeBody.youros.mode).toBe('desktop')
+    expect(upgradeBody.youros.check_status).toBe('success')
+    expect(upgradeBody.youros.behind).toBe(false)
+    expect(upgradeBody.ostk.behind).toBe(false)
+
+    const linksInitial = await (await handleDemoApiFetch('/api/decisions/cli-links')).json()
+    expect(linksInitial.display_mirror_path).toBe('.ostk/DECISIONS.md')
+    expect(linksInitial.is_portable).toBe(true)
+    expect(linksInitial.links['CLAUDE.md'].linked).toBe(true)
+    expect(linksInitial.links['AGENTS.md'].linked).toBe(false)
+    expect(linksInitial.links['GEMINI.md'].linked).toBe(false)
+
+    const linkAgentsRes = await handleDemoApiFetch('/api/decisions/cli-links', {
+      method: 'POST',
+      body: JSON.stringify({ target: 'AGENTS.md', action: 'link' }),
+    })
+    expect(linkAgentsRes.status).toBe(200)
+    const linkAgentsBody = await linkAgentsRes.json()
+    expect(linkAgentsBody.ok).toBe(true)
+    expect(linkAgentsBody.links['AGENTS.md'].linked).toBe(true)
+    expect(linkAgentsBody.links['AGENTS.md'].managed_linked).toBe(true)
+
+    const unlinkClaudeRes = await handleDemoApiFetch('/api/decisions/cli-links', {
+      method: 'POST',
+      body: JSON.stringify({ target: 'CLAUDE.md', action: 'unlink' }),
+    })
+    expect(unlinkClaudeRes.status).toBe(200)
+    const unlinkClaudeBody = await unlinkClaudeRes.json()
+    expect(unlinkClaudeBody.links['CLAUDE.md'].linked).toBe(false)
+
+    const invalidTarget = await handleDemoApiFetch('/api/decisions/cli-links', {
+      method: 'POST',
+      body: JSON.stringify({ target: 'README.md', action: 'link' }),
+    })
+    expect(invalidTarget.status).toBe(400)
+
+    resetDemoState()
+    const linksReset = await (await handleDemoApiFetch('/api/decisions/cli-links')).json()
+    expect(linksReset.links['CLAUDE.md'].linked).toBe(true)
+    expect(linksReset.links['AGENTS.md'].linked).toBe(false)
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

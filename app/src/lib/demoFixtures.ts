@@ -181,6 +181,10 @@ interface DemoWorkspaceState {
     superseded: DemoDecisionRecord[]
     retired: DemoDecisionRecord[]
   }
+  cliLinks: Record<
+    'CLAUDE.md' | 'AGENTS.md' | 'GEMINI.md',
+    { exists: boolean; linked: boolean; managed_linked: boolean }
+  >
   notifications: Notification[]
   approvals: DemoToolApproval[]
   chatTabs: DemoChatTab[]
@@ -1022,6 +1026,11 @@ function createInitialState(): DemoWorkspaceState {
         },
       ],
       retired: [],
+    },
+    cliLinks: {
+      'CLAUDE.md': { exists: true, linked: true, managed_linked: true },
+      'AGENTS.md': { exists: true, linked: false, managed_linked: false },
+      'GEMINI.md': { exists: false, linked: false, managed_linked: false },
     },
   }
 }
@@ -2152,6 +2161,80 @@ export async function handleDemoApiFetch(path: string, init?: RequestInit): Prom
     return jsonResponse({
       ok: true,
       active: state.decisions.active,
+    })
+  }
+
+  if (pathname === '/decisions/cli-links' && method === 'GET') {
+    return jsonResponse({
+      mirror_path: '.ostk/DECISIONS.md',
+      display_mirror_path: '.ostk/DECISIONS.md',
+      is_portable: true,
+      portability_warning: null,
+      repo_root: '/demo/pine-and-peak',
+      links: {
+        'CLAUDE.md': { ...state.cliLinks['CLAUDE.md'] },
+        'AGENTS.md': { ...state.cliLinks['AGENTS.md'] },
+        'GEMINI.md': { ...state.cliLinks['GEMINI.md'] },
+      },
+    })
+  }
+  if (pathname === '/decisions/cli-links' && method === 'POST') {
+    const target = typeof body.target === 'string' ? body.target : ''
+    const action = typeof body.action === 'string' ? body.action : ''
+    if (target !== 'CLAUDE.md' && target !== 'AGENTS.md' && target !== 'GEMINI.md') {
+      return jsonResponse({ detail: 'Unsupported target file' }, 400)
+    }
+    if (action !== 'link' && action !== 'unlink') {
+      return jsonResponse({ detail: 'Action must be link or unlink' }, 400)
+    }
+    if (action === 'link') {
+      state.cliLinks[target] = {
+        exists: true,
+        linked: true,
+        managed_linked: true,
+      }
+    } else {
+      state.cliLinks[target] = {
+        exists: state.cliLinks[target].exists,
+        linked: false,
+        managed_linked: false,
+      }
+    }
+    return jsonResponse({
+      ok: true,
+      target,
+      action,
+      status: { ...state.cliLinks[target] },
+      mirror_path: '.ostk/DECISIONS.md',
+      display_mirror_path: '.ostk/DECISIONS.md',
+      is_portable: true,
+      portability_warning: null,
+      links: {
+        'CLAUDE.md': { ...state.cliLinks['CLAUDE.md'] },
+        'AGENTS.md': { ...state.cliLinks['AGENTS.md'] },
+        'GEMINI.md': { ...state.cliLinks['GEMINI.md'] },
+      },
+    })
+  }
+  if (pathname === '/upgrade/status' && method === 'GET') {
+    return jsonResponse({
+      youros: {
+        current: '5.20.2',
+        latest: '5.20.2',
+        behind: false,
+        commits_behind: 0,
+        mode: 'desktop',
+        release_url: 'https://github.com/torimeyer/youros/releases',
+        download_url: null,
+        checked_at: new Date().toISOString(),
+        check_status: 'success',
+        error: null,
+      },
+      ostk: {
+        current: '7.7.7',
+        latest: '7.7.7',
+        behind: false,
+      },
     })
   }
 

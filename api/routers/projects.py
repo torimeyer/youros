@@ -647,6 +647,11 @@ async def set_active_repo(body: ActiveRepoRequest):
             effective_resolved = effective.resolve()
         except OSError:
             effective_resolved = effective
+        try:
+            from services.decisions_store import ensure_decisions_mirror
+            await asyncio.to_thread(ensure_decisions_mirror, effective_resolved)
+        except Exception:
+            pass
         return {
             "active_repo_path": str(effective),
             "name": effective.name,
@@ -663,6 +668,11 @@ async def set_active_repo(body: ActiveRepoRequest):
         effective_resolved = effective.resolve()
     except OSError:
         effective_resolved = effective
+    try:
+        from services.decisions_store import ensure_decisions_mirror
+        await asyncio.to_thread(ensure_decisions_mirror, effective_resolved)
+    except Exception:
+        pass
     return {
         "active_repo_path": str(effective),
         "name": resolved.name,
@@ -769,6 +779,12 @@ async def init_ostk_repo(body: OstkInitRequest = Body(default_factory=OstkInitRe
             invalidate_ttl_cache()
             sessions_router.reset_session_caches()
     except OSError:
+        pass
+
+    try:
+        from services.decisions_store import ensure_decisions_mirror
+        await asyncio.to_thread(ensure_decisions_mirror, resolved)
+    except Exception:
         pass
 
     return {

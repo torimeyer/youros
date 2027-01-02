@@ -1,7 +1,7 @@
 """Canonical Project Decisions store (newest-wins across Claude, Codex, and Gemini).
 
 Stores append-only JSONL records per project (in ``<repo>/.ostk/decisions.jsonl``
-when ``.ostk/`` exists, or ``~/.youros/projects/<repo_slug>/decisions.jsonl``
+when ``.ostk/`` exists, or ``~/.youros/decisions/<repo_slug>/decisions.jsonl``
 otherwise), merges legacy ``~/.youros/memory/decisions.jsonl`` entries, filters
 internal automation entries, resolves newest-wins active / superseded / retired
 views with visibility inheritance, and maintains an always-fresh ``DECISIONS.md``
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -22,6 +23,8 @@ from typing import Any, Iterable, Optional
 from services.atomic_io import atomic_write_text, exclusive_file_lock
 from services.youros_paths import youros_home
 
+logger = logging.getLogger(__name__)
+
 INTERNAL_KEY_PREFIXES: tuple[str, ...] = (
     "pattern:",
     "skip-hook",
@@ -30,6 +33,23 @@ INTERNAL_KEY_PREFIXES: tuple[str, ...] = (
 )
 VALID_VISIBILITIES: frozenset[str] = frozenset({"private", "shared"})
 DUAL_WRITE_DEDUP_WINDOW_SECONDS: float = 5.0
+
+CLI_LINK_PROVIDERS: tuple[dict[str, str], ...] = (
+    {"id": "claude", "label": "Claude Code", "filename": "CLAUDE.md"},
+    {"id": "codex", "label": "Codex", "filename": "AGENTS.md"},
+    {"id": "gemini", "label": "Gemini CLI", "filename": "GEMINI.md"},
+)
+ALLOWED_CLI_LINK_TARGETS: frozenset[str] = frozenset(p["filename"] for p in CLI_LINK_PROVIDERS)
+MANAGED_BLOCK_START = "<!-- BEGIN yourOS managed instructions -->"
+MANAGED_BLOCK_END = "<!-- END yourOS managed instructions -->"
+_MANAGED_BLOCK_RE = re.compile(
+    re.escape(MANAGED_BLOCK_START) + r".*?" + re.escape(MANAGED_BLOCK_END),
+    re.DOTALL,
+)
+_DECISIONS_MENTION_RE = re.compile(
+    r"DECISIONS\.md|ostk\s+search\s+--scope\s+decisions",
+    re.IGNORECASE,
+)
 
 
 class DecisionConflictError(RuntimeError):
@@ -91,6 +111,11 @@ def ostk_decisions_path(repo_root: Path) -> Path:
 
 
 def fallback_decisions_path(repo_root: Path) -> Path:
+    return youros_home() / "decisions" / repo_slug(repo_root) / "decisions.jsonl"
+
+
+def legacy_project_fallback_decisions_path(repo_root: Path) -> Path:
+    """Read-only backward compatibility path for pre-isolation fallback files."""
     return youros_home() / "projects" / repo_slug(repo_root) / "decisions.jsonl"
 
 
@@ -193,12 +218,37 @@ def get_mirror_path(repo_root: Optional[Path | str] = None) -> Path:
     """Return the markdown mirror path for *repo_root*.
 
     Uses ``<repo>/.ostk/DECISIONS.md`` ONLY when ``.ostk/`` exists and is
-    gitignored; otherwise uses ``~/.youros/projects/<repo_slug>/DECISIONS.md``.
+    gitignored; otherwise uses ``~/.youros/decisions/<repo_slug>/DECISIONS.md``.
     """
     resolved = resolve_repo_root(repo_root)
     if _is_ostk_gitignored(resolved):
         return resolved / ".ostk" / "DECISIONS.md"
-    return youros_home() / "projects" / repo_slug(resolved) / "DECISIONS.md"
+    return youros_home() / "decisions" / repo_slug(resolved) / "DECISIONS.md"
+
+
+def get_mirror_display_info(repo_root: Optional[Path | str] = None) -> dict[str, Any]:
+    """Return portable display path metadata for the mirror without leaking home paths."""
+    resolved = resolve_repo_root(repo_root)
+    mirror_path = get_mirror_path(resolved)
+    try:
+        rel = mirror_path.resolve().relative_to(resolved.resolve())
+        return {
+            "mirror_path": str(mirror_path),
+            "display_mirror_path": rel.as_posix(),
+            "is_portable": True,
+            "portability_warning": None,
+        }
+    except ValueError:
+        return {
+            "mirror_path": str(mirror_path),
+            "display_mirror_path": f"~/.youros/decisions/{repo_slug(resolved)}/DECISIONS.md",
+            "is_portable": False,
+            "portability_warning": (
+                "Decisions are stored locally under ~/.youros/decisions/ because this project "
+                "does not have a gitignored .ostk/ folder yet. Linked instruction files stay "
+                "portable and read .ostk/DECISIONS.md when present."
+            ),
+        }
 
 
 def clean_key(key: str) -> str:
@@ -553,10 +603,22 @@ def resolve_raw_entries(
     return resolve_entries(normalized)
 
 
+def _is_temp_worktree(resolved_repo: Path) -> bool:
+    """Return True for ephemeral agent/git worktrees where empty mirrors should not be auto-created."""
+    parts = resolved_repo.parts
+    for idx in range(len(parts) - 1):
+        if parts[idx] == ".claude" and parts[idx + 1] == "worktrees":
+            return True
+    if (resolved_repo / ".git").is_file() and not (resolved_repo / ".ostk").is_dir():
+        return True
+    return False
+
+
 def _read_all_sources_for_repo(resolved_repo: Path) -> tuple[list[dict[str, Any]], float]:
     repo_str = str(resolved_repo)
     ostk_path = ostk_decisions_path(resolved_repo)
     fallback_path = fallback_decisions_path(resolved_repo)
+    legacy_project_fallback = legacy_project_fallback_decisions_path(resolved_repo)
     legacy_path = legacy_memory_decisions_path()
 
     entries: list[dict[str, Any]] = []
@@ -564,11 +626,20 @@ def _read_all_sources_for_repo(resolved_repo: Path) -> tuple[list[dict[str, Any]
     entries.extend(
         _read_jsonl_source(fallback_path, source="project_fallback", source_order=1, repo_root_str=repo_str)
     )
+    if legacy_project_fallback.is_file():
+        entries.extend(
+            _read_jsonl_source(
+                legacy_project_fallback,
+                source="legacy_project_fallback",
+                source_order=2,
+                repo_root_str=repo_str,
+            )
+        )
     entries.extend(
         _read_jsonl_source(
             legacy_path,
             source="legacy_memory",
-            source_order=2,
+            source_order=3,
             repo_root_str=repo_str,
             filter_repo_root=repo_str,
         )
@@ -576,7 +647,7 @@ def _read_all_sources_for_repo(resolved_repo: Path) -> tuple[list[dict[str, Any]
     entries = _deduplicate_legacy_dual_writes(entries)
 
     max_mtime = 0.0
-    for src_path in (ostk_path, fallback_path, legacy_path):
+    for src_path in (ostk_path, fallback_path, legacy_project_fallback, legacy_path):
         try:
             if src_path.is_file():
                 mt = src_path.stat().st_mtime
@@ -595,7 +666,9 @@ def _render_decisions_mirror_md(resolved_repo: Path, active: list[dict[str, Any]
         "",
     ]
     if not active:
-        lines.append("_No active project decisions yet._")
+        lines.append(
+            "_No active project decisions yet. Decisions saved in yourOS or via `ostk decide` will appear here automatically._"
+        )
         lines.append("")
         return "\n".join(lines)
 
@@ -614,23 +687,46 @@ def _render_decisions_mirror_md(resolved_repo: Path, active: list[dict[str, Any]
     return "\n".join(lines)
 
 
+def _mirror_content_matches(mirror_path: Path, expected_content: str) -> bool:
+    try:
+        return mirror_path.is_file() and mirror_path.read_text(encoding="utf-8") == expected_content
+    except OSError:
+        return False
+
+
 def sync_decisions_mirror(
     repo_root: Optional[Path | str] = None,
     *,
     resolved: Optional[dict[str, Any]] = None,
 ) -> Path:
-    """Atomically write the ``DECISIONS.md`` mirror for *repo_root*."""
+    """Atomically write the ``DECISIONS.md`` mirror for *repo_root* when content changed."""
     resolved_repo = resolve_repo_root(repo_root)
     if resolved is None:
         entries, _ = _read_all_sources_for_repo(resolved_repo)
         resolved = resolve_entries(entries)
     mirror_path = get_mirror_path(resolved_repo)
     content = _render_decisions_mirror_md(resolved_repo, resolved["active"])
+    if _mirror_content_matches(mirror_path, content):
+        return mirror_path
     try:
         atomic_write_text(mirror_path, content)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.warning("Failed to write DECISIONS.md mirror at %s: %s", mirror_path, exc)
     return mirror_path
+
+
+def ensure_decisions_mirror(repo_root: Optional[Path | str] = None) -> Optional[Path]:
+    """Ensure ``DECISIONS.md`` exists and is up to date for *repo_root* without raising on OS errors."""
+    try:
+        resolved_repo = resolve_repo_root(repo_root)
+        if not resolved_repo.is_dir():
+            return None
+        resolve_decisions(resolved_repo, refresh_mirror=True)
+        mirror_path = get_mirror_path(resolved_repo)
+        return mirror_path if mirror_path.is_file() else None
+    except OSError as exc:
+        logger.warning("Failed to ensure DECISIONS.md mirror for %s: %s", repo_root, exc)
+        return None
 
 
 def resolve_decisions(
@@ -638,32 +734,33 @@ def resolve_decisions(
     *,
     refresh_mirror: bool = True,
 ) -> dict[str, Any]:
-    """Read all 3 sources, resolve newest-wins decisions, and lazily refresh the mirror."""
+    """Read all sources, resolve newest-wins decisions, and lazily refresh the mirror."""
     resolved_repo = resolve_repo_root(repo_root)
-    entries, max_source_mtime = _read_all_sources_for_repo(resolved_repo)
+    entries, _ = _read_all_sources_for_repo(resolved_repo)
     result = resolve_entries(entries)
-    mirror_path = get_mirror_path(resolved_repo)
-    result["mirror_path"] = str(mirror_path)
+    display_info = get_mirror_display_info(resolved_repo)
+    mirror_path = Path(display_info["mirror_path"])
+    result["mirror_path"] = display_info["mirror_path"]
+    result["display_mirror_path"] = display_info["display_mirror_path"]
+    result["is_portable"] = display_info["is_portable"]
 
-    if refresh_mirror and max_source_mtime > 0.0:
-        needs_refresh = False
-        try:
-            if not mirror_path.is_file():
-                needs_refresh = True
-            elif max_source_mtime > mirror_path.stat().st_mtime:
-                needs_refresh = True
-        except OSError:
-            needs_refresh = True
-        if needs_refresh:
-            lock_path = primary_decisions_path(resolved_repo).with_suffix(".jsonl.lock")
-            try:
-                with exclusive_file_lock(lock_path):
-                    fresh_entries, fresh_mtime = _read_all_sources_for_repo(resolved_repo)
-                    if not mirror_path.is_file() or fresh_mtime > mirror_path.stat().st_mtime:
-                        fresh_resolved = resolve_entries(fresh_entries)
-                        sync_decisions_mirror(resolved_repo, resolved=fresh_resolved)
-            except OSError:
-                pass
+    if refresh_mirror and resolved_repo.is_dir():
+        if not (_is_temp_worktree(resolved_repo) and not entries):
+            expected_content = _render_decisions_mirror_md(resolved_repo, result["active"])
+            if not _mirror_content_matches(mirror_path, expected_content):
+                lock_path = primary_decisions_path(resolved_repo).with_suffix(".jsonl.lock")
+                try:
+                    with exclusive_file_lock(lock_path):
+                        fresh_entries, _ = _read_all_sources_for_repo(resolved_repo)
+                        if not (_is_temp_worktree(resolved_repo) and not fresh_entries):
+                            fresh_resolved = resolve_entries(fresh_entries)
+                            fresh_content = _render_decisions_mirror_md(
+                                resolved_repo, fresh_resolved["active"]
+                            )
+                            if not _mirror_content_matches(mirror_path, fresh_content):
+                                atomic_write_text(mirror_path, fresh_content)
+                except OSError as exc:
+                    logger.warning("Failed to refresh DECISIONS.md mirror at %s: %s", mirror_path, exc)
 
     return result
 
@@ -1115,3 +1212,131 @@ def build_decisions_delta_block(
     else:
         parts.append("All previous project decisions were retired.")
     return "\n".join(parts)
+
+
+def _resolve_cli_link_target(resolved_repo: Path, target: str) -> Path:
+    """Validate *target* against the strict allowlist and block symlink escapes outside *resolved_repo*."""
+    if target not in ALLOWED_CLI_LINK_TARGETS:
+        raise ValueError(f"Unsupported instruction file: {target}")
+    repo_real = resolved_repo.resolve()
+    candidate = repo_real / target
+    real_target = candidate.resolve()
+    if not real_target.is_relative_to(repo_real):
+        raise ValueError(f"Refusing to access symlink outside project root: {target}")
+    if real_target.is_dir():
+        raise ValueError(f"Target path is a directory: {target}")
+    return real_target
+
+
+def _build_managed_instruction_block(is_portable: bool) -> str:
+    if is_portable:
+        line = (
+            "Read .ostk/DECISIONS.md (or run `ostk search --scope decisions`) "
+            "for active project decisions before planning or implementing changes."
+        )
+    else:
+        line = (
+            "Read .ostk/DECISIONS.md when present (or run `ostk search --scope decisions`) "
+            "for active project decisions before planning or implementing changes."
+        )
+    return f"{MANAGED_BLOCK_START}\n{line}\n{MANAGED_BLOCK_END}\n"
+
+
+def get_cli_links_status(repo_root: Optional[Path | str] = None) -> dict[str, Any]:
+    """Inspect CLAUDE.md, AGENTS.md, and GEMINI.md link status for *repo_root*."""
+    resolved_repo = resolve_repo_root(repo_root)
+    display_info = get_mirror_display_info(resolved_repo)
+    providers: list[dict[str, Any]] = []
+    for spec in CLI_LINK_PROVIDERS:
+        filename = spec["filename"]
+        exists = False
+        linked = False
+        managed_linked = False
+        try:
+            real_target = _resolve_cli_link_target(resolved_repo, filename)
+            if real_target.is_file():
+                exists = True
+                text = real_target.read_text(encoding="utf-8", errors="replace")
+                managed_linked = bool(_MANAGED_BLOCK_RE.search(text))
+                linked = managed_linked or bool(_DECISIONS_MENTION_RE.search(text))
+        except (ValueError, OSError):
+            exists = False
+            linked = False
+            managed_linked = False
+        providers.append(
+            {
+                "id": spec["id"],
+                "label": spec["label"],
+                "filename": filename,
+                "exists": exists,
+                "linked": linked,
+                "managed_linked": managed_linked,
+            }
+        )
+    return {
+        "repo_root": str(resolved_repo),
+        "mirror_path": display_info["mirror_path"],
+        "display_mirror_path": display_info["display_mirror_path"],
+        "is_portable": display_info["is_portable"],
+        "portability_warning": display_info["portability_warning"],
+        "providers": providers,
+    }
+
+
+def update_cli_link(
+    target: str,
+    action: str,
+    *,
+    repo_root: Optional[Path | str] = None,
+) -> dict[str, Any]:
+    """Link or unlink a portable managed instructions block in CLAUDE.md, AGENTS.md, or GEMINI.md."""
+    if action not in ("link", "unlink"):
+        raise ValueError("Action must be 'link' or 'unlink'")
+    resolved_repo = resolve_repo_root(repo_root)
+    if not resolved_repo.is_dir():
+        raise ValueError("Active project folder does not exist")
+    real_target = _resolve_cli_link_target(resolved_repo, target)
+    display_info = get_mirror_display_info(resolved_repo)
+    lock_path = youros_home() / "decisions" / repo_slug(resolved_repo) / "cli-links.lock"
+
+    already_linked = False
+    removed = False
+
+    with exclusive_file_lock(lock_path):
+        existing = ""
+        if real_target.is_file():
+            existing = real_target.read_text(encoding="utf-8")
+
+        if action == "link":
+            if _MANAGED_BLOCK_RE.search(existing) or _DECISIONS_MENTION_RE.search(existing):
+                already_linked = True
+            else:
+                block = _build_managed_instruction_block(bool(display_info["is_portable"]))
+                if existing:
+                    if existing.endswith("\n\n"):
+                        new_content = existing + block
+                    elif existing.endswith("\n"):
+                        new_content = existing + "\n" + block
+                    else:
+                        new_content = existing + "\n\n" + block
+                else:
+                    new_content = block
+                atomic_write_text(real_target, new_content)
+        else:
+            if real_target.is_file() and _MANAGED_BLOCK_RE.search(existing):
+                stripped = _MANAGED_BLOCK_RE.sub("", existing)
+                stripped = re.sub(r"\n{3,}", "\n\n", stripped)
+                stripped = stripped.strip("\n")
+                new_content = (stripped + "\n") if stripped else ""
+                atomic_write_text(real_target, new_content)
+                removed = True
+
+    status = get_cli_links_status(resolved_repo)
+    return {
+        "ok": True,
+        "target": target,
+        "action": action,
+        "already_linked": already_linked,
+        "removed": removed,
+        **status,
+    }

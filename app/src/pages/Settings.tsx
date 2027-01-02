@@ -50,6 +50,7 @@ import * as nativeBridge from '../lib/nativeBridge';
 import {
   APNS_TOKEN_KEYCHAIN_KEY,
   keychainGet,
+  openExternalUrl,
   registerNativeApnsPush,
   unregisterNativeApnsPush,
 } from '../lib/nativeBridge';
@@ -58,6 +59,86 @@ import { savedSwitch } from '../lib/notificationSwitches';
 import { ResizableTextarea } from '../components/ui/ResizableTextarea';
 import MemoryDrawer, { type DecisionsLedgerResponse } from '../components/MemoryDrawer';
 import { copyTextToClipboard } from '../lib/clipboard';
+import { ACTIVE_REPO_CHANGED_EVENT } from '../components/RepoSwitcher';
+import { useUpgradeStatus } from '../hooks/useUpgradeStatus';
+
+type CliLinkTarget = 'CLAUDE.md' | 'AGENTS.md' | 'GEMINI.md';
+
+interface CliLinkEntry {
+  exists: boolean;
+  linked: boolean;
+  managed_linked: boolean;
+}
+
+interface DecisionsCliLinksResponse {
+  mirror_path?: string;
+  display_mirror_path?: string;
+  is_portable?: boolean;
+  portability_warning?: string | null;
+  repo_root?: string | null;
+  links?: Partial<Record<CliLinkTarget, CliLinkEntry>>;
+  providers?: Array<CliLinkEntry & { target: CliLinkTarget }>;
+}
+
+const CLI_LINK_PROVIDERS: Array<{ target: CliLinkTarget; label: string }> = [
+  { target: 'CLAUDE.md', label: 'Claude Code' },
+  { target: 'AGENTS.md', label: 'Codex' },
+  { target: 'GEMINI.md', label: 'Gemini CLI' },
+];
+
+const DEFAULT_RELEASES_URL = 'https://github.com/torimeyer/youros/releases';
+
+const EMPTY_CLI_LINKS: Record<CliLinkTarget, CliLinkEntry> = {
+  'CLAUDE.md': { exists: false, linked: false, managed_linked: false },
+  'AGENTS.md': { exists: false, linked: false, managed_linked: false },
+  'GEMINI.md': { exists: false, linked: false, managed_linked: false },
+};
+
+function formatVersionTag(raw?: string): string | null {
+  if (!raw || raw === 'unknown') return null;
+  const clean = raw.trim().replace(/^v/, '');
+  return clean ? `v${clean}` : null;
+}
+
+function formatCheckedAt(raw?: string): string | null {
+  if (!raw) return null;
+  const parsed = Date.parse(raw);
+  if (Number.isNaN(parsed)) return null;
+  return new Date(parsed).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function normalizeCliLinksResponse(
+  res?: DecisionsCliLinksResponse | null,
+): Record<CliLinkTarget, CliLinkEntry> {
+  const next: Record<CliLinkTarget, CliLinkEntry> = {
+    'CLAUDE.md': { ...EMPTY_CLI_LINKS['CLAUDE.md'] },
+    'AGENTS.md': { ...EMPTY_CLI_LINKS['AGENTS.md'] },
+    'GEMINI.md': { ...EMPTY_CLI_LINKS['GEMINI.md'] },
+  };
+  if (res?.links && typeof res.links === 'object') {
+    for (const { target } of CLI_LINK_PROVIDERS) {
+      const entry = res.links[target];
+      if (entry) {
+        next[target] = {
+          exists: Boolean(entry.exists),
+          linked: Boolean(entry.linked),
+          managed_linked: Boolean(entry.managed_linked),
+        };
+      }
+    }
+  } else if (Array.isArray(res?.providers)) {
+    for (const entry of res.providers) {
+      if (entry?.target && entry.target in next) {
+        next[entry.target] = {
+          exists: Boolean(entry.exists),
+          linked: Boolean(entry.linked),
+          managed_linked: Boolean(entry.managed_linked),
+        };
+      }
+    }
+  }
+  return next;
+}
 
 const PUSH_OPT_OUT_FALLBACK_KEY = 'youros_native_push_opted_out';
 const DISCONNECT_OFFLINE_WARNING =
@@ -293,7 +374,50 @@ export default function Settings() {
   const [decisionsDrawerOpen, setDecisionsDrawerOpen] = useState(false);
   const [decisionsActiveCount, setDecisionsActiveCount] = useState(0);
   const [decisionsMirrorPath, setDecisionsMirrorPath] = useState('.ostk/DECISIONS.md');
+  const [decisionsDisplayMirrorPath, setDecisionsDisplayMirrorPath] = useState<string | null>(null);
+  const [decisionsIsPortable, setDecisionsIsPortable] = useState(true);
+  const [decisionsPortabilityWarning, setDecisionsPortabilityWarning] = useState<string | null>(null);
+  const [decisionsRepoRoot, setDecisionsRepoRoot] = useState<string | null>(null);
+  const [cliLinks, setCliLinks] = useState<Record<CliLinkTarget, CliLinkEntry>>(EMPTY_CLI_LINKS);
+  const [cliLinkBusyTarget, setCliLinkBusyTarget] = useState<CliLinkTarget | null>(null);
+  const [cliLinkError, setCliLinkError] = useState<string | null>(null);
   const [decisionsMirrorCopied, setDecisionsMirrorCopied] = useState(false);
+
+  const {
+    status: upgradeStatus,
+    yourosBehind,
+    ostkBehind,
+    isDesktopMode: isDesktopUpgradeMode,
+    hasUpdate,
+    checking: checkingUpdates,
+    updating: runningUpgrade,
+    updateResult: upgradeResult,
+    updateError: upgradeError,
+    checkNow: checkForUpdatesNow,
+    runUpdate: runUpgradeNow,
+    refresh: refreshUpgradeStatus,
+  } = useUpgradeStatus();
+
+  const applyCliLinksResponse = (res?: DecisionsCliLinksResponse | null) => {
+    if (!res || typeof res !== 'object') return;
+    if (typeof res.display_mirror_path === 'string' && res.display_mirror_path.trim()) {
+      setDecisionsDisplayMirrorPath(res.display_mirror_path.trim());
+    } else if (typeof res.mirror_path === 'string' && res.mirror_path.trim()) {
+      setDecisionsDisplayMirrorPath(res.mirror_path.trim());
+    }
+    if (typeof res.is_portable === 'boolean') {
+      setDecisionsIsPortable(res.is_portable);
+    }
+    if ('portability_warning' in res) {
+      setDecisionsPortabilityWarning(res.portability_warning ?? null);
+    }
+    if (typeof res.repo_root === 'string' && res.repo_root.trim()) {
+      setDecisionsRepoRoot(res.repo_root.trim());
+    }
+    if (res.links || res.providers) {
+      setCliLinks(normalizeCliLinksResponse(res));
+    }
+  };
 
   const loadDecisionsSummary = () => {
     api.get<DecisionsLedgerResponse>('/decisions/ledger')
@@ -308,6 +432,42 @@ export default function Settings() {
         }
       })
       .catch(() => {});
+    api.get<DecisionsCliLinksResponse>('/decisions/cli-links')
+      .then((res) => {
+        applyCliLinksResponse(res);
+      })
+      .catch(() => {});
+  };
+
+  const handleCliLinkAction = async (target: CliLinkTarget, action: 'link' | 'unlink') => {
+    setCliLinkBusyTarget(target);
+    setCliLinkError(null);
+    try {
+      const payload: { target: CliLinkTarget; action: 'link' | 'unlink'; expected_repo_root?: string } = {
+        target,
+        action,
+      };
+      if (decisionsRepoRoot) {
+        payload.expected_repo_root = decisionsRepoRoot;
+      }
+      const res = await api.post<DecisionsCliLinksResponse & { ok?: boolean }>(
+        '/decisions/cli-links',
+        payload,
+      );
+      if (res && (res.links || res.providers)) {
+        applyCliLinksResponse(res);
+      } else {
+        loadDecisionsSummary();
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : `Could not ${action} ${target}.`;
+      setCliLinkError(message);
+    } finally {
+      setCliLinkBusyTarget(null);
+    }
   };
   const [savedMemoryContent, setSavedMemoryContent] = useState('');
   const [memorySaveStatus, setMemorySaveStatus] = useState<string | null>(null);
@@ -1532,9 +1692,156 @@ export default function Settings() {
     navigate(`#${id}`, { replace: true });
   };
 
+  useEffect(() => {
+    const handleActiveRepoChanged = () => {
+      setCliLinkError(null);
+      loadDecisionsSummary();
+    };
+    window.addEventListener(ACTIVE_REPO_CHANGED_EVENT, handleActiveRepoChanged);
+    return () => {
+      window.removeEventListener(ACTIVE_REPO_CHANGED_EVENT, handleActiveRepoChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!demoModeActive && !upgradeStatus) {
+      void refreshUpgradeStatus();
+    }
+  }, [demoModeActive, upgradeStatus, refreshUpgradeStatus]);
+
+  const effectiveDecisionsMirrorPath = decisionsDisplayMirrorPath || decisionsMirrorPath;
+  const currentAppVersion = formatVersionTag(upgradeStatus?.youros?.current);
+  const latestAppVersion = formatVersionTag(upgradeStatus?.youros?.latest);
+  const latestOstkVersion = formatVersionTag(upgradeStatus?.ostk?.latest);
+  const upgradeCheckStatus = upgradeStatus?.youros?.check_status;
+  const upgradeCheckedAt = formatCheckedAt(upgradeStatus?.youros?.checked_at);
+  const upgradeDownloadUrl =
+    upgradeStatus?.youros?.download_url ||
+    upgradeStatus?.youros?.release_url ||
+    DEFAULT_RELEASES_URL;
+
+  const updateStatusHeading = checkingUpdates
+    ? 'Checking for updates...'
+    : hasUpdate
+      ? 'Update available'
+      : upgradeCheckStatus === 'error'
+        ? "Couldn't check for updates"
+        : upgradeCheckStatus === 'success' && currentAppVersion
+          ? "You're up to date"
+          : 'Update status unknown';
+
+  const updateAvailableDetail = (() => {
+    const parts: string[] = [];
+    if (yourosBehind) {
+      parts.push(latestAppVersion ? `yourOS ${latestAppVersion}` : 'yourOS');
+    }
+    if (ostkBehind) {
+      parts.push(latestOstkVersion ? `ostk ${latestOstkVersion}` : 'ostk');
+    }
+    return parts.join(' and ');
+  })();
+
   return (
     <PageShell title="Settings">
       <PageHeader title="Settings" />
+
+      {/* Always-visible app version & update status bar */}
+      <div
+        data-testid="settings-update-bar"
+        className="mb-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+      >
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-slate-900 dark:text-white">
+              {currentAppVersion ? `yourOS ${currentAppVersion}` : 'yourOS'}
+            </span>
+            <span
+              data-testid="settings-update-status"
+              className={
+                checkingUpdates
+                  ? 'text-slate-600 dark:text-slate-300'
+                  : hasUpdate
+                    ? 'font-medium text-blue-700 dark:text-blue-300'
+                    : upgradeCheckStatus === 'error'
+                      ? 'font-medium text-red-700 dark:text-red-300'
+                      : upgradeCheckStatus === 'success' && currentAppVersion
+                        ? 'text-emerald-700 dark:text-emerald-300'
+                        : 'text-slate-500 dark:text-slate-400'
+              }
+            >
+              {updateStatusHeading}
+              {!checkingUpdates && hasUpdate && updateAvailableDetail
+                ? ` (${updateAvailableDetail})`
+                : ''}
+            </span>
+            {!checkingUpdates && upgradeCheckedAt && (
+              <span className="text-slate-500 dark:text-slate-400">
+                Checked {upgradeCheckedAt}
+              </span>
+            )}
+          </div>
+          {!checkingUpdates && upgradeCheckStatus === 'error' && upgradeStatus?.youros?.error && (
+            <p
+              data-testid="settings-update-error-detail"
+              className="text-xs text-red-700 dark:text-red-300"
+            >
+              {upgradeStatus.youros.error}
+            </p>
+          )}
+          {upgradeResult && (
+            <p
+              data-testid="settings-update-result"
+              className="text-xs text-emerald-700 dark:text-emerald-300"
+            >
+              {upgradeResult}
+            </p>
+          )}
+          {upgradeError && (
+            <p
+              data-testid="settings-update-run-error"
+              className="text-xs text-red-700 dark:text-red-300"
+            >
+              {upgradeError}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!checkingUpdates && hasUpdate && isDesktopUpgradeMode && yourosBehind && (
+            <button
+              type="button"
+              data-testid="settings-download-update-btn"
+              onClick={() => void openExternalUrl(upgradeDownloadUrl)}
+              className="min-h-[36px] pointer-coarse:min-h-[44px] px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              {ostkBehind ? 'Download yourOS update' : 'Download update'}
+            </button>
+          )}
+          {!checkingUpdates && hasUpdate && (isDesktopUpgradeMode ? ostkBehind : true) && (
+            <button
+              type="button"
+              data-testid="settings-run-update-btn"
+              disabled={runningUpgrade}
+              onClick={() => void runUpgradeNow()}
+              className="min-h-[36px] pointer-coarse:min-h-[44px] px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              {runningUpgrade
+                ? 'Updating...'
+                : isDesktopUpgradeMode || (!yourosBehind && ostkBehind)
+                  ? 'Update ostk'
+                  : 'Update now'}
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="settings-check-updates-btn"
+            disabled={checkingUpdates || demoModeActive}
+            onClick={() => void checkForUpdatesNow()}
+            className="min-h-[36px] pointer-coarse:min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+          >
+            {checkingUpdates ? 'Checking...' : 'Check for updates'}
+          </button>
+        </div>
+      </div>
 
       <SettingsMenu sections={menuSections} active={activeSection} onChange={openSection}>
         <SettingsGroup id="ai-accounts" active={activeSection}>
@@ -2687,7 +2994,7 @@ export default function Settings() {
               className="mt-5 pt-5 border-t border-slate-200 dark:border-slate-800"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                     Project decisions
                   </h3>
@@ -2696,6 +3003,12 @@ export default function Settings() {
                     className="inline-flex items-center justify-center min-w-[22px] px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
                   >
                     {decisionsActiveCount}
+                  </span>
+                  <span
+                    data-testid="settings-decisions-active-status"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30"
+                  >
+                    Decision memory is active
                   </span>
                 </div>
                 <button
@@ -2708,20 +3021,113 @@ export default function Settings() {
                 </button>
               </div>
               <p className="text-xs text-slate-500 mb-2">
-                Newest decisions win across Claude, Codex, and Gemini. For external CLI sessions, copy this line into your AGENTS.md, CLAUDE.md, or GEMINI.md:
+                Newest decisions win across Claude, Codex, and Gemini. Active file:{' '}
+                <code
+                  data-testid="settings-decisions-display-path"
+                  className="font-mono text-slate-700 dark:text-slate-300"
+                >
+                  {effectiveDecisionsMirrorPath}
+                </code>
               </p>
+
+              {!decisionsIsPortable && (
+                <p
+                  data-testid="settings-decisions-portability-warning"
+                  className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 rounded-lg px-3 py-2 mb-3"
+                >
+                  {decisionsPortabilityWarning ||
+                    'This project is storing decisions in your home folder because it does not have a local .ostk folder yet. Initialize ostk for a portable repo path.'}
+                </p>
+              )}
+
+              {/* External CLI links */}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700/80 divide-y divide-slate-200 dark:divide-slate-800 mb-3">
+                {CLI_LINK_PROVIDERS.map(({ target, label }) => {
+                  const linkState = cliLinks[target];
+                  const isBusy = cliLinkBusyTarget === target;
+                  return (
+                    <div
+                      key={target}
+                      data-testid={`cli-link-row-${target}`}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                          {label}
+                        </span>
+                        <code className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                          {target}
+                        </code>
+                        {linkState.linked && (
+                          <span
+                            data-testid={`cli-link-badge-${target}`}
+                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30"
+                          >
+                            Linked
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {linkState.linked ? (
+                          linkState.managed_linked ? (
+                            <button
+                              type="button"
+                              data-testid={`cli-unlink-btn-${target}`}
+                              disabled={isBusy}
+                              onClick={() => void handleCliLinkAction(target, 'unlink')}
+                              className="min-h-[32px] pointer-coarse:min-h-[44px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                            >
+                              {isBusy ? 'Unlinking...' : 'Unlink'}
+                            </button>
+                          ) : (
+                            <span
+                              data-testid={`cli-manual-note-${target}`}
+                              className="text-xs text-slate-500 dark:text-slate-400"
+                            >
+                              Linked manually
+                            </span>
+                          )
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid={`cli-link-btn-${target}`}
+                            disabled={isBusy}
+                            onClick={() => void handleCliLinkAction(target, 'link')}
+                            className="min-h-[32px] pointer-coarse:min-h-[44px] px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/40 bg-blue-50 dark:bg-blue-500/15 hover:bg-blue-100 dark:hover:bg-blue-500/25 disabled:opacity-50 text-xs font-medium text-blue-700 dark:text-blue-200 transition-colors cursor-pointer"
+                          >
+                            {isBusy ? 'Linking...' : 'Link'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mb-2.5">
+                Your existing AI instructions are preserved.
+              </p>
+
+              {cliLinkError && (
+                <p
+                  data-testid="settings-decisions-cli-error"
+                  className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 rounded-lg px-3 py-2 mb-2.5"
+                >
+                  {cliLinkError}
+                </p>
+              )}
+
               <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/80 px-3 py-2">
                 <code
                   data-testid="settings-decisions-mirror-line"
                   className="flex-1 min-w-0 text-xs font-mono text-slate-800 dark:text-slate-200 break-all"
                 >
-                  {`Read ${decisionsMirrorPath} (or run ostk search --scope decisions) for current project decisions before making architecture changes.`}
+                  {`Read ${effectiveDecisionsMirrorPath} (or run ostk search --scope decisions) for current project decisions before making architecture changes.`}
                 </code>
                 <button
                   type="button"
                   data-testid="settings-decisions-copy-mirror-btn"
                   onClick={() => {
-                    const line = `Read ${decisionsMirrorPath} (or run ostk search --scope decisions) for current project decisions before making architecture changes.`;
+                    const line = `Read ${effectiveDecisionsMirrorPath} (or run ostk search --scope decisions) for current project decisions before making architecture changes.`;
                     void copyTextToClipboard(line).then((ok) => {
                       if (!ok) return;
                       setDecisionsMirrorCopied(true);

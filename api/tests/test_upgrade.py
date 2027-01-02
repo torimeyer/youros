@@ -66,10 +66,14 @@ class TestCheckMyOS:
             MagicMock(returncode=0, stdout="v2.2.0-0-gabcdef"),  # describe local
             MagicMock(returncode=0, stdout="v2.2.0"),            # describe remote
         ]
-        with patch("subprocess.run", mock_run):
+        with patch.object(mod, "_detect_install_mode", return_value="git"), \
+             patch("subprocess.run", mock_run):
             result = await mod.check_myos()
         assert result["behind"] is False
         assert result["commits_behind"] == 0
+        assert result["mode"] == "git"
+        assert result["check_status"] == "success"
+        assert result["checked_at"]
 
     @pytest.mark.asyncio
     async def test_behind(self):
@@ -81,10 +85,13 @@ class TestCheckMyOS:
             MagicMock(returncode=0, stdout="v2.1.0-0-gabcdef"),
             MagicMock(returncode=0, stdout="v2.2.0"),
         ]
-        with patch("subprocess.run", mock_run):
+        with patch.object(mod, "_detect_install_mode", return_value="git"), \
+             patch("subprocess.run", mock_run):
             result = await mod.check_myos()
         assert result["behind"] is True
         assert result["commits_behind"] == 3
+        assert result["mode"] == "git"
+        assert result["check_status"] == "success"
 
 
 def _make_async_client_mock(tag_name: str, status_code: int = 200):
@@ -313,3 +320,430 @@ class TestRestartStaleDaemonIntegration:
 
         # Daemon must be terminated so next boot starts with 6.0.5
         mock_kill.assert_called_once_with(54321, signal.SIGTERM)
+
+
+# ---------------------------------------------------------------------------
+# Desktop updater, install-mode detection, asset matching, and cache hygiene
+# ---------------------------------------------------------------------------
+
+def _make_releases_client_mock(
+    payload=None,
+    *,
+    status_code: int = 200,
+    side_effect=None,
+    json_side_effect=None,
+):
+    """Build a mock httpx.AsyncClient for GitHub releases list responses."""
+    mock_resp = MagicMock()
+    mock_resp.status_code = status_code
+    if json_side_effect is not None:
+        mock_resp.json.side_effect = json_side_effect
+    else:
+        mock_resp.json.return_value = payload
+
+    mock_instance = MagicMock()
+    if side_effect is not None:
+        mock_instance.get = AsyncMock(side_effect=side_effect)
+    else:
+        mock_instance.get = AsyncMock(return_value=mock_resp)
+    mock_instance.__aenter__ = AsyncMock(return_value=mock_instance)
+    mock_instance.__aexit__ = AsyncMock(return_value=False)
+    return MagicMock(return_value=mock_instance), mock_instance
+
+
+class TestDetectInstallMode:
+    @pytest.mark.parametrize("method", ["homebrew", "APT", "winget", "scoop", "chocolatey"])
+    def test_managed_install_methods(self, monkeypatch, tmp_path, method):
+        from services import upgrade_check as mod
+
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", method)
+        monkeypatch.delenv("YOUROS_BUNDLE_MODE", raising=False)
+        with patch.object(mod, "PROJECT_ROOT", tmp_path):
+            assert mod._detect_install_mode() == "managed"
+
+    def test_desktop_via_bundled_app(self, monkeypatch, tmp_path):
+        from services import upgrade_check as mod
+
+        monkeypatch.delenv("YOUROS_INSTALL_METHOD", raising=False)
+        monkeypatch.setenv("YOUROS_BUNDLE_MODE", "1")
+        with patch.object(mod, "PROJECT_ROOT", tmp_path):
+            assert mod._detect_install_mode() == "desktop"
+
+    def test_desktop_via_info_plist(self, monkeypatch, tmp_path):
+        from services import upgrade_check as mod
+
+        contents_dir = tmp_path / "Contents"
+        resources_dir = contents_dir / "Resources"
+        resources_dir.mkdir(parents=True)
+        (contents_dir / "Info.plist").write_bytes(b"plist")
+
+        monkeypatch.delenv("YOUROS_INSTALL_METHOD", raising=False)
+        monkeypatch.delenv("YOUROS_BUNDLE_MODE", raising=False)
+        with patch.object(mod, "PROJECT_ROOT", resources_dir), \
+             patch.object(mod.app_paths, "is_bundled_app", return_value=False):
+            assert mod._detect_install_mode() == "desktop"
+
+    def test_git_standard_repo_and_worktree(self, monkeypatch, tmp_path):
+        import subprocess
+        from services import upgrade_check as mod
+
+        monkeypatch.delenv("YOUROS_INSTALL_METHOD", raising=False)
+        monkeypatch.delenv("YOUROS_BUNDLE_MODE", raising=False)
+
+        main_repo = tmp_path / "main-repo"
+        main_repo.mkdir()
+        subprocess.run(["git", "init", str(main_repo)], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(main_repo), "config", "user.email", "test@example.com"],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(main_repo), "config", "user.name", "Test"],
+            check=True,
+            capture_output=True,
+        )
+        (main_repo / "README.md").write_text("hi\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(main_repo), "add", "README.md"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(main_repo), "commit", "-m", "init"],
+            check=True,
+            capture_output=True,
+        )
+
+        wt_dir = tmp_path / "wt-branch"
+        subprocess.run(
+            ["git", "-C", str(main_repo), "worktree", "add", "-b", "wt", str(wt_dir)],
+            check=True,
+            capture_output=True,
+        )
+        assert (wt_dir / ".git").is_file()
+
+        with patch.object(mod.app_paths, "is_bundled_app", return_value=False):
+            with patch.object(mod, "PROJECT_ROOT", main_repo):
+                assert mod._detect_install_mode() == "git"
+            with patch.object(mod, "PROJECT_ROOT", wt_dir):
+                assert mod._detect_install_mode() == "git"
+
+    def test_unknown_for_plain_directory(self, monkeypatch, tmp_path):
+        from services import upgrade_check as mod
+
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        monkeypatch.delenv("YOUROS_INSTALL_METHOD", raising=False)
+        monkeypatch.delenv("YOUROS_BUNDLE_MODE", raising=False)
+        with patch.object(mod, "PROJECT_ROOT", plain), \
+             patch.object(mod.app_paths, "is_bundled_app", return_value=False):
+            assert mod._detect_install_mode() == "unknown"
+
+
+class TestDetectDesktopVersion:
+    def test_priority_order_and_validation(self, monkeypatch, tmp_path):
+        import plistlib
+        from services import upgrade_check as mod
+
+        contents = tmp_path / "Contents"
+        resources = contents / "Resources"
+        (resources / "assets").mkdir(parents=True)
+        (resources / "app").mkdir(parents=True)
+
+        monkeypatch.delenv("YOUROS_APP_VERSION", raising=False)
+        monkeypatch.delenv("YOUROS_APP_ASSETS_DIR", raising=False)
+        monkeypatch.delenv("YOUROS_VERSION", raising=False)
+
+        with patch.object(mod, "PROJECT_ROOT", resources):
+            # Missing everywhere -> ""
+            assert mod._detect_desktop_version() == ""
+
+            # 5. package.json
+            (resources / "app" / "package.json").write_text(json.dumps({"version": "5.18.0"}))
+            assert mod._detect_desktop_version() == "5.18.0"
+
+            # 4. Info.plist beats package.json
+            (contents / "Info.plist").write_bytes(
+                plistlib.dumps({"CFBundleShortVersionString": "5.19.0"})
+            )
+            assert mod._detect_desktop_version() == "5.19.0"
+
+            # 3. assets/VERSION beats Info.plist
+            (resources / "assets" / "VERSION").write_text("5.20.0\n")
+            assert mod._detect_desktop_version() == "5.20.0"
+
+            # 2. bundle-manifest.json beats assets/VERSION
+            (resources / "bundle-manifest.json").write_text(json.dumps({"version": "v5.20.1"}))
+            assert mod._detect_desktop_version() == "5.20.1"
+
+            # 1. YOUROS_APP_VERSION beats bundle-manifest.json
+            monkeypatch.setenv("YOUROS_APP_VERSION", "v5.20.2")
+            assert mod._detect_desktop_version() == "5.20.2"
+
+    def test_malformed_version_returns_empty(self, monkeypatch, tmp_path):
+        from services import upgrade_check as mod
+
+        monkeypatch.setenv("YOUROS_APP_VERSION", "not-a-version")
+        monkeypatch.delenv("YOUROS_APP_ASSETS_DIR", raising=False)
+        monkeypatch.delenv("YOUROS_VERSION", raising=False)
+        (tmp_path / "bundle-manifest.json").write_text(json.dumps({"version": "broken"}))
+        with patch.object(mod, "PROJECT_ROOT", tmp_path):
+            assert mod._detect_desktop_version() == ""
+
+
+class TestSelectReleaseAsset:
+    def test_darwin_arm64_and_x86_64(self):
+        from services.upgrade_check import _select_release_asset
+
+        assets = [
+            {"name": "yourOS-v5.20.3-x86_64.dmg", "browser_download_url": "https://example.com/x64.dmg"},
+            {"name": "yourOS-v5.20.3-arm64.dmg", "browser_download_url": "https://example.com/arm64.dmg"},
+            {"name": "yourOS-v5.20.3-amd64.AppImage", "browser_download_url": "https://example.com/linux.AppImage"},
+        ]
+        assert _select_release_asset(assets, "Darwin", "arm64") == "https://example.com/arm64.dmg"
+        assert _select_release_asset(assets, "Darwin", "x86_64") == "https://example.com/x64.dmg"
+
+    def test_darwin_skips_linux_only_release(self):
+        from services.upgrade_check import _select_release_asset
+
+        linux_only = [
+            {"name": "yourOS-v5.20.1-amd64.AppImage", "browser_download_url": "https://example.com/appimage"},
+            {"name": "yourOS-v5.20.1-amd64.deb", "browser_download_url": "https://example.com/deb"},
+        ]
+        assert _select_release_asset(linux_only, "Darwin", "arm64") is None
+
+    def test_darwin_fallback_universal_and_arch_agnostic(self):
+        from services.upgrade_check import _select_release_asset
+
+        universal = [
+            {"name": "yourOS-v5.20.3-universal.dmg", "browser_download_url": "https://example.com/uni.dmg"},
+        ]
+        assert _select_release_asset(universal, "Darwin", "arm64") == "https://example.com/uni.dmg"
+
+        agnostic = [
+            {"name": "yourOS-v5.20.3.dmg", "browser_download_url": "https://example.com/mac.dmg"},
+        ]
+        assert _select_release_asset(agnostic, "Darwin", "arm64") == "https://example.com/mac.dmg"
+
+    def test_windows_prefers_exe_over_msi(self):
+        from services.upgrade_check import _select_release_asset
+
+        assets = [
+            {"name": "yourOS-v5.20.3-x64.msi", "browser_download_url": "https://example.com/setup.msi"},
+            {"name": "yourOS-v5.20.3-x64.exe", "browser_download_url": "https://example.com/setup.exe"},
+        ]
+        assert _select_release_asset(assets, "Windows", "AMD64") == "https://example.com/setup.exe"
+
+    def test_linux_appimage_vs_deb(self):
+        from services.upgrade_check import _select_release_asset
+
+        assets = [
+            {"name": "yourOS-v5.20.3-amd64.AppImage", "browser_download_url": "https://example.com/amd64.AppImage"},
+            {"name": "yourOS-v5.20.3-amd64.deb", "browser_download_url": "https://example.com/amd64.deb"},
+        ]
+        assert _select_release_asset(assets, "Linux", "x86_64", "linux_app") == "https://example.com/amd64.AppImage"
+        assert _select_release_asset(assets, "Linux", "x86_64", "deb") == "https://example.com/amd64.deb"
+
+
+class TestCheckMyOSDesktop:
+    @pytest.mark.asyncio
+    async def test_5202_detects_5203_and_skips_prerelease_and_linux_only(self, monkeypatch):
+        from services import upgrade_check as mod
+
+        releases = [
+            {
+                "tag_name": "v5.21.0-rc.1",
+                "draft": False,
+                "prerelease": True,
+                "html_url": "https://github.com/torimeyer/youros/releases/tag/v5.21.0-rc.1",
+                "assets": [
+                    {"name": "yourOS-v5.21.0-rc.1-arm64.dmg", "browser_download_url": "https://example.com/rc.dmg"}
+                ],
+            },
+            {
+                "tag_name": "v5.20.4",
+                "draft": True,
+                "prerelease": False,
+                "html_url": "https://github.com/torimeyer/youros/releases/tag/v5.20.4",
+                "assets": [
+                    {"name": "yourOS-v5.20.4-arm64.dmg", "browser_download_url": "https://example.com/draft.dmg"}
+                ],
+            },
+            {
+                "tag_name": "v5.20.4",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://github.com/torimeyer/youros/releases/tag/v5.20.4",
+                "assets": [
+                    {"name": "yourOS-v5.20.4-amd64.AppImage", "browser_download_url": "https://example.com/linux.AppImage"}
+                ],
+            },
+            {
+                "tag_name": "v5.20.3",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://github.com/torimeyer/youros/releases/tag/v5.20.3",
+                "assets": [
+                    {"name": "yourOS-v5.20.3-arm64.dmg", "browser_download_url": "https://example.com/5.20.3-arm64.dmg"}
+                ],
+            },
+        ]
+        mock_cls, mock_client = _make_releases_client_mock(releases)
+        monkeypatch.setenv("YOUROS_APP_VERSION", "5.20.2")
+        with patch.object(mod, "_detect_install_mode", return_value="desktop"), \
+             patch.object(mod.platform, "system", return_value="Darwin"), \
+             patch.object(mod.platform, "machine", return_value="arm64"), \
+             patch("services.upgrade_check.httpx.AsyncClient", mock_cls):
+            result = await mod.check_myos()
+
+        assert result["mode"] == "desktop"
+        assert result["current"] == "5.20.2"
+        assert result["latest"] == "5.20.3"
+        assert result["behind"] is True
+        assert result["check_status"] == "success"
+        assert result["error"] is None
+        assert result["download_url"] == "https://example.com/5.20.3-arm64.dmg"
+        assert result["release_url"] == "https://github.com/torimeyer/youros/releases/tag/v5.20.3"
+        assert result["checked_at"]
+        # Verify User-Agent header was sent
+        call_kwargs = mock_client.get.call_args.kwargs
+        assert call_kwargs["headers"]["User-Agent"] == "yourOS-upgrade-check"
+
+    @pytest.mark.asyncio
+    async def test_missing_desktop_version_returns_unknown(self, monkeypatch, tmp_path):
+        from services import upgrade_check as mod
+
+        monkeypatch.delenv("YOUROS_APP_VERSION", raising=False)
+        monkeypatch.delenv("YOUROS_APP_ASSETS_DIR", raising=False)
+        monkeypatch.delenv("YOUROS_VERSION", raising=False)
+        with patch.object(mod, "_detect_install_mode", return_value="desktop"), \
+             patch.object(mod, "PROJECT_ROOT", tmp_path):
+            result = await mod.check_myos()
+
+        assert result["mode"] == "desktop"
+        assert result["current"] == ""
+        assert result["latest"] == ""
+        assert result["behind"] is False
+        assert result["check_status"] == "unknown"
+        assert result["error"] == "Installed app version could not be determined."
+
+    @pytest.mark.asyncio
+    async def test_rate_limit_403_returns_error(self, monkeypatch):
+        from services import upgrade_check as mod
+
+        mock_cls, _ = _make_releases_client_mock({"message": "API rate limit exceeded"}, status_code=403)
+        monkeypatch.setenv("YOUROS_APP_VERSION", "5.20.2")
+        with patch.object(mod, "_detect_install_mode", return_value="desktop"), \
+             patch("services.upgrade_check.httpx.AsyncClient", mock_cls):
+            result = await mod.check_myos()
+
+        assert result["check_status"] == "error"
+        assert result["behind"] is False
+        assert "rate limit" in result["error"].lower()
+
+    @pytest.mark.asyncio
+    async def test_timeout_returns_error(self, monkeypatch):
+        import httpx
+        from services import upgrade_check as mod
+
+        mock_cls, _ = _make_releases_client_mock(side_effect=httpx.ReadTimeout("timed out"))
+        monkeypatch.setenv("YOUROS_APP_VERSION", "5.20.2")
+        with patch.object(mod, "_detect_install_mode", return_value="desktop"), \
+             patch("services.upgrade_check.httpx.AsyncClient", mock_cls):
+            result = await mod.check_myos()
+
+        assert result["check_status"] == "error"
+        assert result["behind"] is False
+        assert "timed out" in result["error"].lower()
+
+    @pytest.mark.asyncio
+    async def test_malformed_json_returns_error(self, monkeypatch):
+        from services import upgrade_check as mod
+
+        mock_cls, _ = _make_releases_client_mock(json_side_effect=ValueError("bad json"))
+        monkeypatch.setenv("YOUROS_APP_VERSION", "5.20.2")
+        with patch.object(mod, "_detect_install_mode", return_value="desktop"), \
+             patch("services.upgrade_check.httpx.AsyncClient", mock_cls):
+            result = await mod.check_myos()
+
+        assert result["check_status"] == "error"
+        assert result["behind"] is False
+        assert result["error"]
+
+    @pytest.mark.asyncio
+    async def test_managed_mode_never_runs_git_fetch(self):
+        from services import upgrade_check as mod
+
+        with patch.object(mod, "_detect_install_mode", return_value="managed"), \
+             patch("subprocess.run") as mock_run:
+            result = await mod.check_myos()
+
+        assert result["mode"] == "managed"
+        assert result["behind"] is False
+        assert result["check_status"] == "unknown"
+        mock_run.assert_not_called()
+
+
+class TestCacheHygieneAndDesktopUpgrade:
+    def test_load_cache_invalidates_on_version_change(self, tmp_path):
+        from services import upgrade_check as mod
+
+        cache_file = tmp_path / "upgrade_cache.json"
+        with patch.object(mod, "UPGRADE_CACHE_FILE", cache_file):
+            mod._save_cache({
+                "youros": {"current": "v5.20.0", "latest": "5.20.2", "behind": True},
+                "ostk": {"behind": False},
+            })
+            assert mod._load_cache(running_current="5.20.0") is not None
+            assert mod._load_cache(running_current="5.20.2") is None
+
+    @pytest.mark.asyncio
+    async def test_check_all_does_not_cache_error_result(self, tmp_path):
+        from services import upgrade_check as mod
+
+        cache_file = tmp_path / "upgrade_cache.json"
+        err_youros = {
+            "current": "5.20.2",
+            "latest": "",
+            "behind": False,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "check_status": "error",
+            "error": "GitHub rate limit reached.",
+        }
+        ostk_ok = {"current": "6.0.0", "latest": "6.0.0", "behind": False}
+
+        with patch.object(mod, "UPGRADE_CACHE_FILE", cache_file), \
+             patch.object(mod, "check_myos", new=AsyncMock(return_value=err_youros)), \
+             patch.object(mod, "check_ostk", new=AsyncMock(return_value=ostk_ok)):
+            result = await mod.check_all(force=False)
+
+        assert result["youros"]["check_status"] == "error"
+        assert not cache_file.exists()
+
+    @pytest.mark.asyncio
+    async def test_upgrade_status_endpoint_forwards_force_param(self, client):
+        mock_result = {
+            "youros": {"current": "5.20.2", "latest": "5.20.2", "behind": False, "mode": "desktop", "check_status": "success"},
+            "ostk": {"current": "6.0.0", "latest": "6.0.0", "behind": False},
+        }
+        mock_check_all = AsyncMock(return_value=mock_result)
+        with patch("routers.upgrade.check_all", new=mock_check_all):
+            resp = await client.get("/api/upgrade/status?force=true")
+        assert resp.status_code == 200
+        mock_check_all.assert_awaited_once_with(force=True)
+
+    @pytest.mark.asyncio
+    async def test_desktop_upgrade_myos_returns_error_and_success_false(self):
+        from services import upgrade_check as mod
+
+        with patch.object(mod, "_detect_install_mode", return_value="desktop"), \
+             patch("subprocess.run") as mock_run:
+            result = await mod.run_upgrade("myos")
+
+        assert result["success"] is False
+        assert result["message"].startswith("Error:")
+        assert "https://github.com/torimeyer/youros/releases" in result["message"]
+        mock_run.assert_not_called()
+
+    def test_run_server_protects_youros_app_version(self):
+        import run_server
+
+        assert "YOUROS_APP_VERSION" in run_server._BUNDLE_PROTECTED_ENV_KEYS

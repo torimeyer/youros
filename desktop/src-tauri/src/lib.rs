@@ -55,7 +55,7 @@ use tauri_plugin_notification::NotificationExt;
 use url::Url;
 
 static DIAGNOSTIC_EXPORT_SEQ: AtomicU64 = AtomicU64::new(1);
-pub const DESKTOP_RELEASES_URL: &str = "https://github.com/getyouros/youros/releases";
+pub const DESKTOP_RELEASES_URL: &str = "https://github.com/torimeyer/youros/releases";
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -176,6 +176,35 @@ fn resolve_bundled_python(bundle_root: &Path, platform: DesktopPlatform) -> Path
     }
 }
 
+fn resolve_bundled_app_version(bundle_root: &Path) -> Option<String> {
+    let manifest_path = bundle_root.join("bundle-manifest.json");
+    let raw = std::fs::read_to_string(&manifest_path).ok()?;
+    let parsed = serde_json::from_str::<Value>(&raw).ok()?;
+    let version = parsed
+        .get("version")
+        .or_else(|| parsed.get("app_version"))
+        .or_else(|| parsed.get("bundle_version"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let stripped = version.strip_prefix('v').or_else(|| version.strip_prefix('V')).unwrap_or(version);
+    let mut parts = stripped.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = match parts.next() {
+        Some(p) => {
+            let numeric_part = p.split('-').next().unwrap_or(p);
+            numeric_part.parse::<u64>().ok()?
+        }
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    let _ = (major, minor, patch);
+    Some(stripped.to_string())
+}
+
 pub fn build_bundled_engine_spec(
     bundle_root: &Path,
     profile: &RuntimeProfile,
@@ -213,7 +242,7 @@ pub fn build_bundled_engine_spec(
     );
     let port_str = profile.port.to_string();
 
-    let env_vars = vec![
+    let mut env_vars = vec![
         ("YOUROS_BUNDLE_MODE".to_string(), "1".to_string()),
         (
             "YOUROS_APP_INSTALL_DIR".to_string(),
@@ -255,6 +284,9 @@ pub fn build_bundled_engine_spec(
         ("PYTHONNOUSERSITE".to_string(), "1".to_string()),
         ("PATH".to_string(), combined_path),
     ];
+    if let Some(app_version) = resolve_bundled_app_version(bundle_root) {
+        env_vars.push(("YOUROS_APP_VERSION".to_string(), app_version));
+    }
 
     let run_server = api_dir.join("run_server.py");
     let mut args = Vec::new();
@@ -3145,6 +3177,68 @@ mod tests {
             linux_env.get("YOUROS_DATA_DIR").map(String::as_str),
             Some(profile.youros_home.to_string_lossy().as_ref())
         );
+        assert!(
+            !linux_env.contains_key("YOUROS_APP_VERSION"),
+            "missing bundle-manifest.json must not fall back to 0.1.0"
+        );
+    }
+
+    #[test]
+    fn bundled_engine_spec_passes_app_version_from_manifest_and_uses_live_releases_url() {
+        assert_eq!(
+            DESKTOP_RELEASES_URL,
+            "https://github.com/torimeyer/youros/releases"
+        );
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let bundle_root = env::temp_dir().join(format!(
+            "youros-bundle-ver-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&bundle_root).expect("create temp bundle root");
+
+        let user_home = PathBuf::from("/tmp/youros-bundle-ver-home");
+        let profile = RuntimeProfile::development(&user_home);
+
+        std::fs::write(
+            bundle_root.join("bundle-manifest.json"),
+            r#"{"version": "v5.20.2", "platform": "linux"}"#,
+        )
+        .expect("write manifest");
+
+        let spec = build_bundled_engine_spec(
+            &bundle_root,
+            &profile,
+            DesktopPlatform::Linux,
+            Some("/usr/bin"),
+            None,
+        );
+        let env_map: HashMap<_, _> = spec.env.into_iter().collect();
+        assert_eq!(
+            env_map.get("YOUROS_APP_VERSION").map(String::as_str),
+            Some("5.20.2")
+        );
+
+        std::fs::write(
+            bundle_root.join("bundle-manifest.json"),
+            r#"{"version": "not-a-semver"}"#,
+        )
+        .expect("write invalid manifest");
+
+        let bad_spec = build_bundled_engine_spec(
+            &bundle_root,
+            &profile,
+            DesktopPlatform::Windows,
+            None,
+            None,
+        );
+        let bad_env: HashMap<_, _> = bad_spec.env.into_iter().collect();
+        assert!(!bad_env.contains_key("YOUROS_APP_VERSION"));
+
+        let _ = std::fs::remove_dir_all(&bundle_root);
     }
 
     #[test]

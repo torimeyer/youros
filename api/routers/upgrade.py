@@ -19,13 +19,14 @@ class UpgradeRequest(BaseModel):
 
 
 @router.get("/upgrade/status")
-async def upgrade_status():
+async def upgrade_status(force: bool = False):
     """Return current and latest versions for myOS and ostk.
 
     Cached for 1 hour per request so GitHub is not hit on every page load.
+    Pass ``?force=true`` to bypass the cache and re-check immediately.
     """
     try:
-        result = await check_all()
+        result = await check_all(force=force)
         return result
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))

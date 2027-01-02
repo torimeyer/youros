@@ -628,6 +628,12 @@ async def lifespan(app: FastAPI):
         )
     else:
         bg_started = await _start_autonomous_background_work(app)
+        if not _running_under_pytest():
+            try:
+                from services.decisions_store import ensure_decisions_mirror
+                await asyncio.to_thread(ensure_decisions_mirror)
+            except Exception:
+                pass
         if bg_started and not _running_under_pytest():
             try:
                 from services.mac_power_assertion import start_mac_power_assertion_monitor
