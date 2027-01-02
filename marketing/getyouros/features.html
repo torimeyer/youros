@@ -24,7 +24,7 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
 <script src="/theme-init.js?v=1"></script>
 <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=20">
+<link rel="stylesheet" href="/styles.css?v=21">
 <script src="/site.js?v=15" defer></script>
 </head>
 <body>
@@ -125,39 +125,99 @@
     <div class="container">
       <div class="walkthrough-header">
         <h2 class="section-title" id="workspace-title">What comes in the workspace</h2>
-        <p class="section-subtitle">Chat, persistent plans, parallel agents, independent AI review, quota visibility, and remote phone access.</p>
       </div>
 
-      <div class="features-editorial-grid">
-        <article class="feature-item">
-          <span class="feature-item-num">01</span>
+      <div class="features-card-grid">
+        <article class="workspace-card">
+          <div class="workspace-card-icon is-blue" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a6.5 6.5 0 0 1-6.5 6.5H11l-3.5 2.5V18A6.5 6.5 0 0 1 8 5.5h6.5A6.5 6.5 0 0 1 21 12Z"/>
+              <path d="M8 14.5H6.5L3 17v-3.2A5.5 5.5 0 0 1 8.5 3.5H12"/>
+            </svg>
+          </div>
           <h3>Unified AI workspace</h3>
-          <p>Chat and plan with Claude, Gemini, and Codex in one thread using your existing subscriptions (or keep running <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your terminal right alongside <code>yourOS</code>). Switch models mid-conversation without starting over, attach images, use voice dictation, and edit queued messages. <a href="/demo#chat-workspace">See Chat &amp; Workspace &rarr;</a></p>
+          <p>Chat and plan with Claude, Gemini, and Codex in one thread using your existing subscriptions (or keep running <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your terminal right alongside <code>yourOS</code>). Switch models mid-conversation without starting over, attach images, use voice dictation, and edit queued messages.</p>
+          <div class="workspace-card-links">
+            <a href="/demo#chat-workspace">See Chat &amp; <span class="nowrap">Workspace&nbsp;&rarr;</span></a>
+          </div>
         </article>
-        <article class="feature-item">
-          <span class="feature-item-num">02</span>
+
+        <article class="workspace-card">
+          <div class="workspace-card-icon is-purple" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>
+              <path d="M8 13h8"/>
+              <path d="M8 16h5"/>
+            </svg>
+          </div>
           <h3>Persistent project context</h3>
-          <p>Keep shared Markdown plans (with 8 spec templates), live acceptance checklists, tasks, rules, and searchable Recall history in your local project folder so every AI session picks up where the last one left off. <a href="/demo#plans">See Plans &rarr;</a></p>
+          <p>Keep shared Markdown plans (with 8 spec templates), live acceptance checklists, tasks, rules, and searchable Recall history in your local project folder so every AI session picks up where the last one left off.</p>
+          <div class="workspace-card-links">
+            <a href="/demo#plans">See <span class="nowrap">Plans&nbsp;&rarr;</span></a>
+          </div>
         </article>
-        <article class="feature-item">
-          <span class="feature-item-num">03</span>
+
+        <article class="workspace-card">
+          <div class="workspace-card-icon is-blue" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="6" cy="6" r="2.5"/>
+              <circle cx="18" cy="6" r="2.5"/>
+              <circle cx="6" cy="18" r="2.5"/>
+              <path d="M6 8.5v7"/>
+              <path d="M18 8.5v1a4 4 0 0 1-4 4H6"/>
+            </svg>
+          </div>
           <h3>Parallel execution in isolated copies</h3>
-          <p>Start parallel background agents with Claude Code and continue or hand off jobs with Codex or Gemini CLI where configured. Each agent runs in its own isolated Git working copy with task dependencies and file locks, then presents changes for review before combining. <a href="/demo#agents">See Agents &rarr;</a></p>
+          <p>Start parallel background agents with Claude Code and continue or hand off jobs with Codex or Gemini CLI where configured. Each agent runs in its own isolated Git working copy with task dependencies and file locks, then presents changes for review before combining.</p>
+          <div class="workspace-card-links">
+            <a href="/demo#agents">See <span class="nowrap">Agents&nbsp;&rarr;</span></a>
+          </div>
         </article>
-        <article class="feature-item">
-          <span class="feature-item-num">04</span>
+
+        <article class="workspace-card">
+          <div class="workspace-card-icon is-purple" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z"/>
+              <path d="m9 12 2 2 4-4"/>
+            </svg>
+          </div>
           <h3>Independent AI review (Review Gate)</h3>
-          <p>Turn on optional Review Gate so a second AI provider inspects diffs, runs tests, and flags missed requirements before changes merge into your main branch. Pick autonomous execution or step-by-step confirmation in <strong>Permissions &amp; Safety</strong>. <a href="/demo#safety">See Permissions &amp; Review Gate &rarr;</a></p>
+          <p>Turn on optional Review Gate so a second AI provider inspects diffs, runs tests, and flags missed requirements before changes merge into your main branch. Pick autonomous execution or step-by-step confirmation in <strong>Permissions &amp; Safety</strong>.</p>
+          <div class="workspace-card-links">
+            <a href="/demo#safety">See Permissions &amp; Review <span class="nowrap">Gate&nbsp;&rarr;</span></a>
+          </div>
         </article>
-        <article class="feature-item">
-          <span class="feature-item-num">05</span>
+
+        <article class="workspace-card">
+          <div class="workspace-card-icon is-blue" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19h16"/>
+              <path d="M7 16v-4"/>
+              <path d="M12 16V9"/>
+              <path d="M17 16V6"/>
+              <path d="M6 10l4-3 4 2 4-4"/>
+            </svg>
+          </div>
           <h3>Subscription usage &amp; quota visibility</h3>
-          <p>Check your <strong>latest subscription limits</strong> and reset windows across connected AI plans first, alongside estimated API costs, so you know which AI has headroom before switching. <a href="#usage">See Plan Limits &amp; Usage &darr;</a> · <a href="/install#ai-capabilities">Supported AI plans &rarr;</a></p>
+          <p>Check your <strong>latest subscription limits</strong> and reset windows across connected AI plans first, alongside estimated API costs, so you know which AI has headroom before switching.</p>
+          <div class="workspace-card-links">
+            <a href="#usage">See Plan Limits &amp; <span class="nowrap">Usage&nbsp;&darr;</span></a>
+            <a href="/install#ai-capabilities">Supported AI <span class="nowrap">plans&nbsp;&rarr;</span></a>
+          </div>
         </article>
-        <article class="feature-item">
-          <span class="feature-item-num">06</span>
+
+        <article class="workspace-card">
+          <div class="workspace-card-icon is-purple" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="7" y="3" width="10" height="18" rx="2.5"/>
+              <circle cx="12" cy="17.5" r="0.8" fill="currentColor"/>
+            </svg>
+          </div>
           <h3>Remote phone access &amp; optional integrations</h3>
-          <p>Pair the iPhone &amp; iPad Companion (in invitation-only TestFlight beta, or connect today via Mobile Safari over Tailscale) to chat, track tasks, and approve tool requests away from your desk while final review decisions stay on your computer. Optional GitHub webhooks, secret proxy, and Google / Atlassian Work mode stay off until you connect them. <a href="/demo#iphone-demo">Try the iPhone demo &rarr;</a></p>
+          <p>Pair the iPhone &amp; iPad Companion (in invitation-only TestFlight beta, or connect today via Mobile Safari over Tailscale) to chat, track tasks, and approve tool requests away from your desk while final review decisions stay on your computer. Optional GitHub webhooks, secret proxy, and Google / Atlassian Work mode stay off until you connect them.</p>
+          <div class="workspace-card-links">
+            <a href="/demo#iphone-demo">Try the iPhone <span class="nowrap">demo&nbsp;&rarr;</span></a>
+          </div>
         </article>
       </div>
     </div>

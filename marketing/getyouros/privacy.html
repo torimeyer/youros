@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacy: what stays on your laptop and what leaves | yourOS</title>
-<meta name="description" content="Your workspace and project data stay on your computer. No yourOS account and zero app telemetry. This page lists every connection the app can make.">
+<meta name="description" content="Your workspace and project data stay on your computer. No yourOS account and no app telemetry. This page lists every connection the app can make.">
 <link rel="canonical" href="https://getyouros.com/privacy">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
 <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <meta property="og:site_name" content="yourOS">
 <meta property="og:title" content="Privacy: what stays on your laptop and what leaves | yourOS">
-<meta property="og:description" content="Your workspace and project data stay on your computer. No yourOS account and zero app telemetry. This page lists every connection the app can make.">
+<meta property="og:description" content="Your workspace and project data stay on your computer. No yourOS account and no app telemetry. This page lists every connection the app can make.">
 <meta property="og:url" content="https://getyouros.com/privacy">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://getyouros.com/assets/share-card-v3.png">
@@ -19,12 +19,12 @@
 <meta property="og:image:alt" content="yourOS desktop workspace with Claude, Gemini, and Codex working together">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Privacy: what stays on your laptop and what leaves | yourOS">
-<meta name="twitter:description" content="Your workspace and project data stay on your computer. No yourOS account and zero app telemetry. This page lists every connection the app can make.">
+<meta name="twitter:description" content="Your workspace and project data stay on your computer. No yourOS account and no app telemetry. This page lists every connection the app can make.">
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
 <meta name="theme-color" content="#0e1320">
 <script src="/theme-init.js?v=1"></script>
 <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=20">
+<link rel="stylesheet" href="/styles.css?v=21">
 <script src="/site.js?v=15" defer></script>
 <script type="application/ld+json">
 {
@@ -105,8 +105,71 @@
 <main id="main-content" tabindex="-1">
   <section class="page-hero">
     <div class="container container-narrow">
-      <h1>Your work stays on your computer</h1>
-      <p>Your workspace and project data are stored locally on your computer. yourOS does not operate a hosted workspace or collect application usage analytics. Connected AI providers and optional services you turn on receive only the information needed to perform your requests.</p>
+      <h1>What stays local and what gets shared.</h1>
+      <p>yourOS stores your workspace on your computer with no app telemetry. When you use an AI or turn on an optional integration, only the service you choose receives that request and its relevant context.</p>
+    </div>
+  </section>
+
+  <section class="doc-section privacy-flow-section" aria-labelledby="data-flow-title">
+    <div class="container container-narrow">
+      <h2 id="data-flow-title" class="sr-only">How data moves in yourOS</h2>
+      <figure class="privacy-diagram" role="img" aria-label="Diagram showing yourOS, chats, plans, tasks, and project files stored inside Your computer, with one outbound path to your selected AI provider (Anthropic, OpenAI, or Google as alternatives) and a separate optional path for integrations and private-network phone access.">
+        <div class="privacy-local-zone">
+          <div class="privacy-zone-header">
+            <span class="privacy-zone-title">Your computer</span>
+            <span class="privacy-zone-note">Stored locally in ~/.youros &middot; No app telemetry</span>
+          </div>
+          <div class="privacy-local-grid">
+            <div class="privacy-local-hub">
+              <strong>yourOS</strong>
+              <span>Local workspace</span>
+            </div>
+            <ul class="privacy-local-items">
+              <li>Chats &amp; local history</li>
+              <li>Plans, rules &amp; tasks</li>
+              <li>Project files &amp; credentials</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="privacy-routes">
+          <div class="privacy-route-card">
+            <div class="privacy-route-arrow" aria-hidden="true">
+              <svg viewBox="0 0 24 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M12 2v22m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Requests to your selected AI</span>
+            </div>
+            <div class="privacy-provider-group">
+              <p class="privacy-group-label">Selected AI provider <span>(one at a time, plus context for that turn)</span></p>
+              <div class="privacy-provider-pills">
+                <span class="privacy-pill is-claude">Anthropic <em>Claude</em></span>
+                <span class="privacy-pill is-codex">OpenAI <em>Codex</em></span>
+                <span class="privacy-pill is-gemini">Google <em>Gemini</em></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="privacy-route-card is-optional">
+            <div class="privacy-route-arrow" aria-hidden="true">
+              <svg viewBox="0 0 24 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M12 2v22m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 3"/>
+              </svg>
+              <span>Optional connections (off by default)</span>
+            </div>
+            <div class="privacy-optional-group">
+              <div class="privacy-optional-item">
+                <strong>Connected integrations</strong>
+                <span>Google, Atlassian, GitHub, Slack, or webhooks when enabled</span>
+              </div>
+              <div class="privacy-optional-item">
+                <strong>Phone access &amp; alerts</strong>
+                <span>Direct over private network; optional generic push relay</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
     </div>
   </section>
 
@@ -141,7 +204,7 @@
             <tr>
               <td><strong>getyouros.com website visits</strong></td>
               <td>Aggregate, cookie-free Cloudflare Web Analytics page counts on this marketing website only</td>
-              <td>Zero telemetry or analytics inside the yourOS application itself.</td>
+              <td>No telemetry or analytics inside the yourOS application itself.</td>
             </tr>
           </tbody>
         </table>
@@ -154,7 +217,7 @@
       <h2>What stays on your computer</h2>
       <p>Your chats, plans, tasks, settings, local usage ledger, and saved sign-ins live in <code>~/.youros</code> on macOS and Linux (or <code>%USERPROFILE%\.youros</code> on Windows), and your project rules and plans stay in your project folder. Directory and token file permissions are restricted to your user account (<code>0700</code> and <code>0600</code> on macOS and Linux, owner-only access lists on Windows, and the system keychain for Atlassian tokens on macOS).</p>
       <p><strong>Full-disk encryption:</strong> The local Markdown, JSONL, and SQLite files inside <code>~/.youros</code> are not separately encrypted by yourOS, so anyone who can sign in as you on that computer can read them. Enable full-disk encryption (<strong>FileVault</strong> on macOS, <strong>BitLocker</strong> on Windows, or <strong>LUKS</strong> on Linux) to protect those local files at rest.</p>
-      <p>The yourOS app has zero telemetry: no usage analytics, no crash reports, and no error tracking. Usage counts, quota snapshots, and cost estimates are computed locally on your computer and stay there.</p>
+      <p>The yourOS app has no telemetry: no usage analytics, no crash reports, and no error tracking. Usage counts, quota snapshots, and cost estimates are computed locally on your computer and stay there.</p>
     </div>
   </section>
 
@@ -208,7 +271,7 @@
   <section class="doc-section">
     <div class="container container-narrow">
       <h2>This website and security reporting</h2>
-      <p>The marketing website at <code>getyouros.com</code> uses Cloudflare Web Analytics for aggregate, cookie-free page counts. It does not track you across other sites, and the yourOS desktop application contains zero analytics.</p>
+      <p>The marketing website at <code>getyouros.com</code> uses Cloudflare Web Analytics for aggregate, cookie-free page counts. It does not track you across other sites, and the yourOS desktop application contains no analytics.</p>
       <div class="callout" role="note">
         <strong>Want the technical details or need to report a security issue?</strong> Read the <a href="https://github.com/torimeyer/youros/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer">full privacy document on GitHub</a> for every local file and outbound endpoint. Report security vulnerabilities privately via <a href="https://github.com/torimeyer/youros/security/advisories/new" target="_blank" rel="noopener noreferrer">GitHub Security Advisories</a> (we respond within 48 hours), or email <a href="mailto:hi@getyouros.com">hi@getyouros.com</a>.
       </div>

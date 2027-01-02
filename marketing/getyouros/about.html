@@ -24,7 +24,7 @@
 <meta name="theme-color" content="#0e1320">
 <script src="/theme-init.js?v=1"></script>
 <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=20">
+<link rel="stylesheet" href="/styles.css?v=21">
 <script src="/site.js?v=15" defer></script>
 <script type="application/ld+json">
 {
@@ -161,16 +161,66 @@
 <main id="main-content" tabindex="-1">
   <section class="page-hero">
     <div class="container container-narrow">
-      <h1>What yourOS is, and who it is for</h1>
-      <p>A local AI workspace that brings Claude, Gemini, and Codex together on your own computer using the AI accounts you already have.</p>
+      <h1>Built to solve real problems.</h1>
+      <p>I use Claude, Gemini, and Codex every day. I kept copying the same plan between windows and losing track of which agent was doing what. I built yourOS so they could work from the same plan.</p>
     </div>
   </section>
 
-  <section class="doc-section">
-    <div class="container container-narrow">
-      <h2>Why I built it</h2>
-      <p>I use Claude, Gemini, and Codex every day. Once you run more than one AI agent, it gets hard to see who is doing what, and you end up copying the same plan across windows. yourOS keeps the plan, the tasks, and every agent in one local folder, and lets a second AI check the work before you keep it. See <a href="/features">everything it does</a> or browse the <a href="https://github.com/torimeyer/youros/releases" target="_blank" rel="noopener noreferrer">release history on GitHub</a>.</p>
-      <p>yourOS is free and open source under the <a href="https://github.com/torimeyer/youros/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT license</a> in the <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">public GitHub repository</a>. Underneath, it runs on <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>, a free, separately licensed local coordination engine. If you only open an AI tool now and then for one quick question, you probably do not need it.</p>
+  <section class="doc-section about-story-section" aria-labelledby="about-example-title">
+    <div class="container">
+      <div class="about-story-grid">
+        <div class="about-story-copy">
+          <h2 id="about-example-title">From scattered windows to one shared folder</h2>
+          <p>Once you run more than one AI agent on a real project, the hard part is not getting an answer. It is keeping the plan, the open tasks, and every agent's edits in sync without copy-pasting the same context over and over.</p>
+          <p>yourOS keeps your project plans, task checklist, and running agents in one local folder on your computer, and lets a second AI review changes before you keep them. See <a href="/features">everything it does</a> or browse the <a href="https://github.com/torimeyer/youros/releases" target="_blank" rel="noopener noreferrer">release history on GitHub</a>.</p>
+          <p class="about-story-note"><strong>When one tool is enough:</strong> If you only open an AI now and then for a quick question, you probably do not need yourOS. If you juggle multi-step projects across tools or sessions, it pays off right away.</p>
+          <p class="about-story-license">yourOS is free and open source under the <a href="https://github.com/torimeyer/youros/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT license</a> in the <a href="https://github.com/torimeyer/youros" target="_blank" rel="noopener noreferrer">public GitHub repository</a>. Underneath, it runs on <a href="https://ostk.ai" target="_blank" rel="noopener noreferrer">ostk</a>, a free, separately licensed local coordination engine.</p>
+        </div>
+
+        <figure class="about-before-after" role="img" aria-label="Before and after example using the Pine and Peak booking app: three separate terminal windows for Claude, Codex, and Gemini become one shared yourOS workspace with a live checklist, agent status, and Review Gate.">
+          <div class="about-ba-col">
+            <span class="about-ba-label">Before: 3 separate windows</span>
+            <div class="about-term is-claude">
+              <div class="about-term-head"><span class="about-term-dot"></span>Claude &middot; Planning</div>
+              <p>Drafted Pine &amp; Peak overlap rule for <code>BookingCalendar.tsx</code></p>
+            </div>
+            <div class="about-term is-codex">
+              <div class="about-term-head"><span class="about-term-dot"></span>Codex &middot; Implementation</div>
+              <p>Wait, where is the updated plan for same-day checkouts?</p>
+            </div>
+            <div class="about-term is-gemini">
+              <div class="about-term-head"><span class="about-term-dot"></span>Gemini &middot; Review</div>
+              <p>Paste the diff and acceptance checklist to check edge cases.</p>
+            </div>
+          </div>
+
+          <div class="about-ba-arrow" aria-hidden="true">
+            <svg viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M5 14h18m0 0-6-6m6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+
+          <div class="about-ba-col about-ba-after">
+            <span class="about-ba-label is-youros">After: 1 yourOS workspace</span>
+            <div class="about-workspace-box">
+              <div class="about-ws-title">Pine &amp; Peak Cabins</div>
+              <div class="about-ws-block">
+                <span class="about-ws-kicker">Shared plan &amp; checklist</span>
+                <ul>
+                  <li class="is-done">Overlap guard rule saved</li>
+                  <li class="is-done">Same-day turnover tests pass</li>
+                  <li>Unavailable-date copy reviewed</li>
+                </ul>
+              </div>
+              <div class="about-ws-pills">
+                <span class="about-ws-pill is-claude">Claude planned</span>
+                <span class="about-ws-pill is-codex">Codex built</span>
+                <span class="about-ws-pill is-gemini">Gemini reviewed</span>
+              </div>
+            </div>
+          </div>
+        </figure>
+      </div>
     </div>
   </section>
 
