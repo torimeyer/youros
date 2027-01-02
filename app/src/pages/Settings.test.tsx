@@ -3115,28 +3115,36 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
     })
 
     it('renders active status, CLI Link/Unlink rows, portability warning, and refreshes on ACTIVE_REPO_CHANGED_EVENT', async () => {
-      let currentLinks = {
-        'CLAUDE.md': { exists: true, linked: true, managed_linked: true },
-        'AGENTS.md': { exists: true, linked: false, managed_linked: false },
-        'GEMINI.md': { exists: true, linked: true, managed_linked: false },
-      }
+      let currentProviders = [
+        { id: 'claude', label: 'Claude Code', filename: 'CLAUDE.md' as const, exists: true, linked: true, managed_linked: true },
+        { id: 'codex', label: 'Codex', filename: 'AGENTS.md' as const, exists: true, linked: false, managed_linked: false },
+        { id: 'gemini', label: 'Gemini CLI', filename: 'GEMINI.md' as const, exists: true, linked: true, managed_linked: false },
+      ]
       let displayMirrorPath = '~/.youros/decisions/demo-1234abcd/DECISIONS.md'
+      let rawMirrorPath = '/Users/demo/.youros/decisions/demo-1234abcd/DECISIONS.md'
       let isPortable = false
       let cliLinksCalls = 0
 
       vi.mocked(api.get).mockImplementation(async (path: string) => {
         if (path === '/decisions/ledger') {
-          return { active: [], superseded: [], retired: [], active_count: 0, mirror_path: displayMirrorPath }
+          return {
+            active: [],
+            superseded: [],
+            retired: [],
+            active_count: 0,
+            mirror_path: rawMirrorPath,
+            display_mirror_path: displayMirrorPath,
+          }
         }
         if (path === '/decisions/cli-links') {
           cliLinksCalls += 1
           return {
-            mirror_path: displayMirrorPath,
+            repo_root: '/tmp/sample-repo',
+            mirror_path: rawMirrorPath,
             display_mirror_path: displayMirrorPath,
             is_portable: isPortable,
             portability_warning: isPortable ? null : 'Stored outside the repo until ostk is initialized.',
-            repo_root: '/tmp/sample-repo',
-            links: currentLinks,
+            providers: currentProviders.map((p) => ({ ...p })),
           }
         }
         return {}
@@ -3144,20 +3152,28 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       mockedApiPost.mockImplementation(async (path: string, body?: unknown) => {
         if (path === '/decisions/cli-links') {
           const req = body as { target: 'CLAUDE.md' | 'AGENTS.md' | 'GEMINI.md'; action: 'link' | 'unlink' }
-          currentLinks = {
-            ...currentLinks,
-            [req.target]: {
-              exists: true,
-              linked: req.action === 'link',
-              managed_linked: req.action === 'link',
-            },
-          }
+          currentProviders = currentProviders.map((p) =>
+            p.filename === req.target
+              ? {
+                  ...p,
+                  exists: true,
+                  linked: req.action === 'link',
+                  managed_linked: req.action === 'link',
+                }
+              : p,
+          )
           return {
             ok: true,
+            target: req.target,
+            action: req.action,
+            already_linked: false,
+            removed: req.action === 'unlink',
+            repo_root: '/tmp/sample-repo',
+            mirror_path: rawMirrorPath,
             display_mirror_path: displayMirrorPath,
             is_portable: isPortable,
             portability_warning: isPortable ? null : 'Stored outside the repo until ostk is initialized.',
-            links: currentLinks,
+            providers: currentProviders.map((p) => ({ ...p })),
           }
         }
         return { ok: true }
@@ -3176,6 +3192,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
       expect(screen.getByTestId('settings-decisions-display-path')).toHaveTextContent(
         '~/.youros/decisions/demo-1234abcd/DECISIONS.md'
       )
+      expect(screen.getByTestId('settings-decisions-display-path').textContent).not.toContain('/Users/')
       expect(screen.getByText('Your existing AI instructions are preserved.')).toBeInTheDocument()
 
       // CLAUDE.md is managed linked -> Linked badge + Unlink button
@@ -3211,6 +3228,7 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
 
       // Switching active repo triggers live refresh
       displayMirrorPath = '.ostk/DECISIONS.md'
+      rawMirrorPath = '.ostk/DECISIONS.md'
       isPortable = true
       const callsBefore = cliLinksCalls
       act(() => {
@@ -3324,6 +3342,16 @@ describe('Settings: remote phone and native iOS hygiene, disconnect, and iOS pus
         })
       })
       expect(screen.getByTestId('settings-update-status')).toHaveTextContent('Update status unknown')
+    })
+
+    it('shows Demo Mode up-to-date state (yourOS v5.20.2) instead of Update status unknown when Demo Mode is active', () => {
+      enterDemoMode()
+      renderSettings()
+
+      expect(screen.getByTestId('settings-update-bar')).toHaveTextContent('yourOS v5.20.2')
+      expect(screen.getByTestId('settings-update-status')).toHaveTextContent("You're up to date")
+      expect(screen.getByTestId('settings-update-status')).not.toHaveTextContent('Update status unknown')
+      expect(screen.getByTestId('settings-check-updates-btn')).toBeDisabled()
     })
   })
 })

@@ -121,6 +121,8 @@ class TestCheckOstk:
         assert result["current"] == "2.4.0"
         assert result["latest"] == "2.4.0"
         assert result["behind"] is False
+        call_kwargs = mock_client_cls.return_value.get.call_args.kwargs
+        assert call_kwargs["headers"]["User-Agent"] == "yourOS-upgrade-check"
 
     @pytest.mark.asyncio
     async def test_behind(self):
@@ -369,6 +371,15 @@ class TestDetectInstallMode:
         with patch.object(mod, "PROJECT_ROOT", tmp_path):
             assert mod._detect_install_mode() == "desktop"
 
+    def test_desktop_via_deb_install_method(self, monkeypatch, tmp_path):
+        from services import upgrade_check as mod
+
+        monkeypatch.setenv("YOUROS_INSTALL_METHOD", "deb")
+        monkeypatch.delenv("YOUROS_BUNDLE_MODE", raising=False)
+        with patch.object(mod, "PROJECT_ROOT", tmp_path), \
+             patch.object(mod.app_paths, "is_bundled_app", return_value=False):
+            assert mod._detect_install_mode() == "desktop"
+
     def test_desktop_via_info_plist(self, monkeypatch, tmp_path):
         from services import upgrade_check as mod
 
@@ -531,15 +542,44 @@ class TestSelectReleaseAsset:
         ]
         assert _select_release_asset(assets, "Windows", "AMD64") == "https://example.com/setup.exe"
 
-    def test_linux_appimage_vs_deb(self):
-        from services.upgrade_check import _select_release_asset
+    def test_linux_appimage_vs_deb(self, monkeypatch, tmp_path):
+        from services import upgrade_check as mod
 
         assets = [
             {"name": "yourOS-v5.20.3-amd64.AppImage", "browser_download_url": "https://example.com/amd64.AppImage"},
             {"name": "yourOS-v5.20.3-amd64.deb", "browser_download_url": "https://example.com/amd64.deb"},
         ]
-        assert _select_release_asset(assets, "Linux", "x86_64", "linux_app") == "https://example.com/amd64.AppImage"
-        assert _select_release_asset(assets, "Linux", "x86_64", "deb") == "https://example.com/amd64.deb"
+        monkeypatch.delenv("APPIMAGE", raising=False)
+        with patch.object(mod, "PROJECT_ROOT", tmp_path):
+            assert mod._select_release_asset(assets, "Linux", "x86_64", "linux_app") == "https://example.com/amd64.AppImage"
+            assert mod._select_release_asset(assets, "Linux", "x86_64", "deb") == "https://example.com/amd64.deb"
+
+    def test_linux_usr_root_prefers_deb_unless_appimage_env_set(self, monkeypatch):
+        from services import upgrade_check as mod
+
+        assets = [
+            {"name": "yourOS-v5.20.3-amd64.AppImage", "browser_download_url": "https://example.com/amd64.AppImage"},
+            {"name": "yourOS-v5.20.3-amd64.deb", "browser_download_url": "https://example.com/amd64.deb"},
+        ]
+        monkeypatch.delenv("APPIMAGE", raising=False)
+        with patch.object(mod, "PROJECT_ROOT", Path("/usr/lib/youros")):
+            assert mod._select_release_asset(assets, "Linux", "x86_64", "linux_app") == "https://example.com/amd64.deb"
+            monkeypatch.setenv("APPIMAGE", "/tmp/yourOS.AppImage")
+            assert mod._select_release_asset(assets, "Linux", "x86_64", "linux_app") == "https://example.com/amd64.AppImage"
+
+    def test_linux_falls_back_between_deb_and_appimage(self, monkeypatch, tmp_path):
+        from services import upgrade_check as mod
+
+        deb_only = [
+            {"name": "yourOS-v5.20.3-amd64.deb", "browser_download_url": "https://example.com/amd64.deb"},
+        ]
+        appimage_only = [
+            {"name": "yourOS-v5.20.3-amd64.AppImage", "browser_download_url": "https://example.com/amd64.AppImage"},
+        ]
+        monkeypatch.delenv("APPIMAGE", raising=False)
+        with patch.object(mod, "PROJECT_ROOT", tmp_path):
+            assert mod._select_release_asset(deb_only, "Linux", "x86_64", "linux_app") == "https://example.com/amd64.deb"
+            assert mod._select_release_asset(appimage_only, "Linux", "x86_64", "deb") == "https://example.com/amd64.AppImage"
 
 
 class TestCheckMyOSDesktop:
@@ -668,6 +708,52 @@ class TestCheckMyOSDesktop:
         assert result["error"]
 
     @pytest.mark.asyncio
+    async def test_picks_highest_semver_compatible_release_not_first_published(self, monkeypatch):
+        from services import upgrade_check as mod
+
+        releases = [
+            {
+                "tag_name": "v5.19.9",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://github.com/torimeyer/youros/releases/tag/v5.19.9",
+                "assets": [
+                    {"name": "yourOS-v5.19.9-arm64.dmg", "browser_download_url": "https://example.com/5.19.9-arm64.dmg"}
+                ],
+            },
+            {
+                "tag_name": "v5.20.5",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://github.com/torimeyer/youros/releases/tag/v5.20.5",
+                "assets": [
+                    {"name": "yourOS-v5.20.5-arm64.dmg", "browser_download_url": "https://example.com/5.20.5-arm64.dmg"}
+                ],
+            },
+            {
+                "tag_name": "v5.20.3",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://github.com/torimeyer/youros/releases/tag/v5.20.3",
+                "assets": [
+                    {"name": "yourOS-v5.20.3-arm64.dmg", "browser_download_url": "https://example.com/5.20.3-arm64.dmg"}
+                ],
+            },
+        ]
+        mock_cls, _ = _make_releases_client_mock(releases)
+        monkeypatch.setenv("YOUROS_APP_VERSION", "5.20.2")
+        with patch.object(mod, "_detect_install_mode", return_value="desktop"), \
+             patch.object(mod.platform, "system", return_value="Darwin"), \
+             patch.object(mod.platform, "machine", return_value="arm64"), \
+             patch("services.upgrade_check.httpx.AsyncClient", mock_cls):
+            result = await mod.check_myos()
+
+        assert result["latest"] == "5.20.5"
+        assert result["behind"] is True
+        assert result["download_url"] == "https://example.com/5.20.5-arm64.dmg"
+        assert result["release_url"] == "https://github.com/torimeyer/youros/releases/tag/v5.20.5"
+
+    @pytest.mark.asyncio
     async def test_managed_mode_never_runs_git_fetch(self):
         from services import upgrade_check as mod
 
@@ -688,11 +774,95 @@ class TestCacheHygieneAndDesktopUpgrade:
         cache_file = tmp_path / "upgrade_cache.json"
         with patch.object(mod, "UPGRADE_CACHE_FILE", cache_file):
             mod._save_cache({
-                "youros": {"current": "v5.20.0", "latest": "5.20.2", "behind": True},
+                "youros": {"current": "v5.20.0", "latest": "5.20.2", "behind": True, "mode": "desktop"},
                 "ostk": {"behind": False},
             })
-            assert mod._load_cache(running_current="5.20.0") is not None
-            assert mod._load_cache(running_current="5.20.2") is None
+            assert mod._load_cache(running_current="5.20.0", running_mode="desktop") is not None
+            assert mod._load_cache(running_current="5.20.2", running_mode="desktop") is None
+
+    def test_load_cache_invalidates_on_mode_change(self, tmp_path):
+        from services import upgrade_check as mod
+
+        cache_file = tmp_path / "upgrade_cache.json"
+        with patch.object(mod, "UPGRADE_CACHE_FILE", cache_file):
+            mod._save_cache({
+                "youros": {"current": "5.20.0", "latest": "5.20.2", "behind": True, "mode": "git"},
+                "ostk": {"behind": False},
+            })
+            assert mod._load_cache(running_mode="git") is not None
+            assert mod._load_cache(running_mode="desktop") is None
+
+    @pytest.mark.asyncio
+    async def test_check_all_invalidates_cache_on_mode_change(self, tmp_path):
+        from services import upgrade_check as mod
+
+        cache_file = tmp_path / "upgrade_cache.json"
+        fresh_youros = {
+            "current": "5.20.2",
+            "latest": "5.20.3",
+            "behind": True,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "check_status": "success",
+            "error": None,
+        }
+        ostk_ok = {"current": "6.0.0", "latest": "6.0.0", "behind": False}
+
+        with patch.object(mod, "UPGRADE_CACHE_FILE", cache_file):
+            mod._save_cache({
+                "youros": {"current": "5.20.2", "latest": "5.20.2", "behind": False, "mode": "git"},
+                "ostk": ostk_ok,
+            })
+            mock_myos = AsyncMock(return_value=fresh_youros)
+            mock_ostk = AsyncMock(return_value=ostk_ok)
+            with patch.object(mod, "_detect_install_mode", return_value="desktop"), \
+                 patch.object(mod, "_detect_desktop_version", return_value="5.20.2"), \
+                 patch.object(mod, "check_myos", new=mock_myos), \
+                 patch.object(mod, "check_ostk", new=mock_ostk):
+                result = await mod.check_all(force=False)
+
+        assert result["youros"]["mode"] == "desktop"
+        assert result["youros"]["latest"] == "5.20.3"
+        mock_myos.assert_awaited_once()
+        mock_ostk.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_check_all_does_not_cache_unknown_myos_or_unknown_ostk(self, tmp_path):
+        from services import upgrade_check as mod
+
+        cache_file = tmp_path / "upgrade_cache.json"
+        unknown_youros = {
+            "current": "",
+            "latest": "",
+            "behind": False,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "check_status": "unknown",
+            "error": "Installed app version could not be determined.",
+        }
+        ok_youros = {
+            "current": "5.20.2",
+            "latest": "5.20.2",
+            "behind": False,
+            "commits_behind": 0,
+            "mode": "desktop",
+            "check_status": "success",
+            "error": None,
+        }
+        ostk_ok = {"current": "6.0.0", "latest": "6.0.0", "behind": False}
+        ostk_unknown = {"current": "6.0.0", "latest": "unknown", "behind": False}
+
+        with patch.object(mod, "UPGRADE_CACHE_FILE", cache_file), \
+             patch.object(mod, "check_myos", new=AsyncMock(return_value=unknown_youros)), \
+             patch.object(mod, "check_ostk", new=AsyncMock(return_value=ostk_ok)):
+            await mod.check_all(force=False)
+        assert not cache_file.exists()
+
+        with patch.object(mod, "UPGRADE_CACHE_FILE", cache_file), \
+             patch.object(mod, "check_myos", new=AsyncMock(return_value=ok_youros)), \
+             patch.object(mod, "check_ostk", new=AsyncMock(return_value=ostk_unknown)):
+            await mod.check_all(force=False)
+        assert not cache_file.exists()
 
     @pytest.mark.asyncio
     async def test_check_all_does_not_cache_error_result(self, tmp_path):

@@ -122,7 +122,11 @@ export default function UpdateAvailableButton({ variant }: UpdateAvailableButton
           <span className="flex items-center gap-1.5 min-w-0 truncate">
             <Icon name="upgrade" size={16} className="shrink-0" />
             <span className="truncate">
-              {updateResult && !hasUpdate ? 'Restart to finish update' : 'Update available'}
+              {updateResult && !hasUpdate
+                ? updateResult.toLowerCase().includes('restart')
+                  ? 'Restart to finish update'
+                  : 'Update installed'
+                : 'Update available'}
             </span>
           </span>
           <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />

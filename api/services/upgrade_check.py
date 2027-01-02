@@ -42,7 +42,7 @@ OSTK_REPO = "os-tack/ostk.ai"
 YOUROS_REPO = os.environ.get("YOUROS_REPO", "torimeyer/youros")
 
 _MANAGED_INSTALL_METHODS = frozenset({"homebrew", "apt", "winget", "scoop", "chocolatey"})
-_DESKTOP_INSTALL_METHODS = frozenset({"mac_app", "windows_app", "linux_app"})
+_DESKTOP_INSTALL_METHODS = frozenset({"mac_app", "windows_app", "linux_app", "deb"})
 _SEMVER_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?$")
 
 
@@ -261,22 +261,29 @@ def _select_release_asset(
         return None
 
     if sys_name == "linux":
-        target_ext = (".deb",) if method == "deb" else (".appimage",)
-        candidates = _valid_assets(target_ext)
-        if not candidates:
-            return None
-        for name, url in candidates:
-            if (is_arm64 and _has_arm64(name)) or (is_x64 and _has_x64(name)):
-                return url
-        for name, url in candidates:
-            if _is_arch_agnostic(name):
-                return url
+        prefer_deb = method == "deb" or (
+            not os.environ.get("APPIMAGE") and str(PROJECT_ROOT).startswith("/usr/")
+        )
+        ext_order = ((".deb",), (".appimage",)) if prefer_deb else ((".appimage",), (".deb",))
+        for target_ext in ext_order:
+            candidates = _valid_assets(target_ext)
+            if not candidates:
+                continue
+            for name, url in candidates:
+                if (is_arm64 and _has_arm64(name)) or (is_x64 and _has_x64(name)):
+                    return url
+            for name, url in candidates:
+                if _is_arch_agnostic(name):
+                    return url
         return None
 
     return None
 
 
-def _load_cache(running_current: Optional[str] = None) -> Optional[dict]:
+def _load_cache(
+    running_current: Optional[str] = None,
+    running_mode: Optional[str] = None,
+) -> Optional[dict]:
     if not UPGRADE_CACHE_FILE.exists():
         return None
     try:
@@ -285,13 +292,19 @@ def _load_cache(running_current: Optional[str] = None) -> Optional[dict]:
         age = (datetime.now(timezone.utc) - cached_at).total_seconds()
         if age < CACHE_TTL_SECONDS:
             result = data.get("result")
-            if running_current is not None and isinstance(result, dict):
-                cached_current = str(
-                    (result.get("youros") or {}).get("current", "")
-                ).strip().lstrip("vV")
-                running_norm = str(running_current).strip().lstrip("vV")
-                if running_norm and cached_current != running_norm:
-                    return None
+            if isinstance(result, dict):
+                cached_youros = result.get("youros") or {}
+                if running_mode is not None:
+                    cached_mode = cached_youros.get("mode") if isinstance(cached_youros, dict) else None
+                    if cached_mode != running_mode:
+                        return None
+                if running_current is not None:
+                    cached_current = str(
+                        cached_youros.get("current", "") if isinstance(cached_youros, dict) else ""
+                    ).strip().lstrip("vV")
+                    running_norm = str(running_current).strip().lstrip("vV")
+                    if running_norm and cached_current != running_norm:
+                        return None
             return result
     except (json.JSONDecodeError, ValueError, OSError, KeyError):
         pass
@@ -514,6 +527,7 @@ async def _check_myos_desktop(now_iso: str) -> dict:
     machine = platform.machine()
     install_method = os.environ.get("YOUROS_INSTALL_METHOD", "").strip().lower()
 
+    best_match: Optional[tuple[tuple[int, ...], str, str, str]] = None
     for rel in releases:
         if not isinstance(rel, dict):
             continue
@@ -532,7 +546,13 @@ async def _check_myos_desktop(now_iso: str) -> dict:
             continue
 
         release_url = str(rel.get("html_url") or releases_page_url)
-        behind = bool(latest and current and _semver_tuple(latest) > _semver_tuple(current))
+        ver_tuple = _semver_tuple(latest)
+        if best_match is None or ver_tuple > best_match[0]:
+            best_match = (ver_tuple, latest, release_url, download_url)
+
+    if best_match is not None:
+        ver_tuple, latest, release_url, download_url = best_match
+        behind = bool(latest and current and ver_tuple > _semver_tuple(current))
         return {
             "current": current,
             "latest": latest,
@@ -611,7 +631,10 @@ async def check_ostk() -> dict:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.get(
                 f"https://api.github.com/repos/{OSTK_REPO}/releases/latest",
-                headers={"Accept": "application/vnd.github.v3+json"},
+                headers={
+                    "Accept": "application/vnd.github.v3+json",
+                    "User-Agent": "yourOS-upgrade-check",
+                },
             )
             if resp.status_code == 200:
                 data = resp.json()
@@ -634,7 +657,7 @@ async def check_all(force: bool = False) -> dict:
             detected = _detect_desktop_version()
             if detected:
                 running_current = detected
-        cached = _load_cache(running_current=running_current)
+        cached = _load_cache(running_current=running_current, running_mode=mode)
         if cached is not None:
             return cached
 
@@ -644,7 +667,11 @@ async def check_all(force: bool = False) -> dict:
     )
 
     result = {"youros": myos_info, "ostk": ostk_info}
-    if myos_info.get("check_status") != "error" and myos_info.get("latest") != "unknown":
+    if (
+        myos_info.get("check_status") not in ("error", "unknown")
+        and myos_info.get("latest") != "unknown"
+        and ostk_info.get("latest") != "unknown"
+    ):
         _save_cache(result)
     return result
 
@@ -817,7 +844,10 @@ async def _upgrade_ostk() -> str:
         async with httpx.AsyncClient(timeout=15) as client:
             resp = await client.get(
                 f"https://api.github.com/repos/{OSTK_REPO}/releases/latest",
-                headers={"Accept": "application/vnd.github.v3+json"},
+                headers={
+                    "Accept": "application/vnd.github.v3+json",
+                    "User-Agent": "yourOS-upgrade-check",
+                },
             )
             if resp.status_code != 200:
                 return f"Error updating ostk: could not fetch release info (HTTP {resp.status_code})"

@@ -77,8 +77,19 @@ interface DecisionsCliLinksResponse {
   portability_warning?: string | null;
   repo_root?: string | null;
   links?: Partial<Record<CliLinkTarget, CliLinkEntry>>;
-  providers?: Array<CliLinkEntry & { target: CliLinkTarget }>;
+  providers?: Array<
+    CliLinkEntry & {
+      id?: string;
+      label?: string;
+      filename?: CliLinkTarget;
+      target?: CliLinkTarget;
+    }
+  >;
 }
+
+type SettingsDecisionsLedgerResponse = DecisionsLedgerResponse & {
+  display_mirror_path?: string;
+};
 
 const CLI_LINK_PROVIDERS: Array<{ target: CliLinkTarget; label: string }> = [
   { target: 'CLAUDE.md', label: 'Claude Code' },
@@ -115,10 +126,10 @@ function normalizeCliLinksResponse(
     'AGENTS.md': { ...EMPTY_CLI_LINKS['AGENTS.md'] },
     'GEMINI.md': { ...EMPTY_CLI_LINKS['GEMINI.md'] },
   };
-  if (res?.links && typeof res.links === 'object') {
-    for (const { target } of CLI_LINK_PROVIDERS) {
-      const entry = res.links[target];
-      if (entry) {
+  if (Array.isArray(res?.providers)) {
+    for (const entry of res.providers) {
+      const target = entry?.filename || entry?.target;
+      if (target && target in next) {
         next[target] = {
           exists: Boolean(entry.exists),
           linked: Boolean(entry.linked),
@@ -126,10 +137,11 @@ function normalizeCliLinksResponse(
         };
       }
     }
-  } else if (Array.isArray(res?.providers)) {
-    for (const entry of res.providers) {
-      if (entry?.target && entry.target in next) {
-        next[entry.target] = {
+  } else if (res?.links && typeof res.links === 'object') {
+    for (const { target } of CLI_LINK_PROVIDERS) {
+      const entry = res.links[target];
+      if (entry) {
+        next[target] = {
           exists: Boolean(entry.exists),
           linked: Boolean(entry.linked),
           managed_linked: Boolean(entry.managed_linked),
@@ -420,15 +432,19 @@ export default function Settings() {
   };
 
   const loadDecisionsSummary = () => {
-    api.get<DecisionsLedgerResponse>('/decisions/ledger')
+    api.get<SettingsDecisionsLedgerResponse>('/decisions/ledger')
       .then((d) => {
         if (typeof d?.active_count === 'number') {
           setDecisionsActiveCount(d.active_count);
         } else if (Array.isArray(d?.active)) {
           setDecisionsActiveCount(d.active.length);
         }
-        if (typeof d?.mirror_path === 'string' && d.mirror_path.trim()) {
-          setDecisionsMirrorPath(d.mirror_path.trim());
+        const preferredMirrorPath =
+          (typeof d?.display_mirror_path === 'string' && d.display_mirror_path.trim()) ||
+          (typeof d?.mirror_path === 'string' && d.mirror_path.trim()) ||
+          '';
+        if (preferredMirrorPath) {
+          setDecisionsMirrorPath(preferredMirrorPath);
         }
       })
       .catch(() => {});
@@ -1695,6 +1711,8 @@ export default function Settings() {
   useEffect(() => {
     const handleActiveRepoChanged = () => {
       setCliLinkError(null);
+      setDecisionsRepoRoot(null);
+      setDecisionsDisplayMirrorPath(null);
       loadDecisionsSummary();
     };
     window.addEventListener(ACTIVE_REPO_CHANGED_EVENT, handleActiveRepoChanged);
@@ -1710,10 +1728,15 @@ export default function Settings() {
   }, [demoModeActive, upgradeStatus, refreshUpgradeStatus]);
 
   const effectiveDecisionsMirrorPath = decisionsDisplayMirrorPath || decisionsMirrorPath;
-  const currentAppVersion = formatVersionTag(upgradeStatus?.youros?.current);
+  const isDemoUpToDateFallback = demoModeActive && !upgradeStatus;
+  const currentAppVersion =
+    formatVersionTag(upgradeStatus?.youros?.current) ||
+    (isDemoUpToDateFallback ? 'v5.20.2' : null);
   const latestAppVersion = formatVersionTag(upgradeStatus?.youros?.latest);
   const latestOstkVersion = formatVersionTag(upgradeStatus?.ostk?.latest);
-  const upgradeCheckStatus = upgradeStatus?.youros?.check_status;
+  const upgradeCheckStatus = isDemoUpToDateFallback
+    ? 'success'
+    : upgradeStatus?.youros?.check_status;
   const upgradeCheckedAt = formatCheckedAt(upgradeStatus?.youros?.checked_at);
   const upgradeDownloadUrl =
     upgradeStatus?.youros?.download_url ||

@@ -512,7 +512,7 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(status.enabled).toBe(true)
     expect(status.playwright_available).toBe(true)
 
-    const review = await (await handleDemoApiFetch('/api/agents/booking-calendar-ui/review')).json()
+    const review = await (await handleDemoApiFetch('/api/agents/keyboard-preview-ui/review')).json()
     expect(review.state).toBe('needs_you')
     const latestRound = review.rounds[review.rounds.length - 1]
     expect(latestRound.requirements.some((r: { result: string }) => r.result === 'cannot_tell')).toBe(true)
@@ -522,17 +522,19 @@ describe('Demo Mode (strictly in-memory)', () => {
     }
 
     const diff = await (
-      await handleDemoApiFetch('/api/agents/booking-calendar-ui/review/diff')
+      await handleDemoApiFetch('/api/agents/keyboard-preview-ui/review/diff')
     ).json()
     expect(Array.isArray(diff.files)).toBe(true)
     expect(diff.files.length).toBeGreaterThan(0)
     expect(diff.files[0].hunks.length).toBeGreaterThan(0)
+    expect(diff.files[0].path).toBe('src/keyboard/configurator.ts')
+    expect(diff.files[0].hunks[0].diff).toContain('calculateTotal(next)')
 
     const cannotTellReq = latestRound.requirements.find(
       (r: { result: string }) => r.result === 'cannot_tell',
     )
     const confirmRes = await handleDemoApiFetch(
-      '/api/agents/booking-calendar-ui/review/confirm-requirement',
+      '/api/agents/keyboard-preview-ui/review/confirm-requirement',
       {
         method: 'POST',
         body: JSON.stringify({
@@ -678,13 +680,13 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(detailBody.session_id).toBe(firstId)
     expect(detailBody.messages.length).toBeGreaterThan(0)
 
-    const filteredBody = await (await handleDemoApiFetch('/api/transcripts?search=booking')).json()
+    const filteredBody = await (await handleDemoApiFetch('/api/transcripts?search=keyboard')).json()
     expect(filteredBody.transcripts.length).toBeGreaterThan(0)
 
-    const recallHits = await (await handleDemoApiFetch('/api/search/recall?q=booking')).json()
+    const recallHits = await (await handleDemoApiFetch('/api/search/recall?q=keyboard')).json()
     expect(recallHits.hits.length).toBeGreaterThan(0)
 
-    const taskSearch = await (await handleDemoApiFetch('/api/search?q=booking')).json()
+    const taskSearch = await (await handleDemoApiFetch('/api/search?q=keyboard')).json()
     expect(taskSearch.tasks.length).toBeGreaterThan(0)
 
     expect(fetchSpy).not.toHaveBeenCalled()
@@ -697,22 +699,22 @@ describe('Demo Mode (strictly in-memory)', () => {
     // 1. Running agent spawned_at is ~12 minutes ago (well under 1 hour, never a fixed April 2026 date)
     const agentsBody = await (await handleDemoApiFetch('/api/agents')).json()
     const runningAgent = agentsBody.agents.find((a: { status: string }) => a.status === 'running')
-    expect(runningAgent?.name).toBe('booking-calendar-ui')
+    expect(runningAgent?.name).toBe('keyboard-preview-ui')
     const runningAgeMs = nowMs - Date.parse(runningAgent.spawned_at)
     expect(runningAgeMs).toBeGreaterThanOrEqual(10 * 60_000)
     expect(runningAgeMs).toBeLessThan(60 * 60_000)
 
     // 2. Running agent current_step does not duplicate session coordination activity
     const coordBody = await (await handleDemoApiFetch('/api/sessions/coordination')).json()
-    const agentSession = coordBody.sessions.find((s: { name: string }) => s.name === 'booking-calendar-ui')
+    const agentSession = coordBody.sessions.find((s: { name: string }) => s.name === 'keyboard-preview-ui')
     expect(agentSession).toBeTruthy()
     expect(agentSession.activity).not.toBe(runningAgent.current_step)
 
     // 3. Wrap-up lists only the 2 genuinely completed agents, never the running agent
     const wrapupBody = await (await handleDemoApiFetch('/api/briefing/wrapup')).json()
     const completedNames = wrapupBody.agent_runs_today.map((a: { name: string }) => a.name)
-    expect(completedNames).toEqual(['codex-overlap-review', 'cabin-rates-check'])
-    expect(completedNames).not.toContain('booking-calendar-ui')
+    expect(completedNames).toEqual(['codex-pricing-review', 'legend-contrast-audit'])
+    expect(completedNames).not.toContain('keyboard-preview-ui')
 
     // 4. Dashboard Recent Specs (/api/specs/recent) returns 2 sample specs with fresh timestamps
     const recentSpecsBody = await (await handleDemoApiFetch('/api/specs/recent')).json()
@@ -738,6 +740,7 @@ describe('Demo Mode (strictly in-memory)', () => {
     const historyBody = await (await handleDemoApiFetch('/api/chat/history')).json()
     expect(historyBody.tabs.length).toBeGreaterThanOrEqual(2)
     expect(historyBody.tabs.map((t: { id: string }) => t.id)).toContain('demo-tab-2')
+    expect(historyBody.tabs[0].name).toBe('KeyCraft 65 keyboard studio')
     const assistantMsg = historyBody.tabs[0].messages.find((m: { role: string }) => m.role === 'assistant')
     expect(assistantMsg.content).toContain('paused for your approval')
     expect(assistantMsg.content).not.toContain('below')
@@ -745,12 +748,12 @@ describe('Demo Mode (strictly in-memory)', () => {
     // 7. Short crisp titles for live chats (including antigravity, older, and background) and Recall transcripts
     const liveChats = await (await handleDemoApiFetch('/api/sessions/chats')).json()
     expect(liveChats.chats.map((c: { title: string }) => c.title)).toEqual([
-      'Build cabin booking calendar',
-      'Review booking overlap guard',
-      'Review mobile calendar layout',
-      'Check seasonal cabin rates',
-      'Polish cabin photo gallery',
-      'Nightly booking link checker',
+      'Build 65% keyboard studio',
+      'Review 48-combo pricing math',
+      'Audit mobile swatch contrast',
+      'Check PBT legend contrast',
+      'Tune Web Audio switch clicks',
+      'Nightly 48-build matrix check',
     ])
     expect(liveChats.chats.some((c: { source: string }) => c.source === 'antigravity')).toBe(true)
     expect(liveChats.chats.some((c: { source: string }) => c.source === 'gemini-cli')).toBe(false)
@@ -759,9 +762,9 @@ describe('Demo Mode (strictly in-memory)', () => {
 
     const transcripts = await (await handleDemoApiFetch('/api/transcripts')).json()
     expect(transcripts.transcripts.map((t: { friendly_title: string }) => t.friendly_title)).toEqual([
-      'Pine & Peak booking calendar',
-      'Double-booking overlap review',
-      'Seasonal cabin rate check',
+      'KeyCraft 65 keyboard studio',
+      'Colorway surcharge & plate reset fix',
+      'Keycap legend WCAG contrast audit',
     ])
 
     expect(fetchSpy).not.toHaveBeenCalled()
@@ -775,46 +778,47 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(Array.isArray(plansRes.plans)).toBe(true)
     expect(Array.isArray(plansRes.task_plans)).toBe(true)
     expect(plansRes.plans.map((p: { path: string }) => p.path)).toEqual([
-      'plans/pine-and-peak-booking-plan.md',
-      'plans/guest-confirmation-guide-plan.md',
+      'plans/keycraft-65-studio-plan.md',
+      'plans/switch-sound-plate-guide-plan.md',
     ])
     expect(plansRes.task_plans.map((p: { path: string }) => p.path)).toEqual([
       'transcripts/plan-101.md',
     ])
     expect(plansRes.plans[0].plan_type).toBe('repo_plan')
-    expect(plansRes.plans[0].body).toContain('# Pine & Peak Cabins Booking Calendar')
+    expect(plansRes.plans[0].title).toBe('KeyCraft 65 Custom Keyboard Studio')
+    expect(plansRes.plans[0].body).toContain('# KeyCraft 65 Custom Keyboard Studio')
     expect(plansRes.task_plans[0].plan_type).toBe('task_plan')
     expect(plansRes.task_plans[0].task_id).toBe('T-2')
-    expect(plansRes.task_plans[0].body).toContain('# Double-Booking Overlap Guard Fix')
+    expect(plansRes.task_plans[0].body).toContain('# Centralized 48-Combination calculateTotal() Fix')
 
     // 2. POST /specs/from-plan marks the local plan as tracked and adds a new spec to /specs
     const trackedRes = await (
       await handleDemoApiFetch('/api/specs/from-plan', {
         method: 'POST',
-        body: JSON.stringify({ plan_path: 'plans/guest-confirmation-guide-plan.md' }),
+        body: JSON.stringify({ plan_path: 'plans/switch-sound-plate-guide-plan.md' }),
       })
     ).json()
     expect(trackedRes.spec_id).toBeTruthy()
     expect(trackedRes.status).toBe('draft')
-    expect(trackedRes.title).toBe('Guest Confirmation & Arrival Guide Plan')
+    expect(trackedRes.title).toBe('Switch Sound & Plate Engraving Guide Plan')
 
     const plansAfter = await (await handleDemoApiFetch('/api/specs/plans?include_all=true')).json()
-    const guestPlan = plansAfter.plans.find(
-      (p: { path: string }) => p.path === 'plans/guest-confirmation-guide-plan.md',
+    const soundGuidePlan = plansAfter.plans.find(
+      (p: { path: string }) => p.path === 'plans/switch-sound-plate-guide-plan.md',
     )
-    expect(guestPlan.already_tracked_spec_id).toBe(trackedRes.spec_id)
+    expect(soundGuidePlan.already_tracked_spec_id).toBe(trackedRes.spec_id)
 
     const specsAfter = await (await handleDemoApiFetch('/api/specs')).json()
     expect(specsAfter.docs.some((s: { spec_id: string }) => s.spec_id === trackedRes.spec_id)).toBe(true)
 
     // 3. GET /chat/preview returns valid WorkspaceFilePreview objects for local plans and task plans
     const localPreview = await (
-      await handleDemoApiFetch('/api/chat/preview?path=plans%2Fpine-and-peak-booking-plan.md')
+      await handleDemoApiFetch('/api/chat/preview?path=plans%2Fkeycraft-65-studio-plan.md')
     ).json()
     expect(localPreview.kind).toBe('markdown')
-    expect(localPreview.name).toBe('pine-and-peak-booking-plan.md')
-    expect(localPreview.path).toBe('plans/pine-and-peak-booking-plan.md')
-    expect(localPreview.content).toContain('# Pine & Peak Cabins Booking Calendar')
+    expect(localPreview.name).toBe('keycraft-65-studio-plan.md')
+    expect(localPreview.path).toBe('plans/keycraft-65-studio-plan.md')
+    expect(localPreview.content).toContain('# KeyCraft 65 Custom Keyboard Studio')
     expect(localPreview.size).toBe(localPreview.content.length)
     expect(localPreview.truncated).toBe(false)
 
@@ -824,14 +828,14 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(taskPreview.kind).toBe('markdown')
     expect(taskPreview.name).toBe('plan-101.md')
     expect(taskPreview.path).toBe('transcripts/plan-101.md')
-    expect(taskPreview.content).toContain('# Double-Booking Overlap Guard Fix')
+    expect(taskPreview.content).toContain('# Centralized 48-Combination calculateTotal() Fix')
     expect(taskPreview.truncated).toBe(false)
 
-    // 4. Demo tab 2 includes a clickable link to plans/pine-and-peak-booking-plan.md
+    // 4. Demo tab 2 includes a clickable link to plans/keycraft-65-studio-plan.md
     const historyBody = await (await handleDemoApiFetch('/api/chat/history')).json()
     const tab2 = historyBody.tabs.find((t: { id: string }) => t.id === 'demo-tab-2')
     const tab2Assistant = tab2.messages.find((m: { role: string }) => m.role === 'assistant')
-    expect(tab2Assistant.content).toContain('[pine-and-peak-booking-plan.md](plans/pine-and-peak-booking-plan.md)')
+    expect(tab2Assistant.content).toContain('[keycraft-65-studio-plan.md](plans/keycraft-65-studio-plan.md)')
 
     expect(fetchSpy).not.toHaveBeenCalled()
   })
@@ -839,7 +843,7 @@ describe('Demo Mode (strictly in-memory)', () => {
   it('supports Project Decisions ledger list, save, supersede, pin, retire, and resetDemoFixtures', async () => {
     enterDemoMode()
 
-    // 1. Seeded Pine & Peak decisions: 2 active (1 pinned) + 1 superseded with pinned ISO dates.
+    // 1. Seeded KeyCraft 65 decisions: 2 active (1 pinned) + 1 superseded with pinned ISO dates.
     const initial = await (await handleDemoApiFetch('/api/decisions/ledger')).json()
     expect(initial.active_count).toBe(2)
     expect(initial.superseded_count).toBe(1)
@@ -857,7 +861,7 @@ describe('Demo Mode (strictly in-memory)', () => {
         method: 'POST',
         body: JSON.stringify({
           key: 'Email provider',
-          value: 'Use Postmark for guest confirmations',
+          value: 'Use Postmark for custom build receipts',
           reason: 'Higher deliverability',
           source_provider: 'claude',
         }),
@@ -873,14 +877,14 @@ describe('Demo Mode (strictly in-memory)', () => {
         method: 'POST',
         body: JSON.stringify({
           key: 'Email provider',
-          value: 'Use Resend for guest confirmations',
+          value: 'Use Resend for custom build receipts',
           source_provider: 'codex',
         }),
       })
     ).json()
     expect(superseded.ok).toBe(true)
     expect(superseded.superseded_previous).toBe(true)
-    expect(superseded.previous_value).toBe('Use Postmark for guest confirmations')
+    expect(superseded.previous_value).toBe('Use Postmark for custom build receipts')
 
     const afterSupersede = await (await handleDemoApiFetch('/api/decisions/ledger')).json()
     expect(afterSupersede.active_count).toBe(3)
@@ -918,7 +922,7 @@ describe('Demo Mode (strictly in-memory)', () => {
           previous_entry: {
             id: superseded.decision.id,
             key: 'Email provider',
-            value: 'Use Resend for guest confirmations',
+            value: 'Use Resend for custom build receipts',
             pinned: true,
             status: 'active',
           },
@@ -951,11 +955,35 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(upgradeBody.ostk.behind).toBe(false)
 
     const linksInitial = await (await handleDemoApiFetch('/api/decisions/cli-links')).json()
+    expect(linksInitial.repo_root).toBe('/demo/keycraft-65')
+    expect(linksInitial.mirror_path).toBe('.ostk/DECISIONS.md')
     expect(linksInitial.display_mirror_path).toBe('.ostk/DECISIONS.md')
     expect(linksInitial.is_portable).toBe(true)
-    expect(linksInitial.links['CLAUDE.md'].linked).toBe(true)
-    expect(linksInitial.links['AGENTS.md'].linked).toBe(false)
-    expect(linksInitial.links['GEMINI.md'].linked).toBe(false)
+    expect(linksInitial.portability_warning).toBeNull()
+    expect(linksInitial.links).toBeUndefined()
+    expect(Array.isArray(linksInitial.providers)).toBe(true)
+    const findProvider = (
+      body: { providers: Array<{ id: string; label: string; filename: string; exists: boolean; linked: boolean; managed_linked: boolean }> },
+      filename: string,
+    ) => body.providers.find((p) => p.filename === filename)
+    expect(findProvider(linksInitial, 'CLAUDE.md')).toMatchObject({
+      id: 'claude',
+      label: 'Claude Code',
+      filename: 'CLAUDE.md',
+      linked: true,
+    })
+    expect(findProvider(linksInitial, 'AGENTS.md')).toMatchObject({
+      id: 'codex',
+      label: 'Codex',
+      filename: 'AGENTS.md',
+      linked: false,
+    })
+    expect(findProvider(linksInitial, 'GEMINI.md')).toMatchObject({
+      id: 'gemini',
+      label: 'Gemini CLI',
+      filename: 'GEMINI.md',
+      linked: false,
+    })
 
     const linkAgentsRes = await handleDemoApiFetch('/api/decisions/cli-links', {
       method: 'POST',
@@ -964,8 +992,10 @@ describe('Demo Mode (strictly in-memory)', () => {
     expect(linkAgentsRes.status).toBe(200)
     const linkAgentsBody = await linkAgentsRes.json()
     expect(linkAgentsBody.ok).toBe(true)
-    expect(linkAgentsBody.links['AGENTS.md'].linked).toBe(true)
-    expect(linkAgentsBody.links['AGENTS.md'].managed_linked).toBe(true)
+    expect(linkAgentsBody.repo_root).toBe('/demo/keycraft-65')
+    expect(linkAgentsBody.links).toBeUndefined()
+    expect(findProvider(linkAgentsBody, 'AGENTS.md')?.linked).toBe(true)
+    expect(findProvider(linkAgentsBody, 'AGENTS.md')?.managed_linked).toBe(true)
 
     const unlinkClaudeRes = await handleDemoApiFetch('/api/decisions/cli-links', {
       method: 'POST',
@@ -973,7 +1003,8 @@ describe('Demo Mode (strictly in-memory)', () => {
     })
     expect(unlinkClaudeRes.status).toBe(200)
     const unlinkClaudeBody = await unlinkClaudeRes.json()
-    expect(unlinkClaudeBody.links['CLAUDE.md'].linked).toBe(false)
+    expect(unlinkClaudeBody.links).toBeUndefined()
+    expect(findProvider(unlinkClaudeBody, 'CLAUDE.md')?.linked).toBe(false)
 
     const invalidTarget = await handleDemoApiFetch('/api/decisions/cli-links', {
       method: 'POST',
@@ -983,8 +1014,8 @@ describe('Demo Mode (strictly in-memory)', () => {
 
     resetDemoState()
     const linksReset = await (await handleDemoApiFetch('/api/decisions/cli-links')).json()
-    expect(linksReset.links['CLAUDE.md'].linked).toBe(true)
-    expect(linksReset.links['AGENTS.md'].linked).toBe(false)
+    expect(findProvider(linksReset, 'CLAUDE.md')?.linked).toBe(true)
+    expect(findProvider(linksReset, 'AGENTS.md')?.linked).toBe(false)
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 })
