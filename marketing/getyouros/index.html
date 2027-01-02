@@ -24,8 +24,8 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
 <script src="/theme-init.js?v=1"></script>
 <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=23">
-<script src="/site.js?v=15" defer></script>
+<link rel="stylesheet" href="/styles.css?v=24">
+<script src="/site.js?v=16" defer></script>
 </head>
 <body>
 
@@ -310,9 +310,9 @@
 
                   <div class="phone-diff-box" data-phone-diff-view hidden>
                     <div class="phone-diff-file">src/booking/availability.ts</div>
-                    <pre class="phone-diff-code"><span class="diff-del">- return existing.every(b =&gt; b.checkIn !== checkIn);</span>
-<span class="diff-add">+ return !existing.some(b =&gt; checkIn &lt; b.checkOut &amp;&amp; checkOut &gt; b.checkIn);</span>
-<span class="diff-ctx">  // Reject any overlapping reservation for the same cabin</span></pre>
+                    <pre class="phone-diff-code"><span class="diff-del">- const conflicts = end &gt;= existing.start &amp;&amp; start &lt;= existing.end;</span>
+<span class="diff-add">+ const conflicts = end &gt; existing.start &amp;&amp; start &lt; existing.end;</span>
+<span class="diff-ctx">  return !conflicts;</span></pre>
                   </div>
 
                   <div class="phone-review-actions">

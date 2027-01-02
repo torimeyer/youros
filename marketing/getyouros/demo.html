@@ -24,8 +24,8 @@
 <meta name="twitter:image" content="https://getyouros.com/assets/share-card-v3.png">
 <script src="/theme-init.js?v=1"></script>
 <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=23">
-<script src="/site.js?v=15" defer></script>
+<link rel="stylesheet" href="/styles.css?v=24">
+<script src="/site.js?v=16" defer></script>
 </head>
 <body>
 
@@ -116,15 +116,11 @@
 <main id="main" tabindex="-1">
   <section class="page-hero">
     <div class="container">
-      <h1>Try yourOS right in your browser</h1>
-      <p>See how three AIs take one project from idea to working app. No installation required.</p>
-      <div class="hero-actions demo-jump-bar">
-        <a class="btn btn-primary" href="#guided-sim">Start guided walkthrough</a>
-        <div class="demo-jump-secondary-row">
-          <a class="demo-jump-secondary" href="#desktop-video">Watch 51-second video</a>
-          <a class="demo-jump-secondary" href="#desktop-screens">Browse 7 desktop screens</a>
-          <a class="demo-jump-secondary" href="#iphone-demo">Try iPhone demo</a>
-        </div>
+      <h1>Try yourOS in your browser.</h1>
+      <p>Explore a multi-AI project on your desktop, then manage it from your phone. No installation or account required.</p>
+      <div class="hero-actions demo-jump-bar demo-jump-bar-pair">
+        <a class="btn btn-primary" href="#guided-sim">Desktop demo</a>
+        <a class="btn btn-secondary" href="#iphone-demo">iPhone demo</a>
       </div>
     </div>
   </section>
@@ -370,145 +366,6 @@
     </div>
   </section>
 
-  <section class="section" id="desktop-tour" aria-labelledby="tour-title">
-    <div class="container">
-      <div class="section-header">
-        <h2 class="section-title" id="tour-title">Take a tour</h2>
-        <p class="section-subtitle">Watch the silent desktop walkthrough, or step through each screen below.</p>
-      </div>
-
-      <figure class="tour" id="desktop-video">
-        <video controls muted playsinline preload="none" poster="/assets/app/dashboard-v6.webp" width="1280" height="720" aria-label="Silent guided tour of yourOS">
-          <source src="/assets/demo/youros-tour-v7.mp4" type="video/mp4">
-        </video>
-      </figure>
-
-      <div class="showcase demo-gallery-wrap" id="desktop-screens" data-tabs>
-        <div class="tab-list" role="tablist" aria-label="yourOS desktop screens">
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-home" aria-selected="true" aria-controls="demo-panel-home" tabindex="0">Chat &amp; Workspace</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-specs" aria-selected="false" aria-controls="demo-panel-specs" tabindex="-1">Plans</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-agents" aria-selected="false" aria-controls="demo-panel-agents" tabindex="-1">Agents</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-tasks" aria-selected="false" aria-controls="demo-panel-tasks" tabindex="-1">Tasks</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-dashboard" aria-selected="false" aria-controls="demo-panel-dashboard" tabindex="-1">Dashboard</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-safety" aria-selected="false" aria-controls="demo-panel-safety" tabindex="-1">Permissions &amp; Safety</button>
-          <button type="button" class="tab-btn" role="tab" id="demo-tab-accounts" aria-selected="false" aria-controls="demo-panel-accounts" tabindex="-1">AI Accounts</button>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-home" aria-labelledby="demo-tab-home">
-          <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/chat-workspace-v6.webp" data-zoom-light-src="/assets/app/chat-workspace-v6-light.webp" aria-label="Zoom Chat and Workspace screenshot">
-              <picture class="shot-dark">
-                <source media="(max-width: 720px)" srcset="/assets/app/chat-phone-v6.webp" width="780" height="1688">
-                <img class="shot-dark" src="/assets/app/chat-workspace-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Chat screen showing Codex continuing a Claude Code session alongside the open Pine and Peak booking plan checklist in the Workspace pane.">
-              </picture>
-              <picture class="shot-light">
-                <source media="(max-width: 720px)" srcset="/assets/app/chat-phone-v6-light.webp" width="780" height="1688">
-                <img class="shot-light" src="/assets/app/chat-workspace-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Chat screen in light mode showing Codex continuing a Claude Code session alongside the open Pine and Peak booking plan checklist in the Workspace pane.">
-              </picture>
-            </button>
-          </div>
-          <p class="showcase-caption">Switch between Claude, Codex, and Gemini mid-thread, view latest subscription limits, and inspect the shared plan checklist side by side.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-specs" aria-labelledby="demo-tab-specs" hidden>
-          <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/plans-v6.webp" data-zoom-light-src="/assets/app/plans-v6-light.webp" aria-label="Zoom Plans screenshot">
-              <picture class="shot-dark">
-                <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v6.webp" width="780" height="1688">
-                <img class="shot-dark" src="/assets/app/plans-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Plans screen showing Specs, Task plans, and Local plans with Open in Workspace and Track as Spec actions.">
-              </picture>
-              <picture class="shot-light">
-                <source media="(max-width: 720px)" srcset="/assets/app/plans-phone-v6-light.webp" width="780" height="1688">
-                <img class="shot-light" src="/assets/app/plans-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Plans screen in light mode showing Specs, Task plans, and Local plans with Open in Workspace and Track as Spec actions.">
-              </picture>
-            </button>
-          </div>
-          <p class="showcase-caption">Review Specs and local project plans in one place, or turn them into tracked tasks.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-agents" aria-labelledby="demo-tab-agents" hidden>
-          <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/agents-v6.webp" data-zoom-light-src="/assets/app/agents-v6-light.webp" aria-label="Zoom Agents screenshot">
-              <picture class="shot-dark">
-                <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v6.webp" width="780" height="1688">
-                <img class="shot-dark" src="/assets/app/agents-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Agents screen showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons.">
-              </picture>
-              <picture class="shot-light">
-                <source media="(max-width: 720px)" srcset="/assets/app/agents-phone-v6-light.webp" width="780" height="1688">
-                <img class="shot-light" src="/assets/app/agents-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Agents screen in light mode showing Active, Recent, Templates, and Teams tabs, running workers, file locks, and Continue with another AI buttons.">
-              </picture>
-            </button>
-          </div>
-          <p class="showcase-caption">Track background agents, shared file locks, and multi-AI handoffs in one view.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-tasks" aria-labelledby="demo-tab-tasks" hidden>
-          <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/tasks-v6.webp" data-zoom-light-src="/assets/app/tasks-v6-light.webp" aria-label="Zoom Tasks screenshot">
-              <picture class="shot-dark">
-                <source media="(max-width: 720px)" srcset="/assets/app/tasks-phone-v6.webp" width="780" height="1688">
-                <img class="shot-dark" src="/assets/app/tasks-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Tasks screen with shared project tasks, blocking dependencies, and priority badges.">
-              </picture>
-              <picture class="shot-light">
-                <source media="(max-width: 720px)" srcset="/assets/app/tasks-phone-v6-light.webp" width="780" height="1688">
-                <img class="shot-light" src="/assets/app/tasks-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Tasks screen in light mode with shared project tasks, blocking dependencies, and priority badges.">
-              </picture>
-            </button>
-          </div>
-          <p class="showcase-caption">Share one priority list across Claude, Gemini, and Codex, and hand tasks to agents.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-dashboard" aria-labelledby="demo-tab-dashboard" hidden>
-          <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/dashboard-v6.webp" data-zoom-light-src="/assets/app/dashboard-v6-light.webp" aria-label="Zoom Dashboard screenshot">
-              <picture class="shot-dark">
-                <source media="(max-width: 720px)" srcset="/assets/app/dashboard-phone-v6.webp" width="780" height="1688">
-                <img class="shot-dark" src="/assets/app/dashboard-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Dashboard showing the Daily Wrap-Up, Today's Focus tasks, running agents, and Recent Plans.">
-              </picture>
-              <picture class="shot-light">
-                <source media="(max-width: 720px)" srcset="/assets/app/dashboard-phone-v6-light.webp" width="780" height="1688">
-                <img class="shot-light" src="/assets/app/dashboard-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Dashboard in light mode showing the Daily Wrap-Up, Today's Focus tasks, running agents, and Recent Plans.">
-              </picture>
-            </button>
-          </div>
-          <p class="showcase-caption">Daily Wrap-Up, open tasks, active agents, and recent plans in one view.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-safety" aria-labelledby="demo-tab-safety" hidden>
-          <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/settings-safety-v6.webp" data-zoom-light-src="/assets/app/settings-safety-v6-light.webp" aria-label="Zoom Permissions and Safety screenshot">
-              <picture class="shot-dark">
-                <source media="(max-width: 720px)" srcset="/assets/app/settings-safety-phone-v6.webp" width="780" height="1688">
-                <img class="shot-dark" src="/assets/app/settings-safety-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Permissions and Safety settings showing Autonomous vs Ask before running commands or editing files, Agent Guardrails, and Independent review before merge toggled on with Codex as reviewer.">
-              </picture>
-              <picture class="shot-light">
-                <source media="(max-width: 720px)" srcset="/assets/app/settings-safety-phone-v6-light.webp" width="780" height="1688">
-                <img class="shot-light" src="/assets/app/settings-safety-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS Permissions and Safety settings in light mode showing Autonomous vs Ask before running commands or editing files, Agent Guardrails, and Independent review before merge toggled on with Codex as reviewer.">
-              </picture>
-            </button>
-          </div>
-          <p class="showcase-caption">Pick autonomous runs or step-by-step confirmation, require owner verification for sensitive actions and remote control, and enable AI review before merge.</p>
-        </div>
-
-        <div class="tab-panel" role="tabpanel" id="demo-panel-accounts" aria-labelledby="demo-tab-accounts" hidden>
-          <div class="showcase-frame">
-            <button type="button" class="showcase-zoom-btn" data-zoom-src="/assets/app/settings-accounts-v6.webp" data-zoom-light-src="/assets/app/settings-accounts-v6-light.webp" aria-label="Zoom AI Accounts screenshot">
-              <picture class="shot-dark">
-                <source media="(max-width: 720px)" srcset="/assets/app/settings-accounts-phone-v6.webp" width="780" height="1688">
-                <img class="shot-dark" src="/assets/app/settings-accounts-v6.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS AI Accounts settings showing Claude, Gemini, and Codex tabs ready with existing subscriptions or optional API keys.">
-              </picture>
-              <picture class="shot-light">
-                <source media="(max-width: 720px)" srcset="/assets/app/settings-accounts-phone-v6-light.webp" width="780" height="1688">
-                <img class="shot-light" src="/assets/app/settings-accounts-v6-light.webp" width="1440" height="810" loading="lazy" decoding="async" alt="yourOS AI Accounts settings in light mode showing Claude, Gemini, and Codex tabs ready with existing subscriptions or optional API keys.">
-              </picture>
-            </button>
-          </div>
-          <p class="showcase-caption">Use your existing Claude, Gemini, and Codex subscriptions or API keys.</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
   <section class="section phone-demo-section" id="iphone-demo" aria-labelledby="iphone-demo-title">
     <div class="container">
       <div class="phone-demo-grid">
@@ -635,9 +492,9 @@
 
                     <div class="phone-diff-box" data-phone-diff-view hidden>
                       <div class="phone-diff-file">src/booking/availability.ts</div>
-                      <pre class="phone-diff-code"><span class="diff-del">- return existing.every(b =&gt; b.checkIn !== checkIn);</span>
-<span class="diff-add">+ return !existing.some(b =&gt; checkIn &lt; b.checkOut &amp;&amp; checkOut &gt; b.checkIn);</span>
-<span class="diff-ctx">  // Reject any overlapping reservation for the same cabin</span></pre>
+                      <pre class="phone-diff-code"><span class="diff-del">- const conflicts = end &gt;= existing.start &amp;&amp; start &lt;= existing.end;</span>
+<span class="diff-add">+ const conflicts = end &gt; existing.start &amp;&amp; start &lt; existing.end;</span>
+<span class="diff-ctx">  return !conflicts;</span></pre>
                     </div>
 
                     <div class="phone-review-actions">
@@ -842,18 +699,5 @@
   }
 }
 </script>
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "VideoObject",
-  "name": "yourOS guided tour",
-  "description": "Silent guided tour of yourOS: local workspace and Daily Wrap-Up, Steps & Files alongside chat, handing off to Codex for a multi-AI review with Claude and Gemini, local Plans and memory, one shared Tasks list, parallel Agents with Review Gate, latest subscription limits, and seeing the finished review and live deploy from your phone over Tailscale.",
-  "thumbnailUrl": "https://getyouros.com/assets/app/dashboard-v6.webp",
-  "uploadDate": "2026-12-30T00:00:00Z",
-  "contentUrl": "https://getyouros.com/assets/demo/youros-tour-v7.mp4",
-  "duration": "PT51S"
-}
-</script>
-
 </body>
 </html>

@@ -145,13 +145,13 @@ for (const name of htmlFiles) {
   }
 }
 
-// 4. Verify tour video ISO duration & desktop screen count on demo.html
+// 4. Verify demo.html includes both interactive demos (and check tour video ISO duration only if embedded)
 const demoHtml = fs.readFileSync(path.join(siteRoot, 'demo.html'), 'utf8');
-if (!demoHtml.includes(manifest.tourVideo.isoDuration)) {
-  errors.push(`demo.html tour ISO duration does not match manifest (${manifest.tourVideo.isoDuration})`);
+if (!demoHtml.includes('id="guided-sim"') || !demoHtml.includes('id="iphone-demo"')) {
+  errors.push('demo.html must include both #guided-sim (Desktop demo) and #iphone-demo (iPhone demo)');
 }
-if (!demoHtml.includes(`${manifest.tourVideo.desktopScreenCount} main desktop screens`)) {
-  errors.push(`demo.html JSON-LD screen count does not match manifest (${manifest.tourVideo.desktopScreenCount})`);
+if (demoHtml.includes('VideoObject') && !demoHtml.includes(manifest.tourVideo.isoDuration)) {
+  errors.push(`demo.html tour ISO duration does not match manifest (${manifest.tourVideo.isoDuration})`);
 }
 
 // 5. Verify all 5 AI providers and their exact capability values inside install.html #ai-capabilities

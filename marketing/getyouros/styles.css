@@ -1144,6 +1144,13 @@ html[data-theme="light"] .showcase-zoom-btn:focus-visible {
   margin-bottom: 0;
 }
 
+.demo-jump-bar-pair {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
 @media (max-width: 560px) {
   .cta-band {
     padding: 36px 0 48px;
@@ -1222,6 +1229,13 @@ html[data-theme="light"] .demo-jump-secondary {
 
 html[data-theme="light"] .demo-jump-secondary:hover {
   color: #be185d;
+}
+
+.demo-jump-bar-pair {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
 }
 
 @media (max-width: 560px) {
@@ -1808,6 +1822,13 @@ tr:last-child td {
   background: #1c253a;
   color: #f8fafc;
   border: 1px solid var(--accent-pink);
+}
+
+.demo-jump-bar-pair {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
 }
 
 @media (max-width: 560px) {

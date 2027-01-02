@@ -24,8 +24,8 @@
   <meta name="theme-color" content="#0e1320">
   <script src="/theme-init.js?v=1"></script>
   <link rel="preload" href="/assets/fonts/bricolage-grotesque-700-v1.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=23">
-  <script src="/site.js?v=15" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=24">
+  <script src="/site.js?v=16" defer></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -140,7 +140,7 @@
             <li>Drag <strong>yourOS</strong> into <strong>Applications</strong>.</li>
             <li>Launch <strong>yourOS</strong> to open the setup wizard. It also works right alongside <code>claude</code>, <code>codex</code>, and <code>gemini</code> in your terminal.</li>
           </ol>
-          <div class="callout" role="note"><p><strong>Subscriptions &amp; permissions:</strong> Uses your existing Claude, Gemini, or Codex accounts (paid API fallback stays off by default). Background agents run commands without pausing by default; switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>.</p></div>
+          <div class="callout" role="note"><p><strong>Subscriptions:</strong> Uses your existing Claude, Gemini, or Codex accounts (paid API fallback stays off by default).</p></div>
           <details>
             <summary>Mac desktop app maintenance (quit, update, backup, uninstall)</summary>
             <ul>
@@ -183,7 +183,7 @@ cd ~/youros
         <h3>Windows 10 &amp; 11 (Native PowerShell, no WSL2 required)</h3>
         <div class="callout" role="note">
           <p><strong>Prerequisites:</strong> <a href="https://git-scm.com/downloads/win">Git</a>, <a href="https://www.python.org/downloads/windows/">Python 3.11+</a> (with venv and pip), and <a href="https://nodejs.org/">Node.js 20.19 or later in 20.x, or 22.12+</a> (with npm). Windows uses the native PowerShell installer rather than a separate desktop download.</p>
-          <p><strong>Permissions &amp; workspace note:</strong> Background agents run commands without pausing by default (switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>). Terminal-installed sessions open in your local browser at <code>http://localhost:8000</code>; biometric Touch ID owner prompts are macOS-app specific.</p>
+          <p><strong>Workspace note:</strong> Terminal-installed sessions open in your local browser at <code>http://localhost:8000</code>; biometric Touch ID owner prompts are macOS-app specific.</p>
         </div>
         <details>
           <summary>Install prerequisites with winget (Git, Python 3.13, Node.js LTS)</summary>
@@ -243,13 +243,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
           </div>
           <p class="hero-meta" style="margin-top: 0;">Recommended: install the <code>.deb</code> package for full Polkit password approvals and background service support (<code>sudo apt install ./yourOS_5.20.1_amd64.deb</code>). The portable <code>.AppImage</code> works across distros and fails closed on password-gated actions when Polkit policy is not installed. <a href="https://github.com/torimeyer/youros/releases/tag/v5.20.1">Checksums &amp; release notes</a>.</p>
           <div class="callout" role="note" style="margin-top: 1rem;">
-            <p><strong>Your existing subscriptions &amp; permissions:</strong> Connect your Claude, Gemini, or Codex account on first launch. Background agents run commands without pausing by default (switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>). Existing terminal users can switch to desktop management reversibly without losing projects or settings.</p>
+            <p><strong>Your existing subscriptions:</strong> Connect your Claude, Gemini, or Codex account on first launch. Existing terminal users can switch to desktop management reversibly without losing projects or settings.</p>
           </div>
         </div>
         <h3>Or install via Terminal (Ubuntu, Debian, Fedora, Arch)</h3>
         <div class="callout" role="note">
           <p><strong>Prerequisites (terminal install only):</strong> <strong>Python 3.11+</strong> (with venv and pip), <strong>Node.js 20.19 or later in 20.x, or 22.12+</strong> (with npm), <strong>Git</strong>, and <strong>curl</strong>. <a href="#requirements">Jump to Linux distro package commands &#8595;</a></p>
-          <p><strong>Permissions &amp; workspace note:</strong> Background agents run commands without pausing by default (switch to step-by-step confirmation anytime in <strong>Settings &rarr; Permissions &amp; Safety</strong>). Terminal installs open in your local browser at <code>https://localhost:8000</code>.</p>
+          <p><strong>Workspace note:</strong> Terminal installs open in your local browser at <code>https://localhost:8000</code>.</p>
         </div>
         <p>Review <a href="https://github.com/torimeyer/youros/blob/main/install.sh">install.sh</a>, then clone and run the installer in your terminal:</p>
         <div class="code-block">

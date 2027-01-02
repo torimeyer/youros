@@ -1699,7 +1699,39 @@
       });
     }
 
+    var SIM_HASH_STEPS = {
+      "chat-workspace": "0",
+      "desktop-tour": "0",
+      "dashboard": "0",
+      "accounts": "0",
+      "plans": "1",
+      "specs": "1",
+      "tasks": "1",
+      "agents": "2",
+      "safety": "3",
+      "review-gate": "3"
+    };
+
+    function applySimHash(shouldScroll) {
+      var h = normalizeHashId(window.location.hash);
+      if (!h) return;
+      var stepKey = SIM_HASH_STEPS[h.toLowerCase()];
+      if (stepKey !== undefined) {
+        activateStep(getStepIndexByKey(stepKey), false);
+        if (shouldScroll) {
+          var targetSection = root.closest("section") || root;
+          if (typeof targetSection.scrollIntoView === "function") {
+            targetSection.scrollIntoView({ behavior: "auto", block: "start" });
+          }
+        }
+      }
+    }
+
     activateStep(activeIndex, false);
+    applySimHash(false);
+    window.addEventListener("hashchange", function () {
+      applySimHash(true);
+    });
   }
 
   document.querySelectorAll("[data-desktop-sim]").forEach(initDesktopSim);

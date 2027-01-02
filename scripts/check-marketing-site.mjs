@@ -436,12 +436,12 @@ try {
     await page.screenshot({ path: path.join(screenshotsDir, 'privacy-desktop-light.png'), fullPage: false });
   }
   await page.goto(`${baseUrl}/demo`, { waitUntil: 'networkidle' });
-  const defaultDemoTab = await page.locator('#demo-tab-home').getAttribute('aria-selected');
+  const defaultSimTab = await page.locator('#sim-tab-0').getAttribute('aria-selected');
   const jumpBarCount = await page.locator('.demo-jump-bar a').count();
-  if (defaultDemoTab === 'true' && jumpBarCount === 4) {
-    pass('/demo shows 4 top jump entry pills and defaults gallery to Chat & Workspace');
+  if (defaultSimTab === 'true' && jumpBarCount === 2) {
+    pass('/demo shows 2 top jump actions (Desktop demo + iPhone demo) and defaults walkthrough to Step 01');
   } else {
-    fail(`/demo entry check failed (defaultTab=${defaultDemoTab}, jumpLinks=${jumpBarCount})`);
+    fail(`/demo entry check failed (defaultSimTab=${defaultSimTab}, jumpLinks=${jumpBarCount})`);
   }
 
   // Verify Phase 2 Interactive 6-step Guided Desktop Simulation on /demo
@@ -473,36 +473,6 @@ try {
     fail('Missing [data-desktop-sim] on /demo');
   }
 
-  const screenTabs = page.locator('[data-tabs] [role="tab"]');
-  const tabCount = await screenTabs.count();
-  if (tabCount < 4) {
-    fail(`Expected 4 preview tabs on /demo, found ${tabCount}`);
-  } else {
-    let tabsOk = true;
-    for (let i = 0; i < tabCount; i++) {
-      await screenTabs.nth(i).click();
-      const panelId = await screenTabs.nth(i).getAttribute('aria-controls');
-      const panelVisible = await page.locator(`#${panelId}`).isVisible();
-      const imgLoaded = await page.locator(`#${panelId} img`).evaluateAll(async (imgs) => {
-        const visible = imgs.find((im) => im.offsetParent !== null) || imgs[0];
-        if (!visible) return false;
-        visible.scrollIntoView({ behavior: 'instant', block: 'center' });
-        if (!visible.complete) {
-          await new Promise((resolve) => {
-            visible.addEventListener('load', resolve, { once: true });
-            visible.addEventListener('error', resolve, { once: true });
-            setTimeout(resolve, 2500);
-          });
-        }
-        return visible.complete && visible.naturalWidth > 0;
-      });
-      if (!panelVisible || !imgLoaded) {
-        tabsOk = false;
-        fail(`Tab ${i} (${panelId}) failed to show loaded screenshot`);
-      }
-    }
-    if (tabsOk) pass(`All ${tabCount} screenshot tabs on /demo switch and load images cleanly`);
-  }
   await page.locator('.nav-desktop [data-theme-toggle]').click();
 
   // Test interactive 5-tab iPhone Companion demo on /demo
@@ -932,11 +902,11 @@ try {
     fail(`Homepage screenshot legibility / clipping audit failed: ${JSON.stringify(homeShotAudit)}`);
   }
 
-  // Verify /demo#plans and /demo#safety deep links open the exact target tab
+  // Verify /demo#plans, /demo#agents, and /demo#safety deep links open the exact matching walkthrough step
   for (const [hash, expectedTabId, expectedPanelId] of [
-    ['#plans', 'demo-tab-specs', 'demo-panel-specs'],
-    ['#agents', 'demo-tab-agents', 'demo-panel-agents'],
-    ['#safety', 'demo-tab-safety', 'demo-panel-safety'],
+    ['#plans', 'sim-tab-1', 'sim-panel-1'],
+    ['#agents', 'sim-tab-2', 'sim-panel-2'],
+    ['#safety', 'sim-tab-3', 'sim-panel-3'],
   ]) {
     await dPage.goto(`${baseUrl}/demo${hash}`, { waitUntil: 'networkidle' });
     await dPage.waitForTimeout(150);
@@ -946,7 +916,7 @@ try {
         const panel = document.getElementById(pId);
         return {
           selected: tab?.getAttribute('aria-selected') === 'true',
-          panelVisible: Boolean(panel && !panel.hidden),
+          panelVisible: Boolean(panel && panel.classList.contains('is-active')),
         };
       },
       [expectedTabId, expectedPanelId],
@@ -1073,6 +1043,7 @@ try {
   // Verify every internal #fragment across all HTML pages resolves to a real #id or registered JS hash alias
   const KNOWN_JS_HASH_ALIASES = new Set([
     'panel-mac-linux',
+    'desktop-tour',
     'chat-workspace',
     'plans',
     'specs',
