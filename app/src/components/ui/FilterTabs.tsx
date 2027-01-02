@@ -163,7 +163,7 @@ export default function FilterTabs({
         ref={trayRef}
         role={containerRole}
         aria-label={containerAriaLabel}
-        className={['flex flex-wrap items-center gap-1 -mb-px', fullWidth ? 'w-full' : '']
+        className={['flex flex-nowrap items-center gap-0.5 sm:gap-1 -mb-px overflow-x-auto min-w-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden', fullWidth ? 'w-full' : '']
           .filter(Boolean)
           .join(' ')}
       >
@@ -190,7 +190,7 @@ export default function FilterTabs({
               onClick={() => onChange(item.id)}
               onKeyDown={isTabMode ? (e) => handleTabKeyDown(e, idx) : undefined}
               className={[
-                'inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm transition-colors border-b-2 whitespace-nowrap',
+                'inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 py-2.5 text-sm transition-colors border-b-2 whitespace-nowrap shrink-0',
                 isTabMode ? 'min-h-[44px]' : '',
                 fullWidth ? 'flex-1' : '',
                 stateClasses,

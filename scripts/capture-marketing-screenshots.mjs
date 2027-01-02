@@ -227,6 +227,24 @@ async function openSettingsSection(page, sectionLabel) {
   if ((await navBtn.count()) > 0 && (await navBtn.isVisible())) {
     await navBtn.click();
     await page.waitForTimeout(320);
+  } else {
+    // On mobile widths SettingsMenu renders a native <select> or dropdown button
+    const sectionSelect = page.locator('select').filter({ hasText: sectionLabel }).first();
+    if ((await sectionSelect.count()) > 0 && (await sectionSelect.isVisible())) {
+      await sectionSelect.selectOption({ label: sectionLabel });
+      await page.waitForTimeout(320);
+    } else {
+      const mobileToggle = page.locator('button').filter({ hasText: /AI accounts|Permissions & Safety/i }).first();
+      if ((await mobileToggle.count()) > 0 && (await mobileToggle.isVisible())) {
+        await mobileToggle.click();
+        await page.waitForTimeout(200);
+        const menuOption = page.locator('button, [role="option"], [role="menuitem"]').filter({ hasText: sectionLabel }).first();
+        if ((await menuOption.count()) > 0 && (await menuOption.isVisible())) {
+          await menuOption.click();
+          await page.waitForTimeout(320);
+        }
+      }
+    }
   }
   await applyCleanCss(page);
 }
@@ -643,6 +661,7 @@ async function main() {
       // Plans (/specs)
       await navigateClientSide(deskPage, '/specs');
       await deskPage.waitForTimeout(380);
+      await dismissPageExplainerIfPresent(deskPage);
       const plansPng = await capturePng(deskPage, `plans-v6${suffix}`);
       pngToWebp(plansPng, path.join(OUT_APP_DIR, `plans-v6${suffix}.webp`), { width: 2240, height: 1260, quality: 88 });
 
@@ -740,14 +759,19 @@ async function main() {
       await setAppTheme(cropPage, theme);
       const suffix = theme === 'light' ? '-light' : '';
 
-      // Step 01: AI Plan Limits crop (/costs?tab=overview)
-      await navigateClientSide(cropPage, '/costs?tab=overview');
-      await cropPage.waitForTimeout(350);
+      // Step 01: Multi-AI Chat & Switcher crop (/chat, Codex review handoff with Chats list + Keep context + Claude/Codex/Gemini/All switcher)
+      await navigateClientSide(cropPage, '/chat');
+      await cropPage.waitForTimeout(320);
+      const step1Codex = cropPage.getByText('Codex review handoff', { exact: false }).first();
+      if ((await step1Codex.count()) > 0 && (await step1Codex.isVisible())) {
+        await step1Codex.click();
+        await cropPage.waitForTimeout(260);
+      }
       await hideGlobalTopBarForCrop(cropPage);
-      await scrollMainContentBy(cropPage, 88);
+      await applyCleanCss(cropPage);
       const step1Clip = await getCleanContentClip(cropPage);
-      const step1Png = await capturePng(cropPage, `step1-limits-crop-v6${suffix}`, step1Clip);
-      pngToWebp(step1Png, path.join(OUT_APP_DIR, `step1-limits-crop-v6${suffix}.webp`), {
+      const step1Png = await capturePng(cropPage, `step1-chat-crop-v6${suffix}`, step1Clip);
+      pngToWebp(step1Png, path.join(OUT_APP_DIR, `step1-chat-crop-v6${suffix}.webp`), {
         width: 1320,
         height: 848,
         quality: 90,
@@ -789,11 +813,12 @@ async function main() {
         const width = window.innerWidth - left; // ~1120px
         const height = Math.round((width * 720) / 1120); // ~720px
 
-        // Position scroll so top of "Agent & Chat Permissions" card sits ~14px from top of viewport!
-        const permHeading = Array.from(document.querySelectorAll('h3, h2, div')).find(
-          (el) => (el.textContent || '').trim() === 'Agent & Chat Permissions',
+        // Position scroll so "Independent review before merge" sits cleanly near the top of the card
+        // (skipping the empty "Agent Guardrails: No rules available." box above it).
+        const reviewCardHeading = Array.from(document.querySelectorAll('h3, h2, div')).find(
+          (el) => (el.textContent || '').trim() === 'Independent review before merge',
         );
-        const permCard = permHeading?.closest('div[class*="rounded"]');
+        const permCard = reviewCardHeading?.closest('div[class*="rounded"]');
         if (permCard) {
           let scroller = permCard.parentElement;
           while (scroller) {
@@ -804,8 +829,10 @@ async function main() {
             scroller = scroller.parentElement;
           }
           const r0 = permCard.getBoundingClientRect();
-          if (scroller && r0.top > 18) {
-            scroller.scrollTop += Math.round(r0.top - 14);
+          if (scroller && r0.top > 24) {
+            scroller.scrollTop += Math.round(r0.top - 20);
+          } else if (r0.top > 24) {
+            window.scrollBy(0, Math.round(r0.top - 20));
           }
         }
 
@@ -890,17 +917,28 @@ async function main() {
         { name: 'usage-history-phone-v6', route: '/costs?tab=history' },
       ];
 
+      const compactPhoneNames = new Set([
+        'chat-phone-v6',
+        'plans-phone-v6',
+        'agents-phone-v6',
+        'tasks-phone-v6',
+      ]);
+
       for (const item of phoneRoutes) {
         await navigateClientSide(phonePage, item.route);
         await phonePage.waitForTimeout(320);
+        if (item.route === '/specs') {
+          await dismissPageExplainerIfPresent(phonePage);
+        }
         const pPng = await capturePng(phonePage, `${item.name}${suffix}`);
         if (item.name === 'tasks-phone-v6') {
           pngStore[`phone-tasks-${theme}`] = pPng;
         }
+        const isCompact = compactPhoneNames.has(item.name);
         pngToWebp(pPng, path.join(OUT_APP_DIR, `${item.name}${suffix}.webp`), {
-          width: 780,
-          height: 1688,
-          quality: 86,
+          width: isCompact ? 520 : 780,
+          height: isCompact ? 1125 : 1688,
+          quality: isCompact ? 84 : 86,
         });
       }
 
@@ -913,11 +951,22 @@ async function main() {
       });
 
       await openSettingsSection(phonePage, 'Permissions & Safety');
+      await phonePage.evaluate(() => {
+        const heading = Array.from(document.querySelectorAll('h3, h2, div')).find(
+          (el) => (el.textContent || '').trim() === 'Independent review before merge',
+        );
+        const card = heading?.closest('div[class*="rounded"]');
+        if (card) {
+          card.scrollIntoView({ block: 'start' });
+          window.scrollBy(0, -72);
+        }
+      });
+      await phonePage.waitForTimeout(220);
       const safePhonePng = await capturePng(phonePage, `settings-safety-phone-v6${suffix}`);
       pngToWebp(safePhonePng, path.join(OUT_APP_DIR, `settings-safety-phone-v6${suffix}.webp`), {
-        width: 780,
-        height: 1688,
-        quality: 86,
+        width: 520,
+        height: 1125,
+        quality: 84,
       });
 
       await phoneCtx.close();

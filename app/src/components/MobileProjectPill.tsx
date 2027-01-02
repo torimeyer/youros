@@ -20,6 +20,8 @@ interface ActiveRepoResponse {
 export interface MobileProjectPillProps {
   /** Hide the pill entirely when this phone is not allowed to see the project list. */
   hideWhenForbidden?: boolean
+  /** Compact padding and width for rendering inside the mobile top bar. */
+  compact?: boolean
   className?: string
 }
 
@@ -32,7 +34,7 @@ function isForbidden(err: unknown): boolean {
  * one in a single tap from a bottom sheet. Phones paired with view-only or
  * chat-only access get a read-only label (or nothing, with hideWhenForbidden).
  */
-export function MobileProjectPill({ hideWhenForbidden = false, className = '' }: MobileProjectPillProps) {
+export function MobileProjectPill({ hideWhenForbidden = false, compact = false, className = '' }: MobileProjectPillProps) {
   const activeRepoPath = useAppStore((s) => s.activeRepoPath)
   const setActiveRepoPath = useAppStore((s) => s.setActiveRepoPath)
 
@@ -142,13 +144,15 @@ export function MobileProjectPill({ hideWhenForbidden = false, className = '' }:
         aria-expanded={forbidden ? undefined : open}
         aria-label={forbidden ? `Project: ${label}` : `Project: ${label}. Tap to switch.`}
         onClick={handleOpen}
-        className={`min-h-[44px] max-w-full inline-flex items-center gap-2 px-4 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-800 dark:text-slate-100 ${
+        className={`min-h-[44px] inline-flex items-center rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold text-slate-800 dark:text-slate-100 ${
+          compact ? 'gap-1.5 px-3 text-xs sm:text-sm max-w-[148px] sm:max-w-[200px]' : 'gap-2 px-4 text-sm max-w-full'
+        } ${
           forbidden ? 'cursor-default' : 'hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer'
         } ${className}`}
       >
-        <Icon name="folder" size={18} className="shrink-0 text-slate-500 dark:text-slate-400" />
+        <Icon name="folder" size={compact ? 16 : 18} className="shrink-0 text-slate-500 dark:text-slate-400" />
         <span className="truncate">{label}</span>
-        {!forbidden && <Icon name="expand_more" size={18} className="shrink-0 text-slate-500 dark:text-slate-400" />}
+        {!forbidden && <Icon name="expand_more" size={compact ? 16 : 18} className="shrink-0 text-slate-500 dark:text-slate-400" />}
       </button>
 
       {open && !forbidden && (

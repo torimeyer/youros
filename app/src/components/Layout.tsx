@@ -17,7 +17,6 @@ import { Footer } from './Footer'
 import { MobileBottomNav } from './MobileBottomNav'
 import { PendingApprovalsBanner } from './PendingApprovalsBanner'
 import Icon from './Icon'
-import { MobileProjectPill } from './MobileProjectPill'
 import { usePullToRefresh, requestPageRefresh, PULL_TO_REFRESH_THRESHOLD_PX } from '../hooks/usePullToRefresh'
 import { useEdgeSwipe } from '../hooks/useEdgeSwipe'
 import {
@@ -71,8 +70,6 @@ const ACCENT_CSS_MAP: Record<string, string> = {
 
 // lg breakpoint in Tailwind is 1024px
 const LG_BREAKPOINT = 1024
-// Pages whose content depends on the open project, so phones get the project pill there.
-const PROJECT_SCOPED_ROUTES = ['/specs', '/tasks', '/agents']
 
 export function Layout() {
   const chatOpen = useAppStore((s) => s.chatOpen)
@@ -136,8 +133,6 @@ export function Layout() {
   // (decided from window.innerWidth, not a media query alone) and never while
   // the chat covers the page.
   const phoneShellActive = !isDesktop && !chatCoversPage
-  const showMobileProjectPill =
-    phoneShellActive && PROJECT_SCOPED_ROUTES.some((route) => location.pathname.startsWith(route))
   const pullToRefresh = usePullToRefresh({
     onRefresh: requestPageRefresh,
     enabled: phoneShellActive,
@@ -693,11 +688,6 @@ export function Layout() {
                   } pb-2 space-y-2 empty:hidden [&:not(:empty)+div_[data-testid=topbar-spacer]]:hidden`
             }
           >
-            {showMobileProjectPill && (
-              <div data-testid="mobile-project-pill-row" className="flex">
-                <MobileProjectPill />
-              </div>
-            )}
             <MacAvailabilityBanner
               status={macStatus}
               reconnectGraceMs={reconnectGraceMs}

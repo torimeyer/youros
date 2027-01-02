@@ -394,29 +394,12 @@ describe('Layout', () => {
       Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
     })
 
-    it('shows the project pill above project pages on a phone so it clears the top bar', () => {
+    it('does not render an orphan project pill row inside layout-banners (project pill lives in TopBar)', () => {
       setPhoneWidth()
       useAppStore.setState({ chatOpen: false })
       renderLayout('/tasks')
       const banners = document.querySelector('[data-testid="layout-banners"]') as HTMLElement
-      const pill = document.querySelector('[data-testid="mobile-project-pill"]') as HTMLElement
-      expect(pill).not.toBeNull()
-      expect(banners.contains(pill)).toBe(true)
-      expect(banners.className).toContain('pt-[calc(4.25rem+env(safe-area-inset-top,0px))]')
-      expect(pill.className).toContain('min-h-[44px]')
-    })
-
-    it('leaves the pill off pages that do not depend on the project, and off desktop widths', () => {
-      setPhoneWidth()
-      useAppStore.setState({ chatOpen: false })
-      const { unmount } = renderLayout('/settings')
-      expect(document.querySelector('[data-testid="mobile-project-pill"]')).toBeNull()
-      unmount()
-
-      // Desktop: width 1024 with a matching media query keeps the old layout.
-      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true })
-      renderLayout('/tasks')
-      expect(document.querySelector('[data-testid="mobile-project-pill"]')).toBeNull()
+      expect(banners.querySelector('[data-testid="mobile-project-pill"]')).toBeNull()
     })
 
     it('pulling down from the top of a phone page asks the page to reload', async () => {

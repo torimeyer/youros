@@ -463,8 +463,8 @@ describe('TopBar flow spacer', () => {
     expect(header?.className).toContain('h-[calc(3.5rem+env(safe-area-inset-top,0px))]')
     expect(header?.className).toContain('sm:h-[calc(4rem+env(safe-area-inset-top,0px))]')
     expect(header?.className).toContain('pt-[env(safe-area-inset-top,0px)]')
-    expect(header?.className).toContain('pl-[max(4rem,calc(1rem+env(safe-area-inset-left,0px)))]')
-    expect(header?.className).toContain('pr-[max(1rem,env(safe-area-inset-right,0px))]')
+    expect(header?.className).toContain('pl-[max(0.75rem,env(safe-area-inset-left,0px))]')
+    expect(header?.className).toContain('pr-[max(0.75rem,env(safe-area-inset-right,0px))]')
   })
 
   it('respects right-side horizontal safe-area insets when sidebarPosition is right', () => {
@@ -498,6 +498,46 @@ describe('TopBar flow spacer', () => {
       expect(header?.className).toContain('pt-0')
     } finally {
       exitDemoMode()
+    }
+  })
+
+  it('shows the compact project pill inside the mobile header on project-scoped routes and hides it on settings or desktop', () => {
+    const origWidth = window.innerWidth
+    try {
+      Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+      window.history.pushState({}, '', '/specs')
+      const { unmount } = render(
+        <BrowserRouter>
+          <TopBar />
+        </BrowserRouter>
+      )
+      const header = document.querySelector('header') as HTMLElement
+      const pill = document.querySelector('[data-testid="mobile-project-pill"]') as HTMLElement
+      expect(pill).not.toBeNull()
+      expect(header.contains(pill)).toBe(true)
+      expect(pill.className).toContain('min-h-[44px]')
+      unmount()
+
+      window.history.pushState({}, '', '/settings')
+      const { unmount: unmountSettings } = render(
+        <BrowserRouter>
+          <TopBar />
+        </BrowserRouter>
+      )
+      expect(document.querySelector('[data-testid="mobile-project-pill"]')).toBeNull()
+      unmountSettings()
+
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true })
+      window.history.pushState({}, '', '/specs')
+      render(
+        <BrowserRouter>
+          <TopBar />
+        </BrowserRouter>
+      )
+      expect(document.querySelector('[data-testid="mobile-project-pill"]')).toBeNull()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true })
+      window.history.pushState({}, '', '/')
     }
   })
 })

@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import Icon from './Icon'
 import FocusDigestModal from './FocusDigestModal'
 import type { FocusDigestData } from './FocusDigestModal'
+import { MobileProjectPill } from './MobileProjectPill'
 import QuickCaptureModal from './QuickCaptureModal'
 import UpdateAvailableButton from './UpdateAvailableButton'
 import WhatsNew, { computeUnseenCount } from './WhatsNew'
@@ -19,6 +20,7 @@ import { isNativeIos } from '../lib/serverOrigin'
 const modKey = modKeyPrefix()
 
 const FOCUS_PRESETS = [15, 30, 60, 90] as const
+const PROJECT_SCOPED_ROUTES = ['/specs', '/tasks', '/agents']
 
 const URGENT_NOTIFICATION_TYPES = new Set<string>([
   'approval_needed',
@@ -109,6 +111,7 @@ const TOAST_WORTHY_PERSISTENT_TYPES = new Set<string>([
 ])
 
 export default function TopBar() {
+  const location = useLocation()
   const toggleChat = useAppStore((s) => s.toggleChat)
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen)
   const displayOsName = useAppStore((s) => s.displayOsName())
@@ -126,6 +129,8 @@ export default function TopBar() {
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   )
+  const showMobileProjectPill =
+    !isDesktop && PROJECT_SCOPED_ROUTES.some((route) => location.pathname.startsWith(route))
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
     const mql = window.matchMedia('(min-width: 1024px)')
@@ -437,7 +442,7 @@ export default function TopBar() {
       } bg-white dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/50 flex items-center justify-between z-40 ${
         sidebarPosition === 'right'
           ? 'pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pl-[max(2rem,env(safe-area-inset-left,0px))] pr-[max(4rem,calc(1rem+env(safe-area-inset-right,0px)))] lg:pr-8'
-          : 'pl-[max(4rem,calc(1rem+env(safe-area-inset-left,0px)))] lg:pl-8 pr-[max(1rem,env(safe-area-inset-right,0px))] sm:pr-[max(2rem,env(safe-area-inset-right,0px))]'
+          : 'pl-[max(0.75rem,env(safe-area-inset-left,0px))] lg:pl-8 pr-[max(0.75rem,env(safe-area-inset-right,0px))] sm:pr-[max(2rem,env(safe-area-inset-right,0px))]'
       } ${isResizing || isSidebarResizing ? '' : 'transition-[left,right] duration-200'}`}
       style={{
         left: isDesktop
@@ -448,6 +453,11 @@ export default function TopBar() {
           : 0,
       }}
     >
+      {showMobileProjectPill && (
+        <div data-testid="mobile-project-pill-row" className="flex items-center min-w-0 mr-2 lg:hidden">
+          <MobileProjectPill compact />
+        </div>
+      )}
       <div data-tour="search" className="flex-1 max-w-md mx-2 sm:mx-8 hidden sm:block">
         <button
           type="button"
